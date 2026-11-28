@@ -6373,9 +6373,9 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
         assert "available native file tools in `./mounts/project/`" in prose
         assert "rejects the path format before acting" in prose
         assert "same tool on the same authorized file" in prose
-        assert "explicit file-not-found result for that output" in prose
-        assert "a required input is missing, a user or tool denies the operation, the outcome is uncertain" in prose
-        assert "before proceeding" in prose
-        assert "claudlobby --json assignment block ASSIGNMENT_ID" in prose
+        assert "explicit file-not-found result for that output in the accessible project mount" in prose
+        assert "inspect the same authorized file with `Read` before making another change" in prose
+        assert "a required read is inconclusive, a user or tool denies the operation" in prose
+        assert "before proceeding" in prose and "claudlobby --json assignment block ASSIGNMENT_ID" in prose
     assert all(not defaults["jobs"][job]["enroll"] for job in (
         "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))

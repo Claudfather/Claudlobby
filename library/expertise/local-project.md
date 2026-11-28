@@ -35,9 +35,11 @@ when required. Keep file targets inside the approved project folder, including
 paths through links. Follow the existing project conventions.
 
 For a new output, the engineer checks a specific relative filename with `Read`.
-Use `Write` only after an explicit file-not-found result for that output. If the
-file exists, use `Edit` only for authorized changes or choose another filename
-only if the assignment permits it. Record a blocker if neither is authorized.
+Use `Write` only after an explicit file-not-found result for that output in the
+accessible project mount. If the file exists, use `Edit` only for authorized
+changes or choose another filename only if the assignment permits it. Record a
+blocker if neither is authorized. If a write's outcome is unclear, inspect the
+same authorized file with `Read` before making another change.
 
 The engineer records the relative artifact path in `assignment progress`. The
 lead copies that exact path into a distinct reviewer assignment on the same
@@ -49,10 +51,9 @@ puts the short reviewed answer in the task’s completion summary and replies to
 the original human message with that answer.
 
 As the assigned engineer or reviewer, record a blocker on your current
-assignment before proceeding if a required input is missing, a user or tool
-denies the operation, the outcome is uncertain, or a required command needs
-operator input. Keep routine file work within the existing native tools and
-permissions.
+assignment before proceeding if a required input is missing, a required read
+is inconclusive, a user or tool denies the operation, or a required command
+needs operator input.
 
 `claudlobby --json assignment block ASSIGNMENT_ID --reason 'Describe the operation and the input needed' --request-id UUID`
 
