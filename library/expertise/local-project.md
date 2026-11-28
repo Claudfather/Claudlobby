@@ -24,6 +24,26 @@ assignment progress; keep the same task through both phases, and only the lead
 completes it after accepting independent review. A local scope description is not
 permission to begin work.
 
-Use the existing project conventions when an approved assignment arrives. Ask the
-human for any needed shell/test command or wider access. Report concrete evidence
-and blockers through the canonical fleet operations without assuming a PR exists.
+After accepting an assignment, use the available native file tools in
+`./mounts/project/`. Start with specific paths from the assignment or handoff.
+Skip the directory listing when those paths are sufficient. Use the absolute
+path through the mount if a tool requires it. Keep file targets inside the
+approved project folder, including paths through links. Follow the existing
+project conventions.
+
+For a new file, the engineer chooses a specific relative filename and must
+use `Read` to confirm it is absent before `Write`. Leave existing content intact
+when creating a new file. Use `Edit` on an existing file only for assigned
+changes, after reading it. The engineer gives the relative artifact path in
+`assignment progress`. The reviewer reads the exact relative artifact path
+through the project mount and keeps the review read-only.
+
+If a required path cannot be found or accessed under the existing authority,
+or a required command needs operator input, record a blocker on the current
+assignment before trying the action:
+
+`claudlobby --json assignment block ASSIGNMENT_ID --reason 'Describe the operation and the input needed' --request-id UUID`
+
+Name the specific file operation or command and the decision or information
+needed, then wait for the answer. Report concrete evidence through the canonical
+fleet operations without assuming a PR exists.

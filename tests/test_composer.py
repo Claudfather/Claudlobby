@@ -6355,5 +6355,12 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
         assert "do not admit or seek tasks" in bot.startup_prompt
         assert "Bash(claudlobby --json task assign *)" not in allow
         assert "Bash(claudlobby --json assignment deliver *)" not in allow
+        assert "Bash(claudlobby --json assignment block *)" in allow
+        assert "use the available native file tools in `./mounts/project/`" in prose
+        assert "Skip the directory listing when those paths are sufficient" in prose
+        assert "use `Read` to confirm it is absent before `Write`" in prose
+        assert "Leave existing content intact when creating a new file" in prose
+        assert "The reviewer reads the exact relative artifact path" in prose
+        assert "record a blocker on the current assignment before trying the action" in prose
     assert all(not defaults["jobs"][job]["enroll"] for job in (
         "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))
