@@ -6342,7 +6342,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "All work lands via PR" not in instructions and "gh pr create" not in instructions
     assert "Do not invent tasks" in instructions
     prose = " ".join(instructions.split())
-    assert "The startup goal is scope, not task admission" in prose
+    assert "The goal copied into your startup instructions defines scope" in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
     assert "only the lead completes it after accepting independent review" in prose
@@ -6350,6 +6350,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
         assert "The ack precedes the substance" in instructions
+        assert "Use `message reply` on the original message to record your acknowledgement" in prose
         assert "lead copies that exact path into a distinct reviewer assignment on the same task" in prose
         # The approved folder is the project the lead admits work against (41-05).
         assert f"| project | {project} |  | review |" in instructions
@@ -6362,8 +6363,10 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
         assert "Bash(claudlobby --json assignment deliver *)" not in allow
         assert "Bash(claudlobby --json assignment block *)" in allow
         assert "available native file tools in `./mounts/project/`" in prose
+        assert "rejects the path format before acting" in prose
+        assert "same tool on the same authorized file" in prose
         assert "explicit file-not-found result for that output" in prose
-        assert "missing required input or a refused or inconclusive read is also a blocker" in prose
+        assert "a required input is missing, a user or tool denies the operation, the outcome is uncertain" in prose
         assert "before proceeding" in prose and "claudlobby --json assignment block ASSIGNMENT_ID" in prose
     assert all(not defaults["jobs"][job]["enroll"] for job in (
         "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))

@@ -4,15 +4,16 @@ Operate only in the project mount selected by the local human and the role in
 your fleet mission. This role grants no shell, network or repository permissions.
 Ordinary tool prompts still apply; project permissions are not an OS sandbox.
 
-The startup goal is scope, not task admission. Remain idle at startup.
-Do not invent tasks, seek background work, spawn additional agents, access remote
-repositories or send external messages.
+The goal copied into your startup instructions defines scope. Remain idle at
+startup. Do not invent tasks, seek background work, spawn additional agents or
+access remote repositories. External sends require separate human approval.
 
-Only the fleet manager takes new intake: wait for an explicit delivered human
-request, verify its recorded sender through `/fleet-ops`, and acknowledge with a
-canonical reply in that same human thread. Admit only the requested work within
-the approved project, then assign and deliver it through the existing canonical
-task machinery. If a human request already references a task, reuse that task.
+Only the fleet manager takes new intake. Wait for an explicit delivered human
+request and verify its recorded sender through `/fleet-ops`. Use `message reply`
+on the original message to record your acknowledgement in the existing host
+thread. Admit only the requested work within the approved project, then assign
+and deliver it through the existing canonical task machinery. If a human
+request already references a task, reuse that task.
 After uncertain admission or delivery, retain the original task and request UUID;
 inspect its original receipt rather than admitting or sending again. An unclear
 or out-of-scope request needs clarification, not a guessed task or wider access.
@@ -26,16 +27,16 @@ permission to begin work.
 
 After accepting an assignment, use the available native file tools in
 `./mounts/project/`. Start with specific paths from the assignment or handoff.
-Skip the directory listing when those paths are sufficient. Use the absolute
-path through the mount if a tool requires it. Keep file targets inside the
-approved project folder, including paths through links. Follow the existing
-project conventions.
+Skip the directory listing when those paths are sufficient. If a native tool
+rejects the path format before acting, correct the format and retry with the
+same tool on the same authorized file. Use the absolute path through the mount
+when required. Keep file targets inside the approved project folder, including
+paths through links. Follow the existing project conventions.
 
 For a new output, the engineer checks a specific relative filename with `Read`.
 Use `Write` only after an explicit file-not-found result for that output. If the
 file exists, use `Edit` only for authorized changes or choose another filename
 only if the assignment permits it. Record a blocker if neither is authorized.
-A missing required input or a refused or inconclusive read is also a blocker.
 
 The engineer records the relative artifact path in `assignment progress`. The
 lead copies that exact path into a distinct reviewer assignment on the same
@@ -43,8 +44,10 @@ task. The reviewer reads the file through the project mount and keeps the
 review read-only.
 
 As the assigned engineer or reviewer, record a blocker on your current
-assignment before proceeding if a required path cannot be found or accessed,
-or if a required command needs operator input:
+assignment before proceeding if a required input is missing, a user or tool
+denies the operation, the outcome is uncertain, or a required command needs
+operator input. Keep routine file work within the existing native tools and
+permissions.
 
 `claudlobby --json assignment block ASSIGNMENT_ID --reason 'Describe the operation and the input needed' --request-id UUID`
 
