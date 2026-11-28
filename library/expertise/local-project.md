@@ -31,12 +31,16 @@ path through the mount if a tool requires it. Keep file targets inside the
 approved project folder, including paths through links. Follow the existing
 project conventions.
 
-For a new file, the engineer chooses a specific relative filename and must
-use `Read` to confirm it is absent before `Write`. Leave existing content intact
-when creating a new file. Use `Edit` on an existing file only for assigned
-changes, after reading it. The engineer gives the relative artifact path in
-`assignment progress`. The reviewer reads the exact relative artifact path
-through the project mount and keeps the review read-only.
+For a new output, the engineer checks a specific relative filename with `Read`.
+Use `Write` only after an explicit file-not-found result for that output. If the
+file exists, use `Edit` only for authorized changes or choose another filename
+only if the assignment permits it. Record a blocker if neither is authorized.
+A missing required input or a refused or inconclusive read is also a blocker.
+
+The engineer records the relative artifact path in `assignment progress`. The
+lead copies that exact path into a distinct reviewer assignment on the same
+task. The reviewer reads the file through the project mount and keeps the
+review read-only.
 
 If a required path cannot be found or accessed under the existing authority,
 or a required command needs operator input, record a blocker on the current
@@ -45,5 +49,7 @@ assignment before trying the action:
 `claudlobby --json assignment block ASSIGNMENT_ID --reason 'Describe the operation and the input needed' --request-id UUID`
 
 Name the specific file operation or command and the decision or information
-needed, then wait for the answer. Report concrete evidence through the canonical
+needed. This records that the assignment is waiting and asks the lead for help.
+If recording is uncertain, keep the same block request UUID and inspect its
+receipt. Wait for the answer. Report concrete evidence through the canonical
 fleet operations without assuming a PR exists.
