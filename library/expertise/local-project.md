@@ -22,12 +22,39 @@ or out-of-scope request needs clarification, not a guessed task or wider access.
 
 Workers wait for a canonical assignment and perform only the explicitly assigned
 task; they do not admit work from human chat or the startup goal. Read `/fleet-ops`
-for the canonical context. For implementation and review, report intermediate
-assignment progress. Keep the same task through both phases, and only the lead
-completes it after accepting independent review. The lead puts the short reviewed
-answer in the task’s completion summary and replies to the original human message
-with that answer. A local scope description is not permission to begin work.
+for the canonical context. A local scope description is not permission to begin
+work. Report intermediate assignment progress during implementation and review.
 
-Use the existing project conventions when an approved assignment arrives. Ask the
-human for any needed shell/test command or wider access. Report concrete evidence
-and blockers through the canonical fleet operations without assuming a PR exists.
+After accepting an assignment, use the available native file tools in
+`./mounts/project/`. Start with specific paths from the assignment or handoff.
+Skip the directory listing when those paths are sufficient. Use the absolute
+path through the mount if a tool requires it. Keep file targets inside the
+approved project folder, including paths through links. Follow the existing
+project conventions.
+
+For a new output, the engineer checks a specific relative filename with `Read`.
+Use `Write` only after an explicit file-not-found result for that output. If the
+file exists, use `Edit` only for authorized changes or choose another filename
+only if the assignment permits it. Record a blocker if neither is authorized.
+A missing required input or a refused or inconclusive read is also a blocker.
+
+The engineer records the relative artifact path in `assignment progress`. The
+lead copies that exact path into a distinct reviewer assignment on the same
+task. The reviewer reads the file through the project mount and keeps the
+review read-only.
+
+Only the lead completes the task after accepting independent review. The lead
+puts the short reviewed answer in the task’s completion summary and replies to
+the original human message with that answer.
+
+If a required path cannot be found or accessed under the existing authority,
+or a required command needs operator input, record a blocker on the current
+assignment before trying the action:
+
+`claudlobby --json assignment block ASSIGNMENT_ID --reason 'Describe the operation and the input needed' --request-id UUID`
+
+Name the specific file operation or command and the decision or information
+needed. This records that the assignment is waiting and asks the lead for help.
+If recording is uncertain, keep the same block request UUID and inspect its
+receipt. Wait for the answer. Report concrete evidence through the canonical
+fleet operations without assuming a PR exists.

@@ -6331,8 +6331,10 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "Bash" not in allow and "Bash(*)" not in allow
     assert not any("gh " in rule or "github" in rule.lower() for rule in allow)
     assert "Read(./mounts/project/**)" in allow
-    if bot_id == "reviewer":
-        assert "Edit" in settings["permissions"]["deny"] and "Write" in settings["permissions"]["deny"]
+    if bot_id == "engineer":
+        assert {"Edit(./mounts/project/**)", "Write(./mounts/project/**)"} <= set(allow)
+    elif bot_id == "reviewer":
+        assert {"Edit", "Write"} <= set(settings["permissions"]["deny"])
     instructions = compose_claude_md(bot, fleet, paths)
     assert "Do not seek or invent work" in instructions
     assert "explicitly assigned task" in instructions
@@ -6342,16 +6344,17 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "The startup goal is scope, not task admission" in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
-    assert "only the lead completes it after accepting independent review" in prose
+    assert "Only the lead completes the task after accepting independent review" in prose
     assert ("The lead puts the short reviewed answer in the task’s completion summary "
             "and replies to the original human message with that answer.") in prose
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
-        assert "Use `assignment deliver --text` for both handoffs" in prose
         assert "The ack precedes the substance" in instructions
         # The approved folder is the project the lead admits work against (41-05).
         assert f"| project | {project} |  | review |" in instructions
         assert "task admit --project KEY" in instructions
+        assert "Use `assignment deliver --text` for both handoffs" in prose
+        assert "lead copies that exact path into a distinct reviewer assignment on the same task" in prose
         assert "Bash(claudlobby --json task assign *)" in allow
         assert "Bash(claudlobby --json assignment deliver *)" in allow
     else:
@@ -6359,5 +6362,11 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
         assert "do not admit or seek tasks" in bot.startup_prompt
         assert "Bash(claudlobby --json task assign *)" not in allow
         assert "Bash(claudlobby --json assignment deliver *)" not in allow
+        assert "Bash(claudlobby --json assignment block *)" in allow
+        assert "available native file tools in `./mounts/project/`" in prose
+        assert "explicit file-not-found result for that output" in prose
+        assert "missing required input or a refused or inconclusive read is also a blocker" in prose
+        assert "before trying the action" in prose
+        assert "claudlobby --json assignment block ASSIGNMENT_ID" in prose
     assert all(not defaults["jobs"][job]["enroll"] for job in (
         "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))
