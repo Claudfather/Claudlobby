@@ -52,7 +52,7 @@ fleet:
       expertise: [local-project]
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
       reports_to: lead
-      mission: "Implement only the explicitly assigned local project task. Request approval for test commands when needed. Report intermediate progress for review, not final task completion. Do not access remote repositories or create additional tasks."
+      mission: "Implement only the explicitly assigned local project task. Obtain any required approval before running test commands. Report intermediate progress for review, not final task completion. Do not access remote repositories or create additional tasks."
     reviewer:
       expertise: [local-project]
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."

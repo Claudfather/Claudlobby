@@ -42,9 +42,9 @@ lead copies that exact path into a distinct reviewer assignment on the same
 task. The reviewer reads the file through the project mount and keeps the
 review read-only.
 
-If a required path cannot be found or accessed under the existing authority,
-or a required command needs operator input, record a blocker on the current
-assignment before trying the action:
+As the assigned engineer or reviewer, record a blocker on your current
+assignment before proceeding if a required path cannot be found or accessed,
+or if a required command needs operator input:
 
 `claudlobby --json assignment block ASSIGNMENT_ID --reason 'Describe the operation and the input needed' --request-id UUID`
 
