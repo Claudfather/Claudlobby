@@ -6333,6 +6333,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "Read(./mounts/project/**)" in allow
     if bot_id == "engineer":
         assert {"Edit(./mounts/project/**)", "Write(./mounts/project/**)"} <= set(allow)
+        assert "Obtain any required approval before running test commands" in bot.mission
     elif bot_id == "reviewer":
         assert {"Edit", "Write"} <= set(settings["permissions"]["deny"])
     instructions = compose_claude_md(bot, fleet, paths)
@@ -6347,6 +6348,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "Only the lead completes the task after accepting independent review" in prose
     assert ("The lead puts the short reviewed answer in the task’s completion summary "
             "and replies to the original human message with that answer.") in prose
+    assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
         assert "The ack precedes the substance" in instructions
@@ -6366,7 +6368,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
         assert "available native file tools in `./mounts/project/`" in prose
         assert "explicit file-not-found result for that output" in prose
         assert "missing required input or a refused or inconclusive read is also a blocker" in prose
-        assert "before trying the action" in prose
+        assert "before proceeding" in prose
         assert "claudlobby --json assignment block ASSIGNMENT_ID" in prose
     assert all(not defaults["jobs"][job]["enroll"] for job in (
         "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))
