@@ -6343,6 +6343,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "Do not invent tasks" in instructions
     prose = " ".join(instructions.split())
     assert "The goal copied into your startup instructions defines scope" in prose
+    assert "access remote repositories or send external messages." in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
     assert "only the lead completes it after accepting independent review" in prose
@@ -6350,7 +6351,10 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
         assert "The ack precedes the substance" in instructions
-        assert "Use `message reply` on the original message to record your acknowledgement" in prose
+        assert (
+            "Use `message reply` on the original message to record your acknowledgement "
+            "in the existing host thread."
+        ) in prose
         assert "lead copies that exact path into a distinct reviewer assignment on the same task" in prose
         # The approved folder is the project the lead admits work against (41-05).
         assert f"| project | {project} |  | review |" in instructions

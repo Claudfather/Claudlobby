@@ -5,8 +5,8 @@ your fleet mission. This role grants no shell, network or repository permissions
 Ordinary tool prompts still apply; project permissions are not an OS sandbox.
 
 The goal copied into your startup instructions defines scope. Remain idle at
-startup. Do not invent tasks, seek background work, spawn additional agents or
-access remote repositories. External sends require separate human approval.
+startup. Do not invent tasks, seek background work, spawn additional agents,
+access remote repositories or send external messages.
 
 Only the fleet manager takes new intake. Wait for an explicit delivered human
 request and verify its recorded sender through `/fleet-ops`. Use `message reply`
