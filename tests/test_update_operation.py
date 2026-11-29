@@ -583,6 +583,25 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
         assert list(home.iterdir()) == []
 
 
+@pytest.mark.parametrize("writable", [".config", ".config/systemd/user"])
+def test_existing_initial_unit_directory_still_checks_permissions(tmp_path, monkeypatch, writable):
+    home = tmp_path / "operator"
+    units = home / ".config/systemd/user"
+    units.mkdir(mode=0o700, parents=True)
+    unsafe = home / writable
+    unsafe.chmod(0o770)
+    marker = units / "retained.service"
+    marker.write_bytes(b"retained")
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    with pytest.raises(UpdateError, match="without group or world write access"):
+        operation._prepare_initial_unit_directory(units, "Linux", (units,))
+
+    assert marker.read_bytes() == b"retained"
+    assert unsafe.stat().st_mode & 0o777 == 0o770
+
+
 @pytest.mark.parametrize("evidence", ["config.json", "selected-release.json", "activations", "migrations",
                                       "restored-backup.json", "restored-backup", "plane/plane.db", "plane/spool"])
 def test_initialize_refuses_existing_active_or_recovery_state_without_overwrite(initial_store, evidence):

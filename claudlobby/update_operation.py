@@ -163,7 +163,7 @@ def conversion_baseline(store, package, *, require_authored=True):
 
 def _prepare_initial_unit_directory(directory, manager, directories):
     """Create only the catalog-confirmed persistent Linux user placement."""
-    if manager != "Linux" or directory not in directories or os.path.lexists(directory):
+    if manager != "Linux" or directory not in directories:
         return
     import pwd
 
