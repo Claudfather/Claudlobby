@@ -782,7 +782,7 @@ def test_git_send_rejects_mixed_or_changed_route_before_effect(active, monkeypat
     assert not calls and _facts(root) == before
 
 
-def test_git_bot_human_reply_is_recorded_once_without_native_send(active, monkeypatch, capsys):
+def test_git_bot_human_reply_records_the_whole_reviewed_file_once(active, monkeypatch, capsys, tmp_path):
     root, host = active
     _human(monkeypatch, host.installation)
     calls = []
@@ -790,13 +790,37 @@ def test_git_bot_human_reply_is_recorded_once_without_native_send(active, monkey
     asked = _call(capsys, root, "--to", "worker", "--text", "Private question",
                   "--request-id", str(uuid4()), expected=5)
     root, package, snapshot = _git_generated(active, monkeypatch, bot="worker")
-    argv = (asked["data"]["message_id"], "--text", "Private answer", "--request-id", str(uuid4()))
+    parent_id = asked["data"]["message_id"]
+    acknowledgement = _reply_call(capsys, root, parent_id, "--text", "I’ll review the checklist.",
+                                  "--request-id", str(uuid4()), expected=0)["data"]
+    checklist = (
+        "1. Verify the résumé.\n"
+        "2. Open the project.\n"
+        "3. Check the entry point.\n"
+        "4. Run the checks.\n"
+        "5. Read the results.\n"
+        "6. Verify scope.\n"
+        "7. Record the review.\n"
+        "8. Confirm completion.\n"
+    )
+    artifact = tmp_path / "reviewed-checklist.md"
+    artifact.write_bytes(checklist.encode("utf-8"))
+    argv = (parent_id, "--file", str(artifact), "--request-id", str(uuid4()))
     first = _reply_call(capsys, root, *argv, expected=0)
     replay = _reply_call(capsys, root, *argv, expected=0)
-    assert first["release_id"] is None and first["data"]["source_revision"] == package.source_revision
-    assert first["data"]["config_fingerprint"] == snapshot["fingerprint"]
-    assert replay["data"]["replayed"] and len(calls) == 1
-    assert first["data"]["delivery"] == "not_requested"
+    final = first["data"]
+    assert first["release_id"] is None and final["source_revision"] == package.source_revision
+    assert final["config_fingerprint"] == snapshot["fingerprint"]
+    assert final["message_id"] != acknowledgement["message_id"]
+    assert final["reply_to_message_id"] == acknowledgement["reply_to_message_id"] == parent_id
+    assert replay["data"]["replayed"] and replay["data"]["message_id"] == final["message_id"]
+    assert (final["delivery"], final["transport"]) == ("not_requested", "not_requested")
+    assert len(calls) == 1
+
+    assert main(["--root", str(root), "--json", "message", "show", final["message_id"]]) == 0
+    shown = json.loads(capsys.readouterr().out)["data"]["message"]
+    assert shown["body"] == checklist
+    assert shown["reply_to_message_id"] == parent_id
 
 
 def test_git_assignment_delivery_preserves_unknown_without_resend(active, monkeypatch, capsys, tmp_path):
