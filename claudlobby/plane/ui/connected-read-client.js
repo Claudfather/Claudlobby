@@ -74,7 +74,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   monotonicNow = () => globalThis.performance.now(),
   onContinuityChange = () => {},
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout } = {}) {
-  if (!referenceShape(reference) || reference.transport !== undefined && fetch.browserOwnerTransport !== true
+  const browserTransport = fetch.browserOwnerTransport === true;
+  if (!referenceShape(reference) || reference.transport !== undefined && !browserTransport
       || !uuid(reference.reference_id)
       || !origin(reference.endpoint_origin) || !positive(reference.revision)
       || !keys(documentContext, ['issuer', 'operational_origin', 'subject', 'workspace_id', 'context_generation'])
@@ -521,11 +522,16 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     } catch {
       if (!disposed && gen === epoch) {
         connectIncomplete = !ended && !accessRejected;
-        stop(stage === 'challenge'
-          ? 'Computer connection challenge failed or was refused. No session issue was sent. Check Tailscale and Set up computer access for local owner approval, then choose Connect explicitly.'
-          : stage === 'assertion'
-          ? 'Website access check did not complete. No session issue was sent. Check your account, then choose Connect explicitly.'
-          : 'Sign-in did not complete after requesting a session. Its host outcome is unknown; choose Connect again explicitly.');
+        if (stage === 'challenge') {
+          const next = browserTransport
+            ? 'Check the browser connection in setup, then choose Connect to try again.'
+            : 'If your workspace offers “Choose a computer in browser setup”, use it to connect through this browser. For local access, open Connection options and first-time setup, choose Set up computer access if approval is needed, then choose Connect.';
+          stop(`Couldn’t connect to this computer. No session was requested. ${next}`);
+        } else {
+          stop(stage === 'assertion'
+            ? 'Website access check did not complete. No session issue was sent. Check your account, then choose Connect explicitly.'
+            : 'Sign-in did not complete after requesting a session. Its host outcome is unknown; choose Connect again explicitly.');
+        }
       }
       return false;
     } finally { busy = false; scheduleContinuity(); }
