@@ -25,7 +25,7 @@ const ready = token => ({ version: 1, state: 'ready', expires_in: 900,
 const reply = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 function deferred() { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve }; }
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
-function harness(options = {}) {
+function harness({ browserOwnerTransport = false, ...options } = {}) {
   const calls = [], signings = [], timers = [], streams = [], overrides = new Map();
   let time = 0, serverToken = null, serverExpires = 0;
   let context = { version: 2, user: { id: doc.subject }, workspace: { id: doc.workspace_id, name: 'Example' },
@@ -57,6 +57,7 @@ function harness(options = {}) {
       }
       return reply(200, { state: 'ok', data: { path } });
     }, ...options };
+  if (browserOwnerTransport) Object.defineProperty(dependencies.fetch, 'browserOwnerTransport', { value: true });
   const api = createConnectedReadClient(dependencies);
   return { api, calls, signings, timers, streams, overrides, dependencies,
     get context() { return context; }, set context(v) { context = v; },
@@ -87,21 +88,31 @@ test('explicit real handshake yields one canonical minted handle, exact signer b
   h.api.dispose();
 });
 
-for (const stage of ['challenge', 'assertion', 'issue'])
-  test(`failed ${stage} offers explicit Connect without claiming expiry or retrying`, async () => {
+for (const [stage, browserOwnerTransport, expected] of [
+  ['challenge', false, /Choose a computer in browser setup.*Connection options and first-time setup.*Set up computer access.*Connect/],
+  ['challenge', true, /Check the browser connection in setup, then choose Connect/],
+  ['assertion', false, /Website access check did not complete.*No session issue was sent/],
+  ['issue', false, /after requesting a session.*host outcome is unknown/],
+])
+  test(`failed ${stage} (${browserOwnerTransport ? 'browser setup' : 'direct'}) guides explicit recovery without retrying`, async () => {
     let failing = true;
-    const h = harness(stage === 'assertion' ? {
-      obtainSessionAssertion: async () => {
+    const h = harness({
+      browserOwnerTransport,
+      ...(stage === 'assertion' && { obtainSessionAssertion: async () => {
         if (failing) throw new Error('Assertion unavailable');
         return { version: 1, assertion: 'e30.e30.AAAA', expires_at: 1800000120 };
-      },
-    } : {});
+      } }),
+    });
     if (stage !== 'assertion') h.overrides.set(stage, () => { throw new Error('Host unavailable'); });
     assert.equal(await h.api.connect(), false);
     assert.equal(h.api.snapshot().state, 'unavailable');
     assert.equal(h.api.continuity().connectRequired, true);
     assert.equal(h.api.continuity().reconnectRequired, false);
-    assert.doesNotMatch(h.api.snapshot().remediation, /expired/i);
+    const { remediation } = h.api.snapshot();
+    assert.match(remediation, expected);
+    assert.doesNotMatch(remediation, /expired/i);
+    if (browserOwnerTransport) assert.doesNotMatch(remediation, /Choose a computer in browser setup|Set up computer access/);
+    assert.equal(h.calls.filter(c => c.url.endsWith('/issue')).length, stage === 'issue' ? 1 : 0);
     const calls = h.calls.length;
     h.api.activity({ visible: true, userInput: true }); await flush();
     assert.equal(h.calls.length, calls, 'activity never retries an uncertain handshake');
