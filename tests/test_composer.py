@@ -6347,8 +6347,11 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
     assert "Only the lead completes the task after accepting independent review" in prose
-    assert "a short, usable excerpt from the artifact itself" in prose
-    assert ("the `assignment complete` summary and the `message reply` to the original human message") in prose
+    assert "a short, usable excerpt from the artifact if it can be shared with the requester" in prose
+    assert (
+        "includes that reviewed content and the same project-relative path in both "
+        "the `assignment complete` summary and the `message reply` to the original human message"
+    ) in prose
     assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
