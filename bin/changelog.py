@@ -13,11 +13,10 @@ origin/<base ref>, as the PR's Files changed does. It passes a PR that adds an e
 to changelog.d/<head branch, each / as ->.md, or whose description has a line
 "Changelog: none — <why>". It also lets a PR carry the fragments of PRs merged into
 it with GitHub's merge commit, each named after its own head branch. It refuses a
-fragment under any other name, an entry heading not of the form ### <Category> —
-<what changed>,
-and a new entry written into CHANGELOG.md itself, unless the PR is a roll-up: one
-that deletes fragments, leaves CHANGELOG.md exactly as assemble makes it from them,
-and changes nothing else.
+fragment under any other name, an entry heading not of the form
+### <Category> — <what changed>, and a new entry written into CHANGELOG.md itself,
+unless the PR is a roll-up: one that deletes fragments, leaves CHANGELOG.md exactly
+as assemble makes it from them, and changes nothing else.
 
 assemble moves every fragment into CHANGELOG.md, directly under ## [Unreleased],
 newest merge first (by the first-parent commit that added each), and deletes it.
