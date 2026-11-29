@@ -49,10 +49,24 @@ and, when approving, includes a short, usable excerpt from the artifact if it
 can be shared with the requester. For non-text artifacts or material that cannot
 be quoted, share a concrete outcome you verified and can disclose.
 
-Only the lead completes the task after accepting independent review. The lead
-includes that reviewed content and the same project-relative path in both
-the `assignment complete` summary and the `message reply` to the original human
-message.
+Only the lead completes the task after accepting independent review. Put the
+reviewed result and its project-relative path in a short, single-line
+`assignment complete` summary. Reply to the original human message with a new
+request UUID distinct from the acknowledgement.
+
+If the request calls for the complete text result (for example, include the
+checklist in the reply) and the whole reviewed artifact is appropriate to share, use
+`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`
+as one line. Use the existing file through the approved project mount only after
+confirming it is the unchanged, independently reviewed version, that its path
+stays inside the selected project without further redirection, and that it is a
+regular UTF-8 file of at most 16,384 bytes. The reply contains the file contents. The completion summary
+keeps the relative path.
+
+For an excerpt or non-text result that fulfills the request, reply with the
+verified outcome and relative path in a short, single-line `--text` reply. If
+the requested full result cannot be read, verified or shared in full, tell the
+requester what could be verified or shared and what is missing.
 
 As the assigned engineer or reviewer, record a blocker on your current
 assignment before proceeding if a required input is missing, a required read
