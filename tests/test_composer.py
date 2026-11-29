@@ -6339,10 +6339,11 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "Read(./mounts/project/**)" in allow
     project_rule = f"/{project}/**"
     assert f"Read({project_rule})" in allow
-    assert {rule for rule in allow if rule.startswith(("Edit(//", "Write(//"))} == (
+    assert {rule for rule in allow if rule.startswith("Edit(//")} == (
         {f"Edit({project_rule})"} if bot_id == "engineer" else set()
     )
     assert "Edit" not in allow and "Write" not in allow
+    assert not any(rule.startswith("Write(") for rule in allow)
     assert bot.permission_mode == "default"
     assert "additionalDirectories" not in settings["permissions"]
     if bot_id == "engineer":

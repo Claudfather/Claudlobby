@@ -493,6 +493,7 @@ def _externals_report(
     from .composer import _load_bot_fragments
     from .path_audit import (
         classified_source_paths,
+        classify_grant_paths,
         classify_source_value,
         match_external,
     )
@@ -509,9 +510,20 @@ def _externals_report(
             for path in classify_source_value(value):
                 classified.append((f"{env_path.name}:{key}", path))
 
+    denied_rules = set(bot.tool_permissions.deny)
+    # Use the composer's grant audit to tell which paths require a declaration.
+    grant_paths = {
+        grant: set(classify_grant_paths(grant, []))
+        for grant in bot.tool_permissions.allow
+        if grant not in denied_rules
+    }
+
     for decl in bot.external_paths:
-        users = sorted(
-            {prov for prov, path in classified if match_external(path, [decl])}
+        users = {prov for prov, path in classified if match_external(path, [decl])}
+        users.update(
+            f"tool_permissions.allow {grant}"
+            for grant, unmatched in grant_paths.items()
+            if unmatched and unmatched.difference(classify_grant_paths(grant, [decl]))
         )
         if users:
             findings.append(
@@ -520,7 +532,7 @@ def _externals_report(
                     "external_ref",
                     INFO,
                     f"external_paths[{decl.path}] — {decl.purpose}; blesses "
-                    f"{len(users)} source value(s): {', '.join(users)}",
+                    f"{len(users)} source value(s): {', '.join(sorted(users))}",
                 )
             )
         else:

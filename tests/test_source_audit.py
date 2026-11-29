@@ -456,6 +456,15 @@ class TestClassifyGrantPaths:
         project = "/home/operator/Project?"
         assert classify_grant_paths(f"Edit(/{project}/**)", self._decls(project + "/**"))
 
+    @pytest.mark.parametrize(("tool", "declared"), [
+        ("Read", "//home/operator/project/notes.txt"),
+        ("Edit", "//home/operator/project/**"),
+    ])
+    def test_native_absolute_accepts_existing_double_slash_declaration(self, tool, declared):
+        assert classify_grant_paths(
+            f"{tool}(//home/operator/project/notes.txt)", self._decls(declared),
+        ) == []
+
     def test_bash_grant_embedded_absolute_denied(self):
         assert classify_grant_paths("Bash(python3 /Users/x/h.py)", []) == [
             "/Users/x/h.py"

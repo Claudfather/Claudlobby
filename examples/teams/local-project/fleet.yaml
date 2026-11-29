@@ -25,7 +25,7 @@ fleet:
     guardrails: [task-scoped-effects, claudlobby-dev-in-projects, no-destructive-git, pii-protection, no-fabrication, confirm-before-send]
     protocols: [context-management]
     tool_permissions:
-      allow: ["Read(./mounts/project/**)", "Edit(./mounts/project/**)", "Write(./mounts/project/**)"]
+      allow: ["Read(./mounts/project/**)", "Edit(./mounts/project/**)"]
       deny: [Agent, WebFetch, WebSearch]
     jobs:
       manager-checkin: { enroll: false }
