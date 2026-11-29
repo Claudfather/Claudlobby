@@ -587,7 +587,8 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
 def test_existing_initial_unit_directory_still_checks_permissions(tmp_path, monkeypatch, writable):
     home = tmp_path / "operator"
     units = home / ".config/systemd/user"
-    units.mkdir(mode=0o700, parents=True)
+    for directory in (home, home / ".config", units.parent, units):
+        directory.mkdir(mode=0o700)
     unsafe = home / writable
     unsafe.chmod(0o770)
     marker = units / "retained.service"
