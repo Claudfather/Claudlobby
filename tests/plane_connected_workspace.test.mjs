@@ -224,7 +224,11 @@ test('unreadable Rooms and Tasks retain known expiry guidance without hiding rea
   h.api.dispose();
 });
 
-for(const stage of ['challenge','assertion','issue'])
+for(const [stage, guidance] of [
+ ['challenge', /No session was requested.*Choose a computer in browser setup.*Set up computer access/],
+ ['assertion', /No session issue was sent/],
+ ['issue', /outcome is unknown/],
+])
  test(`failed ${stage} keeps explicit Connect available without expiry, automatic retry or peer disruption`,async()=>{
   const h=harness();h.mount();await h.api.checkAccount();await flush();
   await h.api.act(1,'connect');
@@ -236,8 +240,9 @@ for(const stage of ['challenge','assertion','issue'])
   const primary=rows[0].children[1].children[0];
   assert.equal(h.api.snapshot().computers[0].state,'unavailable');
   assert.doesNotMatch(rows[0].children[0].textContent,/expired/i);
-  assert.match(rows[0].children[2].textContent,stage === 'issue' ? /outcome is unknown/ : /No session issue was sent/);
+  assert.match(rows[0].children[2].textContent,guidance);
   if(stage !== 'issue') assert.doesNotMatch(rows[0].children[2].textContent,/outcome is unknown/);
+  assert.equal(h.calls.filter(c=>c.url===refs[0].endpoint_origin+'/api/owner/connected/issue').length,stage==='issue'?1:0);
   assert.equal(primary.textContent,'Connect');assert.equal(primary.disabled,false);
   assert.equal(rows[1].children[1].children[0].textContent,'Disconnect');
   const calls=h.calls.length;
