@@ -574,7 +574,10 @@ def classify_grant_paths(grant: str, decls: list[ExternalDecl]) -> list[str]:
             decl for decl in decls
             if not any(char in decl.path.removesuffix("/**") for char in "*?[]\\")
         ]
-        return [] if match_external(path, literal_decls) else [path]
+        # An existing declaration may already use the native // spelling.
+        if match_external(path, literal_decls) or match_external(spec, literal_decls):
+            return []
+        return [path]
     return denied_source_paths(spec, decls, word_split=True)
 
 
