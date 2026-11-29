@@ -747,6 +747,8 @@ body.plane-workspace { padding:0 24px 24px; }
   .room-heading #search { max-width:100%; width:100%; }
   #room-focus label { min-width:0; flex:1; }
   #room-focus select { width:100%; max-width:100%; }
+  #room-focus > label:has(> #room-participant:disabled),
+  #room-focus:has(#room-participant:disabled) > #room-message-bot { display:none; }
 }
 
 /* Keep composition reachable while the recorded feed scrolls independently.
