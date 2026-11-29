@@ -42,7 +42,9 @@ from sub-PRs. The exemption trusts GitHub's default merge-commit subject: a squa
 merge, a subject renamed at merge, or a repository setting that changes the default
 merge message leaves no subject it can read, so the fragment counts as misnamed and
 the check fails closed. Merge sub-PRs with GitHub's default merge commit, or move
-the entry into the branch's own fragment.
+the entry into the branch's own fragment. Git cannot tell GitHub's subject from the
+same subject typed by hand in `git merge -m`, so such a merge passes too: the
+exemption saves moving entries, and is no proof that a sub-PR was reviewed.
 
 ## The weekly roll-up
 

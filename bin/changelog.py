@@ -12,8 +12,8 @@ reads the PR's changes from where its head meets the live tip of its base branch
 origin/<base ref>, as the PR's Files changed does. It passes a PR that adds an entry
 to changelog.d/<head branch, each / as ->.md, or whose description has a line
 "Changelog: none — <why>". It also lets a PR carry the fragments of PRs merged into
-it with GitHub's merge commit, each named after its own head branch. It refuses a
-fragment under any other name, an entry heading not of the form
+it with GitHub's merge commit, each named after its own head branch, when that merge
+commit added it. It refuses a fragment under any other name, an entry heading not of the form
 ### <Category> — <what changed>, and a new entry written into CHANGELOG.md itself,
 unless the PR is a roll-up: one that deletes fragments, leaves CHANGELOG.md exactly
 as assemble makes it from them, and changes nothing else.
@@ -196,7 +196,9 @@ def base_tip(repo: Path, base: dict) -> str:
             return git(repo, "rev-parse", "--verify", "--quiet",
                        f"refs/remotes/origin/{base['ref']}^{{commit}}").strip()
         except Refusal:
-            pass
+            print(f"changelog.py check: this checkout has no origin/{base['ref']}, so the PR is "
+                  "judged from the base.sha its event carries, which can predate its base's "
+                  "latest merges.", file=sys.stderr)
     return base["sha"]
 
 

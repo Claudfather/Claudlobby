@@ -376,6 +376,18 @@ def test_an_integration_pr_carries_the_fragments_of_the_prs_merged_into_it(cl, r
                         "Added, Changed, Deprecated, Removed, Fixed, Security, Docs."]
 
 
+def test_an_integration_pr_still_owes_its_own_entry(cl, repo):
+    """Sub-PRs' fragments do not stand in for the integration PR's own entry."""
+    repo.git("checkout", "-q", "-b", "codex/int", "main")
+    _sub_pr(repo, "claude/a", "codex/int", {"changelog.d/claude-a.md": GOOD})
+    repo.git("checkout", "-q", "codex/int")
+    _github_merge(repo, 2, "claude/a")
+    event = _event(repo, "codex/int", "main", repo.git("rev-parse", "main"))
+    problems, passed = cl.check(repo.path, event)
+    assert passed == ""
+    assert problems == [cl.missing("changelog.d/codex-int.md")]
+
+
 @pytest.mark.parametrize("case", ["plain-merge", "named-for-another-branch", "added-outside-the-merge"])
 def test_a_fragment_no_pr_merge_added_under_its_branchs_name_is_refused(cl, repo, case):
     _integration(repo)
