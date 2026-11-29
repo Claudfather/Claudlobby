@@ -41,14 +41,16 @@ changes or choose another filename only if the assignment permits it. Record a
 blocker if neither is authorized. If a write's outcome is unclear, inspect the
 same authorized file with `Read` before making another change.
 
-The engineer records the relative artifact path in `assignment progress`. The
-lead copies that exact path into a distinct reviewer assignment on the same
+The engineer records the artifact's project-relative path in `assignment progress`.
+The lead copies that exact path into a distinct reviewer assignment on the same
 task. The reviewer reads the file through the project mount and keeps the
 review read-only. The reviewer records the verdict in `assignment progress`
-and, when approving, includes a short, usable excerpt from the artifact itself.
+and, when approving, includes a short, usable excerpt from the artifact if it
+can be shared with the requester. For non-text artifacts or material that cannot
+be quoted, share a concrete outcome you verified and can disclose.
 
 Only the lead completes the task after accepting independent review. The lead
-includes that excerpt and the project-relative path to the full artifact in both
+includes that reviewed content and the same project-relative path in both
 the `assignment complete` summary and the `message reply` to the original human
 message.
 
