@@ -466,7 +466,8 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
     package = SimpleNamespace()
     adapter = SimpleNamespace(package=package, read=lambda *_: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    shell_config = home / "shell-config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(shell_config))
     monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (units,), set(), {}))
     monkeypatch.setattr(operation, "context_from_plan", lambda *_args, **_kwargs: context)
@@ -516,6 +517,7 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
                                          original["request_id"], initialize=True)
     assert observed_placement == [units.stat().st_ino] * (2 if interrupted else 1)
     assert list(units.iterdir()) == [] and units.stat().st_mode & 0o777 == 0o700
+    assert not shell_config.exists()
     assert result["initialize"] is True and result["previous_config"] is None
     assert (result["request_id"], result["initialization_scope"]) == (original["request_id"], native_scope)
     assert result["candidate_config"]["identities"] is None and result["consumers"] == {}
@@ -525,7 +527,23 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
     assert not (store.root / "state/config.json").exists()
 
 
-@pytest.mark.parametrize("placement", ["unobserved", "nonpersistent", "outside-home", "darwin",
+@pytest.mark.parametrize("selected", ["default-with-relative-xdg", "absolute-xdg"])
+def test_initial_unit_directory_prepares_only_the_selected_persistent_placement(tmp_path, monkeypatch, selected):
+    home = tmp_path / "operator"
+    home.mkdir(mode=0o700)
+    default = home / ".config/systemd/user"
+    xdg = home / "xdg/systemd/user"
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    use_xdg = selected == "absolute-xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg") if use_xdg else "xdg")
+    requested, other = (xdg, default) if use_xdg else (default, xdg)
+
+    operation._prepare_initial_unit_directory(requested, "Linux", (default, xdg))
+
+    assert requested.is_dir() and not other.exists()
+
+
+@pytest.mark.parametrize("placement", ["unobserved", "nonpersistent", "outside-home", "relative-xdg", "darwin",
                                        "symlink", "writable", "other-owner"])
 def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(tmp_path, monkeypatch, placement):
     home = tmp_path / "operator"
@@ -539,6 +557,9 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
     if placement == "outside-home":
         monkeypatch.setenv("XDG_CONFIG_HOME", str(outside))
         units = outside / "systemd/user"
+    if placement == "relative-xdg":
+        monkeypatch.setenv("XDG_CONFIG_HOME", "xdg")
+        units = home / "xdg/systemd/user"
     if placement == "nonpersistent":
         units = home / "run/systemd/user"
     if placement == "symlink":
@@ -558,7 +579,7 @@ def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(
     else:
         operation._prepare_initial_unit_directory(units, manager, directories)
     assert not units.exists() and list(outside.iterdir()) == []
-    if placement in {"unobserved", "nonpersistent", "outside-home", "darwin", "other-owner"}:
+    if placement in {"unobserved", "nonpersistent", "outside-home", "relative-xdg", "darwin", "other-owner"}:
         assert list(home.iterdir()) == []
 
 

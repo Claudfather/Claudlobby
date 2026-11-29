@@ -172,8 +172,10 @@ def _prepare_initial_unit_directory(directory, manager, directories):
         home = Path(pwd.getpwuid(uid).pw_dir)
     except KeyError as exc:
         raise UpdateError("initial native directory requires a registered local home") from exc
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    if (home.anchor != "/" or home == Path("/") or directory != config / "systemd/user"
+    # The shell's XDG setting can differ from the running manager's catalog.
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if (home.anchor != "/" or home == Path("/")
+            or directory not in (home / ".config/systemd/user", config / "systemd/user")
             or not directory.is_relative_to(home) or ".." in directory.parts):
         return
 
@@ -198,7 +200,7 @@ def _prepare_initial_unit_directory(directory, manager, directories):
                 descriptors.callback(os.close, child)
                 info = os.fstat(child)
                 if index >= home_index and (info.st_uid != uid or info.st_mode & 0o022):
-                    raise UpdateError("initial native directory requires a private, owned path")
+                    raise UpdateError("initial native directory requires an owned path without group or world write access")
                 parent = child
     except OSError as exc:
         raise UpdateError("initial native directory could not be safely prepared") from exc
