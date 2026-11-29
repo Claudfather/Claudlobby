@@ -6348,10 +6348,11 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
     assert "retain the original task and request UUID" in prose
     assert "Only the lead completes the task after accepting independent review" in prose
     assert "a short, usable excerpt from the artifact if it can be shared with the requester" in prose
-    assert (
-        "includes that reviewed content and the same project-relative path in both "
-        "the `assignment complete` summary and the `message reply` to the original human message"
-    ) in prose
+    assert "`assignment complete` summary" in prose
+    assert "`claudlobby --json message reply MESSAGE_ID --file PROJECT_FILE --request-id UUID`" in prose
+    assert "include the checklist in the reply" in prose
+    assert "at most 16,384 bytes" in prose
+    assert "new request UUID distinct from the acknowledgement" in prose
     assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
