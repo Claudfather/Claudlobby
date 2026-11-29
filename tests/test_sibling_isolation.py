@@ -131,35 +131,103 @@ class TestProductionCallShape:
     it the production way and asserts on the RESOLVED PATH, not just the effect.
     """
 
-    def test_one_arg_with_no_config_dir_writes_the_live_config(self, tmp_path):
-        """Default population: every shared-account bot.
-
-        `$HOME/.claude/.config.json` is where Claude Code keeps `projects[]` when
-        `CLAUDE_CONFIG_DIR` is unset — measured: it carries trust entries for
-        scratch dirs from other bots' live sessions today, while
-        `$HOME/.claude.json` holds 29 trust-flagged projects frozen at the
-        installed binary's own date and has not been written in 16 days.
-        """
+    @pytest.mark.parametrize("explicit", [False, True], ids=["default", "explicit"])
+    @pytest.mark.parametrize("existing", [
+        pytest.param((), id="fresh"),
+        pytest.param(("current",), id="current-only"),
+        pytest.param(("legacy",), id="legacy-only"),
+        pytest.param(("current", "legacy"), id="both"),
+        pytest.param(("current", "legacy-empty"), id="empty-legacy-with-current"),
+    ])
+    def test_one_arg_writes_the_native_config(self, tmp_path, existing, explicit):
         home = tmp_path / "home"
         home.mkdir()
-        _run_seed("/bots/alpha", home=str(home))
-        live = home / ".claude" / ".config.json"
-        assert live.is_file(), f"nothing written; tree was {list(home.rglob('*'))}"
-        data = json.loads(live.read_text())
-        assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
-        # The two paths that LOOK right and are read by nothing.
-        assert not (home / ".claude" / ".claude.json").exists()
-        assert not (home / ".claude.json").exists()
+        profile = tmp_path / "named profile" if explicit else home / ".claude"
+        current = (profile if explicit else home) / ".claude.json"
+        legacy = profile / ".config.json"
+        for name, path in (("current", current), ("legacy", legacy)):
+            if name in existing:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps({"hasCompletedOnboarding": True, "theme": name}))
+                path.chmod(0o600)
+        if "legacy-empty" in existing:
+            legacy.parent.mkdir(exist_ok=True)
+            legacy.touch(mode=0o600)
+        selected, other = (legacy, current) if "legacy" in existing else (current, legacy)
+        before = other.read_bytes() if other.exists() else None
 
-    def test_one_arg_with_config_dir_set_writes_that_dir(self, tmp_path):
-        """The other branch, also measured: an isolated config dir gets
-        `.claude.json` — claude creates exactly that filename there, unseeded."""
-        cfg = tmp_path / "cfg"
-        cfg.mkdir()
-        _run_seed("/bots/beta", config_dir=str(cfg))
-        data = json.loads((cfg / ".claude.json").read_text())
-        assert data["projects"]["/bots/beta"]["hasTrustDialogAccepted"] is True
-        assert not (cfg / ".config.json").exists()
+        result = _run_seed("/bots/alpha", home=str(home), config_dir=str(profile) if explicit else None)
+
+        assert result.returncode == 0, result.stderr
+        data = json.loads(selected.read_text())
+        assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
+        if existing:
+            assert data["hasCompletedOnboarding"] is True
+            assert data["theme"] == ("legacy" if selected == legacy else "current")
+        assert (other.read_bytes() if other.exists() else None) == before
+        assert not (home / ".claude" / ".claude.json").exists()
+        if explicit:
+            assert list(home.iterdir()) == []
+
+    @pytest.mark.parametrize(("mode", "uses_current"), [
+        (0o600, False), (0o402, False), (0o400, True),
+    ])
+    def test_empty_legacy_without_current_uses_native_write_bits(self, tmp_path, mode, uses_current):
+        legacy = tmp_path / ".claude" / ".config.json"
+        legacy.parent.mkdir()
+        legacy.touch()
+        legacy.chmod(mode)
+
+        result = _run_seed("/bots/alpha", home=str(tmp_path))
+
+        assert result.returncode == 0, result.stderr
+        assert legacy.read_bytes() == b""
+        current = tmp_path / ".claude.json"
+        if uses_current:
+            assert json.loads(current.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
+        else:
+            assert not current.exists()
+
+    @pytest.mark.parametrize("has_legacy", [False, True])
+    def test_linked_default_profile_only_seeds_an_unredirected_current_file(self, tmp_path, has_legacy):
+        home = tmp_path / "home"
+        profile = tmp_path / "dotfiles"
+        home.mkdir()
+        profile.mkdir()
+        (home / ".claude").symlink_to(profile, target_is_directory=True)
+        current = home / ".claude.json"
+        saved = '{"hasCompletedOnboarding":true}'
+        current.write_text(saved)
+        legacy = profile / ".config.json"
+        if has_legacy:
+            legacy.write_text(saved)
+
+        result = _run_seed("/bots/alpha", home=str(home))
+
+        assert result.returncode == 0, result.stderr
+        if has_legacy:
+            assert current.read_text() == legacy.read_text() == saved
+        else:
+            assert not legacy.exists()
+            data = json.loads(current.read_text())
+            assert data["hasCompletedOnboarding"] is True
+            assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
+
+    def test_default_trust_leaves_a_redirected_config_alone(self, tmp_path):
+        target = tmp_path / "other" / "config.json"
+        target.parent.mkdir()
+        target.write_text('{"theme":"dark"}')
+        home = tmp_path / "home"
+        home.mkdir()
+        config = home / ".claude.json"
+        config.symlink_to(target)
+
+        result = _run_seed("/bots/alpha", home=str(home))
+
+        assert result.returncode == 0, result.stderr
+        assert config.is_symlink()
+        assert target.read_text() == '{"theme":"dark"}'
+        assert not (home / ".claude").exists()
 
     def test_start_bot_calls_it_with_exactly_one_argument(self):
         """Pin the call site itself.
@@ -285,7 +353,7 @@ class TestTheHarnessItselfTakesProductionShape:
         assert "ARGC=1" in out, out
         assert "ARG2=UNSET" in out, out
         assert "CCD=UNSET" in out, out
-        assert f"RESOLVED={home}/.claude/.config.json" in out, out
+        assert f"RESOLVED={home}/.claude.json" in out, out
 
     def test_the_harness_script_carries_exactly_one_argument(self):
         """Pin the constructed command, not its effect.
@@ -309,35 +377,3 @@ class TestTheHarnessItselfTakesProductionShape:
         assert len(call) == 1, call
         body = call[0].split("seed_workspace_trust", 1)[1].split("||")[0].strip()
         assert body.count('"') == 2 and body == '"$BOT_DIR"', body
-
-
-class TestLivePathWasDeterminedByLiveness:
-    """HOW the live config path was determined, pinned — because the dead file
-    wins every other heuristic.
-
-    Three candidates existed; two look right:
-
-      $HOME/.claude.json          102KB, 29 projects, 13 bot dirs — mtime 2026-08-05
-      $HOME/.claude/.config.json   70KB, 14 projects,  4 bot dirs — mtime 2026-08-21
-      $HOME/.claude/.claude.json  ABSENT
-
-    The STALE one is bigger, has more projects, and has more bot-dir entries. A
-    reader reasoning "the authoritative config is the fuller one" lands on the
-    dead file — which is what happened twice before this landed. **Only recency
-    discriminates, and only if you look at it.**
-    """
-
-    def test_the_resolver_returns_neither_decoy(self, tmp_path):
-        home = tmp_path / "home"
-        home.mkdir()
-        env = dict(os.environ)
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        env["HOME"] = str(home)
-        out = subprocess.run(
-            ["bash", "-c", f'. "{LIB}/lib-common.sh"; claude_config_json'],
-            capture_output=True, text=True, env=env,
-        ).stdout.strip()
-        assert out == f"{home}/.claude/.config.json"
-        # The two that look right and are read by nothing.
-        assert out != f"{home}/.claude.json"
-        assert out != f"{home}/.claude/.claude.json"
