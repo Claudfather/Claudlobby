@@ -893,8 +893,63 @@ for(const lifecycle of ['renew','logout'])test(`session ${lifecycle} fences late
 });
 
 const inspectionApp = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
-const inspectionHelpers = inspectionApp.slice(inspectionApp.indexOf('function closeEquipment()'));
+const inspectionHelpers = inspectionApp.slice(inspectionApp.indexOf('function clearRoomSearch()'), inspectionApp.indexOf('function paintConversationFocus()'))
+  + inspectionApp.slice(inspectionApp.indexOf('function closeEquipment()'));
 const rosterHelpers = inspectionApp.slice(inspectionApp.indexOf('function railRow('), inspectionApp.indexOf('// The header in the operator'));
+test('one recorded conversation choice reopens its exact thread and keeps the bot filters', () => {
+  const lead = {uid: 'local-lead', alias: 'local::bot:team/lead', short: 'Lead'};
+  const goal = 'Make a sign-up review checklist.';
+  const thread = (key, sender, senderShort, recipient, occurred_at) => ({
+    key, messages: [{body_words: goal, sender_alias: sender, sender_short: senderShort,
+      recipient_alias: recipient, recipient_short: 'Lead', occurred_at}],
+  });
+  const original = thread('local::chain:first', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:01Z');
+  const repeated = thread('local::chain:later', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:05Z');
+  const other = thread('other::chain:first', 'other::human:requester', 'Other / Requester', 'other::bot:team/lead');
+  const recent = {state: 'ok', data: {threads: [other, repeated, original]}};
+  const nodes = new Map(['room-focus', 'room-bot', 'room-participant', 'room-message-bot',
+    'search', 'search-results', 'channel'].map(id => [id, {id}]));
+  const rendered = [];
+  const document = {getElementById: id => nodes.get(id)};
+  const state = {document, clip: (text, limit) => text.slice(0, limit), esc: String, ago: () => '1m ago',
+    clearTimeout() {}, searchTimer: null, nudgeReason: () => null,
+    rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
+    rosterMessageRecipient: () => lead,
+    renderChannel(env) {
+      state.paintConversationFocus();
+      rendered.push(Array.from(state.focusedThreads(env.data.threads), t => t.key));
+    },
+  };
+  const focus = inspectionApp.slice(inspectionApp.indexOf('const $ ='), inspectionApp.indexOf('// Plain-language transmission states'));
+  const title = inspectionApp.slice(inspectionApp.indexOf('function threadTitle('), inspectionApp.indexOf('function channelReceiptKey('));
+  runInNewContext(focus + title + '\nfunction load(env) { conversationSnapshot = env; renderChannel(env); }', state);
+  const change = (id, value) => nodes.get(id).onchange({target: {value}});
+  state.load(recent);
+  const choices = nodes.get('room-focus').innerHTML;
+  assert.match(choices, /Recorded conversations/);
+  assert.ok(choices.includes(goal) && choices.includes('Local / Requester') && choices.includes('Other / Requester'));
+  const option = key => choices.match(new RegExp(`value="thread/${key}">([^<]+)</option>`))[1];
+  assert.notEqual(option(original.key), option(repeated.key));
+  nodes.get('search').value = 'earlier search';
+  nodes.get('channel').hidden = true;
+  change('room-bot', 'thread/' + original.key);
+  assert.deepEqual(rendered.at(-1), [original.key]);
+  assert.equal(nodes.get('channel').hidden, false);
+  assert.equal(nodes.get('room-message-bot').disabled, true);
+  state.load({state: 'ok', data: {threads: [other]}});
+  assert.deepEqual(rendered.at(-1), []);
+  assert.match(nodes.get('room-focus').innerHTML, /Conversation outside this recent window/);
+  state.resetConversationFocus();
+  state.load(recent);
+  assert.deepEqual(rendered.at(-1), [other.key, repeated.key, original.key]);
+  change('room-bot', 'thread/' + other.key);
+  assert.deepEqual(rendered.at(-1), [other.key]);
+  change('room-bot', lead.alias);
+  change('room-participant', original.messages[0].sender_alias);
+  assert.deepEqual(rendered.at(-1), [repeated.key, original.key]);
+  assert.equal(nodes.get('room-message-bot').disabled, false);
+});
+
 const botIdentity = { uid: 'actor_' + '4'.repeat(32), alias: 'bot:team/with/slash/worker',
   fleet: 'team/with/slash', fleet_uid: 'fleet_' + '5'.repeat(32), provisional: false };
 const equipmentEnvelope = alias => ({ state: 'ok', data: { alias, short: 'Worker', equipment: {}, posture: {},
