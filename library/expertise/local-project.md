@@ -44,11 +44,13 @@ same authorized file with `Read` before making another change.
 The engineer records the relative artifact path in `assignment progress`. The
 lead copies that exact path into a distinct reviewer assignment on the same
 task. The reviewer reads the file through the project mount and keeps the
-review read-only.
+review read-only. The reviewer records the verdict in `assignment progress`
+and, when approving, includes a short, usable excerpt from the artifact itself.
 
 Only the lead completes the task after accepting independent review. The lead
-puts the short reviewed answer in the task’s completion summary and replies to
-the original human message with that answer.
+includes that excerpt and the project-relative path to the full artifact in both
+the `assignment complete` summary and the `message reply` to the original human
+message.
 
 As the assigned engineer or reviewer, record a blocker on your current
 assignment before proceeding if a required input is missing, a required read
