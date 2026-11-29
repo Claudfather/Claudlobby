@@ -42,6 +42,7 @@ tool_grants:
   - "Bash(claudlobby fleet notify --help)"
   - "Bash(claudlobby event list --help)"
   - "Bash(claudlobby event show --help)"
+  - "Bash(claudlobby assignment --help)"
   - "Bash(claudlobby assignment show --help)"
   - "Bash(claudlobby assignment accept --help)"
   - "Bash(claudlobby assignment deliver --help)"
