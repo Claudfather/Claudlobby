@@ -6335,6 +6335,8 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert not fleet.plugins.required and bot.expertise == ["local-project"]
     allow = settings["permissions"]["allow"]
     assert "Bash" not in allow and "Bash(*)" not in allow
+    assert "Bash(claudlobby assignment --help)" in allow
+    assert "Bash(claudlobby assignment *)" not in allow
     assert not any("gh " in rule or "github" in rule.lower() for rule in allow)
     assert "Read(./mounts/project/**)" in allow
     project_rule = f"/{project}/**"
