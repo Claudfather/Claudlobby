@@ -7066,32 +7066,34 @@ seed_claude_auth() {
 # boots.
 # claude_config_json — the file Claude Code actually keeps `projects[]` in.
 #
-# The layout is ASYMMETRIC, and both halves are measured on this host rather than
-# inferred from the other:
-#
-#   CLAUDE_CONFIG_DIR set   -> "$CLAUDE_CONFIG_DIR/.claude.json"
-#       An isolated config dir with NO seed, after one real session: claude
-#       created backups/, projects/, sessions/ and `.claude.json` (0 projects).
-#       It did not create `.config.json`.
-#
-#   CLAUDE_CONFIG_DIR unset -> "$HOME/.claude/.config.json"
-#       That file carries 14 trust-flagged projects INCLUDING six scratch dirs
-#       from other bots' live sessions today — i.e. claude is writing trust there
-#       right now. `$HOME/.claude.json` also exists with 29 trust-flagged
-#       projects, but is frozen at 2026-08-05, the same date as the installed
-#       binary: a pre-migration legacy file that nothing has written in 16 days.
-#
-# Getting this wrong is silent in BOTH directions, which is why it is resolved in
-# one named function with the evidence attached rather than inline at the call
-# site: `$HOME/.claude/.claude.json` (the first version of this) does not exist
-# and nothing reads it, and `$HOME/.claude.json` (the obvious correction) is read
-# by nothing either. A seed written to either returns success and changes nothing.
+# Claude Code 2.1.325 uses the active profile's populated legacy .config.json
+# first, otherwise defaults to ~/.claude.json or .claude.json in an explicit
+# CLAUDE_CONFIG_DIR. Creating a new legacy file can hide recorded onboarding.
+# A writable empty legacy file wins if the current file is absent. Leave
+# ambiguous empty pairs and symlink layouts alone.
 claude_config_json() {
-    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-        printf '%s\n' "$CLAUDE_CONFIG_DIR/.claude.json"
-    else
-        printf '%s\n' "$HOME/.claude/.config.json"
+    local profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    local current="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    local legacy="$profile/.config.json"
+    local json="$current"
+
+    [ ! -L "$profile" ] && [ ! -L "$legacy" ] && [ ! -L "$current" ] || return 1
+    if [ -f "$legacy" ]; then
+        # Check the name from the directory on case-insensitive filesystems.
+        local names=("$profile"/.config.jso[n])
+        [ "${names[0]:-}" = "$legacy" ] || return 1
+        if [ -s "$legacy" ]; then
+            json="$legacy"
+        elif [ -w "$legacy" ]; then
+            if [ ! -e "$current" ]; then
+                json="$legacy"
+            elif [ ! -s "$current" ]; then
+                return 1
+            fi
+        fi
     fi
+    [ ! -e "$json" ] || [ -f "$json" ] || return 1
+    printf '%s\n' "$json"
 }
 
 seed_workspace_trust() {
@@ -7099,7 +7101,10 @@ seed_workspace_trust() {
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
     # production call in start-bot.sh passes ONE argument and must resolve the
     # real file through claude_config_json.
-    local json="${2:-$(claude_config_json)}"
+    local json="${2:-}"
+    if [ -z "$json" ]; then
+        json="$(claude_config_json)" || return 0
+    fi
     local cfg; cfg="$(dirname "$json")"
     command -v jq >/dev/null 2>&1 || return 0
     # BEFORE the lock, not inside it: with_lock creates "$json.lock", which needs
@@ -7162,7 +7167,7 @@ seed_account_onboarding() {
     fleet_provider_claude >/dev/null || return 0
     if [ -z "$json" ]; then
         [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
-        json="$CLAUDE_CONFIG_DIR/.claude.json"
+        json="$(claude_config_json)" || return 0
     fi
     command -v jq >/dev/null 2>&1 || return 0
     [ -d "$(dirname "$json")" ] || return 0
