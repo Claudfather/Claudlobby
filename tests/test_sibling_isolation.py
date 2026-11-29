@@ -10,9 +10,11 @@ belt-and-braces on a control with no track record, not a dependency chain.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -188,6 +190,71 @@ class TestProductionCallShape:
             assert legacy.read_bytes() == b""
         else:
             assert not current.exists()
+
+    def test_explicit_writable_empty_pair_seeds_current(self, tmp_path):
+        profile = tmp_path / "profile"
+        profile.mkdir()
+        current = profile / ".claude.json"
+        legacy = profile / ".config.json"
+        for path in (current, legacy):
+            path.touch(mode=0o600)
+
+        result = _run_seed("/bots/alpha", home=str(tmp_path), config_dir=str(profile))
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(current.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
+        assert legacy.read_bytes() == b""
+
+    @pytest.mark.parametrize("existing_lock", [False, True])
+    def test_concurrent_trust_seeds_share_a_regular_lock(self, tmp_path, existing_lock):
+        lock = tmp_path / ".claude.json.lock"
+        if existing_lock:
+            lock.write_bytes(b"existing lock contents")
+        projects = [f"/bots/project-{i}" for i in range(4)]
+
+        with ThreadPoolExecutor(max_workers=len(projects)) as pool:
+            results = list(pool.map(lambda path: _run_seed(path, home=str(tmp_path)), projects))
+
+        assert all(result.returncode == 0 for result in results)
+        saved = json.loads((tmp_path / ".claude.json").read_text())["projects"]
+        assert {path for path in saved if saved[path]["hasTrustDialogAccepted"]} == set(projects)
+        assert lock.read_bytes() == (b"existing lock contents" if existing_lock else b"")
+
+    def test_trust_respects_a_held_kernel_lock_and_the_native_wait_budget(self, tmp_path):
+        lock = tmp_path / ".claude.json.lock"
+        lock.write_bytes(b"reserved")
+        env = dict(os.environ, HOME=str(tmp_path))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        script = f'. "{LIB}/lib-common.sh"; _FLOCK_BIN=; WITH_LOCK_WAIT_S=0; seed_workspace_trust "/bots/alpha"'
+
+        with lock.open("r+b") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, timeout=5)
+
+        assert result.returncode == 0, result.stderr
+        assert b"could not acquire" in result.stderr
+        assert not (tmp_path / ".claude.json").exists()
+        assert lock.read_bytes() == b"reserved"
+
+    @pytest.mark.parametrize("kind", ["directory", "symlink", "hardlink"])
+    def test_default_trust_skips_an_unusable_lock(self, tmp_path, kind):
+        config = tmp_path / ".claude.json"
+        config.write_bytes(b'{"theme":"dark"}')
+        lock = tmp_path / ".claude.json.lock"
+        if kind == "directory":
+            lock.mkdir()
+        else:
+            other = tmp_path / "other-lock"
+            other.touch()
+            if kind == "symlink":
+                lock.symlink_to(other)
+            else:
+                lock.hardlink_to(other)
+
+        result = _run_seed("/bots/alpha", home=str(tmp_path))
+
+        assert result.returncode == 0, result.stderr
+        assert config.read_bytes() == b'{"theme":"dark"}'
 
     @pytest.mark.parametrize("suffix", ["", "/", "///"])
     def test_explicit_linked_profile_is_left_alone(self, tmp_path, suffix):
