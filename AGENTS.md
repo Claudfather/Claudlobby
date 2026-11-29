@@ -8,11 +8,11 @@ Compositor for agent-CLI fleets — Claude Code today, Codex through the executi
 
 **New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the clone-to-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
 
-**This file is an index.** Detail lives beside what it describes: [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md) (each runtime script in depth, the contracts of the public-CLI commands that replaced scripts, and the shell authoring rules), [`harness/CLAUDE.md`](harness/CLAUDE.md) (validation and measurement instruments), the other nested `CLAUDE.md` files, script headers, and `documentation/`. Read "Instruction files" below before adding to this one.
+**This file is an index.** Detail lives beside what it describes: [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md) (the shell authoring rules), [`documentation/runtime-script-reference.md`](documentation/runtime-script-reference.md) (the runtime scripts in depth and the contracts of the public-CLI commands that replaced scripts), [`harness/CLAUDE.md`](harness/CLAUDE.md) (validation and measurement instruments), the other nested `CLAUDE.md` files, script headers, and `documentation/`. Read "Instruction files" below before adding to this one.
 
 ## Ecosystem boundary
 
-What claudlobby is beside clauDNA and Claudron is in
+What claudlobby is beside clauDNA and Claudron, and what `library/skills/` and `library/` are, is in
 [`documentation/architecture/overview.md`](documentation/architecture/overview.md). The local rules:
 
 - **Skills here are fleet operations.** Engineering-workflow skills belong in clauDNA.
@@ -28,7 +28,7 @@ What claudlobby is beside clauDNA and Claudron is in
 
 ## Architecture
 
-The architecture diagram, the other key concepts, bot supervision and the canonical task commands are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
+The architecture diagram, how the compositor reads `fleet.yaml`, bot supervision and the canonical task, assignment, message and report commands are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
 
 The template `claude.md.j2` owns all top-level structure — library files supply slot content.
 
@@ -36,6 +36,8 @@ The template `claude.md.j2` owns all top-level structure — library files suppl
 
 - **MCP fragments** — JSON wire configs in `library/mcp/` with `${ENV_VAR}` placeholders. Never real tokens.
 - **Tools** — Composited bot scripts in `library/tools/<name>/` (`tool.yaml` + Jinja template), rendered per-bot into `<bot_dir>/tools/` (0755) with compose-time params; secrets stay runtime env reads. See `library/tools/README.md`.
+
+The other key concepts (expertise, skills, guardrails, protocols, plugins and voices) are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
 
 ### Runtime model
 
@@ -45,7 +47,7 @@ The template `claude.md.j2` owns all top-level structure — library files suppl
 
 ### Runtime scripts (`claudlobby/_runtime_scripts/`)
 
-One line per script, for routing; operators use the public CLI. **Before changing one, read [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md)**: the shell authoring rules and each script's full reference. Validation and measurement instruments live in `harness/`, indexed in [`harness/CLAUDE.md`](harness/CLAUDE.md).
+One line per script, for routing; operators use the public CLI. **Before changing one, read [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md)**, the shell authoring rules, **and the script's row in [`documentation/runtime-script-reference.md`](documentation/runtime-script-reference.md)**, the script reference. Validation and measurement instruments live in `harness/`, indexed in [`harness/CLAUDE.md`](harness/CLAUDE.md).
 
 **Bot lifecycle and supervision**
 - `start-bot.sh` — launch a bot's tmux session on its own socket and wait until ready
@@ -167,7 +169,7 @@ unchanged. Tests fence this exception, `useradd` included, in
 
 Everything in these top-level directories is committed and shared:
 
-- `library/` — All composable building blocks, voices included (see Architecture above)
+- `library/` — All composable building blocks, voices included (see [`documentation/architecture/overview.md`](documentation/architecture/overview.md))
 - `templates/` — Jinja2 templates for CLAUDE.md generation
 - `claudlobby/_runtime_scripts/` — Lifecycle and utility scripts
 - `claudlobby/` — Python compositor source
@@ -248,7 +250,7 @@ Each library category has its own format. Check the category's `README.md` for s
 
 ### Adding or modifying claudlobby/_runtime_scripts/ scripts
 
-Read [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md) first: the authoring rules and each script's full reference. Two rules reach beyond it: no apostrophes in comments inside `$( )` (bash 3.2; `tests/test_bash_parse.py` also checks `library/**/*.sh`), and an empty roster must never license a write or delete: there use `declared_bots_strict`, never `parse_fleet_bots` or `bot_in_fleet` (#1146). A new script gets one line in the index above; its detail goes in its own header.
+Read [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md) first: the authoring rules, and where to find the script's row in the script reference. Two rules reach beyond it: no apostrophes in comments inside `$( )` (bash 3.2; `tests/test_bash_parse.py` also checks `library/**/*.sh`), and an empty roster must never license a write or delete: there use `declared_bots_strict`, never `parse_fleet_bots` or `bot_in_fleet` (#1146). A new script gets one line in the index above; its detail goes in its own header.
 
 ### Validating changes to how a bot behaves — MANDATORY
 

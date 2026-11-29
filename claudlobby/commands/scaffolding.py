@@ -18,9 +18,9 @@ def cmd_new_bot(args):
     import yaml
     from ..command_result import CommandFailure, CommandOutput
     from ..context import generated_selectors, load_context, resolve_paths
-    from ..newbot import (FleetYamlEditError, NewBotInputs, insert_bot_stanza,
-                          interactive_collect, materialize_voice, render_stanza,
-                          write_token_to_env)
+    from ..newbot import (FleetYamlEditError, NewBotInputs, env_text_with_token,
+                          insert_bot_stanza, interactive_collect, materialize_voice,
+                          render_stanza, token_env_refusal)
     from ..paths import InvalidPathSelector
     from .setup import _write_config
 
@@ -82,6 +82,8 @@ def cmd_new_bot(args):
 
     if not inp.name or not _SLUG_RE.fullmatch(inp.name) or not inp.expertise:
         raise CommandFailure("invalid_argument", "bot name or expertise is invalid")
+    if (refusal := token_env_refusal(inp.token_env, inp.name)) is not None:
+        raise CommandFailure("invalid_argument", refusal)
     if inp.name in context.fleet.bots:
         raise CommandFailure("conflict", f"bot is already declared: {inp.name}")
     if inp.team and inp.team not in context.fleet.teams:
@@ -104,16 +106,16 @@ def cmd_new_bot(args):
             paths.assert_writable(paths.env_file)
             if paths.env_file.resolve() != paths.env_file:
                 raise CommandFailure("conflict", "fleet token tier is redirected")
+            if paths.env_file.exists() and not paths.env_file.is_file():
+                raise CommandFailure("conflict", "fleet token tier is not a regular file")
         stanza = render_stanza(inp)
         new_text = insert_bot_stanza(paths.fleet_yaml, stanza, team=inp.team)
         yaml.safe_load(new_text)
     except (ValueError, OSError, FleetYamlEditError, yaml.YAMLError) as exc:
         raise CommandFailure("conflict", "bot declaration cannot be authored in the selected fleet") from exc
 
-    guidance = (f"Review {paths.fleet_yaml}, then stage with `claudlobby --root {paths.root} "
-                f"config plan --release <release-id>` and activate the reviewed plan with "
-                f"`claudlobby --root {paths.root} host activate <plan-id> "
-                "--install-directory <native-user-unit-dir>` from an operator shell.")
+    guidance = (f"Review {paths.fleet_yaml}, then apply it with `claudlobby --root {paths.root} "
+                "host update apply FULL_COMMIT_SHA` from an operator shell.")
     data = {"fleet": context.fleet.name, "bot": inp.name, "fleet_yaml": str(paths.fleet_yaml),
             "stanza": stanza, "dry_run": args.dry_run, "written": False,
             "voice_path": str(paths.overlay_voices / f"{inp.name}.md") if inp.voice_text else None,
@@ -127,10 +129,15 @@ def cmd_new_bot(args):
         backup.write_text(paths.fleet_yaml.read_text())
         if inp.voice_text:
             materialize_voice(paths, inp.name, None, inp.voice_text)
+        # A temporary file beside each (created owner-only), then a rename: a reader
+        # or a crash never meets a truncated file, and the token never reaches a file
+        # another account can read, even through a descriptor opened earlier.
         if inp.telegram_token:
-            write_token_to_env(paths.env_file, inp.token_env, inp.telegram_token)
-        # A temporary file beside it, then a rename: a reader or a crash never
-        # meets a truncated manifest.
+            existing = (paths.env_file.read_text(encoding="utf-8", errors="surrogateescape")
+                        if paths.env_file.is_file() else "")
+            _write_config(paths.env_file, env_text_with_token(
+                existing, inp.token_env, inp.telegram_token).encode("utf-8", "surrogateescape"),
+                replace=True, prefix=".env.tmp-")
         _write_config(paths.fleet_yaml, new_text.encode("utf-8"), replace=True)
     except OSError as exc:
         raise CommandFailure("unavailable", "bot source write did not complete; inspect authored files") from exc

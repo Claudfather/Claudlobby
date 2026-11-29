@@ -653,8 +653,10 @@ val_box_up "$MGR" ""
 tmux new-session -d -s "$BOT" 'printf "\n⠹ Cogitating (esc to interrupt)\n"; sleep 600'
 sleep 1  # let panes render
 
-# Worker made a tool call a moment ago, then went silent (gap will exceed 1s).
-touch "$BOT_DIR/data/.last-tool-call"
+# Worker made a tool call a moment ago, then went silent (gap will exceed 1s),
+# while keepalive watched its pane: activity_stuck is judged only on a bot
+# whose data/.observed is fresh (#2862), and no keepalive runs here.
+touch "$BOT_DIR/data/.last-tool-call" "$BOT_DIR/data/.observed"
 
 # A task was dispatched and is already past its deadline, with no report —
 # on the plane, where the watchdog now reads it (the fleet declared first).
@@ -704,6 +706,29 @@ printf '%s' "$mgr_pane" | grep -q '\[FLEET-PULSE\]' && r=yes || r=no
 harness_check "manager notified via [FLEET-PULSE] push" "$r"
 printf '%s' "$events_rows" | grep -q '"type":"bridge_down"' && r=yes || r=no
 harness_check "bridge_down event emitted (live session, Telegram poller not delivering)" "$r"
+# #2892: this worker's pane runs on a tmux server this harness started with plain
+# tmux, outside any bot-subreaper, so on Linux the real sweep reads the session as
+# having lost it: it records bot_subreaper_missing and pushes it to the manager.
+# The record is the control #2226's rollout check reads beside a clean production
+# read. The whole scrollback, since later pushes in this sweep may scroll the line.
+# Run from inside a bot session on a host that starts sessions under a subreaper,
+# the server is adopted by that session's own bot-subreaper and reads as kept, so
+# the check is skipped there. That is read from the server's parent with ps, not
+# from the helper under test, so a helper that never fires still fails it in CI.
+if [ "$_OS" = Linux ]; then
+    _w_server=$(tmux display-message -p -t "$BOT" '#{pid}' 2>/dev/null || true)
+    _w_ppid=$(ps -o ppid= -p "${_w_server:-0}" 2>/dev/null | tr -d ' ' || true)
+    _w_parent=$(ps -o comm= -p "${_w_ppid:-0}" 2>/dev/null || true)
+    if [ "$_w_parent" = bot-subreaper ]; then
+        echo "  SKIP  bot_subreaper_missing checks: the worker's tmux server runs under a bot-subreaper (this run is inside a bot session)"
+    else
+        printf '%s' "$events_rows" | grep -q '"type":"bot_subreaper_missing"' && r=yes || r=no
+        harness_check "bot_subreaper_missing event emitted (Linux: a live session outside its subreaper)" "$r"
+        mgr_scroll=$(tmux capture-pane -J -t "$MGR" -p -S - 2>/dev/null || true)
+        printf '%s\n' "$mgr_scroll" | grep -qF "[FLEET-PULSE] $BOT bot_subreaper_missing" && r=yes || r=no
+        harness_check "manager notified of bot_subreaper_missing via [FLEET-PULSE] push" "$r"
+    fi
+fi
 ls "$EVENTS"/*.jsonl >/dev/null 2>&1 && r=no || r=yes
 harness_check "no legacy event file was written by the sweep (the plane is the only record — F18 R1)" "$r"
 
@@ -1750,6 +1775,9 @@ printf 'VALRB_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n' > "$RB_DIR/.env"
 mkdir -p "$RB_DIR/state"   # exists, but no bot.pid -> bridge_state no_bridge
 tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
 sleep 0.3
+# A 2020 handoff keeps the fresh start clean. The gate reads .claude/session.md
+# here: no renewal recorded a replaced session, whose own
+# R/sessions/<ID>/handoff.md it would read instead (#2924).
 printf -- '---\ncwd: %s\nlast_updated: %s\nschema_version: 2\n---\n' "$RB_DIR" "2020-01-01T00:00:00Z" \
     > "$RB_DIR/.claude/session.md"
 # CLAUDE_CONFIG_DIR= is load-bearing, not tidiness (#1358): HOME is already
@@ -1878,11 +1906,45 @@ _bmunk="$(grep 'BRIDGE_MISSING' "$RB_DIR/logs/startup.log" 2>/dev/null | tail -1
 case "$_bmunk" in *"could NOT be determined"*) r=yes ;; *) r=no ;; esac
 harness_check "#1358 undetermined cache -> BRIDGE_MISSING withholds the keepalive promise" "$r"
 
+# --- #2927: the resume gate reads the handoff in both layouts #2924 names ---
+# The runs above seeded the per-directory .claude/session.md (2020), and with
+# no renewal recorded the gate read it there. Here a renewal has recorded the
+# session this start replaces, as `bot restart --fresh` does, and that
+# session's own handoff under the bot's clauDNA state directory
+# (data/claudna/sessions/<ID>/handoff.md) is saved now, beside the 2020 file.
+# The harness composes no session provider, so a fresh handoff makes the gate
+# name the file it read and send nothing, where the 2020 file makes it start
+# clean: the two layouts read differently.
+grep -q 'RESUME SKIP — fresh session; handoff older than' "$RB_DIR/logs/startup.log" 2>/dev/null && r=yes || r=no
+harness_check "#2927 no renewal recorded -> the gate read the per-directory 2020 handoff and started clean" "$r"
+_rs_lines="$(wc -l < "$RB_DIR/logs/startup.log" 2>/dev/null || echo 0)"
+_rs_sid="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["session_id"])' \
+    "$RB_DIR/data/native-session.json" 2>/dev/null || true)"
+_rs_prev="11111111-1111-4111-8111-111111111111"  # a placeholder: the replaced session's ID
+_rs_own="$RB_DIR/data/claudna/sessions/$_rs_prev/handoff.md"
+mkdir -p "$RB_DIR/data/claudna/sessions/$_rs_prev"
+printf '{"schema":1,"session_id":"%s","predecessor":"%s"}\n' "$_rs_sid" "$_rs_prev" \
+    > "$RB_DIR/data/native-session-predecessor.json"
+printf -- '---\ncwd: %s\nlast_updated: %s\nschema_version: 2\n---\n' "$RB_DIR" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    > "$_rs_own"
+tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
+sleep 0.3
+TMPDIR="$RB_ROOT/tmp" BOOT_LOCK_HOLD_S=0 RC_READY_TIMEOUT_S=1 \
+    CLAUDE_BIN="$RB_ROOT/bin/claude" CLAUDE_CONFIG_DIR='' \
+    HOME="$RB_HOME" PATH="$RB_ROOT/bin:$PATH" CLAUDLOBBY_ROOT="$RB_ROOT" PLANE_SOCKET="$RB_PLANE_SOCKET" \
+    "$LIB_DIR/start-bot.sh" "$RB_DIR" >"$RB_ROOT/startbot.ownhandoff.out" 2>&1 || true
+sleep 1
+_rs_line="$(tail -n "+$((_rs_lines + 1))" "$RB_DIR/logs/startup.log" 2>/dev/null | grep 'RESUME SKIP' | tail -1 || true)"
+case "$_rs_line" in *"no resume command"*"it stays at $_rs_own") r=yes ;; *) r=no ;; esac
+harness_check "#2927 a renewal recorded -> the gate read the replaced session's own handoff, not the 2020 file beside it" "$r"
+rm -rf "$RB_DIR/data/native-session-predecessor.json" "$RB_DIR/data/claudna"
+
 if [ "$fail" -gt "$_rc_fail_before" ]; then
     echo "  --- DIAGNOSTIC: RC readiness checks failed ---"
     echo "  [startup.log]"; sed 's/^/    /' "$RB_DIR/logs/startup.log" 2>/dev/null || echo "    (none)"
     echo "  [events]"; val_diag val_events "$RB_ROOT" "$FLEET" valrb; echo "    (end of plane events)"
     echo "  [start-bot timeout stdout+stderr]"; sed 's/^/    /' "$RB_ROOT/startbot.timeout.out" 2>/dev/null || echo "    (none)"
+    echo "  [start-bot own-handoff stdout+stderr]"; sed 's/^/    /' "$RB_ROOT/startbot.ownhandoff.out" 2>/dev/null || echo "    (none)"
 fi
 
 # === Scenario 2b-bis: readiness is SESSION-scoped, not bot-scoped (#1530) ===
@@ -1908,7 +1970,10 @@ mkdir -p "$_SC_BIN"
 # The tests' native stand-ins (tests/stand_in_fixtures.py) are node: framework
 # Python re-execs as Python on macOS, so not even a symlink named bun passes
 # the real classifier there, while node keeps its stand-in's name and exposes
-# its launch environment. On Linux each stand-in is a link to node.
+# its launch environment. On Linux each stand-in is a short bash script that
+# runs node under the stand-in's own name (`exec -a`), with a preload that
+# writes that name back to /proc/self/comm: from Node 24 on, node names its
+# main thread `MainThread` as it starts, and a link to node ran as that (#2930).
 "$VAL_PY" -I -B - "$VAL_REPO" "$(command -v node)" "$_SC_BIN" <<'BINS'
 import sys
 from pathlib import Path
@@ -4753,20 +4818,25 @@ done
 
 val_plane_ready "$ROOT" "$F3"
 
-# S1 fixture: marker 25h stale, .idle touched AFTER it (what keepalive does).
+# S1 fixture: marker 25h stale, .idle touched AFTER it (what keepalive does),
+# on a session an hour old that keepalive watches: since #2862 a stall is
+# judged only on a watched bot (data/.observed) and never charged from before
+# its session started, so a .spawn of now would keep the control quiet too.
 val_backdate "$F3_BOTS/$SIDLE/data/.last-tool-call" 90000
-touch "$F3_BOTS/$SIDLE/data/.idle"
-touch "$F3_BOTS/$SIDLE/data/.spawn"
+touch "$F3_BOTS/$SIDLE/data/.idle" "$F3_BOTS/$SIDLE/data/.observed"
+val_backdate "$F3_BOTS/$SIDLE/data/.spawn" 3600
 
 # S2 fixture: no marker at all. .spawn present and aged past any plausible
 # grace, so "it is simply too early to judge" cannot explain the silence.
 rm -f "$F3_BOTS/$SNOMARK/data/.last-tool-call"
 val_backdate "$F3_BOTS/$SNOMARK/data/.spawn" 90000
+touch "$F3_BOTS/$SNOMARK/data/.observed"
 
 # Control fixture: identical to S1 minus the .idle marker.
 val_backdate "$F3_BOTS/$SCTL/data/.last-tool-call" 90000
 rm -f "$F3_BOTS/$SCTL/data/.idle"
-touch "$F3_BOTS/$SCTL/data/.spawn"
+touch "$F3_BOTS/$SCTL/data/.observed"
+val_backdate "$F3_BOTS/$SCTL/data/.spawn" 3600
 
 CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F3" val_pulse "$LIB_DIR" "$F3" >/dev/null 2>&1 || true
 

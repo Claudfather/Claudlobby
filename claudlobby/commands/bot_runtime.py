@@ -34,15 +34,77 @@ def failure_cause(exc: BaseException) -> str:
     return text or type(exc).__name__
 
 
+def drift_cause(exc: BaseException | None, data: dict) -> str | None:
+    """Name generated units that differ from the committed configuration (#2954).
+
+    Only a drift refusal (`UnitDriftError`) is named: its text is built from the
+    units' paths and fixed state words, so it carries no configuration value. Its
+    first line, cut as `failure_cause` cuts it, goes in `data` as `cause`, and every
+    unit as `drift`, as `host update` names them (#2945). Any other failure returns
+    None, and its text stays out of the refusal (#2487).
+    """
+    from ..config_units import UnitDriftError
+
+    if not isinstance(exc, UnitDriftError):
+        return None
+    data["cause"] = failure_cause(exc)
+    data["drift"] = [dict(row) for row in exc.rows]
+    return data["cause"]
+
+
+def exiting_hint(command: str) -> str:
+    """What to do while a stopped bot's session is still exiting (#2981): wait as
+    long as a stop waits for it, then run the command again."""
+    from ..bot_operations import _STOP_SETTLE_S
+
+    return (f"a stopped bot's session is still exiting: wait {_STOP_SETTLE_S} s, then run "
+            f"{command} again; until the session has gone, the lifecycle doors refuse "
+            "that bot before any effect")
+
+
 def native_state_refusal(subject: str, exc: Exception, data: dict) -> CommandFailure:
     """A native read that failed, refused with the failure's own message (#2487).
 
     Without that message the caller holds exit 6 and nothing to inspect. The JSON
-    result also carries it as `data.cause`.
+    result also carries it as `data.cause`. A read refused only because a stopped
+    bot's session is still exiting is temporary (#2981): it is retryable, its hint
+    names the wait, and `data.exiting` counts each unit's processes.
     """
+    from ..supervision_inventory import SessionExiting
+
     cause = failure_cause(exc)
-    return CommandFailure("unavailable", f"{subject} native state cannot be established: {cause}",
-                          data={**data, "cause": cause})
+    message = f"{subject} native state cannot be established: {cause}"
+    if isinstance(exc, SessionExiting):
+        return CommandFailure("unavailable", message, retryable=True, hint=exiting_hint("the same command"),
+                              data={**data, "cause": cause, "exiting": exc.processes})
+    return CommandFailure("unavailable", message, data={**data, "cause": cause})
+
+
+def still_exiting_failure(exc, action: str, bot: str, reason: str | None, data: dict) -> CommandFailure:
+    """A stopped bot's session still in its unit's cgroup after the quiet check (#2981).
+
+    A stop that ran made every native step and the unit is gone; only the session
+    it started had not exited when the stop's wait ended. The answer says so,
+    counts what is left, and names the wait and the command to run again.
+    """
+    data.update(native_outcome="unknown" if exc.effect_attempted else "unattempted",
+                release_id=exc.release_id, target=exc.target, session="exiting",
+                remaining_processes=exc.processes)
+    if exc.recording is not None:
+        data["recording"] = exc.recording
+    left = f"{exc.processes} {'process' if exc.processes == 1 else 'processes'} left in its unit's cgroup"
+    if action == "stop" and exc.effect_attempted:
+        message = (f"bot stop de-enrolled {bot}, and its session was still exiting when the "
+                   f"stop's {exc.settle_s} s wait ended: {left}")
+        keep = " (with the same --reason: a stop records its reason again)" if reason else ""
+        hint = (f"the stop is recorded and needs nothing more; to confirm it, wait {exc.settle_s} s "
+                f"and run bot stop {bot} again{keep}: while the session is still exiting, that and "
+                "every other lifecycle door refuse this bot before any effect and say so")
+    else:
+        message = f"{bot}'s stopped session is still exiting: {left}; this is temporary"
+        hint = exiting_hint(f"bot {action} {bot}")
+    return CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
+                          retryable=True, hint=hint)
 
 
 def _canonical_uuid(value: str) -> bool:
@@ -74,7 +136,8 @@ def own_compaction_lines(result) -> tuple[str, ...]:
 
 def dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
-    from ..bot_operations import (BotLifecycleError, check_handoff, control_bot, handoff_bot,
+    from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
+                                  SessionStillExiting, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..compact_request import CompactRequestResult
     from ..config_plan import PlanError
@@ -125,6 +188,8 @@ def dispatch(args) -> CommandOutput:
         if exc.busy:
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
+        if isinstance(exc, SessionStillExiting):
+            raise still_exiting_failure(exc, action, args.bot_id, reason, data) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id
@@ -137,13 +202,39 @@ def dispatch(args) -> CommandOutput:
                 data["handoff"] = "unknown"
                 data["reason"] = exc.handoff_reason or "unverified"
                 message = str(exc) if exc.handoff_reason else "bot handoff outcome is unverified; inspect its private session"
-                hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
-                        "--check until it reads saved; do not automatically resend the handoff")
+                if exc.handoff_reason == "pending":
+                    # #2924, #2927: a save in the file the readers read resolves the earlier
+                    # request: the session's own file when it has one, else .claude/session.md.
+                    hint = (f"the earlier request resolves once {args.bot_id}'s session saves a handoff: "
+                            f"ask it to save one, then read claudlobby --json bot handoff {args.bot_id} "
+                            "--check until it reads saved; do not automatically resend the handoff")
+                elif isinstance(exc, HandoffDirectoryRefused):
+                    # #2927: --check cannot read saved until the directory is repaired, so "until it
+                    # reads saved" would name a wait with no end. It reads a refused directory unknown
+                    # (file_unverified), and is itself refused while .claude is redirected, at its read
+                    # of the effective configuration (#2935). The session's own directory is refused
+                    # only when it is redirected or not this user's.
+                    hint = (f"a directory on the way to {args.bot_id}'s session handoff is redirected "
+                            "or not this user's, or one above the session's own directory cannot be "
+                            "searched or read, and --check cannot read the handoff as saved until it "
+                            "is repaired: repair it first, then read claudlobby --json bot handoff "
+                            f"{args.bot_id} --check; do not automatically resend the handoff")
+                else:
+                    hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
+                            "--check until it reads saved; do not automatically resend the handoff")
             else:
                 message = "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
             raise CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
                                  hint=hint) from exc
+        if isinstance(exc, HandoffRequestRefused):
+            # #2935: nothing was recorded or sent, so --check has nothing to read. The answer
+            # names the directory and its repair, and the handoff is asked again after it.
+            raise CommandFailure(
+                "unavailable", str(exc), data=data,
+                hint=(f"{exc.repair} ({args.bot_id}'s {exc.directory} directory), then ask for the "
+                      f"handoff again: claudlobby --json bot handoff {args.bot_id}. Nothing was sent, "
+                      "so --check has no request to read")) from exc
         if exc.unavailable:
             # A refused stop or restart says why (#2748): a restart refusal is often a
             # checkpoint refusal, and the generic line hid which.
@@ -158,7 +249,10 @@ def dispatch(args) -> CommandOutput:
     except ReleaseError as exc:
         raise CommandFailure("release_mismatch", "selected bot release differs from this executable", data=data) from exc
     except (ActivationError, PlanError, OperationContextError) as exc:
-        raise CommandFailure("conflict", "selected bot configuration or activation is incomplete", data=data) from exc
+        message = "selected bot configuration or activation is incomplete"
+        if drift_cause(exc, data):  # a drifted unit stopped the bot's binding (#2954)
+            message = f"{message}: {data['cause']}"
+        raise CommandFailure("conflict", message, data=data) from exc
     except (InventoryError, OSError) as exc:
         raise native_state_refusal("bot", exc, data) from exc
     if action == "handoff" and getattr(args, "check", False):

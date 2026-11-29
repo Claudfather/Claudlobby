@@ -3,10 +3,13 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import stat
 import subprocess
@@ -16,12 +19,12 @@ import time
 
 import pytest
 
-from claudlobby import bot_operations, context, active_config, native_session
+from claudlobby import bot_operations, context, active_config, handoff_file, native_session
 from claudlobby.__main__ import main
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.config_units import current_git_declarations
-from tests.conftest import constructed_env
+from tests.conftest import constructed_env, fake_tmux_input_box
 from tests.package_fixtures import source_package
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_self_restart_handoff import _checkpointed, _stamp
@@ -268,11 +271,12 @@ def _worker_bot_dir(tmp_path):
     return bot_dir
 
 
-def _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=None):
+def _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=None, **extra_env):
     script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/pre-stop-handoff.sh"
     env = constructed_env(PATH="/usr/bin:/bin", HOME=tmp_path, TMPDIR=tmp_path, CLAUDLOBBY_ROOT=tmp_path)
     if cli:
         env["CLAUDLOBBY_CLI"] = str(cli)
+    env.update(extra_env)
     return subprocess.run(["/bin/bash", str(script), str(bot_dir), *mode],
                           env=env, capture_output=True, text=True, timeout=60)
 
@@ -347,6 +351,110 @@ def test_explicit_handoff_is_recent_by_the_capture_below_the_refresh_envelope(
     # No session runs here: a handoff not read as recent would be sent to one.
     assert explicit.stdout.strip() == ("handoff-skipped:recent" if recent
                                        else "handoff-skipped:no-session"), explicit.stderr
+
+
+@pytest.mark.parametrize("own_age, per_directory, recent", [
+    pytest.param(10, True, True, id="own-fresh-per-directory-stale"),
+    pytest.param(400, True, False, id="own-stale-per-directory-fresh"),
+    pytest.param(10, False, True, id="own-fresh-no-per-directory-file")])
+def test_explicit_handoff_is_recent_by_the_current_sessions_own_handoff(
+        tmp_path, test_cli, own_age, per_directory, recent):
+    """#2924: the recent check reads the file the current session saved, its own
+    (clauDNA 0.35) when it has one, through the CLI's private door. At main it read
+    .claude/session.md alone, so each case read the other way. #2927: in the first
+    two cases the per-directory file, written now, passes the script's own pre-check
+    (a file written in the last 300 s) before the door is asked; with no such file
+    only the session's own file can pass it."""
+    bot_dir = _worker_bot_dir(tmp_path)
+    (bot_dir / "data").mkdir()
+    _, sid = native_session.launch(bot_dir, "com.example.worker", tmp_path / "tmp", tmp_path / "account")
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    if per_directory:
+        _checkpointed(bot_dir, refreshed=now, captured=now - timedelta(seconds=7200 if recent else 10),
+                      field=None)
+    assert handoff_file.legacy(bot_dir).exists() == per_directory
+    own = handoff_file.session_owned(bot_dir, sid)
+    own.parent.mkdir(parents=True)
+    own.write_text(f"---\nlast_updated: {_stamp(now - timedelta(seconds=own_age))}\n---\ncontext\n")
+    explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=test_cli)
+    assert explicit.returncode == 0, explicit.stderr
+    # No session runs here: a handoff not read as recent would be sent to one.
+    assert explicit.stdout.strip() == ("handoff-skipped:recent" if recent
+                                       else "handoff-skipped:no-session"), explicit.stderr
+
+
+def _pane_that_saves(tmp_path, save):
+    """The bot's pane is the shared idle input box (conftest.fake_tmux_input_box);
+    the first Enter, which submits the handoff command, first runs the shell
+    line `save`: the session's save, before the box empties."""
+    box = fake_tmux_input_box(tmp_path / "box-tmux", tmp_path / "box")
+    submitted = shlex.quote(str(tmp_path / "submitted"))
+    tmux = tmp_path / "tmux"
+    tmux.write_text("#!/bin/bash\n"
+                    f'if [ "${{@: -1}}" = Enter ] && [ ! -e {submitted} ]; then : > {submitted}; {save}; fi\n'
+                    f'exec {shlex.quote(str(box))} "$@"\n')
+    tmux.chmod(0o755)
+    return tmux
+
+
+@pytest.mark.parametrize("own_at_request, saved_to, said", [
+    pytest.param(True, "own", "handoff-saved", id="own-file-saved"),
+    pytest.param(True, "per-directory", "handoff-timeout", id="saved-beside-the-own-file"),
+    pytest.param(True, "own-symlink", "handoff-unavailable", id="own-file-redirected"),
+    pytest.param(False, "own", "handoff-saved", id="first-own-file"),
+    pytest.param(False, "per-directory", "handoff-saved", id="per-directory-file-saved"),
+])
+def test_the_wait_ends_on_a_save_in_the_file_the_readers_read(
+        tmp_path, test_cli, own_at_request, saved_to, said):
+    """#2927 item 3(c): the explicit handoff's wait loop over the watched files,
+    driven through a fake pane. Once the session has its own file the readers read
+    it alone, so the wait watches it alone: a save beside it in .claude/session.md
+    runs the wait out (30 s), the way --check reads pending, where at main it ended
+    the wait as a save. Until the session has a file of its own a save in either
+    ends it, and a watched file replaced by a symlink is refused."""
+    bot_dir = _worker_bot_dir(tmp_path)
+    (bot_dir / "data").mkdir()
+    _, sid = native_session.launch(bot_dir, "com.example.worker", tmp_path / "tmp", tmp_path / "account")
+    legacy, own = handoff_file.legacy(bot_dir), handoff_file.session_owned(bot_dir, sid)
+    hour_ago = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    for path in ([own] if own_at_request else []) + [legacy]:  # saved an hour ago: not recent
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\nlast_updated: {_stamp(hour_ago)}\n---\nolder context\n")
+        os.utime(path, (hour_ago.timestamp(), hour_ago.timestamp()))
+    fresh = f"---\nlast_updated: {_stamp(datetime.now(timezone.utc))}\n---\nnew context\n"
+    if saved_to == "own-symlink":
+        elsewhere = tmp_path / "elsewhere.md"
+        elsewhere.write_text(fresh)
+        save = f"ln -sfn {shlex.quote(str(elsewhere))} {shlex.quote(str(own))}"
+    else:
+        target = own if saved_to == "own" else legacy
+        save = (f"mkdir -p {shlex.quote(str(target.parent))} && "
+                f"printf %s {shlex.quote(fresh)} > {shlex.quote(str(target))}")
+    explicit = _pre_stop_handoff(
+        tmp_path, bot_dir, "--explicit", cli=test_cli, TMUX_BIN=str(_pane_that_saves(tmp_path, save)),
+        SESSION_HANDOFF_COMMAND="/handoff-save --auto",  # a bare command: unverifiable, so sent
+        PANE_SEND_SETTLE_S="0", PANE_SEND_SHOWN_TICKS="2", PANE_SEND_VERIFY_TICKS="1")
+    assert (tmp_path / "submitted").exists(), explicit.stderr
+    assert explicit.stdout.strip() == said, explicit.stderr
+    assert explicit.returncode == (0 if said == "handoff-saved" else 3), explicit.stderr
+
+
+def test_the_recent_check_needs_no_interpreter_beside_the_cli(tmp_path, test_cli):
+    """A managed installation's CLI is a launcher in INSTALL/bin with no interpreter
+    beside it that imports the package (#2886), so the check asks the CLI's private
+    door. At main it looked for that interpreter, found none, and never read a
+    handoff as recent there (#2924)."""
+    launcher = tmp_path / "install/bin/claudlobby"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(f'#!/bin/sh\nexec "{test_cli}" "$@"\n')
+    launcher.chmod(0o755)
+    assert not (launcher.parent / "python").exists(), "precondition: no interpreter beside it"
+    bot_dir = _worker_bot_dir(tmp_path)
+    now = datetime.now(timezone.utc)
+    _checkpointed(bot_dir, refreshed=now, captured=now, field=None)
+    explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=launcher)
+    assert explicit.returncode == 0, explicit.stderr
+    assert explicit.stdout.strip() == "handoff-skipped:recent", explicit.stderr
 
 
 def test_stop_skips_by_the_age_of_the_capture_below_the_refresh_envelope(tmp_path, test_cli):
@@ -479,6 +587,12 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.handoff_rc = 0
             self.control_rc = 0
             self.explicit_handoff = "handoff-skipped:recent"
+            # Where a saved handoff lands (#2924): "session" is the current session's own file.
+            self.handoff_layout = "legacy"
+            # What the explicit handoff script says on stderr, which the adapter captures (#2927).
+            self.handoff_stderr = ""
+            # A callable that runs the real pre-stop-handoff.sh for the explicit handoff (#2927).
+            self.run_script = None
             self.readiness = "bridge-ready"
             self.fence_args = []
             self.target = "com.example.worker.service"
@@ -486,10 +600,13 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.enroll_needs_s = 0
             self.native_pid = 4242
             self.native_idle = True
+            self.cgroup_members = 0  # processes left in the unit's cgroup after a stop (#2981)
 
         def call(self, function, *args, timeout=30):
             self.calls.append(function)
             target = self.target
+            if function == "svc_activation_handoff" and self.run_script is not None:
+                return self.run_script(*args)
             if function == "svc_inventory_catalog":
                 value=f"manager\tLinux\ndirectory\t{host.directory}\n"
                 value+="".join(f"installed\t{path.name}\n" for path in sorted(host.directory.iterdir()))
@@ -503,6 +620,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = f"{self.native_pid}\t1700000000\t{'idle' if self.native_idle else 'unready'}"
             elif function == "svc_activation_quiet":
                 value = "inactive\tno-cgroup-witness"
+            elif function == "svc_activation_cgroup_members":
+                value = str(self.cgroup_members)
             elif function == "svc_activation_bot_fence":
                 self.fence_args.append(args)
                 value = "0\tprivate-fence"
@@ -512,7 +631,10 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = self.explicit_handoff if len(args) == 4 else ""
                 if value == "handoff-saved":
                     handoff = Path(args[0]) / ".claude/session.md"
-                    handoff.parent.mkdir(exist_ok=True)
+                    if self.handoff_layout == "session":
+                        handoff = handoff_file.session_owned(
+                            Path(args[0]), native_session.read(Path(args[0]))["session_id"])
+                    handoff.parent.mkdir(parents=True, exist_ok=True)
                     # The real provider saved promptly but invented a future
                     # timestamp. Explicit native capture witnessed this write.
                     now = datetime.now(timezone.utc) + timedelta(minutes=7)
@@ -547,7 +669,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             return subprocess.CompletedProcess([function],
                                                self.handoff_rc if function == "svc_activation_handoff" else
                                                self.control_rc if function == "svc_bot_control_exact" else 0,
-                                               value + "\n", "")
+                                               value + "\n",
+                                               self.handoff_stderr if function == "svc_activation_handoff" else "")
 
         def read(self, function, *args):
             return self.call(function, *args).stdout
@@ -897,10 +1020,31 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert len(native.actions) == before_failed + 1
 
 
-def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(cold, monkeypatch, capsys):  # noqa: F811
+def test_a_handoff_the_session_saves_in_its_own_file_is_verified(cold, monkeypatch, capsys):  # noqa: F811
+    """#2924: clauDNA 0.35 saves the current session's own file and leaves
+    .claude/session.md as an earlier version wrote it, so the door verifies the
+    session's own file. At main it verified the other one and refused."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    legacy = worker.root / "runtime/bots/worker/.claude/session.md"
+    legacy.write_text("---\nlast_updated: 2020-01-01T00:00:00Z\n---\nolder context\n")
+    older = time.time() - 3600
+    os.utime(legacy, (older, older))
+    worker.native.explicit_handoff, worker.native.handoff_layout = "handoff-saved", "session"
+    saved = worker.call("bot", "handoff", "worker")["data"]
+    assert (saved["handoff"], saved["reason"]) == ("saved", "fresh_file_verified")
+    assert legacy.read_text().endswith("older context\n")
+    checked = worker.call("bot", "handoff", "worker", "--check")["data"]
+    assert (checked["handoff"], checked["reason"]) == ("saved", "written_after_request")
+
+
+@pytest.mark.parametrize("layout", ["session", "legacy"], ids=["session-owned", "per-directory"])
+def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(
+        cold, monkeypatch, capsys, layout):  # noqa: F811
     """#963/#990: a handoff takes minutes and the door waits 30 s. The door
     records its request; `bot handoff BOT --check` reads the handoff file
-    against it later, sends nothing and takes no lifecycle lock."""
+    against it later, sends nothing and takes no lifecycle lock. #2924: in either
+    layout. A session that saves its own file leaves .claude/session.md older than
+    the request, which at main read pending for good and refused every later request."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     root, installation, native, call = worker.root, worker.installation, worker.native, worker.call
     handoff = root / "runtime/bots/worker/.claude/session.md"
@@ -920,8 +1064,17 @@ def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(cold
     with bot_operations._operation_lock(root):  # another lifecycle operation is running
         pending = call("bot", "handoff", "worker", "--check")["data"]
     assert (pending["handoff"], pending["reason"]) == ("pending", "not_written_since_request")
+    # Another request is refused while it reads pending, and the refusal says how it resolves.
+    again = call("bot", "handoff", "worker", expected=6)
+    assert again["data"]["reason"] == "pending"
+    assert "resolves once worker's session saves a handoff" in again["error"]["hint"]
+    assert "svc_activation_handoff" not in native.calls
 
     now = datetime.now(timezone.utc)
+    if layout == "session":
+        bot_dir = handoff.parents[1]
+        handoff = handoff_file.session_owned(bot_dir, native_session.read(bot_dir)["session_id"])
+        handoff.parent.mkdir(parents=True)
     handoff.write_text(f"---\nlast_updated: {now:%Y-%m-%dT%H:%M:%SZ}\n---\nnew context\n")
     saved = call("bot", "handoff", "worker", "--check")["data"]
     assert (saved["handoff"], saved["reason"]) == ("saved", "written_after_request")
@@ -936,6 +1089,373 @@ def test_a_handoff_that_lands_after_the_door_timed_out_reads_saved_on_check(cold
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(installation.directory))
     refused = call("bot", "handoff", "manager", "--check", expected=4)
     assert refused["error"]["code"] == "conflict"
+
+
+@pytest.mark.parametrize("marker", ["handoff-saved", "handoff-timeout"], ids=["wait-ended", "wait-ran-out"])
+def test_a_save_beside_the_sessions_own_handoff_does_not_resolve_its_request(
+        cold, monkeypatch, capsys, marker):  # noqa: F811
+    """#2927 item 3(b): the session's own handoff is older than the request and
+    .claude/session.md is written after it. The readers read the session's own
+    file alone, so the door does not read saved and --check reads pending, whether
+    the wait ended on that write (a wait that watched .claude/session.md: before
+    #2927, or after its watch read fell back to that file) or ran out (#2927)."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    own = handoff_file.session_owned(bot_dir, native_session.read(bot_dir)["session_id"])
+    own.parent.mkdir(parents=True)
+    hour_ago = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    own.write_text(f"---\nlast_updated: {_stamp(hour_ago)}\n---\nolder context\n")
+    os.utime(own, (hour_ago.timestamp(), hour_ago.timestamp()))
+    assert handoff_file.resolve(bot_dir) == own
+    worker.native.explicit_handoff = marker  # "handoff-saved" writes .claude/session.md
+    worker.native.handoff_rc = 3 if marker == "handoff-timeout" else 0
+    answered = worker.call("bot", "handoff", "worker", expected=6)["data"]
+    assert (answered["handoff"], answered["reason"]) == (
+        "unknown", "unverified" if marker == "handoff-saved" else "timeout")
+    legacy = handoff_file.legacy(bot_dir)
+    if marker == "handoff-timeout":  # the save lands after the wait ran out
+        legacy.write_text(f"---\nlast_updated: {_stamp(datetime.now(timezone.utc))}\n---\nnew context\n")
+    checked = worker.call("bot", "handoff", "worker", "--check")["data"]
+    requested = datetime.strptime(checked["requested_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert legacy.stat().st_mtime >= requested.timestamp(), "precondition: written after the request"
+    assert (checked["handoff"], checked["reason"]) == ("pending", "not_written_since_request")
+
+
+def _handoff_with_stderr(worker, capsys, *argv, expected=0):
+    """worker.call, keeping what the CLI said on stderr."""
+    actual = main(["--root", str(worker.root), "--json", "bot", "handoff", "worker", *argv])
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert actual == expected, json.dumps(result, indent=2) + "\nstderr:\n" + captured.err
+    return result, captured.err
+
+
+def test_bot_handoff_passes_on_what_its_script_said_on_stderr(cold, monkeypatch, capsys):  # noqa: F811
+    """#2927 item 7: the adapter captures the explicit handoff script's stderr, and bot
+    handoff printed none of it. It passes it on, at most 20 lines, and says how many
+    more there were."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    worker.native.handoff_stderr = "".join(f"line {n}\n" for n in range(1, 26))
+    result, err = _handoff_with_stderr(worker, capsys)
+    assert (result["data"]["handoff"], result["data"]["reason"]) == ("skipped", "recent")
+    said = [line for line in err.splitlines() if line.startswith("bot handoff worker: ")]
+    assert said == [f"bot handoff worker: line {n}" for n in range(1, 21)] + [
+        "bot handoff worker: 5 more lines of the handoff script's stderr not shown"]
+
+
+class _BrokenStream:
+    """A stderr whose reader has gone: every write and flush raises EPIPE."""
+
+    def write(self, text):
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    def flush(self):
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+
+def _closed_stream():
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize("stream", ["broken", "closed", "none"])
+def test_a_stderr_bot_handoff_cannot_write_to_stops_nothing(cold, monkeypatch, capsys, stream):  # noqa: F811
+    """Note 5 of the #2929 review (#2927): bot handoff passes on its script's stderr just
+    before it records the script's result, and a stderr it could not write to raised
+    there, so the result went unrecorded. Broken (its reader gone), closed, or never
+    open (None, where print writes to stdout instead), it loses those lines and nothing
+    else: the result is recorded, and the answer is the one a working stderr gets."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
+    worker.native.handoff_stderr = "line 1\nline 2\n"
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stderr", {"broken": _BrokenStream(), "closed": _closed_stream(),
+                                        "none": None}[stream])
+        answered = worker.call("bot", "handoff", "worker")["data"]
+    assert (answered["handoff"], answered["reason"]) == ("saved", "fresh_file_verified"), answered
+    request = json.loads((bot_dir / "data/.handoff-request").read_text())
+    assert request["native_result"] == {"marker": "handoff-saved", "returncode": 0}, request
+
+
+@pytest.mark.parametrize("stream", ["broken", "closed", "none"])
+def test_an_unreadable_receipt_bot_handoff_cannot_say_stops_nothing(cold, monkeypatch, capsys, stream):  # noqa: F811
+    """Item 2 of #2935: the check of the save reads the native session receipt, and says on
+    stderr when it cannot be read. That note had no guard: with a stderr that could not take
+    it, a broken one made the check refuse a handoff directory that is fine, and a closed one
+    raised a bare ValueError past every handler; --check did the same. Broken, closed or
+    never open (None, where print writes to stdout instead), the note is lost and nothing
+    else: the readers read .claude/session.md, and bot handoff and --check answer what they
+    answer with a working stderr."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    native_session._path(bot_dir).write_text("{\n")  # a receipt that cannot be read
+    worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
+    said = {"handoff": set(), "check": set()}  # the note is said once a process: each run says it
+    monkeypatch.setattr(handoff_file, "_SAID", said["handoff"])
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stderr", {"broken": _BrokenStream(), "closed": _closed_stream(),
+                                        "none": None}[stream])
+        answered = worker.call("bot", "handoff", "worker")["data"]
+        patched.setattr(handoff_file, "_SAID", said["check"])
+        checked = worker.call("bot", "handoff", "worker", "--check")["data"]
+    assert all(any("native session receipt cannot be read" in note for note in notes)
+               for notes in said.values()), said
+    assert (answered["handoff"], answered["reason"]) == ("saved", "fresh_file_verified"), answered
+    assert (checked["handoff"], checked["reason"]) == ("saved", "written_after_request"), checked
+    request = json.loads((bot_dir / "data/.handoff-request").read_text())
+    assert request["native_result"] == {"marker": "handoff-saved", "returncode": 0}, request
+
+
+@pytest.mark.parametrize("refused_by", [
+    pytest.param("cannot-search", marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root searches a directory without its search bit")),
+    "redirected",
+])
+def test_a_session_directory_bot_handoff_refuses_gets_its_own_refusal(
+        cold, monkeypatch, capsys, tmp_path, refused_by):  # noqa: F811
+    """#2927 item 6: bot handoff sent the save, then its verify met a directory on the way
+    to the session's own handoff that it cannot search. The PermissionError reached the
+    CLI as a native-state refusal that read the effect as unattempted; it is the door's
+    unverified answer now, and --check reads it unverified. A redirected directory there
+    is refused the same way. Note 3 of the #2929 review (#2927): --check reads unknown
+    (file_unverified) until the directory is repaired, so the hint to read it "until it
+    reads saved" named a wait with no end; the hint says to repair the directory first."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    own = handoff_file.session_owned(bot_dir, native_session.read(bot_dir)["session_id"])
+    sessions = own.parent.parent
+    if refused_by == "redirected":  # the session's own directory is a link to one elsewhere
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        sessions.mkdir(parents=True)
+        own.parent.symlink_to(elsewhere, target_is_directory=True)
+    else:
+        own.parent.mkdir(parents=True)
+    own.write_text(f"---\nlast_updated: {_stamp(datetime.now(timezone.utc))}\n---\ncontext\n")
+    worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
+    if refused_by == "cannot-search":
+        sessions.chmod(0o600)
+    try:
+        refused = worker.call("bot", "handoff", "worker", expected=6)
+        checked = worker.call("bot", "handoff", "worker", "--check")["data"]
+    finally:
+        sessions.chmod(0o700)
+    assert (refused["data"].get("handoff"), refused["data"].get("reason")) == ("unknown", "unverified"), refused
+    assert refused["data"]["native_outcome"] == "unknown", refused
+    hint = refused["error"].get("hint") or ""
+    assert "repair it first" in hint and "bot handoff worker --check" in hint, refused
+    assert "until it reads saved" not in hint, refused
+    # #2935 item 8: the session's own directory is not refused for want of a search.
+    assert "or one above the session's own directory cannot be searched or read" in hint, refused
+    assert (checked["handoff"], checked["reason"]) == ("unknown", "file_unverified")
+
+
+def test_a_claude_directory_redirected_after_the_request_gets_the_directory_refusal(
+        cold, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """Item 3 of #2935: while the session has no handoff of its own, the check of the save
+    reads .claude/session.md, and it refused a .claude that is redirected or not this user's
+    with the answer whose hint says to read --check "until it reads saved". It gets the hint a
+    refused session directory gets now: repair it first. Here the save lands, and then .claude
+    is redirected, before the check. --check is refused until the repair, by the read of the
+    effective configuration; once repaired, it reads the save."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    claude, elsewhere = worker.root / "runtime/bots/worker/.claude", tmp_path / "elsewhere"
+    worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
+    save = worker.native.call
+
+    def save_then_redirect(function, *args, timeout=30):
+        outcome = save(function, *args, timeout=timeout)
+        if function == "svc_activation_handoff":  # .claude moves elsewhere, and a link replaces it
+            claude.rename(elsewhere)
+            claude.symlink_to(elsewhere, target_is_directory=True)
+        return outcome
+
+    monkeypatch.setattr(worker.native, "call", save_then_redirect)
+    refused = worker.call("bot", "handoff", "worker", expected=6)
+    assert (refused["data"].get("handoff"), refused["data"].get("reason")) == ("unknown", "unverified"), refused
+    assert refused["data"]["native_outcome"] == "unknown", refused
+    hint = refused["error"].get("hint") or ""
+    assert "repair it first" in hint and "bot handoff worker --check" in hint, refused
+    assert "until it reads saved" not in hint, refused
+    unrepaired = worker.call("bot", "handoff", "worker", "--check", expected=4)
+    assert unrepaired["error"]["message"] == "selected bot configuration or activation is incomplete", unrepaired
+    claude.unlink()
+    elsewhere.rename(claude)  # repaired
+    repaired = worker.call("bot", "handoff", "worker", "--check")["data"]
+    assert (repaired["handoff"], repaired["reason"]) == ("saved", "written_after_request"), repaired
+
+
+@pytest.mark.parametrize("directory, cause", [
+    pytest.param("data", "cannot be searched", marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root searches a directory without its search bit")),
+    ("data", "is redirected (a link)"),
+    ("data", "is not a directory"),
+    ("data", "is not this user's"),
+    (".claude", "is not this user's"),
+    (".claude", "is not a directory"),
+    pytest.param(".claude", "cannot be searched", marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root searches a directory without its search bit")),
+    ("bot", "is not this user's"),
+])
+def test_a_directory_bot_handoff_cannot_record_its_request_through_is_named(
+        cold, monkeypatch, capsys, tmp_path, directory, cause):  # noqa: F811
+    """#2935 item 12: before it records a request, bot handoff reads the earlier one in data/,
+    and a data/ it cannot search, or a redirected one, refused it with the generic "bot native
+    or session readiness cannot be established" and a hint that named neither the directory
+    nor the repair. Item 3, the half before the request: a .claude that is not this user's was
+    refused the same way, at the file clock that stamps the request. Each answer names the
+    directory, the cause and the repair now, and says nothing was sent: the handoff is asked
+    again once the directory is repaired, not read with --check. Another user's directory is
+    stood in for by its lstat, which names another owner: .claude, the bot directory and, for
+    item 22, data/, which the request read refuses."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    path = bot_dir if directory == "bot" else bot_dir / directory
+    elsewhere = tmp_path / "elsewhere"
+    another_owner = [False]
+    lstat = Path.lstat
+
+    def owned_by_another(self, *args, **kwargs):
+        info = lstat(self, *args, **kwargs)
+        if not (another_owner[0] and self == path):
+            return info
+        fields = list(info)
+        fields[4] = os.getuid() + 1  # st_uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "lstat", owned_by_another)
+    if cause == "cannot be searched":
+        path.chmod(0o600)
+    elif cause == "is redirected (a link)":
+        path.rename(elsewhere)
+        path.symlink_to(elsewhere, target_is_directory=True)
+    elif cause == "is not a directory":
+        path.rename(elsewhere)
+        path.write_text("")
+    else:
+        another_owner[0] = True
+    worker.native.calls.clear()
+    try:
+        refused = worker.call("bot", "handoff", "worker", expected=6)
+    finally:  # repaired
+        if cause == "cannot be searched":
+            path.chmod(0o700)
+        elif cause in ("is redirected (a link)", "is not a directory"):
+            path.unlink()
+            elsewhere.rename(path)
+        another_owner[0] = False
+    assert refused["error"]["message"] == (f"worker's {directory} directory {cause}, so bot handoff "
+                                           "recorded no request and sent nothing"), refused
+    assert refused["data"]["native_outcome"] == "unattempted", refused
+    hint = refused["error"].get("hint") or ""
+    repair = {"cannot be searched": "give this user search permission on it",
+              "is redirected (a link)": "put the directory itself back in place of the link",
+              "is not a directory": "put the directory itself back in its place",
+              "is not this user's": "give it back to this user"}[cause]
+    assert hint.startswith(f"{repair} (worker's {directory} directory), then ask for the handoff "
+                           "again: claudlobby --json bot handoff worker."), refused
+    assert "--check has no request to read" in hint, refused
+    assert "svc_activation_handoff" not in worker.native.calls, worker.native.calls
+    assert not (bot_dir / "data/.handoff-request").exists()
+    worker.native.explicit_handoff = "handoff-saved"  # the fake saves .claude/session.md
+    asked_again = worker.call("bot", "handoff", "worker")["data"]
+    assert (asked_again["handoff"], asked_again["reason"]) == ("saved", "fresh_file_verified"), asked_again
+
+
+def test_a_refusal_no_directory_explains_keeps_the_generic_answer(cold, monkeypatch, capsys):  # noqa: F811
+    """#2935 item 14: a refusal that no directory explains keeps the generic answer. A
+    malformed .handoff-request under a healthy data/ refuses the request read, and the data/
+    it lies in is usable, so nothing is named: the generic message and hint, as before #2938's
+    named refusal, with nothing sent and the file left for inspection."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    request = worker.root / "runtime/bots/worker/data/.handoff-request"
+    request.write_text("{")
+    worker.native.calls.clear()
+    refused = worker.call("bot", "handoff", "worker", expected=6)
+    assert refused["error"]["message"] == "bot native or session readiness cannot be established", refused
+    assert refused["error"]["hint"] == ("inspect the exact private session; use bot restart for an "
+                                        "intentional bounce"), refused
+    assert refused["data"]["native_outcome"] == "unattempted", refused
+    assert "svc_activation_handoff" not in worker.native.calls, worker.native.calls
+    assert request.read_text() == "{"
+
+
+@pytest.mark.parametrize("case, handoff, reason", [
+    pytest.param("own-file-saved", "saved", "fresh_file_verified", id="own-file-saved"),
+    pytest.param("capture-from-before-the-request", "unknown", "unverified",
+                 id="capture-from-before-the-request"),
+    pytest.param("symlinked-per-directory-file", "saved", "fresh_file_verified",
+                 id="symlinked-per-directory-file"),
+    pytest.param("no-answer-from-the-door", "saved", "fresh_file_verified", id="no-answer-from-the-door"),
+    pytest.param("malformed-receipt", "saved", "fresh_file_verified", id="malformed-receipt"),
+])
+def test_the_door_verifies_the_save_its_script_waited_for(
+        cold, monkeypatch, capsys, tmp_path, test_cli, case, handoff, reason):  # noqa: F811
+    """#2927 items 9 and 10: bot handoff runs the real pre-stop-handoff.sh --explicit,
+    whose session saves through a fake pane (_pane_that_saves), and then verifies the
+    file its readers read, in one run. The session had its own file, an hour old, at
+    the request. A save the script saw reads saved only when the file holds a capture
+    written for the request: one stamped two minutes before it is fresh by age, and
+    the door refuses it. Item 10: a symlinked .claude/session.md beside the
+    session's own file refuses nothing, since only the session's own file is watched,
+    and the own file is the one verified (the readers refuse a symlinked one). Item 7:
+    with no answer from the CLI's door, the script watches .claude/session.md alone and
+    says so on stderr, which bot handoff passes on; the session's compatibility copy
+    there ends the wait, and the session's own file is still the one verified. Note 4 of
+    the #2929 review (#2927): a native-session receipt that cannot be read stops nothing
+    before the request, since nothing reads it there. The script's door says so on
+    stderr, which bot handoff passes on, and every reader then reads .claude/session.md,
+    where the session's compatibility copy is the save verified."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    own = handoff_file.session_owned(bot_dir, native_session.read(bot_dir)["session_id"])
+    legacy = handoff_file.legacy(bot_dir)
+    hour_ago = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    own.parent.mkdir(parents=True)
+    for path in (own, legacy):  # saved an hour ago: not recent
+        path.write_text(f"---\nlast_updated: {_stamp(hour_ago)}\n---\nolder context\n")
+        os.utime(path, (hour_ago.timestamp(), hour_ago.timestamp()))
+    now = datetime.now(timezone.utc)
+    if case == "symlinked-per-directory-file":
+        elsewhere = tmp_path / "elsewhere.md"
+        elsewhere.write_text(f"---\nlast_updated: {_stamp(now)}\n---\nnew context\n")
+        legacy.unlink()
+        legacy.symlink_to(elsewhere)
+    if case == "malformed-receipt":  # nothing reads it before the request
+        native_session._path(bot_dir).write_text("{\n")
+    # The session stamps its capture as it saves, after the request. A stamp taken
+    # here can fall in the second before the request's, and the door refuses that.
+    stamp = (shlex.quote(_stamp(now - timedelta(seconds=120))) if case == "capture-from-before-the-request"
+             else '"$(date -u +%Y-%m-%dT%H:%M:%SZ)"')
+    capture = shlex.quote("---\nlast_updated: %s\n---\nnew context\n")
+    save = f"printf -- {capture} {stamp} > {shlex.quote(str(own))}"
+    if case in ("no-answer-from-the-door", "malformed-receipt"):  # and clauDNA's compatibility copy
+        save += f" && printf -- {capture} {stamp} > {shlex.quote(str(legacy))}"
+    if case != "no-answer-from-the-door":
+        # The fixture installation's launcher has no runtime environment, so the CLI
+        # its composed bot.conf names gives the script no answer. A shim runs this
+        # checkout's CLI in its place, as an installation's launcher runs its own.
+        worker.installation.cli.write_text(f'#!/bin/sh\nexec {shlex.quote(str(test_cli))} "$@"\n')
+        worker.installation.cli.chmod(0o755)
+    pane = tmp_path / "pane"
+    pane.mkdir()
+    tmux = _pane_that_saves(pane, save)
+    worker.native.run_script = lambda directory, *_: _pre_stop_handoff(
+        pane, Path(directory), "--explicit", TMUX_BIN=str(tmux),
+        SESSION_HANDOFF_COMMAND="/handoff-save --auto",  # a bare command: unverifiable, so sent
+        PANE_SEND_SETTLE_S="0", PANE_SEND_SHOWN_TICKS="2", PANE_SEND_VERIFY_TICKS="1")
+    result, err = _handoff_with_stderr(worker, capsys, expected=0 if handoff == "saved" else 6)
+    assert (pane / "submitted").exists(), err
+    assert (result["data"]["handoff"], result["data"]["reason"]) == (handoff, reason), err
+    fell_back = f"bot handoff worker: handoff_files: no answer from _handoff-files watch; reading {legacy} alone"
+    assert (fell_back in err.splitlines()) is (case == "no-answer-from-the-door"), err
+    unreadable = (f"bot handoff worker: {bot_dir}: the native session receipt cannot be read "
+                  f"(native session receipt is invalid), so the session's own handoff cannot be "
+                  f"named and {legacy} is read instead")
+    assert err.splitlines().count(unreadable) == (1 if case == "malformed-receipt" else 0), err
+    assert legacy.is_symlink() is (case == "symlinked-per-directory-file")
 
 
 def test_live_restart_refuses_unconfirmed_native_identity(cold, monkeypatch, capsys):
@@ -971,6 +1491,42 @@ def test_planned_restart_waits_for_native_idle_and_resumes_exact_session(cold, m
     assert worker.native.actions == ["start"]
     assert "svc_activation_handoff" not in worker.native.calls
     assert not (bot_dir / "data/.handoff-request").exists()
+
+
+@pytest.mark.parametrize("stream", ["working", "broken", "closed", "none"])
+def test_a_stderr_the_idle_wait_cannot_write_to_stops_no_restart(cold, monkeypatch, capsys, stream):  # noqa: F811
+    """Item 9 of #2935: bot restart's planned checkpoint waits for the native session to go
+    idle, and says so on stderr every 30 s. That line had no guard, and it is printed in the
+    wait's handler for a busy session, where the handler beside it does not take what it
+    raises: a broken stderr ended the wait with a BrokenPipeError, which bot restart answered
+    as native state that cannot be established, and a closed one with a bare ValueError.
+    Broken, closed or never open (None, where print writes to stdout instead), the line is
+    lost, and the restart waits, then resumes the same session, as it does with a working
+    stderr, which gets the line. A host update's checkpoint waits in the same function."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    original = native_session.read(bot_dir)
+    worker.native.native_idle = False
+    waits = []
+    def become_idle(seconds):
+        waits.append(seconds)
+        worker.native.native_idle = True
+    monkeypatch.setattr(bot_operations.time, "sleep", become_idle)
+    worker.native.calls.clear()
+    stderr = {"working": io.StringIO(), "broken": _BrokenStream(), "closed": _closed_stream(),
+              "none": None}[stream]
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stderr", stderr)
+        restarted = worker.call("bot", "restart", "worker")["data"]
+    assert waits and worker.native.native_idle, "the restart never waited for native idle"
+    if stream == "working":
+        assert "waiting for native idle from com.example.worker" in stderr.getvalue()
+    assert (restarted["state"], restarted["handoff"]) == ("running", "native_session"), restarted
+    current = native_session.read(bot_dir)
+    assert current["session_id"] == original["session_id"]
+    assert current["process"] != original["process"] and current["pending"] is False
+    assert worker.native.actions == ["start"]
+    assert "svc_activation_handoff" not in worker.native.calls
 
 
 @pytest.mark.parametrize("receipt_state", ["pending", "unknown", "malformed", pytest.param(
@@ -1117,8 +1673,10 @@ def test_a_stop_waits_for_the_session_it_stopped_to_exit(cold, monkeypatch, caps
 
 
 def test_a_stop_whose_session_never_exits_still_reads_unverified(cold, monkeypatch, capsys):  # noqa: F811
-    """The wait is bounded: a session still in the cgroup at the bound refuses,
-    and the stop reads unverified, never stopped."""
+    """The wait is bounded: a quiet check that still refuses at the bound never
+    reads stopped. Here the count after it finds no process left in the cgroup,
+    so the refusal's cause is unknown and the stop reads unverified; processes
+    still left are named instead (#2981, tests/test_stop_session_still_exiting.py)."""
     worker = _worker_cli(cold, monkeypatch, capsys)
 
     def still_exiting(*args, **kwargs):

@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 
 from .context import native_environment
+from .credentials import DeclarationsUnreadable, declared_by_bot
 from .operation_context import resolve_operation_scope
 from .runtime_admission import mutation_admission, runtime_release_id, runtime_provenance, bound_runtime_release
 
@@ -17,6 +19,41 @@ class CredentialCheckError(RuntimeError):
     def __init__(self, reason: str, *, effect_attempted: bool = False):
         self.effect_attempted = effect_attempted
         super().__init__(reason)
+
+
+#: One `--declares` value: a credential's variable name, then the surface
+#: declaring it, `mcp/<name>` or `integration/<name>` for a library file, whose
+#: name may hold any text but a control character, `git_credentials/<org>` for
+#: an org a bot names in its `git_credentials` (#2969), or `telegram/<bot>` for
+#: a bot's `telegram.token_env`. The probe's parser
+#: holds the same shape (cli-context.sh); checking it here first names a value
+#: it would refuse, where its refusal would read as a probe that may have run.
+_DECLARATION = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*=(?:mcp|integration|git_credentials|telegram)/[^\x00-\x1f\x7f-\x9f]+")
+
+
+def fleet_declarations(fleet, paths) -> list[str]:
+    """``VAR=SURFACE`` for each credential the activated roster declares (#1213).
+
+    Each bot's declarations come from ``credentials.declared_by_bot``, the one
+    walk the reconcile and doctor doors read too (#2968): its MCP fragments and
+    integrations, instance names applied, the GitHub App's three variables for
+    a bot with ``github_app:``, the variable holding each org's push token in
+    its ``git_credentials`` (#2969), and the variable its ``telegram.token_env``
+    names. A bot whose walk raises refuses the check: read as declaring
+    nothing, its credentials would go unprobed with no word said.
+    """
+    declared: set[str] = set()
+    for name in sorted(fleet.bots):
+        try:
+            needed = declared_by_bot(name, fleet.bots[name], paths)
+        except DeclarationsUnreadable as exc:
+            raise CredentialCheckError(str(exc)) from exc
+        declared.update(f"{req.name}={req.origin}" for req in needed)
+    for item in sorted(declared):
+        if not _DECLARATION.fullmatch(item):
+            raise CredentialCheckError(f"a declaration the probe cannot take: {item!r}")
+    return sorted(declared)
 
 
 @dataclass(frozen=True)
@@ -60,6 +97,7 @@ def check_credentials(*, root: Path, fleet: str | None) -> CredentialCheckResult
         if destination.paths.runtime_bots.resolve() != destination.paths.runtime_bots:
             raise CredentialCheckError("fleet bot runtime is redirected")
 
+        declarations = fleet_declarations(destination.fleet, destination.paths)
         state_path = root / "state/creds-check" / f"{destination.fleet.name}.json"
         log_path = root / "state/logs/creds-check.log"
         env = {**os.environ, **native_environment(destination.paths, current=release),
@@ -76,6 +114,8 @@ def check_credentials(*, root: Path, fleet: str | None) -> CredentialCheckResult
                    "--bots-dir", str(destination.paths.runtime_bots)]
         for bot in sorted(destination.fleet.bots):
             command.extend(("--bot", bot))
+        for item in declarations:
+            command.extend(("--declares", item))
         try:
             result = subprocess.run(command, env=env, capture_output=True, text=True,
                                     check=False, timeout=600)

@@ -6,7 +6,7 @@ Two update classes, two mechanisms:
 
 | Update type | Stays current (download) | Applied to a *running* bot | Restart? | Cadence |
 |---|---|---|---|---|
-| Selected plugin cache | `claudlobby fleet reload` refreshes plugins through `claudlobby/_runtime_scripts/reload-fleet.sh` | Keepalive sends `/reload-plugins` + `/reload-skills` when idle | **No** | Daily, `03:30`, + on-demand |
+| Selected plugin cache | `claudlobby fleet reload` refreshes plugins through `claudlobby/_runtime_scripts/reload-fleet.sh` | Keepalive sends `/reload-plugins` + `/reload-skills` when idle | **No** | Daily, `03:30` plus one minute for each fleet before this one on the host, + on-demand |
 | Claude Code binary | `npm install -g @anthropic-ai/claude-code@latest` (`claudlobby/_runtime_scripts/update-claude-code.sh`) | new `claude` process at next start | **Yes** (binary swap) | Downloaded daily at `04:00`; applied via natural restarts + a weekly worker-only restart, `Sun 05:00` |
 
 Binary updates take effect on the next session start. Framework and authored configuration updates use the common Git updater, which saves and stops affected consumers before publishing shared runtime files. Plugin refresh remains a separate idle-gated operation.
@@ -23,6 +23,8 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 ```
 
 `apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
+
+`status` prints the update record's own fields under `update`, led by `phase` and `target`, with every other field at its usual path (`request_id`, `config_fingerprint`, `stage_error`, `runtime_wait` and the rest). It leaves out the six collections that grow with the units and files an update touches: `consumers`, `scope`, `quiet`, `candidate_config`, `publication` and `health_errors`, which holds one error for each unit that reported one. `omitted` counts them instead: each one's bytes and units or entries (for `health_errors`, the units that reported an error), and how many consumers are in each state of `park`, `stop`, `restore` and `checkpoint_state`. `record_written_at` is when the updater last saved the record, not when it reached its phase. `host update status --full` prints the whole record, each unit's progress and health error included (#2783, #2915).
 
 `config diff FINGERPRINT` reads the exact retained Git render. `config diff` without a fingerprint compares committed owned generated outputs with current disk state; it does not silently adopt pending authored edits. `--bot` limits that current report to the selected bot. Both reports expose metadata/digests, never secret bytes. `content` means bytes/kind/link/tree entries differ; `mode` means permissions alone differ; `unchanged` means the compared owned state matches. Ensured directories own their mode, not mutable children.
 
@@ -48,7 +50,7 @@ Conversion is a one-time mode of the same updater, not a second activation servi
 
 ```bash
 "$CLI" --root "$DATA" host update apply FULL_COMMIT --convert-sealed --prepare-only --json
-"$CLI" --root "$DATA" host update status --json
+"$CLI" --root "$DATA" host update status --full --json
 "$CLI" --root "$DATA" config diff CONFIG_FINGERPRINT --json
 ```
 
@@ -544,9 +546,10 @@ here — tracked as #1732.
 
 ## Mechanism 1 — daily selected-fleet plugin refresh
 
-The `reload-fleet` timer calls the installation's `claudlobby fleet reload` at `03:30`. The public command uses the committed configuration’s fleet roster and plugin list, then calls the packaged `claudlobby/_runtime_scripts/reload-fleet.sh` owner.
+The `reload-fleet` timer calls the installation's `claudlobby fleet reload` at `03:30`, one minute later for each fleet before its own on the host (`slot: true` in `claudlobby/system.yaml`), so no two fleets' reloads start in the same second. The public command uses the committed configuration’s fleet roster and plugin list, then calls the packaged `claudlobby/_runtime_scripts/reload-fleet.sh` owner.
 
 1. Under a fleet-wide lock (`with_lock`), runs `claude plugin update` for each `FLEET_PLUGINS_REQUIRED` — refreshes the shared host plugin cache (`~/.claude/plugins/cache/`).
+   Each update names the user scope (`--scope user`), so the directory the command runs from does not choose the installation: with no scope, Claude Code updates the local entry of a directory that has one in `installed_plugins.json`, and the user entry stays as it was (#3088).
 2. Drops `data/.reload-pending` on each **running bot in the committed configuration**. It does not send any keystroke itself.
 
 The timer never composes or enrolls native units. Changes to authored configuration, composed skills, or native enrollment go through the same managed Git updater.
@@ -564,6 +567,8 @@ Runnable **on-demand** as `claudlobby --root DATA --fleet FLEET fleet reload`; i
 **Applies to every running bot, managers included** — live reload is free and lossless, so there's no reason to exclude managers here (contrast Mechanism 2).
 
 **Loud-failure contract:** a failed `claude plugin update` aborts before any marker is dropped and raises `emit_failure_alert` (fleet event + manager tmux nudge + Telegram escalation on critical failure).
+
+A bot start updates its required plugins too (`plugin_ensure`, with the same `--scope user`). A failed update there does not stop the start: once the bot is up, the start raises `plugin_update_failed` through the same primitive, one alert per start naming each update that failed (#3090).
 
 ## Mechanism 2 — weekly lossless worker restart (binary)
 
@@ -607,7 +612,8 @@ Before a planned stop, the shared owner waits within its existing bounded wait
 for an empty idle prompt, without sending a message. Identity or account drift
 refuses immediately. It retains a bounded transcript prefix proof and rechecks it
 after the native stop has proved quiet. The updater keeps the same request while
-waiting; `host update status` reports its consumer checkpoint state. Deliberately
+waiting; `host update status` counts its consumers in each checkpoint state, and
+`host update status --full` shows each consumer's. Deliberately
 stopped bots and timer schedules retain their original intent.
 
 `start-bot.sh` resumes only the retained UUID with `--resume`, preserving current
@@ -624,8 +630,11 @@ place of the current one. The launch starts it with `--session-id`, as it retrie
 any launch that never reached SessionStart; the retired process cannot claim it,
 and its transcript stays on disk. The restart succeeds only once SessionStart
 has confirmed the new UUID. Every fresh UUID, this one included, first submits
-`SESSION_RESUME_COMMAND` when `.claude/session.md` is under `RESUME_MAX_AGE_S`
-(86400 s) old, then the authored startup prompt. A self restart into a fresh
+`SESSION_RESUME_COMMAND` when the handoff is under `RESUME_MAX_AGE_S` (86400 s)
+old, then the authored startup prompt. The handoff is the one the replaced
+session saved (the renewal records which session it replaced): its own
+`R/sessions/<native session ID>/handoff.md` when it has one, else
+`.claude/session.md`. A self restart into a fresh
 session also requires a handoff under 300 s old, when it is requested and again
 after the idle wait. If the unit restart fails after the new UUID is retained,
 the old session runs on and a restart that would continue it refuses; `bot
