@@ -904,49 +904,61 @@ test('one recorded conversation choice reopens its exact thread and keeps the bo
       recipient_alias: recipient, recipient_short: 'Lead', occurred_at}],
   });
   const original = thread('local::chain:first', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:01Z');
+  const sameTime = {...original, key: 'local::chain:another-at-same-time'};
   const repeated = thread('local::chain:later', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:05Z');
   const other = thread('other::chain:first', 'other::human:requester', 'Other / Requester', 'other::bot:team/lead');
-  const recent = {state: 'ok', data: {threads: [other, repeated, original]}};
+  const all = [other, repeated, original, sameTime];
+  const recent = {state: 'ok', data: {threads: all}};
+  const element = (id = '') => ({
+    id, children: [], dataset: {},
+    querySelectorAll() { return []; },
+    appendChild(child) { this.children.push(child); },
+    replaceChildren(fragment) { this.children = fragment.children; },
+  });
   const nodes = new Map(['room-focus', 'room-bot', 'room-participant', 'room-message-bot',
-    'search', 'search-results', 'channel'].map(id => [id, {id}]));
-  const rendered = [];
-  const document = {getElementById: id => nodes.get(id)};
+    'search', 'search-results', 'channel'].map(id => [id, element(id)]));
+  const document = {getElementById: id => nodes.get(id), createDocumentFragment: element, createElement: element};
+  const channel = nodes.get('channel');
+  const rendered = () => channel.children.map(node => node.dataset.key || node.textContent);
   const state = {document, clip: (text, limit) => text.slice(0, limit), esc: String, ago: () => '1m ago',
     clearTimeout() {}, searchTimer: null, nudgeReason: () => null,
     rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
-    rosterMessageRecipient: () => lead,
-    renderChannel(env) {
-      state.paintConversationFocus();
-      rendered.push(Array.from(state.focusedThreads(env.data.threads), t => t.key));
-    },
+    rosterMessageRecipient: () => lead, currentFleet: null, activityRecovery: null,
+    threadArticle: t => ({dataset: {key: t.key}}), checkinArticle: () => element('check-ins'),
+    renderActivityRecovery() {},
+    renderState: (_el, env, {idleWhenEmpty}) => idleWhenEmpty(env.data),
   };
   const focus = inspectionApp.slice(inspectionApp.indexOf('const $ ='), inspectionApp.indexOf('// Plain-language transmission states'));
   const title = inspectionApp.slice(inspectionApp.indexOf('function threadTitle('), inspectionApp.indexOf('function channelReceiptKey('));
-  runInNewContext(focus + title + '\nfunction load(env) { conversationSnapshot = env; renderChannel(env); }', state);
+  const channelRender = inspectionApp.slice(inspectionApp.indexOf('function renderChannel('), inspectionApp.indexOf('// WHY a card'));
+  runInNewContext(focus + title + channelRender, state);
   const change = (id, value) => nodes.get(id).onchange({target: {value}});
-  state.load(recent);
+  state.renderChannel(recent);
   const choices = nodes.get('room-focus').innerHTML;
   assert.match(choices, /Recorded conversations/);
   assert.ok(choices.includes(goal) && choices.includes('Local / Requester') && choices.includes('Other / Requester'));
   const option = key => choices.match(new RegExp(`value="thread/${key}">([^<]+)</option>`))[1];
   assert.notEqual(option(original.key), option(repeated.key));
+  assert.ok(option(sameTime.key));
   nodes.get('search').value = 'earlier search';
   nodes.get('channel').hidden = true;
   change('room-bot', 'thread/' + original.key);
-  assert.deepEqual(rendered.at(-1), [original.key]);
+  assert.deepEqual(rendered(), [original.key]);
   assert.equal(nodes.get('channel').hidden, false);
   assert.equal(nodes.get('room-message-bot').disabled, true);
-  state.load({state: 'ok', data: {threads: [other]}});
-  assert.deepEqual(rendered.at(-1), []);
+  for (const data of [{threads: []}, {threads: [other], checkins: [{}]}]) {
+    state.renderChannel({state: 'ok', data});
+    assert.deepEqual(rendered(), ['No matching conversation in this recent window.']);
+  }
   assert.match(nodes.get('room-focus').innerHTML, /Conversation outside this recent window/);
   state.resetConversationFocus();
-  state.load(recent);
-  assert.deepEqual(rendered.at(-1), [other.key, repeated.key, original.key]);
+  state.renderChannel(recent);
+  assert.deepEqual(rendered(), all.map(t => t.key));
   change('room-bot', 'thread/' + other.key);
-  assert.deepEqual(rendered.at(-1), [other.key]);
+  assert.deepEqual(rendered(), [other.key]);
   change('room-bot', lead.alias);
   change('room-participant', original.messages[0].sender_alias);
-  assert.deepEqual(rendered.at(-1), [repeated.key, original.key]);
+  assert.deepEqual(rendered(), [repeated.key, original.key, sameTime.key]);
   assert.equal(nodes.get('room-message-bot').disabled, false);
 });
 
