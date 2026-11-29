@@ -13,6 +13,7 @@ import os
 import stat
 import tempfile
 import platform
+from contextlib import ExitStack
 from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
@@ -160,6 +161,49 @@ def conversion_baseline(store, package, *, require_authored=True):
     return baseline
 
 
+def _prepare_initial_unit_directory(directory, manager, directories):
+    """Create only the catalog-confirmed persistent Linux user placement."""
+    if manager != "Linux" or directory not in directories or os.path.lexists(directory):
+        return
+    import pwd
+
+    uid = os.getuid()
+    try:
+        home = Path(pwd.getpwuid(uid).pw_dir)
+    except KeyError as exc:
+        raise UpdateError("initial native directory requires a registered local home") from exc
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    if (home.anchor != "/" or home == Path("/") or directory != config / "systemd/user"
+            or not directory.is_relative_to(home) or ".." in directory.parts):
+        return
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    home_index = len(home.parts) - 1
+    try:
+        with ExitStack() as descriptors:
+            parent = None
+            for index, component in enumerate(directory.parts):
+                try:
+                    child = os.open(component, flags, dir_fd=parent)
+                except FileNotFoundError:
+                    if index <= home_index:
+                        raise
+                    try:
+                        os.mkdir(component, mode=0o700, dir_fd=parent)
+                    except FileExistsError:
+                        pass  # A concurrent create must pass the same checks below.
+                    else:
+                        os.fsync(parent)
+                    child = os.open(component, flags, dir_fd=parent)
+                descriptors.callback(os.close, child)
+                info = os.fstat(child)
+                if index >= home_index and (info.st_uid != uid or info.st_mode & 0o022):
+                    raise UpdateError("initial native directory requires a private, owned path")
+                parent = child
+    except OSError as exc:
+        raise UpdateError("initial native directory could not be safely prepared") from exc
+
+
 def prepare_operation(store, rendered, adapter, install_directory, interpreter, request_id, *, initialize=False):
     """Prepare immutable inputs/dependencies; explicit initialization writes no schema here."""
     store._assert_locked()
@@ -204,7 +248,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     else:
         current = read_current_config(store.root, installation=store.installation)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
-    manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if manager != platform.system():
         raise UpdateError("native manager differs from current host")
     placement = {'manager': manager, 'domain': baseline.domain if baseline is not None else domain,
@@ -225,6 +269,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if record["candidate_config"] != candidate or record["previous_config"] != previous:
             raise UpdateError("prepared effective configuration changed")
     else:
+        if initialize:
+            _prepare_initial_unit_directory(install_directory, manager, directories)
         rows = freeze_service_intent(current, adapter, install_directory,
                                      candidate_snapshot=candidate, rendered=rendered, baseline=baseline)
         scope = consumer_scope(rows)
