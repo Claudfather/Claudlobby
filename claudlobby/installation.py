@@ -1449,7 +1449,7 @@ def _setup_status(installation, environment, cancelled, *, seconds=10):
         if cancelled():
             raise InterruptedError
         process = subprocess.Popen([str(host), "-I", "-S", "-B", str(updater), "--root", str(installation.data_root),
-                                    "host", "update", "status", "--json"],
+                                    "host", "update", "status", "--full", "--json"],
                                    env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         deadline = time.monotonic() + seconds

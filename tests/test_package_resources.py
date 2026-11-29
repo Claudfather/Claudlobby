@@ -705,7 +705,7 @@ def test_setup_continuation_exec_releases_old_lease_waits_without_source_then_lo
     _setup_status_entry(installation,"""import json,os,sys
 from pathlib import Path
 root=Path(sys.argv[sys.argv.index('--root')+1])
-assert sys.argv[-4:]==['host','update','status','--json']
+assert sys.argv[-5:]==['host','update','status','--full','--json']
 assert not any(name.startswith('claudlobby') for name in sys.modules)
 assert sys.flags.isolated and sys.flags.no_site
 with (root/'status-reads').open('a') as f:f.write(str(os.getpid())+'\\n')

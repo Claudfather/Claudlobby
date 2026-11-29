@@ -1226,13 +1226,14 @@ class LocalRunner(original):
   launcher=args[:2]==[str(python),"-I"]
   with log.open("a") as stream: stream.write(json.dumps({"args":args,"launcher":launcher,
    "env":env==(m.update_environment(home) if launcher else m.fixed_environment(home))})+"\\n")
-  if launcher and args[9] in updater:
-   # The stand-in for host update apply|continue: an exit, its output and
-   # optionally the record the updater left.
-   code,out,*left=updater[args[9]]
+  key=" ".join(args[9:]) if launcher and " ".join(args[9:]) in updater else args[9] if launcher else None
+  if key in updater:
+   # The stand-in for host update apply|continue, or for one exact status read: an
+   # exit, its output and optionally the record the updater left.
+   code,out,*left=updater[key]
    if left: Path(left[0][0]).write_text(left[0][1])
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
-  assert not launcher or args[9:]==["status","--json"], args
+  assert not launcher or args[9:]==["status","--full","--json"], args
   return super().__call__(args,env=env,timeout=timeout)
 m.Runner=LocalRunner
 raise SystemExit(m.update_main(action))
@@ -1246,7 +1247,8 @@ def update_frame(**value):
 
 def invoke_update(tmp_path, home, action, request, updater=None):
     """One update action against the fixture preparation. The real launcher answers
-    `host update status --json`; `updater` stands in for `host update apply|continue`."""
+    `host update status --full --json`; `updater` stands in for `host update apply|continue`,
+    or for one status read named by its whole arguments."""
     driver, log = tmp_path / "update-driver.py", tmp_path / "children.jsonl"
     driver.write_text(UPDATE_DRIVER)
     log.write_text("")
@@ -1463,7 +1465,7 @@ def test_update_status_reads_the_recorded_and_installed_revisions(tmp_path, loca
     assert answer["update"] is None and snapshot(home) == before
     # The record is the updater's own read, through the launcher's update route.
     assert [child["args"][5:] for child in children if child["launcher"]] == [
-        ["--root", str(family / "data"), "host", "update", "status", "--json"]]
+        ["--root", str(family / "data"), "host", "update", "status", "--full", "--json"]]
     for compare, relation in ((revision, "same"), ("f" * 40, "other")):
         result, answer, _children = invoke_update(tmp_path, home, "update-status",
                                                   update_frame(compare_revision=compare))
@@ -1507,6 +1509,22 @@ RECORDS = {
     "done": ("update", {"phase": "done", "job_dispatch": {"state": "finished", "attempt": 1}},
              {"kind": "update", "phase": "done", "failed": False, "health_errors": []}),
 }
+
+
+def test_update_status_reads_an_updater_from_before_full(tmp_path, local_install_source):
+    """An updater installed before #2914 has no --full: argparse exits 2, and `status --json`
+    prints the whole record. The read asks again without --full and reports that record."""
+    _remote, _wheels, revision = local_install_source
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
+    record = _record(home, revision, "start", phase="done", job_dispatch={"state": "finished", "attempt": 1},
+                     health_errors={"b.service": "x", "a.timer": "y"})
+    whole = json.dumps({"read_only": True, "update": record}, sort_keys=True) + "\n"
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), updater={
+        "status --full --json": [2, ""], "status --json": [0, whole]})
+    assert result.returncode == 0, answer
+    assert answer["update"]["health_errors"] == ["a.timer", "b.service"]
+    assert answer["update"]["failed"] is True
+    assert _launched(children, "status") == [["status", "--full", "--json"], ["status", "--json"]]
 
 
 @pytest.mark.parametrize("name", sorted(RECORDS))
