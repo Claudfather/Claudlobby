@@ -59,10 +59,9 @@ function paintConversationFocus() {
   const recorded = threads.map(t => {
     const first = t.messages[0];
     const title = threadTitle(t, first ? nudgeReason(first, t) : null);
-    if (!first) return [THREAD_OPTION + t.key, title];
-    const at = new Date(first.occurred_at || "");
+    const at = new Date(first?.occurred_at || "");
     const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.toLocaleString()}`;
-    const label = `${title} · ${first.sender_short} → ${first.recipient_short || "—"}${when}`;
+    const label = first ? `${title} · ${first.sender_short} → ${first.recipient_short || "—"}${when}` : title;
     return [THREAD_OPTION + t.key, label];
   });
   const selected = conversationFocus.thread ? THREAD_OPTION + conversationFocus.thread : conversationFocus.bot;
