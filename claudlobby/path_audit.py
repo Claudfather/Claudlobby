@@ -550,19 +550,32 @@ def denied_source_paths(
 # argument, e.g. ``Read(/abs)``, ``Bash(python3 /abs/x)``, ``Edit(${FLEET_ROOT}/x)``.
 # A bare tool (``Edit``) or an mcp glob (``mcp__github__*``) has no ``(spec)`` and
 # is never a path.
-_GRANT_SPEC_RE = re.compile(r"^[A-Z][A-Za-z0-9]*\((.*)\)$", re.DOTALL)
+_GRANT_SPEC_RE = re.compile(r"^([A-Z][A-Za-z0-9]*)\((.*)\)$", re.DOTALL)
 
 
 def classify_grant_paths(grant: str, decls: list[ExternalDecl]) -> list[str]:
-    """Denied absolute paths inside a ``Tool(spec)`` grant's argument — the ``/abs``
-    in ``Read(/abs)`` or the ``/abs/x`` in ``Bash(python3 /abs/x)``. The spec is
-    scanned word-split (a Bash grant is a command line); a bare tool or an mcp
-    glob has no spec and is clean. Path-headed grants must anchor or declare like
-    any other source value."""
+    """Denied absolute paths inside a ``Tool(spec)`` grant's argument.
+
+    An absolute Claude Code Read or Edit pattern is one path. Other specs
+    retain the word-split scan used for command lines such as Bash. A bare
+    tool or an MCP glob has no spec.
+    """
     m = _GRANT_SPEC_RE.match(grant)
     if not m:
         return []
-    return denied_source_paths(m.group(1), decls, word_split=True)
+    tool, spec = m.groups()
+    if tool in {"Read", "Edit"} and spec.startswith("//"):
+        # Reject traversal before normalizing, and avoid interpreting escape
+        # sequences as a different project root than the declared literal path.
+        if ".." in spec.split("/") or "\\" in spec:
+            return [spec]
+        path = _normalize_rule_path(spec)
+        literal_decls = [
+            decl for decl in decls
+            if not any(char in decl.path.removesuffix("/**") for char in "*?[]\\")
+        ]
+        return [] if match_external(path, literal_decls) else [path]
+    return denied_source_paths(spec, decls, word_split=True)
 
 
 def is_anchor_headed(value: str) -> bool:

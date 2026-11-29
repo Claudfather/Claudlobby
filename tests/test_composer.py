@@ -6312,31 +6312,45 @@ def test_no_retired_hook_is_composed(tmp_path):
 
 
 @pytest.mark.parametrize("bot_id", ["lead", "engineer", "reviewer"])
-def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp_path, bot_id, monkeypatch):
+@pytest.mark.parametrize(("project_name", "project_key"), [
+    ("project", "project"),
+    ("Project: local (2024)", "project-local-2024"),
+])
+def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
+    tmp_path, bot_id, project_name, project_key, monkeypatch,
+):
     monkeypatch.setenv("HOME", str(tmp_path))
     from claudlobby.commands.setup import _template_config
     from claudlobby.config import load_fleet_snapshot
-    from claudlobby.composer import compose_claude_md
-    project = tmp_path / "project"; project.mkdir()
+    from claudlobby.composer import render_bot_files, resolve_mount_sources
+    project = tmp_path / project_name; project.mkdir()
     content = _template_config("local-project", "local-team", None, "Review this project", project_directory=str(project))
     fleet, defaults = load_fleet_snapshot(tmp_path / "fleet.yaml", content, None)
     bot = fleet.bots[bot_id]; paths = _make_paths(tmp_path / "data")
-    from claudlobby.composer import resolve_mount_sources
     assert resolve_mount_sources(bot, paths.bot_runtime(bot_id), lambda _: None) == {"project": project}
-    settings = compose_settings_local(bot, fleet, paths)
-    mcp = compose_mcp_json(bot, paths)
+    files = render_bot_files(bot, fleet, paths)
+    settings = json.loads(files[".claude/settings.local.json"].content)
+    mcp = json.loads(files[".mcp.json"].content)
     assert not mcp.get("mcpServers")
     assert not fleet.plugins.required and bot.expertise == ["local-project"]
     allow = settings["permissions"]["allow"]
     assert "Bash" not in allow and "Bash(*)" not in allow
     assert not any("gh " in rule or "github" in rule.lower() for rule in allow)
     assert "Read(./mounts/project/**)" in allow
+    project_rule = f"/{project}/**"
+    assert f"Read({project_rule})" in allow
+    assert {rule for rule in allow if rule.startswith(("Edit(//", "Write(//"))} == (
+        {f"Edit({project_rule})"} if bot_id == "engineer" else set()
+    )
+    assert "Edit" not in allow and "Write" not in allow
+    assert bot.permission_mode == "default"
+    assert "additionalDirectories" not in settings["permissions"]
     if bot_id == "engineer":
-        assert {"Edit(./mounts/project/**)", "Write(./mounts/project/**)"} <= set(allow)
+        assert "Edit(./mounts/project/**)" in allow
         assert "Obtain any required approval before running test commands" in bot.mission
-    elif bot_id == "reviewer":
-        assert {"Edit", "Write"} <= set(settings["permissions"]["deny"])
-    instructions = compose_claude_md(bot, fleet, paths)
+    if bot_id == "reviewer":
+        assert {"Edit", "Write", "NotebookEdit"} <= set(settings["permissions"]["deny"])
+    instructions = files["CLAUDE.md"].content
     assert "Do not seek or invent work" in instructions
     assert "explicitly assigned task" in instructions
     assert "All work lands via PR" not in instructions and "gh pr create" not in instructions
@@ -6358,7 +6372,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(tmp
             "in the existing host thread."
         ) in prose
         # The approved folder is the project the lead admits work against (41-05).
-        assert f"| project | {project} |  | review |" in instructions
+        assert f"| {project_key} | {project} |  | review |" in instructions
         assert "task admit --project KEY" in instructions
         assert "Use `assignment deliver --text` for both handoffs" in prose
         assert "lead copies that exact path into a distinct reviewer assignment on the same task" in prose

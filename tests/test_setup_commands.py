@@ -1023,6 +1023,8 @@ def test_revenue_template_projects_are_unchanged_by_project_mounts():
     content = setup._template_config("revenue-web-app", "shop", "example-org/shop", "Improve checkout tests")
     fleet, _ = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
     assert all(not bot.mounts for bot in fleet.bots.values())
+    assert all(not any(rule.startswith(("Read(//", "Edit(//", "Write(//"))
+                       for rule in bot.tool_permissions.allow) for bot in fleet.bots.values())
     assert set(fleet.projects) == {"shop"}
     assert (fleet.projects["shop"].repos, fleet.projects["shop"].directory) == (["example-org/shop"], None)
     assert derived_project_sources(fleet.projects) == ["scope.repos"]
@@ -1040,8 +1042,12 @@ def test_local_template_refuses_unsafe_or_mixed_scope(tmp_path, monkeypatch):
     for name in (".claude", ".ssh", ".config"):
         (tmp_path/name).mkdir()
     outside = tmp_path.parent / (tmp_path.name + "-outside"); outside.mkdir()
+    pattern_directories = [tmp_path / f"project{syntax}" for syntax in ("*", "?", "[range]", "\\escape")]
+    for directory in pattern_directories:
+        directory.mkdir()
     for path in (None, "relative", "/", str(Path.home()), str(link), str(tmp_path / "missing"),
-                 str(tmp_path/".claude"), str(tmp_path/".ssh"), str(tmp_path/".config"), str(outside), str(tmp_path/"project*")):
+                 str(tmp_path/".claude"), str(tmp_path/".ssh"), str(tmp_path/".config"), str(outside),
+                 *map(str, pattern_directories)):
         with pytest.raises(CommandFailure):
             setup._template_config("local-project", "local-team", None, "Review local code", project_directory=path)
     with pytest.raises(CommandFailure):
