@@ -18,9 +18,12 @@ import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel } from "./workspace-display.js";
 
 const $ = (id) => document.getElementById(id);
+// A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
+const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
 function focusedThreads(threads) {
-  const {bot, other} = conversationFocus;
+  const {bot, other, thread} = conversationFocus;
+  if (thread) return threads.filter(t => t.key === thread);
   if (!bot) return threads;
   return threads.filter(t => t.messages.some(m => other
     ? m.sender_alias === bot && m.recipient_alias === other || m.sender_alias === other && m.recipient_alias === bot
@@ -36,25 +39,53 @@ function updateRoomHeading() {
   const selected = activeRoom(), team = fleets.find(f => f.alias === selected);
   heading.textContent = team?.display_label || (selected === "all" ? "All teams" : selected);
 }
+function clearRoomSearch() {
+  clearTimeout(searchTimer); searchTimer = null;
+  $("search").value = ""; $("search-results").hidden = true; $("channel").hidden = false;
+}
 function paintConversationFocus() {
   const root = $("room-focus");
   if (root?.id !== "room-focus") return;
   const identities = typeof rosterIdentities === "undefined" ? [] : [...rosterIdentities.values()]
     .filter(a => conversationIdentity(a.uid));
-  if (!identities.some(a => a.alias === conversationFocus.bot)) conversationFocus = {bot:"",other:""};
+  if (conversationFocus.bot && !identities.some(a => a.alias === conversationFocus.bot)) conversationFocus = {bot:"",other:""};
+  const threads = conversationSnapshot?.data?.threads || [];
   const participants = new Map();
-  for (const thread of conversationSnapshot?.data?.threads || []) for (const m of thread.messages)
+  for (const thread of threads) for (const m of thread.messages)
     for (const side of ["sender","recipient"]) if (m[side + "_alias"])
       participants.set(m[side + "_alias"], m[side + "_short"] || m[side + "_alias"]);
   if (!participants.has(conversationFocus.other)) conversationFocus.other = "";
   const options = (rows, selected) => rows.map(([id,label]) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(label)}</option>`).join("");
+  const recorded = threads.map(t => {
+    const first = t.messages[0];
+    const title = threadTitle(t, first ? nudgeReason(first, t) : null);
+    const at = new Date(first?.occurred_at || "");
+    const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.toLocaleString()}`;
+    const label = first ? `${title} · ${first.sender_short} → ${first.recipient_short || "—"}${when}` : title;
+    return [THREAD_OPTION + t.key, label];
+  });
+  const selected = conversationFocus.thread ? THREAD_OPTION + conversationFocus.thread : conversationFocus.bot;
+  if (conversationFocus.thread && !recorded.some(([key]) => key === selected))
+    recorded.unshift([selected, "Conversation outside this recent window"]);
+  const bots = identities.map(a => [a.alias, a.short || participants.get(a.alias) || a.alias]);
+  const group = (label, rows) => rows.length ? `<optgroup label="${label}">${options(rows, selected)}</optgroup>` : "";
   const focused = document.activeElement?.id;
-  root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">Whole team</option>${options(identities.map(a=>[a.alias,a.short || participants.get(a.alias) || a.alias]),conversationFocus.bot)}</select></label>
+  root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">Whole team</option>
+    ${group("Recorded conversations", recorded)}${group("By bot", bots)}</select></label>
     <label>With <select id="room-participant"${conversationFocus.bot ? '' : ' disabled'}><option value="">Anyone</option>${options([...participants].filter(([id])=>id !== conversationFocus.bot),conversationFocus.other)}</select></label>
     <button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' disabled'}>Message bot</button>
     <small>Recent recorded threads, not complete message history. Whole threads may include other participants.</small>`;
   const repaint = () => { if (conversationSnapshot) renderChannel(conversationSnapshot); };
-  $("room-bot").onchange = event => {conversationFocus = {bot:event.target.value,other:""};repaint();};
+  $("room-bot").onchange = event => {
+    const value = event.target.value;
+    if (value.startsWith(THREAD_OPTION)) {
+      const thread = value.slice(THREAD_OPTION.length);
+      if (!conversationSnapshot?.data.threads.some(t => t.key === thread)) return;
+      conversationFocus = {bot:"",other:"",thread};
+      clearRoomSearch();
+    } else conversationFocus = {bot:value,other:""};
+    repaint();
+  };
   $("room-participant").onchange = event => {conversationFocus.other = event.target.value;repaint();};
   const recipient = identities.find(a => a.alias === conversationFocus.bot);
   const allowed = recipient && rosterMessageRecipient(recipient.uid);
@@ -461,7 +492,7 @@ function renderChannel(env) {
   if (typeof refreshRoomBot === "function") refreshRoomBot();
   const el = $("channel");
   const retryFocused = !!activityRecovery && activityRecovery.button === document.activeElement;
-  if (renderState(el, env, { idleWhenEmpty: (d) => !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
+  if (renderState(el, env, { idleWhenEmpty: (d) => !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
     renderActivityRecovery(env, retryFocused); return;
   }
   const existing = new Map(
@@ -472,7 +503,7 @@ function renderChannel(env) {
   // fleet-qualified names under `all`, so a card kept across a tab switch
   // showed the previous room's names (live on the Mini, U follow-up)
   const room = currentFleet || "all";
-  if (env.data.checkins?.length || env.data.checkins_state === 'unavailable') {
+  if (!conversationFocus.thread && (env.data.checkins?.length || env.data.checkins_state === 'unavailable')) {
     let article = checkinArticle(env.data);
     const prev = existing.get('lead-checkins');
     if (prev?.dataset.room === room) {
@@ -507,7 +538,7 @@ function renderChannel(env) {
     }
     frag.appendChild(article);
   }
-  if (!threads.length && conversationFocus.bot) {
+  if (!threads.length && (conversationFocus.bot || conversationFocus.thread)) {
     const empty = document.createElement("p"); empty.className = "dim";
     empty.textContent = "No matching conversation in this recent window."; frag.appendChild(empty);
   }
@@ -2770,8 +2801,7 @@ async function openRoomBot(identity) {
     const actor = conversationIdentity(snapshot.identity.uid);
     if (!actor) { refreshRoomBot(); return; }
     conversationFocus = {bot:actor.alias,other:""};
-    clearTimeout(searchTimer); searchTimer = null;
-    $("search").value = ""; $("search-results").hidden = true; $("channel").hidden = false;
+    clearRoomSearch();
     closeRoomBot(); renderChannel(conversationSnapshot);
     $("room-bot")?.focus(); $("channel").scrollIntoView({block:"nearest"});
   };
