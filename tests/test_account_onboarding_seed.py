@@ -113,6 +113,74 @@ def test_an_onboarded_profile_is_left_byte_for_byte_and_claude_is_not_run(tmp_pa
     assert not marker.exists()
 
 
+def test_browser_onboarding_uses_the_selected_existing_legacy_file(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    before = current.read_bytes()
+    legacy = cfg / ".config.json"
+    legacy.write_bytes(before)
+    legacy.chmod(0o600)
+    claude, _ = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert json.loads(legacy.read_text()) == {
+        **PROFILE,
+        "hasCompletedOnboarding": True,
+        "lastOnboardingVersion": "2.1.325",
+    }
+    assert current.read_bytes() == before
+
+
+def test_browser_onboarding_initializes_current_when_both_files_are_empty_and_writable(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    current.write_bytes(b"")
+    current.chmod(0o600)
+    legacy = cfg / ".config.json"
+    legacy.touch(mode=0o600)
+    claude, _ = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert json.loads(current.read_bytes()) == {
+        "hasCompletedOnboarding": True,
+        "lastOnboardingVersion": "2.1.325",
+    }
+    assert legacy.read_bytes() == b""
+
+
+def test_browser_onboarding_skips_a_directory_lock(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    before = current.read_bytes()
+    (cfg / ".claude.json.lock").mkdir()
+    claude, _ = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert current.read_bytes() == before
+
+
+def test_browser_onboarding_leaves_ambiguous_empty_pair_alone(tmp_path):
+    cfg = _profile(tmp_path)
+    current = cfg / ".claude.json"
+    current.write_bytes(b"")
+    current.chmod(0o400)
+    legacy = cfg / ".config.json"
+    legacy.touch(mode=0o600)
+    claude, marker = _claude(tmp_path)
+
+    r = _seed(tmp_path, claude, config_dir=cfg)
+
+    assert r.stdout.strip() == "rc=0", r.stderr
+    assert current.read_bytes() == legacy.read_bytes() == b""
+    assert not marker.exists()
+
+
 def test_the_operators_default_account_is_left_alone(tmp_path):
     # No CLAUDE_CONFIG_DIR: the bots share the operator's own ~/.claude, whose
     # onboarding is the operator's. Nothing is written anywhere in HOME.

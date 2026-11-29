@@ -602,7 +602,12 @@ with_timeout() {
 # its descendants after Python exits, and the kernel releases it after death.
 # The Python fallback refuses unavailable locking and bounds its wait.
 with_lock() {
-    local lockfile="${1:?Usage: with_lock <lockfile> <command...>}"; shift
+    _with_lock_fd "$@" 200>>"${1:?Usage: with_lock <lockfile> <command...>}"
+}
+
+# The caller opened fd 200. Its own path remains useful in timeout diagnostics.
+_with_lock_fd() {
+    local lockfile="$1"; shift
     local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
     (
         if [ -n "$_FLOCK_BIN" ]; then
@@ -641,7 +646,7 @@ PY
             }
         fi
         "$@"
-    ) 200>"$lockfile"
+    )
 }
 
 # --- Bot conf loading -------------------------------------------------------
@@ -5664,7 +5669,7 @@ plugin_ensure() {
     }
     # The one degraded path that used to disclose nothing: with_lock returns
     # the body's status, so a failure here is either the lock rung itself
-    # (the 200>"$lockfile" redirection, a broken flock) or an update that
+    # (the 200>>"$lockfile" redirection, a broken flock) or an update that
     # failed and deliberately did not stamp. Both leave the plugin
     # un-updated for this call, and every other fallback above says which
     # case it hit -- see the function header on a gate that cannot be
@@ -7064,34 +7069,84 @@ seed_claude_auth() {
 #
 # Idempotent, locked, and never fatal: a bot that cannot be marked trusted still
 # boots.
+# Print the path only if a regular file has any raw write bit, as Claude tests.
+_claude_config_write_bits() {
+    find "$1" -prune -type f \( -perm -0200 -o -perm -0020 -o -perm -0002 \) -print
+}
+
 # claude_config_json — the file Claude Code actually keeps `projects[]` in.
 #
-# The layout is ASYMMETRIC, and both halves are measured on this host rather than
-# inferred from the other:
-#
-#   CLAUDE_CONFIG_DIR set   -> "$CLAUDE_CONFIG_DIR/.claude.json"
-#       An isolated config dir with NO seed, after one real session: claude
-#       created backups/, projects/, sessions/ and `.claude.json` (0 projects).
-#       It did not create `.config.json`.
-#
-#   CLAUDE_CONFIG_DIR unset -> "$HOME/.claude/.config.json"
-#       That file carries 14 trust-flagged projects INCLUDING six scratch dirs
-#       from other bots' live sessions today — i.e. claude is writing trust there
-#       right now. `$HOME/.claude.json` also exists with 29 trust-flagged
-#       projects, but is frozen at 2026-08-05, the same date as the installed
-#       binary: a pre-migration legacy file that nothing has written in 16 days.
-#
-# Getting this wrong is silent in BOTH directions, which is why it is resolved in
-# one named function with the evidence attached rather than inline at the call
-# site: `$HOME/.claude/.claude.json` (the first version of this) does not exist
-# and nothing reads it, and `$HOME/.claude.json` (the obvious correction) is read
-# by nothing either. A seed written to either returns success and changes nothing.
+# Claude Code 2.1.325 uses the active profile's populated legacy .config.json
+# first, otherwise defaults to ~/.claude.json or .claude.json in an explicit
+# CLAUDE_CONFIG_DIR. Creating a new legacy file can hide recorded onboarding.
+# An empty legacy file with any write bit wins if the current file is absent.
+# When both are empty, a writable current file wins. Leave ambiguous layouts alone.
 claude_config_json() {
-    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-        printf '%s\n' "$CLAUDE_CONFIG_DIR/.claude.json"
-    else
-        printf '%s\n' "$HOME/.claude/.config.json"
+    local profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    # A trailing slash makes -L follow the directory link.
+    while [[ "$profile" == */ && "$profile" != / ]]; do
+        profile="${profile%/}"
+    done
+    local current="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    local legacy="$profile/.config.json"
+    local json="$current"
+
+    [ ! -L "$legacy" ] && [ ! -L "$current" ] || return 1
+    if [ -L "$profile" ]; then
+        # The implicit current file is in HOME, outside the linked directory.
+        [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ ! -e "$legacy" ] || return 1
     fi
+    if [ -f "$legacy" ]; then
+        # Check the name from the directory on case-insensitive filesystems.
+        local names=("$profile"/.config.jso[n])
+        [ "${names[0]:-}" = "$legacy" ] || return 1
+        if [ -s "$legacy" ]; then
+            json="$legacy"
+        elif [ ! -s "$current" ]; then
+            # Native checks raw mode bits, independent of the caller's access.
+            local writable_legacy
+            writable_legacy=$(_claude_config_write_bits "$legacy") || return 1
+            if [ -n "$writable_legacy" ]; then
+                if [ ! -e "$current" ]; then
+                    json="$legacy"
+                else
+                    # A read-only empty current file can be a native legacy marker.
+                    local writable_current
+                    writable_current=$(_claude_config_write_bits "$current") || return 1
+                    [ -n "$writable_current" ] || return 1
+                fi
+            fi
+        fi
+    fi
+    [ ! -e "$json" ] || [ -f "$json" ] || return 1
+    printf '%s\n' "$json"
+}
+
+# Open a single regular sidecar without following or truncating it. Pass that
+# descriptor to the existing kernel mutex; shell redirects cannot set O_NOFOLLOW.
+_with_claude_config_lock() {
+    local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
+    WITH_LOCK_WAIT_S="${WITH_LOCK_WAIT_S:-30}" CLAUDLOBBY_NATIVE_PYTHON="$python" \
+        "$python" -I -S - "${BASH_SOURCE[0]}" "$_FLOCK_BIN" "$@" <<'PYLOCK'
+import os
+import stat
+import sys
+
+library, flock, lock, callback, *args = sys.argv[1:]
+try:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    fd = os.open(lock, flags, 0o600)
+except OSError:
+    sys.exit(1)
+info = os.fstat(fd)
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    sys.exit(1)
+os.dup2(fd, 200)
+os.set_inheritable(200, True)
+dispatch = '. "$1" || exit 1; _FLOCK_BIN=$2; shift 2; _with_lock_fd "$@"'
+os.execv("/bin/bash", ["bash", "-c", dispatch, "profile-lock",
+                      library, flock, lock, callback, *args])
+PYLOCK
 }
 
 seed_workspace_trust() {
@@ -7099,10 +7154,13 @@ seed_workspace_trust() {
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
     # production call in start-bot.sh passes ONE argument and must resolve the
     # real file through claude_config_json.
-    local json="${2:-$(claude_config_json)}"
+    local json="${2:-}"
+    if [ -z "$json" ]; then
+        json="$(claude_config_json)" || return 0
+    fi
     local cfg; cfg="$(dirname "$json")"
     command -v jq >/dev/null 2>&1 || return 0
-    # BEFORE the lock, not inside it: with_lock creates "$json.lock", which needs
+    # BEFORE the lock, not inside it: creating "$json.lock" needs
     # "$cfg" to exist. On a fresh install it does not, so the lock failed, the
     # helper returned its non-fatal 0, and the seed silently did nothing — the
     # exact never-trusted state this exists to fix, on the one path where nobody
@@ -7110,30 +7168,31 @@ seed_workspace_trust() {
     # no-config-yet test, not by review.
     mkdir -p "$cfg" 2>/dev/null || return 0
     # Already trusted -> nothing to do, and no lock taken.
-    if [ -f "$json" ] && jq -e --arg c "$cwd" \
+    if [ -s "$json" ] && jq -e --arg c "$cwd" \
         '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
         return 0
     fi
-    _do_trust_seed() {
-        local tmp
-        tmp=$(safe_mktemp) || return 1
-        if [ -f "$json" ] && jq -e '.' "$json" >/dev/null 2>&1; then
-            jq --arg c "$cwd" '.projects //= {}
-                | .projects[$c] //= {}
-                | .projects[$c].hasTrustDialogAccepted = true
-                | .projects[$c].hasCompletedProjectOnboarding = true' \
-                "$json" > "$tmp" && mv "$tmp" "$json"
-        else
-            # No config yet (or unparseable): create the minimum rather than
-            # overwrite a file we could not read. An unparseable config is not
-            # ours to repair here.
-            [ -f "$json" ] && { rm -f "$tmp"; return 0; }
-            jq -n --arg c "$cwd" '{projects: {($c): {
-                hasTrustDialogAccepted: true,
-                hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
-        fi
-    }
-    with_lock "${json}.lock" _do_trust_seed || return 0
+    _with_claude_config_lock "${json}.lock" _do_trust_seed "$json" "$cwd" || return 0
+}
+
+_do_trust_seed() {
+    local json="$1" cwd="$2"
+    local tmp
+    tmp=$(safe_mktemp) || return 1
+    if [ -s "$json" ]; then
+        # Preserve any nonempty config we cannot parse.
+        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        jq --arg c "$cwd" '.projects //= {}
+            | .projects[$c] //= {}
+            | .projects[$c].hasTrustDialogAccepted = true
+            | .projects[$c].hasCompletedProjectOnboarding = true' \
+            "$json" > "$tmp" && mv "$tmp" "$json"
+    else
+        # A missing or zero-byte config has no project entries to preserve.
+        jq -n --arg c "$cwd" '{projects: {($c): {
+            hasTrustDialogAccepted: true,
+            hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
+    fi
 }
 
 # seed_account_onboarding [config_json]
@@ -7162,7 +7221,7 @@ seed_account_onboarding() {
     fleet_provider_claude >/dev/null || return 0
     if [ -z "$json" ]; then
         [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
-        json="$CLAUDE_CONFIG_DIR/.claude.json"
+        json="$(claude_config_json)" || return 0
     fi
     command -v jq >/dev/null 2>&1 || return 0
     [ -d "$(dirname "$json")" ] || return 0
@@ -7171,20 +7230,21 @@ seed_account_onboarding() {
         jq -e '.hasCompletedOnboarding == true' "$json" >/dev/null 2>&1 && return 0
     fi
     measure_claude_version || return 0
-    local version="$CLAUDE_VERSION"
-    _do_onboarding_seed() {
-        local tmp
-        tmp=$(safe_mktemp) || return 1
-        if [ -s "$json" ]; then
-            jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
-            jq --arg v "$version" '.hasCompletedOnboarding = true
-                | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
-        else
-            jq -n --arg v "$version" '{hasCompletedOnboarding: true,
-                lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
-        fi
-    }
-    with_lock "${json}.lock" _do_onboarding_seed || return 0
+    _with_claude_config_lock "${json}.lock" _do_onboarding_seed "$json" "$CLAUDE_VERSION" || return 0
+}
+
+_do_onboarding_seed() {
+    local json="$1" version="$2"
+    local tmp
+    tmp=$(safe_mktemp) || return 1
+    if [ -s "$json" ]; then
+        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        jq --arg v "$version" '.hasCompletedOnboarding = true
+            | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
+    else
+        jq -n --arg v "$version" '{hasCompletedOnboarding: true,
+            lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
+    fi
 }
 
 # seed_claude_auth_and_trust <config_dir> <project_cwd> <claude_bin> <host_creds>
