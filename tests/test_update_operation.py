@@ -448,16 +448,28 @@ def initial_store(tmp_path):
     return store
 
 
-def test_initialize_prepares_null_previous_without_creating_schema_or_identities(initial_store, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_initialize_prepares_null_previous_without_creating_schema_or_identities(
+    initial_store, monkeypatch, tmp_path, interrupted,
+):
     store, events = initial_store, []
-    store.record = None
+    home = tmp_path / "operator"
+    home.mkdir(mode=0o700)
+    units = home / ".config/systemd/user"
+    native_scope = {"directory": str(units), "manifests": []}
+    store.record = {"phase": "prepare", "target": "target", "request_id": "same-request",
+                    "finalized": False, "initialization_scope": native_scope}
+    original = store.load()
     rendered = SimpleNamespace(revision="target", fingerprint="render", fleets=("example",),
                                check_inputs=lambda: events.append("inputs"))
     context = SimpleNamespace(paths="frozen", fleet="example")
     package = SimpleNamespace()
     adapter = SimpleNamespace(package=package, read=lambda *_: "catalog")
     monkeypatch.setattr(operation.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (), set(), {}))
+    shell_config = home / "shell-config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(shell_config))
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (units,), set(), {}))
     monkeypatch.setattr(operation, "context_from_plan", lambda *_args, **_kwargs: context)
     def preflight(contexts):
         assert list(contexts) == [context]
@@ -473,29 +485,122 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
         assert baseline is None
         events.append(("candidate", previous))
     monkeypatch.setattr(operation, "validate_candidate_consumers", validate)
+    observed_placement = []
     def freeze(previous, _adapter, directory, *, candidate_snapshot, rendered, baseline):
         assert baseline is None
         assert previous is None and rendered.fingerprint == "render"
         assert candidate_snapshot["identities"] is None
+        assert directory == units and directory.is_dir()
+        observed_placement.append(directory.stat().st_ino)
+        if interrupted and len(observed_placement) == 1:
+            raise OSError("interrupted before consumer intent")
         return []
     monkeypatch.setattr(operation, "freeze_service_intent", freeze)
     monkeypatch.setattr(operation, "_git", lambda *_: SimpleNamespace(
         stdout=f"SQL_SCHEMA_VERSION = {operation.SQL_SCHEMA_VERSION}\n".encode()))
     def prepare(target, *, config_fingerprint, scope, request_id):
         store.record = {"phase": "prepare", "target": target, "config_fingerprint": config_fingerprint,
-                        "request_id": request_id, "scope": scope}
+                        "request_id": request_id, "scope": scope, "initialization_scope": native_scope}
         return store.load()
     store.prepare = prepare
     store.prepare_dependencies = lambda **_: events.append("dependencies")
     monkeypatch.setattr(operation, "prepare_publication", lambda *_: events.append("publication prepared"))
-    result = operation.prepare_operation(store, rendered, adapter, store.root / "units", Path("/python"),
-                                         "same-request", initialize=True)
+    assert not units.exists()
+    if interrupted:
+        with pytest.raises(OSError, match="interrupted before consumer intent"):
+            operation.prepare_operation(store, rendered, adapter, units, Path("/python"),
+                                        original["request_id"], initialize=True)
+        assert store.load() == original and units.is_dir()
+        assert events == ["inputs", "preflight", ("candidate", None)]
+        events.clear()
+    result = operation.prepare_operation(store, rendered, adapter, units, Path("/python"),
+                                         original["request_id"], initialize=True)
+    assert observed_placement == [units.stat().st_ino] * (2 if interrupted else 1)
+    assert list(units.iterdir()) == [] and units.stat().st_mode & 0o777 == 0o700
+    assert not shell_config.exists()
     assert result["initialize"] is True and result["previous_config"] is None
+    assert (result["request_id"], result["initialization_scope"]) == (original["request_id"], native_scope)
     assert result["candidate_config"]["identities"] is None and result["consumers"] == {}
     assert result["phase"] == "quiesce"
     assert events == ["inputs", "preflight", ("candidate", None), "publication prepared", "dependencies"]
     assert not operation.db_file(store.root).exists()
     assert not (store.root / "state/config.json").exists()
+
+
+@pytest.mark.parametrize("selected", ["default-with-relative-xdg", "absolute-xdg"])
+def test_initial_unit_directory_prepares_only_the_selected_persistent_placement(tmp_path, monkeypatch, selected):
+    home = tmp_path / "operator"
+    home.mkdir(mode=0o700)
+    default = home / ".config/systemd/user"
+    xdg = home / "xdg/systemd/user"
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    use_xdg = selected == "absolute-xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg") if use_xdg else "xdg")
+    requested, other = (xdg, default) if use_xdg else (default, xdg)
+
+    operation._prepare_initial_unit_directory(requested, "Linux", (default, xdg))
+
+    assert requested.is_dir() and not other.exists()
+
+
+@pytest.mark.parametrize("placement", ["unobserved", "nonpersistent", "outside-home", "relative-xdg", "darwin",
+                                       "symlink", "writable", "other-owner"])
+def test_initial_unit_directory_leaves_unsafe_or_unrelated_placements_untouched(tmp_path, monkeypatch, placement):
+    home = tmp_path / "operator"
+    home.mkdir(mode=0o700)
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    units = home / ".config/systemd/user"
+    manager = "Darwin" if placement == "darwin" else "Linux"
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    if placement == "outside-home":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(outside))
+        units = outside / "systemd/user"
+    if placement == "relative-xdg":
+        monkeypatch.setenv("XDG_CONFIG_HOME", "xdg")
+        units = home / "xdg/systemd/user"
+    if placement == "nonpersistent":
+        units = home / "run/systemd/user"
+    if placement == "symlink":
+        (home / ".config").symlink_to(outside, target_is_directory=True)
+    if placement == "writable":
+        config = home / ".config"
+        config.mkdir()
+        config.chmod(0o777)
+    if placement == "other-owner":
+        uid = os.getuid()
+        monkeypatch.setattr(operation.os, "getuid", lambda: uid + 1)
+
+    directories = (outside,) if placement == "unobserved" else (units,)
+    if placement in {"symlink", "writable", "other-owner"}:
+        with pytest.raises(UpdateError, match="initial native directory"):
+            operation._prepare_initial_unit_directory(units, manager, directories)
+    else:
+        operation._prepare_initial_unit_directory(units, manager, directories)
+    assert not units.exists() and list(outside.iterdir()) == []
+    if placement in {"unobserved", "nonpersistent", "outside-home", "relative-xdg", "darwin", "other-owner"}:
+        assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("writable", [".config", ".config/systemd/user"])
+def test_existing_initial_unit_directory_still_checks_permissions(tmp_path, monkeypatch, writable):
+    home = tmp_path / "operator"
+    units = home / ".config/systemd/user"
+    for directory in (home, home / ".config", units.parent, units):
+        directory.mkdir(mode=0o700)
+    unsafe = home / writable
+    unsafe.chmod(0o770)
+    marker = units / "retained.service"
+    marker.write_bytes(b"retained")
+    monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    with pytest.raises(UpdateError, match="without group or world write access"):
+        operation._prepare_initial_unit_directory(units, "Linux", (units,))
+
+    assert marker.read_bytes() == b"retained"
+    assert unsafe.stat().st_mode & 0o777 == 0o770
 
 
 @pytest.mark.parametrize("evidence", ["config.json", "selected-release.json", "activations", "migrations",
