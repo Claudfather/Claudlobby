@@ -181,12 +181,28 @@ class TestProductionCallShape:
         result = _run_seed("/bots/alpha", home=str(tmp_path))
 
         assert result.returncode == 0, result.stderr
-        assert legacy.read_bytes() == b""
         current = tmp_path / ".claude.json"
+        selected = current if uses_current else legacy
+        assert json.loads(selected.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
         if uses_current:
-            assert json.loads(current.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
+            assert legacy.read_bytes() == b""
         else:
             assert not current.exists()
+
+    @pytest.mark.parametrize("suffix", ["", "/", "///"])
+    def test_explicit_linked_profile_is_left_alone(self, tmp_path, suffix):
+        home = tmp_path / "home"
+        home.mkdir()
+        target = tmp_path / "other profile"
+        target.mkdir()
+        profile = tmp_path / "linked profile"
+        profile.symlink_to(target, target_is_directory=True)
+
+        result = _run_seed("/bots/alpha", home=str(home), config_dir=str(profile) + suffix)
+
+        assert result.returncode == 0, result.stderr
+        assert list(target.iterdir()) == []
+        assert list(home.iterdir()) == []
 
     @pytest.mark.parametrize("has_legacy", [False, True])
     def test_linked_default_profile_only_seeds_an_unredirected_current_file(self, tmp_path, has_legacy):

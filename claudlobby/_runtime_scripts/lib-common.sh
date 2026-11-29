@@ -7073,6 +7073,10 @@ seed_claude_auth() {
 # Leave ambiguous empty pairs and redirected writes alone.
 claude_config_json() {
     local profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    # A trailing slash makes -L follow the directory link.
+    while [[ "$profile" == */ && "$profile" != / ]]; do
+        profile="${profile%/}"
+    done
     local current="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
     local legacy="$profile/.config.json"
     local json="$current"
@@ -7121,24 +7125,23 @@ seed_workspace_trust() {
     # no-config-yet test, not by review.
     mkdir -p "$cfg" 2>/dev/null || return 0
     # Already trusted -> nothing to do, and no lock taken.
-    if [ -f "$json" ] && jq -e --arg c "$cwd" \
+    if [ -s "$json" ] && jq -e --arg c "$cwd" \
         '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
         return 0
     fi
     _do_trust_seed() {
         local tmp
         tmp=$(safe_mktemp) || return 1
-        if [ -f "$json" ] && jq -e '.' "$json" >/dev/null 2>&1; then
+        if [ -s "$json" ]; then
+            # Preserve any nonempty config we cannot parse.
+            jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
             jq --arg c "$cwd" '.projects //= {}
                 | .projects[$c] //= {}
                 | .projects[$c].hasTrustDialogAccepted = true
                 | .projects[$c].hasCompletedProjectOnboarding = true' \
                 "$json" > "$tmp" && mv "$tmp" "$json"
         else
-            # No config yet (or unparseable): create the minimum rather than
-            # overwrite a file we could not read. An unparseable config is not
-            # ours to repair here.
-            [ -f "$json" ] && { rm -f "$tmp"; return 0; }
+            # A missing or zero-byte config has no project entries to preserve.
             jq -n --arg c "$cwd" '{projects: {($c): {
                 hasTrustDialogAccepted: true,
                 hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
