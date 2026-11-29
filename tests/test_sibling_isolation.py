@@ -169,16 +169,49 @@ class TestProductionCallShape:
         if explicit:
             assert list(home.iterdir()) == []
 
-    def test_empty_writable_legacy_without_current_does_not_create_a_second_config(self, tmp_path):
+    @pytest.mark.parametrize(("mode", "uses_current"), [
+        (0o600, False), (0o402, False), (0o400, True),
+    ])
+    def test_empty_legacy_without_current_uses_native_write_bits(self, tmp_path, mode, uses_current):
         legacy = tmp_path / ".claude" / ".config.json"
         legacy.parent.mkdir()
-        legacy.touch(mode=0o600)
+        legacy.touch()
+        legacy.chmod(mode)
 
         result = _run_seed("/bots/alpha", home=str(tmp_path))
 
         assert result.returncode == 0, result.stderr
         assert legacy.read_bytes() == b""
-        assert not (tmp_path / ".claude.json").exists()
+        current = tmp_path / ".claude.json"
+        if uses_current:
+            assert json.loads(current.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
+        else:
+            assert not current.exists()
+
+    @pytest.mark.parametrize("has_legacy", [False, True])
+    def test_linked_default_profile_only_seeds_an_unredirected_current_file(self, tmp_path, has_legacy):
+        home = tmp_path / "home"
+        profile = tmp_path / "dotfiles"
+        home.mkdir()
+        profile.mkdir()
+        (home / ".claude").symlink_to(profile, target_is_directory=True)
+        current = home / ".claude.json"
+        saved = '{"hasCompletedOnboarding":true}'
+        current.write_text(saved)
+        legacy = profile / ".config.json"
+        if has_legacy:
+            legacy.write_text(saved)
+
+        result = _run_seed("/bots/alpha", home=str(home))
+
+        assert result.returncode == 0, result.stderr
+        if has_legacy:
+            assert current.read_text() == legacy.read_text() == saved
+        else:
+            assert not legacy.exists()
+            data = json.loads(current.read_text())
+            assert data["hasCompletedOnboarding"] is True
+            assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
 
     def test_default_trust_leaves_a_redirected_config_alone(self, tmp_path):
         target = tmp_path / "other" / "config.json"

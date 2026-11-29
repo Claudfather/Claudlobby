@@ -7069,26 +7069,32 @@ seed_claude_auth() {
 # Claude Code 2.1.325 uses the active profile's populated legacy .config.json
 # first, otherwise defaults to ~/.claude.json or .claude.json in an explicit
 # CLAUDE_CONFIG_DIR. Creating a new legacy file can hide recorded onboarding.
-# A writable empty legacy file wins if the current file is absent. Leave
-# ambiguous empty pairs and symlink layouts alone.
+# An empty legacy file with any write bit wins if the current file is absent.
+# Leave ambiguous empty pairs and redirected writes alone.
 claude_config_json() {
     local profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
     local current="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
     local legacy="$profile/.config.json"
     local json="$current"
 
-    [ ! -L "$profile" ] && [ ! -L "$legacy" ] && [ ! -L "$current" ] || return 1
+    [ ! -L "$legacy" ] && [ ! -L "$current" ] || return 1
+    if [ -L "$profile" ]; then
+        # The implicit current file is in HOME, outside the linked directory.
+        [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ ! -e "$legacy" ] || return 1
+    fi
     if [ -f "$legacy" ]; then
         # Check the name from the directory on case-insensitive filesystems.
         local names=("$profile"/.config.jso[n])
         [ "${names[0]:-}" = "$legacy" ] || return 1
         if [ -s "$legacy" ]; then
             json="$legacy"
-        elif [ -w "$legacy" ]; then
-            if [ ! -e "$current" ]; then
+        elif [ ! -s "$current" ]; then
+            # Native checks raw mode bits, independent of the caller's access.
+            local writable_legacy
+            writable_legacy=$(find "$legacy" -prune \( -perm -0200 -o -perm -0020 -o -perm -0002 \) -print) || return 1
+            if [ -n "$writable_legacy" ]; then
+                [ ! -e "$current" ] || return 1
                 json="$legacy"
-            elif [ ! -s "$current" ]; then
-                return 1
             fi
         fi
     fi
