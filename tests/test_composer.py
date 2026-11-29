@@ -6364,7 +6364,10 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "Only the lead completes the task after accepting independent review" in prose
     assert "a short, usable excerpt from the artifact if it can be shared with the requester" in prose
     assert "`assignment complete` summary" in prose
-    assert "`claudlobby --json message reply MESSAGE_ID --file PROJECT_FILE --request-id UUID`" in prose
+    assert (
+        '`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`'
+        in prose
+    )
     assert "include the checklist in the reply" in prose
     assert "at most 16,384 bytes" in prose
     assert "new request UUID distinct from the acknowledgement" in prose

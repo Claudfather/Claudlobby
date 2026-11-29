@@ -56,7 +56,7 @@ request UUID distinct from the acknowledgement.
 
 If the request calls for the complete text result (for example, include the
 checklist in the reply) and the whole reviewed artifact is appropriate to share, use
-`claudlobby --json message reply MESSAGE_ID --file PROJECT_FILE --request-id UUID`
+`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`
 as one line. Use the existing file through the approved project mount only after
 confirming it is the unchanged, independently reviewed version, that its path
 stays inside the selected project without further redirection, and that it is a
