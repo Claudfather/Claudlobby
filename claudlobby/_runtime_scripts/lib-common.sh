@@ -3646,7 +3646,10 @@ pane_send_key() {
 # proves the input box already holds text: no new payload or Enter is sent, and
 # the existing input is left untouched. Unreadable captures are not held proof.
 # It returns 4 too, typing nothing, when that capture shows a menu
-# (pane_is_menu), which would read the keystrokes as choices.
+# (pane_is_menu), which would read the keystrokes as choices. With
+# PANE_SEND_IDLE_ONLY=1, for a sender that types only into an idle pane, it
+# returns 4 as well when that capture shows a running turn (pane_is_busy) or
+# could not be read. Each refusal names itself on a pane_send: stderr line.
 #
 # The keystrokes go out as N chunks of at most PANE_SEND_CHUNK_BYTES, not as one
 # send-keys — see _pane_send_payload and the knobs above for the measurement
@@ -3701,9 +3704,27 @@ _pane_send_verified_locked() {
     # A previous send may have typed text but withheld its Enter. Appending a
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
-    local before
-    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) &&
-        { pane_is_held "$before" || pane_box_end_held "$before"; }; then
+    local before captured=0
+    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null); then
+        captured=1
+    fi
+    # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
+    # the first keystroke. The sender looked before it waited for a compaction
+    # and for this lock, and a turn can start in those waits, as when the
+    # previous holder's Enter starts one. Busy is asked first, as that look
+    # asks it. Not a send_miss: the sender's request records why it sent
+    # nothing. A turn that starts while the payload is typed is not caught.
+    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
+        if [ "$captured" = 0 ]; then
+            printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
+            return 4
+        fi
+        if pane_is_busy "$before"; then
+            printf 'pane_send: recipient-busy; no payload or Enter was sent\n' >&2
+            return 4
+        fi
+    fi
+    if [ "$captured" = 1 ] && { pane_is_held "$before" || pane_box_end_held "$before"; }; then
         emit_fleet_event send_miss dispatch \
             "$(printf '{"session":"%s","reason":"recipient-input-held"}' \
                 "$(json_escape "$session")")"
@@ -4488,6 +4509,17 @@ stat_size() {
         stat -f %z "$file"
     else
         stat -c %s "$file"
+    fi
+}
+
+stat_mode() {
+    # Print a file's permission bits in octal (644), the form chmod takes.
+    # A symbolic link reports the file it names, never its own bits.
+    local file="${1:?Usage: stat_mode <file>}"
+    if [ "$_OS" = "Darwin" ]; then
+        stat -L -f %Lp "$file"
+    else
+        stat -L -c %a "$file"
     fi
 }
 
@@ -5473,6 +5505,75 @@ except (OSError, ValueError, TypeError, KeyError):
 PY
 }
 
+# step_failure_reason <label> <rc> <command> < output
+# How a failed step says what went wrong (#805): `<label> failed (exit <rc>)`
+# and the last non-blank line of its own output, read on stdin. Exit 127 is
+# the unresolvable-tool signature, so for it the reason names the command and
+# the PATH it was not found on, pointing at the install rather than the work.
+# A failed plugin update reads the same from the daily reload (_run_step in
+# reload-fleet.sh) and from a bot start (_plugin_update below).
+#
+# Either detail is cleaned as a pane send cleans its text, less the space that
+# can leave at either end, so the manager's pane shows the reason as the chat
+# does. It keeps its first _STEP_FAILURE_DETAIL_BYTES bytes, never part of a
+# character: Telegram refuses a message over 4,096 characters, and the alert
+# would reach the pane but not the chat. The line can be any length, so the
+# leading space goes by a case test and the cut comes before the trailing
+# one: under a UTF-8 locale bash took seconds to strip a space from a 100 KB
+# line with ${detail# } or ${detail% }.
+_STEP_FAILURE_DETAIL_BYTES=300
+step_failure_reason() {
+    local label="$1" rc="$2" cmd="$3" detail
+    detail=$(grep -v '^[[:space:]]*$' | tail -n 1 || true)
+    [ "$rc" -ne 127 ] || detail="$cmd not found on PATH=$PATH"
+    detail=$(sanitize_tmux_input "$detail")
+    case "$detail" in " "*) detail=${detail:1} ;; esac
+    detail=$(_utf8_head "$detail" "$_STEP_FAILURE_DETAIL_BYTES")
+    detail="${detail% }"
+    printf '%s failed (exit %d)%s' "$label" "$rc" "${detail:+: $detail}"
+}
+
+# _utf8_head <text> <max_bytes>
+# Print the head of <text> that fits in <max_bytes> bytes, never part of a
+# character: a cut that would land inside one backs off while the byte after
+# it is a continuation byte, at most 3 times, as _pane_split_bytes backs off
+# the end of a chunk. One cut, where the splitter walks every chunk of a long
+# text. Bytes under a local LC_ALL=C, whatever the caller's locale.
+_utf8_head() {
+    local LC_ALL=C
+    local text="$1" len="$2" back=0 c
+    if [ "${#text}" -le "$len" ]; then
+        printf '%s' "$text"
+        return 0
+    fi
+    while [ "$back" -lt 3 ] && [ "$len" -gt 1 ]; do
+        c=${text:$len:1}
+        case "$_PANE_UTF8_CONT" in *"$c"*) ;; *) break ;; esac
+        len=$((len - 1))
+        back=$((back + 1))
+    done
+    printf '%s' "${text:0:$len}"
+}
+
+# _plugin_update <plugin> <claude_bin> <log>
+# One `claude plugin update --scope user <plugin>` for plugin_ensure. Its
+# output goes into <log> as it runs, as the reload streams a step, so a start
+# killed mid-update still leaves it there; a failure reads it back from where
+# this update began. A failed update logs `PLUGIN ERROR <reason>` and prints
+# <reason> on stdout. Returns the status of the update.
+_plugin_update() {
+    local plugin="$1" claude_bin="$2" log="$3" rc=0 offset reason
+    offset=$(wc -c 2>/dev/null < "$log" || true)
+    offset="${offset//[!0-9]/}"    # BSD wc pads the count with spaces
+    with_timeout 30 "$claude_bin" plugin update --scope user "$plugin" >> "$log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    reason=$(tail -c +"$(( ${offset:-0} + 1 ))" "$log" 2>/dev/null \
+        | step_failure_reason "claude plugin update $plugin" "$rc" "$claude_bin" || true)
+    echo "$(ts_iso) PLUGIN ERROR $reason" >> "$log"
+    printf '%s\n' "$reason"
+    return "$rc"
+}
+
 # plugin_ensure <plugin> <claude_bin> <log> <once_flag>
 #
 # Installs `plugin` via `claude plugin install` the moment
@@ -5502,6 +5603,17 @@ PY
 # fails the locked section BEFORE the update runs, so without the second
 # guard such a host would update nothing and log nothing.
 #
+# Every update names the user scope (#3088). start-bot.sh changes into the
+# bot's directory before its Step 2 loop, and with no --scope Claude Code
+# picks the installation to update from the working directory: where that
+# directory has a local entry in installed_plugins.json, the update lands on
+# it and the user entry stays as it was. The install needs no flag:
+# `claude plugin install` installs for the user scope by default.
+#
+# A failed update (non-zero exit, the 30 s limit included) prints its reason
+# on stdout, whichever path ran it, and nothing else prints (#3090; see
+# _plugin_update). start-bot.sh raises these once the bot is up.
+#
 # Called once per plugin from the Step 2 loop of start-bot.sh. Never
 # propagates a failure -- a plugin-manager hiccup (network blip, cold
 # marketplace cache) must not abort the boot it is called from -- and is
@@ -5525,7 +5637,7 @@ plugin_ensure() {
 
     if [ "$once_flag" != "1" ]; then
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"
-        with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1 || true
+        _plugin_update "$plugin" "$claude_bin" "$log" || true
         return 0
     fi
 
@@ -5536,7 +5648,7 @@ plugin_ensure() {
     epoch="$(resolve_boot_epoch 2>/dev/null || true)"
     if [ -z "$epoch" ]; then
         echo "$(ts_iso) PLUGIN update-once unavailable (boot epoch unresolvable) — updating $plugin" >> "$log"
-        with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1 || true
+        _plugin_update "$plugin" "$claude_bin" "$log" || true
         return 0
     fi
 
@@ -5549,21 +5661,22 @@ plugin_ensure() {
     lockfile="$boot_dir/plugins.lock"
     if ! mkdir -p "$boot_dir" 2>/dev/null || [ ! -w "$boot_dir" ]; then
         echo "$(ts_iso) PLUGIN update-once unavailable (state dir unwritable: $boot_dir) — updating $plugin" >> "$log"
-        with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1 || true
+        _plugin_update "$plugin" "$claude_bin" "$log" || true
         return 0
     fi
 
     # Runs under with_lock: in-process behind the mkdir spinlock where flock
     # is absent (stock macOS), in a forked subshell where it is present
     # (Linux). It reads the locals above by dynamic scope and reports a
-    # failed update through its return code; both survive the fork.
+    # failed update through its return code and the reason _plugin_update
+    # prints; all of these survive the fork.
     _plugin_update_once_locked() {
         if [ -e "$stamp" ]; then
             echo "$(ts_iso) PLUGIN update skipped (already run this boot): $plugin" >> "$log"
             return 0
         fi
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"
-        if with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1; then
+        if _plugin_update "$plugin" "$claude_bin" "$log"; then
             touch "$stamp" 2>/dev/null || true
             return 0
         fi
@@ -6682,29 +6795,38 @@ EOF
 #      nobody's own chat, so its only partner is the one declared beside it,
 #      FLEET_PULSE_ESCALATION_STATE_DIR. Missing: REFUSED, naming it.
 #   2. TELEGRAM_GROUP_CHAT_ID from the env (a fleet timer's composed chat):
-#      paired with TELEGRAM_STATE_DIR when that is set beside it, else with a bot
-#      in <bots_dir> -- the caller's own fleet, never a cross-fleet scan -- whose
-#      OWN chat it is, among the bots <roster> names (one per line; the
-#      fleet.yaml beside <bots_dir> when it is empty). None: REFUSED.
-#   3. No env chat: the first bot the scan finds supplies both. scan_scope "any"
-#      (default) is cross-fleet for host jobs, which run fleet-less; "fleet"
-#      restricts it to <bots_dir>.
+#      paired with TELEGRAM_STATE_DIR when that is set beside it, else with the
+#      bot _bot_with_own_chat picks in <bots_dir> -- the caller's own fleet, never
+#      a cross-fleet scan -- among the bots <roster> names (one per line; the
+#      fleet.yaml beside <bots_dir> when it is empty): the fleet manager when it
+#      can send to that chat, else the first bot by name that can (#3127). None:
+#      REFUSED.
+#   3. No env chat: the first bot the scan finds supplies the chat, and the bot
+#      _bot_with_own_chat picks for that chat in its bots dir sends to it; when
+#      it picks none, that first bot sends. scan_scope "any" (default) is
+#      cross-fleet for host jobs, which run fleet-less; "fleet" restricts it to
+#      <bots_dir>.
+# A scanned pair whose sender is not the fleet manager is logged on stderr with
+# the reason the manager does not send (#3127): a fallback is never silent.
 # Sets _alert_chat_id and _alert_state_dir (both empty on a refusal),
-# _alert_target_src (where the pair came from: a label, never a value),
-# _alert_refusal (empty unless refused: the reason and the fix, no ids) and
-# _alert_token, the token that rides the pair: a bot session's own ambient
-# TELEGRAM_BOT_TOKEN only when the env supplied that session's own pair, else
-# empty, so tg-post reads the sender's and a session's token never re-splits a
-# pair taken from a bot (#1771). Every caller treats an empty chat as
-# undeliverable, so a refusal is never a send.
+# _alert_target_src (where the pair came from: a label, never a value; a scanned
+# sender reads manager:<bot> or bot:<bot>), _alert_refusal (empty unless
+# refused: the reason and the fix, no ids) and _alert_token, the token that
+# rides the pair: a bot session's own ambient TELEGRAM_BOT_TOKEN only when the
+# env supplied that session's own pair, else empty, so tg-post reads the
+# sender's and a session's token never re-splits a pair taken from a bot
+# (#1771). Every caller treats an empty chat as undeliverable, so a refusal is
+# never a send.
 # Outputs via globals (bash 3.2 has no namerefs; mirrors detect_os).
 resolve_alert_target() {
-    local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot
+    local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot _scan_roster
     _alert_chat_id=""
     _alert_state_dir=""
     _alert_target_src=""
     _alert_refusal=""
     _alert_token=""
+    _alert_sender=""
+    _alert_manager_why=""
     if [ -n "${FLEET_PULSE_ESCALATION_CHAT_ID:-}" ]; then
         if [ -n "${FLEET_PULSE_ESCALATION_STATE_DIR:-}" ]; then
             _alert_chat_id="$FLEET_PULSE_ESCALATION_CHAT_ID"
@@ -6724,11 +6846,10 @@ resolve_alert_target() {
             _alert_token="${TELEGRAM_BOT_TOKEN:-}"
             return 0
         fi
-        _bot=$(_bot_with_own_chat "$bots_dir" "$TELEGRAM_GROUP_CHAT_ID" "$roster" || true)
-        if [ -n "$_bot" ]; then
+        if _bot_with_own_chat "$bots_dir" "$TELEGRAM_GROUP_CHAT_ID" "$roster"; then
             _alert_chat_id="$TELEGRAM_GROUP_CHAT_ID"
-            _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
-            _alert_target_src="env:TELEGRAM_GROUP_CHAT_ID+bot:$(basename "$_bot")"
+            _alert_state_dir=$(bot_conf_get_path "$_alert_sender" TELEGRAM_STATE_DIR "")
+            _alert_sender_source "env:TELEGRAM_GROUP_CHAT_ID+" "$_alert_sender"
         else
             _alert_target_src="refused"
             _alert_refusal="TELEGRAM_GROUP_CHAT_ID from the environment has no sender: no bot in this fleet has it as its own chat, and no TELEGRAM_STATE_DIR was set beside it -- a scanned bot's token is not guessed for it"
@@ -6742,34 +6863,141 @@ resolve_alert_target() {
     fi
     if [ -n "$_bot" ]; then
         _alert_chat_id=$(bot_conf_get "$_bot" TELEGRAM_GROUP_CHAT_ID "")
+        # <roster> names the caller's own fleet; another fleet's bots dir is
+        # read against its own fleet.yaml.
+        _scan_roster=""
+        [ "$(dirname "$_bot")" != "${bots_dir%/}" ] || _scan_roster="$roster"
+        if _bot_with_own_chat "$(dirname "$_bot")" "$_alert_chat_id" "$_scan_roster"; then
+            _bot="$_alert_sender"
+        fi
         _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
-        _alert_target_src="scan:bot:$(basename "$_bot")"
+        _alert_sender_source "scan:" "$_bot"
+    fi
+}
+
+# _bot_dirs_by_name <bots_dir>
+# The bot dirs of <bots_dir> that hold a bot.conf, one per line with no trailing
+# slash, by name in byte order whatever the caller locale, so a timer (the C
+# locale) and a bot session walk them alike. Sorted without the slash, so a name
+# comes before the longer names it starts, as Python sorts them.
+_bot_dirs_by_name() {
+    local bots_dir="${1:-}" d
+    [ -n "$bots_dir" ] && [ -d "$bots_dir" ] || return 0
+    for d in "$bots_dir"/*/; do
+        d="${d%/}"
+        if [ -f "$d/bot.conf" ]; then printf '%s\n' "$d"; fi
+    done | LC_ALL=C sort
+}
+
+# fleet_manager_dir <bots_dir>
+# The bot dir of <bots_dir> that is the fleet manager (bot_is_manager), the first
+# by name should a hand edit make two; prints nothing when none is.
+fleet_manager_dir() {
+    local d
+    while IFS= read -r d; do
+        if [ -n "$d" ] && bot_is_manager "$d"; then
+            printf '%s' "$d"
+            break
+        fi
+    done <<EOF
+$(_bot_dirs_by_name "${1:-}")
+EOF
+}
+
+# alert_sender_order <bots_dir> [manager_dir]
+# The bot dirs of <bots_dir> that hold a bot.conf, one per line, in the order a
+# fleet alert sender is chosen from: the fleet manager first (<manager_dir> when
+# given, empty for none; else fleet_manager_dir), then the others by name.
+alert_sender_order() {
+    local bots_dir="${1:-}" mgr="${2-}" d
+    [ "$#" -ge 2 ] || mgr=$(fleet_manager_dir "$bots_dir")
+    if [ -n "$mgr" ]; then printf '%s\n' "$mgr"; fi
+    _bot_dirs_by_name "$bots_dir" | while IFS= read -r d; do
+        if [ "$d" != "$mgr" ]; then printf '%s\n' "$d"; fi
+    done
+}
+
+# _alert_sender_unfit <bot_dir> <chat_id> <roster>
+# Empty when <bot_dir> can be paired with <chat_id> as its sender: <roster> names
+# it (one per line; every bot when it is empty), it is a channel bot
+# (TELEGRAM_BOT_HANDLE: every bot.conf carries a state dir, a channel-less one
+# too), its OWN TELEGRAM_GROUP_CHAT_ID is <chat_id> and it declares a channel
+# state dir. Otherwise prints why not, for the fallback log line.
+_alert_sender_unfit() {
+    local d="$1" chat="$2" declared="$3"
+    if ! bot_in_fleet "$(basename "$d")" "$declared"; then
+        printf 'is not declared in this fleet'
+    elif [ -z "$(bot_conf_get "$d" TELEGRAM_BOT_HANDLE "")" ]; then
+        printf 'is not a Telegram channel bot'
+    elif [ "$(bot_conf_get "$d" TELEGRAM_GROUP_CHAT_ID "")" != "$chat" ]; then
+        printf 'is not in this alert chat: its own chat is another, or none'
+    elif [ -z "$(bot_conf_get "$d" TELEGRAM_STATE_DIR "")" ]; then
+        printf 'declares no channel state dir'
     fi
 }
 
 # _bot_with_own_chat <bots_dir> <chat_id> [roster]
-# The first bot dir in <bots_dir> (lexical) that <roster> names, or else its
-# fleet.yaml declares (every dir when both are empty), whose OWN
-# TELEGRAM_GROUP_CHAT_ID is <chat_id>, that is a channel bot
-# (TELEGRAM_BOT_HANDLE: every bot.conf carries a state dir, a channel-less one
-# too) and that declares a channel state dir; prints it, or returns 1. Both
-# filters are creds-check's: move-bot leaves a moved bot's old dir behind by
-# default. The validator warns at generate time when no declared bot qualifies
-# (composer.fleet_alert_sender_state_dir).
+# The bot that sends this fleet's alerts to <chat_id> (#3127). Of the bots in
+# <bots_dir> that can be paired with the chat (_alert_sender_unfit, over the bots
+# <roster> names, else its fleet.yaml declares, every dir when both are empty),
+# taken in alert_sender_order, the fleet manager first: the first whose channel
+# state dir holds the .env tg-post reads its token from, else the first, whose
+# send then fails naming the missing token, as it did before. The roster filter
+# is creds-check's: move-bot leaves a moved bot's old dir behind by default.
+# config.fleet_alert_sender is the same rule at generate time.
+# Sets _alert_sender (the bot dir; empty, returning 1, when none qualifies) and
+# _alert_manager_why: empty when the sender is the fleet manager, else why the
+# manager does not send. Call it in the caller's shell, never in a command
+# substitution, so both reach the caller.
 _bot_with_own_chat() {
-    local bots_dir="$1" chat="$2" declared="${3:-}" d
-    [ -d "$bots_dir" ] || return 1
-    [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
-    for d in "$bots_dir"/*/; do
-        [ -f "$d/bot.conf" ] || continue
-        bot_in_fleet "$(basename "$d")" "$declared" || continue
-        [ -n "$(bot_conf_get "$d" TELEGRAM_BOT_HANDLE "")" ] || continue
-        [ "$(bot_conf_get "$d" TELEGRAM_GROUP_CHAT_ID "")" = "$chat" ] || continue
-        [ -n "$(bot_conf_get "$d" TELEGRAM_STATE_DIR "")" ] || continue
-        printf '%s' "${d%/}"
+    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why=""
+    _alert_sender=""
+    _alert_manager_why=""
+    if [ -d "$bots_dir" ]; then
+        [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
+        mgr=$(fleet_manager_dir "$bots_dir")
+        while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            why=$(_alert_sender_unfit "$d" "$chat" "$declared")
+            [ "$d" != "$mgr" ] || mgr_why="$why"
+            [ -z "$why" ] || continue
+            [ -n "$first" ] || first="$d"
+            if [ -f "$(bot_conf_get_path "$d" TELEGRAM_STATE_DIR "")/.env" ]; then
+                _alert_sender="$d"
+                break
+            fi
+        done <<EOF
+$(alert_sender_order "$bots_dir" "$mgr")
+EOF
+        [ -n "$_alert_sender" ] || _alert_sender="$first"
+    fi
+    if [ -z "$mgr" ]; then
+        _alert_manager_why="no bot.conf here is the fleet manager's (MANAGER_TMUX equal to its BOT_ID)"
+    elif [ -n "$mgr_why" ]; then
+        _alert_manager_why="$(basename "$mgr") $mgr_why"
+    elif [ "$_alert_sender" != "$mgr" ]; then
+        _alert_manager_why="the channel state dir of $(basename "$mgr") holds no .env, where tg-post reads the token"
+    fi
+    [ -n "$_alert_sender" ]
+}
+
+# _alert_sender_source <label prefix> <bot_dir>
+# Sets _alert_target_src for a pair sent as <bot_dir>: <prefix>manager:<bot> when
+# it is the fleet manager, else <prefix>bot:<bot>, and then prints one stderr
+# line saying why the fleet manager does not send it (_alert_manager_why), so a
+# fallback is never silent (#3127). Names bots, never a chat id or a token. Call
+# it in the caller's shell, so the label reaches the caller and the line prints
+# once.
+_alert_sender_source() {
+    local name
+    name=$(basename "$2")
+    if bot_is_manager "$2"; then
+        _alert_target_src="${1}manager:$name"
         return 0
-    done
-    return 1
+    fi
+    _alert_target_src="${1}bot:$name"
+    printf '%s alert-sender: %s sends this fleet alert, not the fleet manager: %s\n' \
+        "$(ts_iso)" "$name" "${_alert_manager_why:-it was not found}" >&2
 }
 
 # bot_is_manager <bot_dir>

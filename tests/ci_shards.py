@@ -54,8 +54,13 @@ SKIP_CEILINGS = {
     # which the Ubuntu runner image does not install; the macOS lane runs it.
     "supported (ubuntu-latest, py3.10)": 18,
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
-    # running stand-in's Linux /proc name, and macOS keeps copies.
-    "supported (macos-latest, py3.11)": 145,
+    # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
+    # #3112: its test of a list read that runs out of memory needs an
+    # address-space limit (RLIMIT_AS), which macOS does not enforce.
+    # 147 from #3038: tests/test_timer_phase.py reads the reload's copies with
+    # systemd-analyze, which macOS does not have. 148 from #3149: a test in
+    # tests/test_git_native_entry.py reads a process's start from /proc.
+    "supported (macos-latest, py3.11)": 148,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests
