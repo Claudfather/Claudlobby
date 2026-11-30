@@ -910,7 +910,6 @@ def test_a_caller_s_own_host_map_never_outlasts_the_profile_s():
     assert _switches(naive, "--host-resolver-rules")[-1] == "--host-resolver-rules=MAP * 127.0.0.1"
 
 
-@needs_linux
 def test_a_render_refused_for_its_page_starts_nothing_and_takes_no_ticket(rs):
     r = _render(rs, "chromium", "https://example.com/", "https://example.org/")
     assert r.returncode == 2 and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
@@ -934,14 +933,12 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
     assert acquired["reach"] == "open" and _record(rs)["reach"] == "open"
 
 
-@needs_linux
 def test_allow_host_is_for_a_render(rs):
     r = _wrapper(rs, "run", "--allow-host", "example.net", "--", "pytest", "-q")
     assert r.returncode == 2 and "--allow-host is for a render" in r.stderr, r.stderr
     assert not (rs.state / "slot-0.lock").exists()
 
 
-@needs_linux
 def test_a_render_takes_one_allow(rs):
     r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "example.net",
                  "--allow-host=example.org", "--", "chromium", "https://example.com/")
@@ -965,7 +962,6 @@ def test_the_scope_is_asked_to_start_the_composed_command(rs):
     assert acquired["reach"] == "page-host+allow" and _record(rs)["reach"] == "page-host+allow"
 
 
-@needs_linux
 def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     """The hook sends a browser command typed in Bash through plain run, and it is
     held to its page there as a render is."""
