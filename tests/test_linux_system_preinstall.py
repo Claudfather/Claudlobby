@@ -13,13 +13,14 @@ from tests.conftest import constructed_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
+SOURCE = ROOT / "claudlobby/preinstall/linux_system_payload.py"
 
 
 def payload():
     assert SCRIPT.is_file(), "bounded root payload has not been implemented"
-    body = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    body = SOURCE.read_text()
     module = types.ModuleType("linux_system_fixture")
-    exec(compile(body, str(SCRIPT), "exec"), module.__dict__)
+    exec(compile(body, str(SOURCE), "exec"), module.__dict__)
     return module
 
 
@@ -366,8 +367,8 @@ def test_index_refresh_proposal_binds_and_discloses_configured_update_hooks(tmp_
     module = payload(); source, value, _plan = root_fixture(module, tmp_path, monkeypatch, "index-refresh")
     # Exercise production inspection, replacing only native root facts/calls.
     del source, value
-    body = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
-    real = types.ModuleType("fresh_inspection"); exec(compile(body, str(SCRIPT), "exec"), real.__dict__)
+    body = SOURCE.read_text()
+    real = types.ModuleType("fresh_inspection"); exec(compile(body, str(SOURCE), "exec"), real.__dict__)
     monkeypatch.setattr(real, "binding", lambda selected, api: {"selection": selected})
     monkeypatch.setattr(real, "manager_plan", lambda selected: {"linger": False})
     monkeypatch.setattr(real, "package_health", lambda: {})
@@ -1729,3 +1730,29 @@ def test_the_leaf_and_its_root_command_stay_within_their_bounds():
         command = ("sh -c '" + entry.replace("'", "'\\''") + "' linux-system " + verb + " "
                    + base64.b64encode(leaf).decode("ascii"))
         assert len(command.encode()) < 131072
+
+
+def test_release_artifact_contains_the_exact_reviewed_python_sources():
+    import ast
+    import base64
+    import bz2
+
+    from claudlobby.preinstall.pack_linux_system import SOURCES, render_leaf
+
+    leaf = SCRIPT.read_bytes()
+    assert leaf == render_leaf()
+    loader = leaf.decode("ascii").split("import bz2\n", 1)[1].split("for name, code", 1)[0]
+    (assignment,) = ast.parse(loader).body
+    payloads = ast.literal_eval(assignment.value)
+    assert tuple(name for name, _ in payloads) == SOURCES
+    for name, encoded in payloads:
+        assert bz2.decompress(base64.b64decode(encoded, validate=True)) == (SOURCE.parent / name).read_bytes()
+
+
+def test_sealed_leaf_executes_in_isolation_from_the_source_tree(tmp_path):
+    artifact = tmp_path / "bundle.sh"
+    artifact.write_bytes(SCRIPT.read_bytes())
+    result = subprocess.run(["/bin/sh", str(artifact), "inspect"], input=b"{}\n",
+                            env=constructed_env(), capture_output=True, timeout=5)
+    assert result.returncode == 4
+    assert json.loads(result.stdout)["code"] in {"root_required", "invalid_request"}
