@@ -1,4 +1,4 @@
-### Changed — a render reaches only the page it checks
+### Changed — a render reaches only its page's own host
 
 `heavy-slot.py run --profile render` now composes the browser's command line, so a render stays on the page it checks. COMMAND runs a Chromium-family browser, behind `timeout`, `env`, `nice` and the like, with one page among its arguments. The runner adds the switches that turn the browser's background networking off (component updates, Safe Browsing, metrics, sync, field trials, extensions, Translate and the media router), whatever COMMAND passed, and maps every host but the page's own to nothing. A switch the runner sets is dropped from COMMAND rather than outranked, since a launcher script may reorder the command line; COMMAND's own disabled features are merged into the one list. `--allow-host HOST` allows one more host, for that run only. A file, data: or about:blank page reaches no host, and so does a browser run with no page, such as a version read.
 
