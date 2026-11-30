@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import time
+from time import monotonic
 from urllib.parse import urlsplit
 
 import anyio
@@ -44,6 +45,23 @@ class WorkspaceReadEntryConfig:
     @property
     def binding(self):
         return f"{self.host_uid}:{self.binding_generation}:{self.ticket.subject}:{self.ticket.workspace_id}"
+
+
+@dataclass(frozen=True)
+class _TicketDeadline:
+    expires_at: int
+    monotonic_deadline: float
+
+    def remaining(self):
+        # A forward wall-clock correction may shorten the valid interval.
+        # A backwards correction cannot extend the admission-time deadline.
+        return min(self.expires_at - time.time(), self.monotonic_deadline - monotonic())
+
+    def require_live(self):
+        remaining = self.remaining()
+        if remaining <= 0:
+            raise AssertionRefused()
+        return remaining
 
 
 @dataclass(frozen=True)
@@ -132,13 +150,10 @@ class WorkspaceReadEntry:
             await self.client.aclose()
             await send({"type": "lifespan.shutdown.complete"})
 
-    async def _frames(self, response):
+    async def _frames(self, response, ticket_deadline):
         pending = bytearray()
         chunks = response.aiter_raw()
-        # The host session lasts at most 120 seconds. Bound this response
-        # independently, including a downstream which stops producing.
-        deadline = time.monotonic() + 125
-        while (remaining := deadline - time.monotonic()) > 0:
+        while (remaining := ticket_deadline.remaining()) > 0:
             try:
                 chunk = await asyncio.wait_for(anext(chunks), timeout=remaining)
             except (StopAsyncIteration, httpx.HTTPError, asyncio.TimeoutError):
@@ -146,22 +161,38 @@ class WorkspaceReadEntry:
             pending.extend(chunk)
             while (boundary := pending.find(b"\n\n")) >= 0:
                 end = boundary + 2
-                if end > _MAX_DATA_BYTES:
+                if end > _MAX_DATA_BYTES or ticket_deadline.remaining() <= 0:
                     return
                 yield bytes(pending[:end])
                 del pending[:end]
             if len(pending) > _MAX_DATA_BYTES:
                 return
 
-    async def _relay(self, scope, receive, send, route, response_headers, expires_at):
+    async def _relay(self, scope, receive, send, route, response_headers, ticket_deadline):
         forwarded = route.forwarded_headers
         forwarded.update({"Origin": self.config.ticket.operational_origin,
             "Accept-Encoding": "identity", BINDING_PRECONDITION.decode(): self.config.binding})
         url = httpx.URL(self.config.private_origin + scope["path"]).copy_with(query=scope.get("query_string") or None)
         response = None
         outgoing = None
+        started = False
+
+        async def send_live(message):
+            nonlocal started
+            if route.stream and message["type"] == "http.response.body" and not message.get("body"):
+                # Closing an expired stream sends no authenticated bytes.
+                if not message.get("more_body"):
+                    with anyio.move_on_after(2):
+                        await send(message)
+                return
+            remaining = ticket_deadline.require_live()
+            if message["type"] == "http.response.start":
+                started = True
+            with anyio.fail_after(remaining):
+                await send(message)
+
         try:
-            with anyio.fail_after(35 if route.action == "issue" else 15):
+            with anyio.fail_after(min(ticket_deadline.require_live(), 35 if route.action == "issue" else 15)):
                 content = None
                 if route.method == "POST":
                     limit = 16384 if route.action == "issue" else 1024
@@ -173,12 +204,12 @@ class WorkspaceReadEntry:
                     content = json.dumps(payload, ensure_ascii=True).encode()
                     if len(content) > limit:
                         raise InvalidRequest
-                if expires_at <= time.time():
-                    raise AssertionRefused()
+                ticket_deadline.require_live()
                 # Build a fresh Request. AsyncClient's cookie jar can receive
                 # downstream cookies but is never consulted for subsequent sends.
                 request = httpx.Request(route.method, url, headers=forwarded, content=content)
                 response = await self.client.send(request, stream=True)
+                ticket_deadline.require_live()
                 expected_status = 202 if route.action == "challenge" else 200
                 if response.status_code != expected_status:
                     states = {400: "invalid_request", 401: "denied", 403: "denied", 503: "unavailable"}
@@ -193,21 +224,28 @@ class WorkspaceReadEntry:
                             or "set-cookie" in response.headers):
                         raise AssertionUnavailable()
                     if route.stream:
-                        outgoing = StreamingResponse(self._frames(response), media_type=mime, headers=response_headers)
+                        outgoing = StreamingResponse(self._frames(response, ticket_deadline), media_type=mime, headers=response_headers)
                     else:
                         body = bytearray()
                         limit = 16384 if route.lifecycle else _MAX_DATA_BYTES
                         async for chunk in response.aiter_raw():
+                            ticket_deadline.require_live()
                             if len(body) + len(chunk) > limit:
                                 raise AssertionUnavailable()
                             body.extend(chunk)
                         outgoing = Response(bytes(body), expected_status, media_type=mime, headers=response_headers)
+            ticket_deadline.require_live()
+            await outgoing(scope, receive, send_live)
+        except (AssertionRefused, TimeoutError, asyncio.TimeoutError):
+            if not started:
+                if ticket_deadline.remaining() <= 0:
+                    raise AssertionRefused() from None
+                raise
+            # After response start, close the stream or let ASGI abort an
+            # incomplete finite response. Never send a second response start.
             if route.stream:
-                # A blocked client send must not hold a stream slot forever.
-                with anyio.move_on_after(130):
-                    await outgoing(scope, receive, send)
-            else:
-                await outgoing(scope, receive, send)
+                with anyio.move_on_after(2):
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
             if response is not None:
                 with anyio.move_on_after(2, shield=True):
@@ -255,8 +293,10 @@ class WorkspaceReadEntry:
             self._active[route.stream] += 1
             try:
                 keys = await self.keys.get(ticket)
+                admitted_at, wall_at_admission = monotonic(), time.time()
                 expires_at = verify_entry_ticket(ticket, keys, expected=self.config.ticket)
-                await self._relay(scope, receive, send, route, headers, expires_at)
+                deadline = _TicketDeadline(expires_at, admitted_at + (expires_at - wall_at_admission))
+                await self._relay(scope, receive, send, route, headers, deadline)
             finally:
                 self._active[route.stream] -= 1
         except (AccessDenied, AssertionRefused):
