@@ -107,6 +107,19 @@ def test_provider_signin_same_version_label_does_not_admit_unreviewed_bytes(tmp_
         approved_scope(program, root, str(profile))
 
 
+@pytest.mark.parametrize("home", [b"\x1b[;H", b"\x1b[1;0H"])
+def test_provider_signin_parser_reads_an_empty_or_zero_column_as_the_first(home):
+    """A cursor position with an empty or zero column means column 1, as an empty row
+    does. Read as -1, the next character on an empty row raised IndexError."""
+    from claudlobby.plane.provider_signin import TokenScreen
+    screen = TokenScreen()
+    token = 'sk-ant-oat01-' + 't'*80
+    screen.feed(b"\x1b[2J" + home + ('✓ Long-lived authentication token created successfully!\n'
+                'Your OAuth token (valid for 1 year):\n' + token + '\n'
+                "Store this token securely. You won't be able to see it again.\n").encode())
+    assert screen.token() == token
+
+
 def test_provider_signin_parser_private_redraw_chunks_and_wrapped_token():
     from claudlobby.plane.provider_signin import TokenScreen
     screen = TokenScreen()

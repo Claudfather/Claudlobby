@@ -244,7 +244,9 @@ class NativePrincipalResolver:
     async def server_status(self):
         async def inspect():
             await self._realm()
-            value = await self._command("status", "--json")
+            # Only Self and BackendState are read; a tailnet's peer list could pass
+            # the 64 KiB output cap and refuse every SSH-carried operation.
+            value = await self._command("status", "--json", "--peers=false")
             await self._realm()
             return value
         return await self._bounded(inspect)

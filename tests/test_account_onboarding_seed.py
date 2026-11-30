@@ -268,3 +268,21 @@ def test_start_bot_seeds_onboarding_after_folder_trust_and_before_the_session():
         i for i, line in enumerate(lines) if line.startswith("bot_session_spawn ")
     )
     assert trust < calls[0] < spawn
+
+
+def test_folder_trust_says_when_a_linked_profile_leaves_it_unseeded(tmp_path):
+    """claude_config_json refuses a linked CLAUDE_CONFIG_DIR rather than follow it.
+    Trust is then not seeded, and the start log says so instead of staying silent."""
+    real = _profile(tmp_path)
+    linked = tmp_path / "linked-profile"
+    linked.symlink_to(real, target_is_directory=True)
+    project = tmp_path / "bot-dir"
+    project.mkdir()
+    env = constructed_env(HOME=tmp_path / "home", CLAUDE_CONFIG_DIR=linked)
+    r = subprocess.run(
+        ["bash", "-c", f'. "{LIB}/lib-common.sh"; set +e; seed_workspace_trust "{project}"; echo "rc=$?"'],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert r.stdout.strip().endswith("rc=0"), r
+    assert f"not seeded for {project}" in r.stderr
+    assert json.loads((real / ".claude.json").read_text()) == PROFILE

@@ -7447,7 +7447,12 @@ seed_workspace_trust() {
     # real file through claude_config_json.
     local json="${2:-}"
     if [ -z "$json" ]; then
-        json="$(claude_config_json)" || return 0
+        json="$(claude_config_json)" || {
+            # A linked profile layout is refused rather than followed: say so
+            # once in the start log, since Claude may then show the trust prompt.
+            echo "seed_workspace_trust: not seeded for $cwd: the Claude profile or its config is a link" >&2
+            return 0
+        }
     fi
     local cfg; cfg="$(dirname "$json")"
     command -v jq >/dev/null 2>&1 || return 0
