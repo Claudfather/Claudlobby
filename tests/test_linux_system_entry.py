@@ -59,7 +59,7 @@ def test_the_pin_is_the_current_leaf_within_the_payload_limit():
     module = payload()
     raw = LEAF.read_bytes()
     assert module.LEAF_SHA256 == hashlib.sha256(raw).hexdigest()
-    assert module.PAYLOAD_LIMIT == 65536 and len(raw) <= 61440
+    assert module.PAYLOAD_LIMIT == 81920 and len(raw) <= 77824
 
 
 @pytest.mark.parametrize("verb", ["inspect", "apply", "status"])
