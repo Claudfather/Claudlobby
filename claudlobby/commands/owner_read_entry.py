@@ -29,9 +29,14 @@ def load_config(path):
     value = json.loads(raw, object_pairs_hook=_unique_object)
     ticket_fields = {field.name for field in fields(ExpectedEntryTicket)}
     private_fields = {"private_origin", "host_uid", "binding_generation"}
-    if type(value) is not dict or set(value) != ticket_fields | private_fields:
+    required = ticket_fields | private_fields
+    if type(value) is not dict or set(value) not in (required, required | {"connector_socket"}):
         raise ValueError
     ticket = ExpectedEntryTicket(**{key: value[key] for key in ticket_fields})
+    if "connector_socket" in value:
+        if not isinstance(value["connector_socket"], str):
+            raise ValueError
+        private_fields.add("connector_socket")
     return WorkspaceReadEntryConfig(ticket, **{key: value[key] for key in private_fields})
 
 
