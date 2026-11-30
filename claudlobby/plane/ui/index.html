@@ -48,11 +48,13 @@
     </details>
   </section>
   <section id="rail-channel" aria-label="Team workspace">
-    <div class="room-heading"><div class="room-title-group"><span class="room-type">Team chat</span><h2 id="room-title">Choose a team</h2></div>
+    <div class="room-heading"><div class="room-title-group"><span class="room-type" id="room-type">Team chat</span><h2 id="room-title">Choose a team</h2></div>
+      <button id="room-history-view" class="pill ghost" type="button">My messages</button>
       <button id="room-options" class="pill ghost" type="button">Filters &amp; teams</button>
       <span class="room-latest"><span id="room-latest-status" role="status"></span><button id="room-latest" type="button" class="pill ghost" hidden>Jump to latest</button></span>
       <input id="search" type="search" placeholder="Search recorded activity…" aria-label="search the channel" autocomplete="off">
     </div>
+    <div id="room-history-status" role="status"></div>
     <div id="room-focus"></div>
     <div class="scroll" id="search-results" hidden></div>
     <div class="scroll" id="channel"></div>

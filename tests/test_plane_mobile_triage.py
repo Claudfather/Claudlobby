@@ -181,6 +181,6 @@ def test_workspace_phone_room_keeps_the_editor_visible_and_history_scrollable():
     assert _computed("overflow", 390, editor) == "visible"
     assert _computed("max-height", 390, editor) == "none"
     phone = _workspace_media("max-width:760px")
-    assert re.search(r"#work-body, #work-recipient select \{[^}]*font-size:16px", phone)
+    assert re.search(r"#work-body \{[^}]*font-size:16px", phone)
     assert re.search(r"\.fleet-hide \{[^}]*min-height:44px", phone)
-    assert re.search(r"#work-recipient select, \.work-recipient-pill span \{[^}]*min-height:44px", phone)
+    assert re.search(r"\.work-recipient-pill span \{[^}]*min-height:44px", phone)

@@ -7,7 +7,7 @@ import { taskPermissionSummary } from '../claudlobby/plane/ui/permission-panel.j
 const source = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
 
 test('room focus keeps whole threads for exact source-qualified participants and clears to the full room',()=>{
-  const c={$:()=>null};
+  const c={$:()=>null,roomMessages:new Map(),closeRoomInfo(){},roomControls(){}};
   runInNewContext(source.slice(source.indexOf('let conversationFocus ='),source.indexOf('// Plain-language transmission'))+'\nthis.focus=(bot,other="")=>{conversationFocus={bot,other};};',c);
   const bot='north::bot:team/worker',lead='north::bot:team/lead';
   const related={key:'task',messages:[{sender_alias:bot,recipient_alias:lead},{sender_alias:lead,recipient_alias:'north::bot:team/reviewer'}]};
@@ -28,13 +28,14 @@ test('Rooms and Tasks switch existing main panels while keeping the composer mou
   assert.ok(html.indexOf('id="fleet-tabs"')>html.indexOf('id="rail-fleet"'));
   assert.ok(html.indexOf('id="fleet-tabs"')<html.indexOf('id="rail-channel"'));
   assert.match(html,/<details id="computers-details"/);assert.doesNotMatch(html,/workspace-intro/);
-  const nodes=new Map(),c={currentView:'channel',workLoop:null,agentDirectoryVisible:()=>false,closeEquipment(){},clearInterval(){},gridTimer:null,trustTimer:null,
+  const nodes=new Map(),observations=[],c={syncRoomProof(){observations.push(this);}, currentView:'channel',workLoop:null,agentDirectoryVisible:()=>false,closeEquipment(){},clearInterval(){},gridTimer:null,trustTimer:null,
     $:id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,value:''});return nodes.get(id);},document:{body:{classList:{toggle(){}}},querySelectorAll:()=>[]}};
   runInNewContext(source.slice(source.indexOf('function setRoomOptions('),source.indexOf('let trustTimer =')),c);
   c.setView('tasks');assert.equal(nodes.get('channel').hidden,true);assert.equal(nodes.get('rail-right').hidden,false);
   assert.equal(nodes.get('room-focus').hidden,true);c.$('work-loop');assert.equal(nodes.get('work-loop').hidden,false);
   c.setView('channel');assert.equal(nodes.get('channel').hidden,false);assert.equal(nodes.get('rail-right').hidden,true);
   assert.equal(nodes.get('work-loop').hidden,false);
+  assert.equal(observations.length,1,'re-entering a room rechecks evidence before revealing existing personal rows');
 });
 
 test('roster message entry names the exact bot and remains disabled until existing grant admission',()=>{
@@ -83,7 +84,7 @@ const channel = { children: [], clientHeight:200, scrollHeight:500, scrollTop:0,
     row.remove();
     this.children.splice(next === null ? this.children.length : this.children.indexOf(next), 0, row);
   },
-  replaceChildren(fragment) { this.children = fragment.children; } };
+  replaceChildren(fragment) { this.children = fragment?.children || []; } };
 const workLoop = await readFile(new URL('../claudlobby/plane/ui/work-loop.js', import.meta.url), 'utf8');
 const controller = workLoop.replaceAll('from "./action-state.js"', `from "${new URL('../claudlobby/plane/ui/action-state.js', import.meta.url)}"`)
   .replaceAll('from "./permission-panel.js"', `from "${new URL('../claudlobby/plane/ui/permission-panel.js', import.meta.url)}"`)
@@ -105,9 +106,16 @@ const infoBody = {
   replaceChildren() { this._html=""; },
 };
 const infoClose = {focus() { roomDocument.activeElement=this; }};
+const historyNav = {textContent:""}, historyTitle = {textContent:""}, historyStatus = {textContent:""};
+const latestButton = {id:"room-latest"}, latestStatus = {textContent:""};
+let resizeChannel;
+let viewerProof = null, renderStateForRoom = () => false;
+const roomHumans = new Map(), roomPeers = new Map(), selectedPeers = [];
 const roomDocument = {
   activeElement:null, documentElement:{style:{setProperty(){}}},
-  getElementById(id) {return {"room-message-info":info,"room-message-info-body":infoBody,"room-message-info-close":infoClose}[id] || channel;},
+  getElementById(id) {return {"room-message-info":info,"room-message-info-body":infoBody,"room-message-info-close":infoClose,
+    "room-latest":latestButton,"room-latest-status":latestStatus,"room-history-view":historyNav,"room-type":historyTitle,"room-history-status":historyStatus,"focus-overlay":{hidden:true}}[id] || channel;},
+  querySelector(selector) { return selector === "dialog[open]" && info.open ? info : null; },
   getSelection() {return infoSelection;},
 
     createElement() {
@@ -135,10 +143,20 @@ const roomDocument = {
     createDocumentFragment() { return { children: [], appendChild(node) { this.children.push(node); } }; },
 };
 const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
-  openRoomInfo, closeRoomInfo, roomInfoClosed,
-  focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
+  openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
+  syncRoomProof, view(value) { currentView=value; }, focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
   rosterIdentities: recipients, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
-  URL, ...panel, conversationTaskLink, renderState() { return false; }, currentFleet: 'example', document: roomDocument,
+  URL, ResizeObserver: class { constructor(resized) { resizeChannel=resized; } observe() {} },
+  ...panel, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
+  currentFleet: 'example', currentView:'channel', document: roomDocument,
+  roomHumans, activeRoom:()=> 'example',
+  rosterMessageRecipient(uid) { return roomPeers.get(uid) || null; },
+  workLoop:{messageHistoryContext:()=>viewerProof,
+    selectMessageRecipient(peer, options) {
+      selectedPeers.push({uid:peer.uid,focus:options?.focus});
+      return api.activateRoomRecipient({id:peer.uid,scope:viewerProof.scope});
+    }},
+
 });
 const wi = `wi_${'1'.repeat(32)}`, msg = `msg_${'2'.repeat(32)}`;
 const wire = value => JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -280,6 +298,7 @@ test('only validated task owner metadata enables a main-channel opener, never th
 function infoEvent(row, {keyboard=false,otherControl=false}={}) {
   return {target:{closest(selector) {
     if (selector === '.room-message') return row;
+    if (selector === '[data-room-peer]') return null;
     if (selector === '[data-message-info]') return keyboard ? row.querySelector(selector) : null;
     return otherControl ? {} : null;
   }}};
@@ -328,6 +347,99 @@ test('pointer message info does not intercept selected text or other controls', 
   assert.equal(info.open,true);
   info.close();
   assert.equal(roomDocument.activeElement,row.querySelector('[data-message-info]'));
+});
+
+test('personal history follows the granted viewer UID and exact peer in both directions without including handoffs', () => {
+  const viewer = 'actor_'+'a'.repeat(32), stranger = 'actor_'+'b'.repeat(32), bot = 'actor_'+'c'.repeat(32);
+  const reviewer = 'actor_'+'d'.repeat(32);
+  roomHumans.set(viewer,{uid:viewer,alias:'human:operator'});
+  roomHumans.set(stranger,{uid:stranger,alias:'human:other'});
+  const engineer = {uid:bot,alias:'bot:example/engineer',short:'Engineer',fleet:'example'};
+  const peer = {uid:reviewer,alias:'bot:example/reviewer',short:'Reviewer',fleet:'example'};
+  roomPeers.set(bot,engineer); recipients.set(bot,engineer);
+  roomPeers.set(reviewer,peer); recipients.set(reviewer,peer);
+  const scope={workspace:'test',host:'host_'+'e'.repeat(32),fleet:'example',viewer:'viewer-grant'};
+  viewerProof = {viewerActorUid:viewer,scope};
+  const rec = (msg_id, ingest_seq, sender_alias, recipient_alias, sender_short, recipient_short) => ({
+    msg_id,ingest_seq,sender_alias,recipient_alias,sender_short,recipient_short,
+    body_words:msg_id,message_class:'chat',tx:[],
+  });
+  const records = [
+    rec('first',1,'human:operator',engineer.alias,'Chris','Engineer'),
+    rec('reply',2,engineer.alias,'human:operator','Engineer','Chris'),
+    rec('wrong-human',3,'human:other',engineer.alias,'Chris','Engineer'),
+    rec('handoff',4,engineer.alias,peer.alias,'Engineer','Reviewer'),
+    rec('another-personal',5,peer.alias,'human:operator','Reviewer','Chris'),
+    rec('other-source',6,'north::human:operator','north::bot:example/engineer','Chris','Engineer'),
+  ];
+  const envelope={state:'ok',data:{threads:[{key:'target',messages:records.slice(0,5)},
+    {key:'north::target',messages:[records[5]]}]}};
+  const keys = () => channel.children.map(row=>row.dataset.msgId).filter(Boolean);
+  renderStateForRoom=panel.renderState;
+  api.renderChannel({state:'ok',data:{threads:[]}});
+  assert.equal(api.activateRoomRecipient({id:bot,scope}),true);
+  assert.match(channel.children[0].textContent,/No direct messages/,'an already healthy empty team jumps directly to empty personal history');
+  api.selectPersonalHistory();
+  renderStateForRoom=()=>false;
+  api.renderChannel(envelope);
+  assert.ok(keys().includes('handoff'));
+  assert.equal(api.activateRoomRecipient({id:bot,scope}),true);
+  assert.deepEqual(keys(),['first','reply']);
+  assert.equal(historyTitle.textContent,'Chat with Engineer');
+  renderStateForRoom=panel.renderState;
+  api.renderChannel({state:'ok',data:{threads:[]}});
+  assert.deepEqual(keys(),[]);
+  assert.match(channel.children[0].textContent,/No direct messages/);
+  assert.equal(historyStatus.textContent,'');
+  renderStateForRoom=()=>false;
+  api.renderChannel(envelope);
+  assert.deepEqual(keys(),['first','reply']);
+  const row = channel.children[0];
+  api.openRoomInfo(infoEvent(row,{keyboard:true}));
+  const escape={key:'Escape',preventDefault(){this.defaultPrevented=true;}};
+  api.personalHistoryEscape(escape);
+  assert.equal(escape.defaultPrevented,undefined,'overlays own their Escape');
+  info.close();
+  api.personalHistoryEscape(escape);
+  assert.equal(escape.defaultPrevented,true);
+  assert.ok(keys().includes('handoff'));
+  api.activateRoomRecipient({id:bot,scope});
+  api.view('tasks');
+  api.activateRoomRecipient({id:reviewer,scope});
+  api.view('channel');
+  assert.equal(historyTitle.textContent,'Team chat','an explicit task shortcut to another recipient retires the old DM');
+  assert.match(channel.children.find(row=>row.dataset.msgId==='handoff').innerHTML,/data-room-peer/);
+  const handoff=channel.children.find(row=>row.dataset.msgId==='handoff');
+  api.openRoomInfo({target:{closest:selector=>selector==='.room-message' ? handoff
+    : selector==='[data-room-peer]' ? {dataset:{roomPeer:reviewer}} : null}});
+  assert.equal(info.open,false);
+  assert.deepEqual(keys(),['another-personal']);
+  assert.equal(selectedPeers.at(-1).uid,reviewer);
+  assert.equal(selectedPeers.at(-1).focus,false);
+  api.selectPersonalHistory();api.selectPersonalHistory();
+  assert.deepEqual(keys(),['first','reply','another-personal']);
+  assert.equal(historyNav.textContent,'Team chat');
+  roomHumans.delete(viewer);
+  api.syncRoomProof();
+  assert.deepEqual(keys(),[],'a roster refresh that retires the viewer clears existing personal rows');
+  roomHumans.set(viewer,{uid:viewer,alias:'human:operator'});
+  api.syncRoomProof();
+  assert.deepEqual(keys(),['first','reply','another-personal'],'a current viewer from a new roster read restores only the verified view');
+  viewerProof={viewerActorUid:stranger,scope};
+  api.syncRoomProof();
+  assert.deepEqual(keys(),[],'the other Chris cannot take over an existing personal view');
+  viewerProof={viewerActorUid:viewer,scope};
+  api.renderChannel(envelope);
+  assert.deepEqual(keys(),['first','reply','another-personal']);
+  api.resetConversationFocus();
+  viewerProof=null;
+  assert.deepEqual(keys(),[],'a paused session retires personal rows immediately without waiting for a read');
+  assert.equal(historyTitle.textContent,'Team chat');
+  api.selectPersonalHistory();
+  api.renderChannel(envelope);
+  assert.match(historyStatus.textContent,/couldn’t verify/);
+  assert.ok(keys().includes('handoff'),'the user explicitly returned to Team chat');
+  roomHumans.clear();roomPeers.clear();recipients.clear();viewerProof=null;
 });
 
 test('genuine paired nudge renders authored reason, accurate purpose and full raw machinery', () => {
@@ -440,11 +552,24 @@ test('Rooms interleaves messages and exact task records in source order without 
   assert.match(channel.children[2].innerHTML,/Task accepted/);
   assert.match(channel.children[4].innerHTML,/Task completed/);
   const original = channel.children[0];
+  // Shrinking history after the dock hydrates should follow, even when a
+  // refresh paints before the resize callback has a chance to run.
+  channel.clientHeight = 140;
+  channel.scrollTop = 300;
+  latestButton.onclick();
+  channel.scrollTop = 360;
+  channel.onscroll();
+  channel.clientHeight = 92;
+  api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
+  assert.equal(channel.scrollTop,channel.scrollHeight,'hydrated dock keeps the latest record visible');
   channel.scrollTop = 55;
+  channel.onscroll();
   conversation.messages.push({...first,msg_id:'new',ingest_seq:9,recipient_short:null});
   api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
   assert.equal(channel.children[0],original);
   assert.equal(channel.scrollTop,55);
+  resizeChannel();
+  assert.equal(channel.scrollTop,55,'late resizing does not move a reader who scrolled back');
   assert.match(channel.children.at(-1).innerHTML,/Recipient not recorded/);
   api.focus({bot:'bot:example/lead',other:''});
   assert.ok(api.roomEntries([handoff]).every(entry=>!entry.event),'actor filter does not attribute task events');

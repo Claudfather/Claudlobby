@@ -1,4 +1,4 @@
-import { runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
+import { validViewerActorUid, runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
 import { createPermissionPanel, taskPermissionSummary } from "./permission-panel.js";
 import { esc, ago, graphemePrefix, stateBlock } from "./panel-state.js";
 
@@ -201,9 +201,12 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       && identity.fleet === room && message.room === room && message.scope.fleet === room
       && message.recipients.some(recipient => recipient.id === identity.uid);
   }
-  function selectMessageRecipient(identity) {
+  function selectMessageRecipient(identity, options) {
     if (!canSelectMessageRecipient(identity)) return false;
-    return composeMessage(identity.uid);
+    const scope = contextsByKind.get("message").scope;
+    const composed = composeMessage(identity.uid, options);
+    if (composed) onMessageRecipientActivate?.({id:identity.uid, scope});
+    return composed;
   }
   function managerRecipient() {
     const message = contextsByKind.get("message");
@@ -215,14 +218,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     }))];
     return leads.length === 1 && message.recipients.some(r => r.id === leads[0]) ? leads[0] : null;
   }
-  function composeMessage(recipient) {
+  function composeMessage(recipient, {focus = true} = {}) {
     saveDraft(); ++compositionEpoch;
     context = contextsByKind.get("message"); kind = "message"; targetTitle = null;
     target = { recipient, task_id: null };
     messageRecipients.set(scopeKey(context.scope), recipient);
     opener = null; openerIdentity = null;
     closeDetail(); notice = ""; showTaskComposer = true;
-    paint({ restoreDraft: true }); $("work-body").focus();
+    paint({ restoreDraft: true });
+    if (focus) $("work-body").focus();
     return true;
   }
   function pendingRows() {
@@ -245,19 +249,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     const picker = $("work-recipient"), choices = $("work-recipient-choices");
     const recipients = usable ? context.recipients : [];
     const label = r => r.label + (r.lead && r.label.toLowerCase() !== "lead" ? " · lead" : "");
-    const markup = recipients.length > 3
-      ? '<select data-recipient-choice="true" aria-label="Recipient">'
-        + recipients.map(r => `<option value="${esc(r.id)}">${esc(label(r))}</option>`).join("") + '</select>'
-      : recipients.map(r => `<label class="work-recipient-pill" title="${esc(label(r))}">
+    const markup = recipients.map(r => `<label class="work-recipient-pill" title="${esc(label(r))}">
         <input type="radio" name="work-recipient" data-recipient-choice="true" value="${esc(r.id)}">
         <span>${esc(label(r))}</span></label>`).join("");
     const restoreFocus = markup !== recipientMarkup && document.activeElement && choices.contains(document.activeElement);
     if (markup !== recipientMarkup) { choices.innerHTML = markup; recipientMarkup = markup; }
     picker.disabled = !usable || kind !== "message";
     for (const choice of choices.querySelectorAll("[data-recipient-choice]")) {
-      if (choice.type === "radio") choice.checked = choice.value === target.recipient;
-      else choice.value = target.recipient;
-      if (restoreFocus && !picker.disabled && choice.value === target.recipient) choice.focus();
+      choice.checked = choice.value === target.recipient;
+      if (restoreFocus && !picker.disabled && choice.checked) choice.focus();
     }
   }
   function paint({ restoreDraft = false } = {}) {
@@ -837,14 +837,22 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       paint();
     }
   };
-  $("work-manager").onclick = () => { const recipient = managerRecipient(); if (recipient) composeMessage(recipient); };
+  $("work-manager").onclick = () => {
+    const recipient = managerRecipient();
+    if (!recipient) return;
+    composeMessage(recipient);
+    onMessageRecipientActivate?.({id:recipient, scope:context.scope});
+  };
   function currentRecipientChoice(event) {
     const picker = $("work-recipient"), choice = event.target;
     return !picker.disabled && kind === "message" && !readsPaused && target &&
       event.currentTarget.contains(choice) && choice.dataset?.recipientChoice === "true" &&
-      (choice.type !== "radio" || choice.checked) &&
+      choice.checked &&
       context?.recipients.some(recipient => recipient.id === choice.value) ? choice : null;
   }
+  $("work-recipient-choices").addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+  });
   $("work-recipient-choices").onchange = event => {
     const choice = currentRecipientChoice(event);
     if (!choice || choice.value === target.recipient) return;
@@ -857,7 +865,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   // native change event also serves arrow-key selection and handles it once.
   $("work-recipient-choices").onclick = event => {
     const choice = currentRecipientChoice(event);
-    if (choice?.type === "radio" && choice.value === target.recipient)
+    if (choice && choice.value === target.recipient)
       onMessageRecipientActivate?.({id:choice.value, scope:context.scope});
   };
   $("work-reset").onclick = () => {
@@ -865,6 +873,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     saveDraft(); ++compositionEpoch; context = message; kind = "message"; targetTitle = null;
     target = messageTarget(context);
     notice = ""; paint({ restoreDraft: true }); $("work-body").focus();
+    onMessageRecipientActivate?.({id:target.recipient, scope:context.scope});
   };
   const requestLabel = request => `${request.kind} to ${recipientLabel(request)}${request.target.task_id ? ` · task ${request.target.task_id}` : ""}`;
   function receiptNotice(status, simulation, actionKind) {
@@ -958,7 +967,14 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     } finally { checkingReceipts.delete(request.request_id); if (token === epoch) paint({ restoreDraft: selection === selectionKey() }); }
   };
   paint();
-  return { setRoom, setView, openRoomTask: (event, returnFocus) => openTask(event, true, returnFocus),
+  function messageHistoryContext() {
+    const message = contextsByKind.get("message"), uid = message?.viewer_actor_uid;
+    const parts = typeof uid === "string" ? uid.split("::") : [];
+    if (readsPaused || !message || message.room !== room || !message.actions.includes("message")
+        || parts.length > 2 || !validViewerActorUid(parts.at(-1)) || parts.length === 2 && !/^[a-z][a-z0-9-]{0,31}$/.test(parts[0])) return null;
+    return {viewerActorUid:uid, scope:message.scope, recipientIds:message.recipients.map(recipient => recipient.id)};
+  }
+  return { setRoom, setView, messageHistoryContext, openRoomTask: (event, returnFocus) => openTask(event, true, returnFocus),
     refreshActions(source) { if (room.startsWith(source + " / ")) setRoom(room,{keepDetail:true}); },
     update, updateChannel, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
 }
