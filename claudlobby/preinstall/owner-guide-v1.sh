@@ -1,7 +1,7 @@
 #!/bin/sh
 # Immutable non-PTY admission prelude, then the ordinary installed owner guide.
 # One canonical <=1024-byte admission line; no EOF and no success prefix.
-# Only setup/status/api/computer. Trusted authenticated account; no same-UID/root sandbox.
+# Only setup/status/api/computer and connector status/revoke. Trusted authenticated account; no same-UID/root sandbox.
 # api: one typed owner operation; the server SSH_CONNECTION passes through unread.
 operation=owner-guide-v1
 if [ "$#" -eq 1 ] && [ "$1" = status ]; then operation=owner-guide-status-v1; fi
@@ -11,7 +11,7 @@ refuse() {
     printf '{"code":"%s","operation":"%s","retry":false,"schema_version":1,"state":"refused"}\n' "$1" "$operation"
 }
 if [ "$#" -ne 1 ]; then refuse invalid_request; exit 2; fi
-case "$1" in setup|status|api|computer) ;; *) refuse invalid_request; exit 2 ;; esac
+case "$1" in setup|status|api|computer|connector-status|connector-revoke) ;; *) refuse invalid_request; exit 2 ;; esac
 exec 3<<'FIXED_OPERATION_PYTHON'
 # BEGIN EMBEDDED PYTHON
 import configparser
@@ -669,7 +669,7 @@ def main(action, fd=0):
     signal.signal(signal.SIGALRM, interrupted)
     signal.setitimer(signal.ITIMER_REAL, 15)
     try:
-        if action not in {"setup", "status", "api", "computer"} or os.isatty(fd) or os.isatty(1):
+        if action not in {"setup", "status", "api", "computer", "connector-status", "connector-revoke"} or os.isatty(fd) or os.isatty(1):
             raise Refusal("invalid_request", 2)
         if action == "api" and not os.environ.get("SSH_CONNECTION"):
             # Presence only. The admitted CLI alone parses and binds the server
@@ -680,8 +680,12 @@ def main(action, fd=0):
         # Exec the canonical stable launcher normally: its existing reader
         # lock, maintenance fence, parser and operator-context checks all run.
         signal.setitimer(signal.ITIMER_REAL, 0)
-        route = (["api", "--stdio"] if action == "api" else
-                 ["setup", {"status": "--stdio-status", "computer": "--stdio-computer"}.get(action, "--stdio")])
+        if action in {"connector-status", "connector-revoke"}:
+            route = ["setup", "--stdio-connector", action.removeprefix("connector-")]
+        elif action == "api":
+            route = ["api", "--stdio"]
+        else:
+            route = ["setup", {"status": "--stdio-status", "computer": "--stdio-computer"}.get(action, "--stdio")]
         os.execve(python, [str(python), "-I", "-S", "-B", str(launcher), "--root", str(data),
             "host", "owner", *route], environment)
     except Refusal as error:

@@ -26,7 +26,7 @@ ADMISSION_SECONDS = 1800
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider"))
+    "start_workspace", "initialize_link_storage", "link_provider", "revoke_workspace_connector"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -373,6 +373,33 @@ def _status(paths, store, *, profile=None):
     return value
 
 
+def _workspace_connector(store, channel, operation):
+    from ..plane.owner_access import AccessDenied
+
+    if operation not in {"status", "revoke"}:
+        raise StdioRefused()
+    connector = store.connected().connector
+    binding, grant = connector.current() if os.path.lexists(store.path) else (None, None)
+    scope = None if grant is None else {
+        "node_id": grant.peer.node_id,
+        "host_uid": binding.owner.host_uid,
+        "binding_revision": binding.revision,
+        "binding_generation": binding.generation,
+        "grant_generation": grant.generation,
+    }
+    if operation == "status":
+        return {"state": "workspace_connector_status", "connector": scope}
+    if scope is None:
+        return {"state": "workspace_connector_absent"}
+    channel.approve("revoke_workspace_connector", scope)
+    channel.check_cancel()
+    try:
+        connector.replace(grant, expected_binding=binding)
+    except AccessDenied:
+        raise StdioRefused("workspace_connector_changed") from None
+    return {"state": "workspace_connector_revoked"}
+
+
 def dispatch(args):
     """Own stdout completely; the terminal result wrapper must not run here."""
     from types import SimpleNamespace
@@ -382,11 +409,14 @@ def dispatch(args):
     from .host_owner_setup import run, run_computer, interrupted
     channel = OwnerStdio(0, 1)
     computer = getattr(args, "stdio_computer", False) is True
+    connector_operation = getattr(args, "stdio_connector", None)
     data = {}
     try:
         channel.hello()
         _selectors(args)
         request = channel.start(computer=True) if computer else channel.start()
+        if connector_operation is not None and request["finish_setup"] is not None:
+            raise StdioRefused()
         paths = _admit(args, request)
         profile = FixedOwnerProfile(paths, request, computer=True) if computer else FixedOwnerProfile(paths, request)
         # The managed Mac runtime has no admitted HTTPS ingress: its guide is
@@ -394,7 +424,7 @@ def dispatch(args):
         # before the fixed profile replaces the environment; a missing or
         # ambiguous one refuses rather than falling back to another transport.
         ssh = None
-        if profile.runtime is not None and not args.stdio_status:
+        if profile.runtime is not None and not args.stdio_status and connector_operation is None:
             from ..plane.owner_ssh import SSHSessionSource
             try:
                 ssh = SSHSessionSource.capture()
@@ -402,6 +432,9 @@ def dispatch(args):
                 raise StdioRefused("owner_ssh_source_refused") from None
         with profile.environment(), interrupted():
             store = OwnerAccess(paths.root)
+            if connector_operation is not None:
+                channel.emit("result", **_workspace_connector(store, channel, connector_operation))
+                return 0
             if args.stdio_status:
                 channel.emit("result", **_status(paths, store, profile=profile))
                 return 0

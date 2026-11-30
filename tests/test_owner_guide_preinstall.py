@@ -712,3 +712,21 @@ def test_computer_with_the_link_key_takes_the_same_route_and_revision_check(inst
     result = run_mode(module, tmp_path, home, python, "computer", stale, "-")
     assert (result.returncode, result.stdout) == (4, refusal(module, "revision_differs"))
     assert snapshot(home) == before
+
+
+@pytest.mark.parametrize("action", ["connector-status", "connector-revoke"])
+def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path, monkeypatch):
+    module = payload()
+    captured = []
+
+    def execute(python, argv, env):
+        captured.append(argv)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(module.os, "isatty", lambda _: False)
+    monkeypatch.setattr(module.os, "execve", execute)
+    monkeypatch.setattr(module, "request", lambda *_: {})
+    monkeypatch.setattr(module, "validate", lambda *_: (tmp_path / "python", tmp_path / "launcher", tmp_path / "data", {}))
+    with pytest.raises(SystemExit, match="0"):
+        module.main(action)
+    assert captured[0][-5:] == ["host", "owner", "setup", "--stdio-connector", action.removeprefix("connector-")]

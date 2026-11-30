@@ -93,6 +93,24 @@ class OwnerConnector:
         with self.access._connection() as conn:
             return self._grant(conn) if self._present(conn) else None
 
+    def current(self):
+        """Snapshot the connector and its current workspace in one read."""
+        with self.access._connection() as conn:
+            owner = self.access._grant(conn)
+            if owner is None or not owner.active:
+                return None, None
+            if not self._present(conn):
+                return None, None
+            self.workspace._schema(conn)
+            binding = self.workspace._binding(conn)
+            if binding is None or not binding.active or binding.owner != owner:
+                return None, None
+            grant = self._grant(conn)
+            if grant is not None and (grant.binding_revision, grant.binding_generation) != (
+                    binding.revision, binding.generation):
+                grant = None
+            return binding, grant
+
     def replace(self, expected_grant, *, peer=None, expected_binding=None):
         """Replace/revoke atomically and retire all credentials for the old grant."""
         with self.access._connection(write=True) as conn:
@@ -100,11 +118,16 @@ class OwnerConnector:
             present = self._present(conn)
             if (self._grant(conn) if present else None) != expected_grant:
                 raise AccessDenied("connected_connector_denied")
-            if peer is not None:
-                if type(peer) is not ConnectorPeer or expected_binding is None:
-                    raise AccessDenied("connected_connector_denied")
+            if expected_binding is not None:
                 binding = self.workspace._active_binding(conn, expected_binding.owner.principal)
                 if binding != expected_binding:
+                    raise AccessDenied("connected_connector_denied")
+                if peer is None and (expected_grant is None or
+                        (expected_grant.binding_revision, expected_grant.binding_generation) !=
+                        (binding.revision, binding.generation)):
+                    raise AccessDenied("connected_connector_denied")
+            if peer is not None:
+                if type(peer) is not ConnectorPeer or expected_binding is None:
                     raise AccessDenied("connected_connector_denied")
                 if (expected_grant is not None and
                         (expected_grant.peer, expected_grant.binding_revision, expected_grant.binding_generation)
