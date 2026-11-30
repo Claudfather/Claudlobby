@@ -1347,11 +1347,11 @@ def test_stdio_computer_is_one_more_hidden_mode_of_the_same_exclusive_group(monk
     monkeypatch.setattr(parsers, "import_module", lambda name, package: SimpleNamespace(
         dispatch=lambda value: routed.append(name) or 0))
     assert parsers._dispatch(args) == 0 and routed == [".owner_stdio"]
-    for operation in ("status", "revoke"):
+    for operation in ("status", "revoke", "enroll"):
         connector = parser.parse_args(["owner", "setup", "--stdio-connector", operation])
         assert connector.stdio_connector == operation
         assert parsers._dispatch(connector) == 0
-    assert routed == [".owner_stdio"] * 3
+    assert routed == [".owner_stdio"] * 4
 
 
 def _team_card(pipes, *, marked, answer):
@@ -1597,7 +1597,7 @@ def test_link_signal_or_failure_on_the_wire(fixed_profile, monkeypatch, failure,
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
 
 
-@pytest.mark.parametrize("operation", ["status", "revoke"])
+@pytest.mark.parametrize("operation", ["status", "revoke", "enroll"])
 def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypatch, pipes, operation):
     from claudlobby.commands import owner_stdio
 
@@ -1612,7 +1612,9 @@ def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypat
 
         def hello(self):
             super().hello()
-            os.write(client, wire({**request, "session_id": self.session_id, "workspace": workspace}))
+            enrollment = {"enrollment": {"ticket_sha256": "a" * 64, "response": "A" * 43,
+                                         "expires_at": int(time.time()) + 120}} if operation == "enroll" else {}
+            os.write(client, wire({**request, "session_id": self.session_id, "workspace": workspace, **enrollment}))
 
     monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
     monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
