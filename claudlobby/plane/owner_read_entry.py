@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import re
 import time
@@ -13,11 +16,17 @@ import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from .owner_access import AccessDenied
-from .owner_connected_http import BINDING_PRECONDITION, PREFIX, ConnectedReadHTTP, _token, _validate_issue_payload
+from .owner_connected_http import (
+    BINDING_PRECONDITION, ENROLLMENT_ACTION, PREFIX, ConnectedReadHTTP, _token, _validate_issue_payload,
+)
 from .owner_workspace_http import InvalidRequest, _header, _json
 from .owner_workspace_jwks import WorkspaceKeyset
-from .workspace_assertion import AssertionRefused, AssertionUnavailable, _HOST, _canonical_uuid, _origin
-from .workspace_entry_assertion import ExpectedEntryTicket, verify_entry_ticket
+from .workspace_assertion import (
+    AssertionRefused, AssertionUnavailable, _HOST, _canonical_32_bytes, _canonical_uuid, _origin,
+)
+from .workspace_entry_assertion import (
+    ENROLLMENT_PATH, ExpectedEntryTicket, verify_entry_enrollment_ticket, verify_entry_ticket,
+)
 
 TICKET_HEADER = b"x-claudlobby-workspace-access"
 _MAX_DATA_BYTES = 8 * 1024 * 1024
@@ -63,6 +72,12 @@ class _TicketDeadline:
         if remaining <= 0:
             raise AssertionRefused()
         return remaining
+
+
+@dataclass(frozen=True)
+class _EnrollmentExchange:
+    ticket_sha256: str
+    response_sha256: str
 
 
 @dataclass(frozen=True)
@@ -129,6 +144,41 @@ def _route(scope):
     return _Route(action, requested, forwarded)
 
 
+def _enrollment_route(scope):
+    if (scope["method"] != "POST" or scope.get("query_string")
+            or scope.get("raw_path", ENROLLMENT_PATH.encode()) != ENROLLMENT_PATH.encode()
+            or _header(scope, b"content-length") not in (None, "0")):
+        raise InvalidRequest
+    if any(_header(scope, name) is not None for name in
+           (b"authorization", b"content-type", b"content-encoding", b"last-event-id", b"x-claudlobby-owner")):
+        raise AccessDenied("workspace_entry_denied")
+    return _Route(ENROLLMENT_ACTION, "POST", {"Content-Type": "application/json", "X-Claudlobby-Owner": "1"})
+
+
+async def _require_empty_body(receive):
+    while True:
+        message = await receive()
+        if message["type"] != "http.request" or message.get("body"):
+            raise InvalidRequest
+        if not message.get("more_body"):
+            return
+
+
+def _verified_enrollment_response(body, expected_sha256):
+    try:
+        fields = json.loads(body, object_pairs_hook=list)
+        if (not isinstance(fields, list) or len(fields) != 1 or not isinstance(fields[0], tuple)
+                or fields[0][0] != "response" or not _canonical_32_bytes(fields[0][1])):
+            raise ValueError
+        response = fields[0][1]
+        digest = hashlib.sha256(base64.urlsafe_b64decode(response + "=")).hexdigest()
+        if not hmac.compare_digest(digest, expected_sha256):
+            raise ValueError
+    except (TypeError, ValueError, RecursionError):
+        raise AssertionUnavailable() from None
+    return {"response": response}
+
+
 class WorkspaceReadEntry:
     """Authenticate each request before HTTPS relay to the one configured host."""
 
@@ -172,11 +222,12 @@ class WorkspaceReadEntry:
             if len(pending) > _MAX_DATA_BYTES:
                 return
 
-    async def _relay(self, scope, receive, send, route, response_headers, ticket_deadline):
+    async def _relay(self, scope, receive, send, route, response_headers, ticket_deadline, *, enrollment=None):
         forwarded = route.forwarded_headers
         forwarded.update({"Origin": self.config.ticket.operational_origin,
             "Accept-Encoding": "identity", BINDING_PRECONDITION.decode(): self.config.binding})
-        url = httpx.URL(self.config.private_origin + scope["path"]).copy_with(query=scope.get("query_string") or None)
+        path = PREFIX + ENROLLMENT_ACTION if enrollment is not None else scope["path"]
+        url = httpx.URL(self.config.private_origin + path).copy_with(query=scope.get("query_string") or None)
         response = None
         outgoing = None
         started = False
@@ -208,7 +259,10 @@ class WorkspaceReadEntry:
             relay_budget = min(ticket_deadline.require_live(), 35 if route.action == "issue" else 15)
             with anyio.fail_after(relay_budget):
                 content = None
-                if route.method == "POST":
+                if enrollment is not None:
+                    await asyncio.wait_for(_require_empty_body(receive), timeout=5)
+                    content = json.dumps({"ticket_sha256": enrollment.ticket_sha256}).encode("ascii")
+                elif route.method == "POST":
                     limit = 16384 if route.action == "issue" else 1024
                     payload = await asyncio.wait_for(_json(receive, limit), timeout=5)
                     if route.action == "issue":
@@ -242,13 +296,17 @@ class WorkspaceReadEntry:
                         outgoing = StreamingResponse(self._frames(response, ticket_deadline), media_type=mime, headers=response_headers)
                     else:
                         body = bytearray()
-                        limit = 16384 if route.lifecycle else _MAX_DATA_BYTES
+                        limit = 256 if enrollment is not None else 16384 if route.lifecycle else _MAX_DATA_BYTES
                         async for chunk in response.aiter_raw():
                             ticket_deadline.require_live()
                             if len(body) + len(chunk) > limit:
                                 raise AssertionUnavailable()
                             body.extend(chunk)
-                        outgoing = Response(bytes(body), expected_status, media_type=mime, headers=response_headers)
+                        if enrollment is not None:
+                            outgoing = JSONResponse(_verified_enrollment_response(body, enrollment.response_sha256),
+                                headers=response_headers)
+                        else:
+                            outgoing = Response(bytes(body), expected_status, media_type=mime, headers=response_headers)
                         del body
             ticket_deadline.require_live()
             await outgoing(scope, receive, send_live)
@@ -284,22 +342,25 @@ class WorkspaceReadEntry:
                 await downstream(message)
         headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
                    "Vary": "Origin", "X-Content-Type-Options": "nosniff"}
+        enrollment = scope["path"] == ENROLLMENT_PATH
+        origin = self.config.ticket.issuer if enrollment else self.config.ticket.operational_origin
         try:
             if (_header(scope, b"host") != self.authority
-                    or _header(scope, b"origin") != self.config.ticket.operational_origin
+                    or _header(scope, b"origin") != origin
                     or _header(scope, b"cookie") is not None
                     or _header(scope, BINDING_PRECONDITION) is not None):
                 raise AccessDenied("workspace_entry_denied")
-            headers["Access-Control-Allow-Origin"] = self.config.ticket.operational_origin
+            if not enrollment:
+                headers["Access-Control-Allow-Origin"] = origin
             ticket = _header(scope, TICKET_HEADER)
-            preflight = scope["method"] == "OPTIONS"
+            preflight = not enrollment and scope["method"] == "OPTIONS"
             if preflight:
                 if ticket is not None or _header(scope, b"authorization") is not None:
                     raise AccessDenied("workspace_entry_denied")
             elif (not ticket or len(ticket) > 8192
                   or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", ticket)):
                 raise AccessDenied("workspace_entry_denied")
-            route = _route(scope)
+            route = _enrollment_route(scope) if enrollment else _route(scope)
             if preflight:
                 headers["Vary"] += ", Access-Control-Request-Method, Access-Control-Request-Headers"
                 await Response(status_code=204, headers={**headers, **route.forwarded_headers})(scope, receive, send)
@@ -310,9 +371,16 @@ class WorkspaceReadEntry:
             try:
                 keys = await self.keys.get(ticket)
                 admitted_at, wall_at_admission = monotonic(), time.time()
-                expires_at = verify_entry_ticket(ticket, keys, expected=self.config.ticket)
+                proof = None
+                if enrollment:
+                    attested = verify_entry_enrollment_ticket(ticket, keys, expected=self.config.ticket)
+                    expires_at = attested.expires_at
+                    proof = _EnrollmentExchange(hashlib.sha256(ticket.encode("ascii")).hexdigest(),
+                        attested.response_sha256)
+                else:
+                    expires_at = verify_entry_ticket(ticket, keys, expected=self.config.ticket)
                 deadline = _TicketDeadline(expires_at, admitted_at + (expires_at - wall_at_admission))
-                await self._relay(scope, receive, send, route, headers, deadline)
+                await self._relay(scope, receive, send, route, headers, deadline, enrollment=proof)
             finally:
                 self._active[route.stream] -= 1
         except (AccessDenied, AssertionRefused):

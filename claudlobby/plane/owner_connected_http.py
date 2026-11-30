@@ -15,12 +15,15 @@ from .owner_view import _ReadStopped
 from .owner_workspace import WorkspaceBinding
 from .session_assertion import verify_session_assertion
 from .workspace_assertion import _HOST, _canonical_32_bytes, _canonical_uuid
+from .workspace_entry_assertion import SHA256
 
 BINDING_PRECONDITION = b"x-claudlobby-workspace-binding"
 
 PREFIX = "/api/owner/connected/"
+ENROLLMENT_ACTION = "enrollment"
 READ_SECONDS = 15
-_METHODS = {"challenge": "POST", "issue": "POST", "status": "GET", "renew": "POST", "logout": "POST"}
+_METHODS = {"challenge": "POST", "issue": "POST", "status": "GET", "renew": "POST", "logout": "POST",
+            ENROLLMENT_ACTION: "POST"}
 _READS = {
     "summary": (), "overview": (), "fleets": (), "channel": ("fleet", "limit"),
     "tasks": ("fleet", "cursor"), "identities": ("fleet",), "inventory": ("fleet",),
@@ -193,6 +196,30 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             method, allowed = self._preflight_fields(scope, action)
             await self._preflight(scope, method, allowed)
             return None, 204
+        if action == ENROLLMENT_ACTION:
+            if (_header(scope, BINDING_PRECONDITION) is None
+                    or _header(scope, b"x-claudlobby-workspace-access") is not None
+                    or _header(scope, b"authorization") is not None
+                    or _header(scope, b"x-claudlobby-owner") != "1"
+                    or _header(scope, b"content-type") != "application/json"):
+                raise AccessDenied("connected_session_denied")
+            principal = await self._principal(scope, deadline)
+            if type(principal) is not ConnectorPeer:
+                raise AccessDenied("connected_session_denied")
+            binding = await self._blocking(self.connected.active_binding, principal)
+            self._binding_config(scope, binding, principal)
+            payload = await asyncio.wait_for(_json(receive, 256), 5)
+            digest = payload.get("ticket_sha256")
+            if set(payload) != {"ticket_sha256"} or not isinstance(digest, str) or not SHA256.fullmatch(digest):
+                raise InvalidRequest
+            # Re-verify the ingress peer and source after receiving the body.
+            if await self._principal(scope, deadline) != principal:
+                raise AccessDenied("connected_session_denied")
+            await self._check_closing_source(principal, binding.owner.host_uid)
+            response = await self._blocking(self.connected.connector.enrollment_response, digest, principal,
+                expected_binding=binding, host_uid=binding.owner.host_uid,
+                operational_origin=self.config.operational_origin)
+            return {"response": response}, 200
         if action in {"challenge", "issue"}:
             if _header(scope, b"authorization") is not None:
                 raise AccessDenied("connected_session_denied")
@@ -345,8 +372,11 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
         suffix = action[5:] if is_read else None
         method = "GET" if is_read else _METHODS.get(action)
         try:
-            if method is None or (not is_read and scope.get("query_string")):
+            if (method is None or (not is_read and scope.get("query_string"))
+                    or action == ENROLLMENT_ACTION and scope.get("raw_path", scope["path"].encode()) != scope["path"].encode()):
                 raise InvalidRequest
+            if action == ENROLLMENT_ACTION and scope["method"] != "POST":
+                raise AccessDenied("connected_session_denied")
             if is_read:
                 self._read_route(scope, suffix)
             if self._stopping:

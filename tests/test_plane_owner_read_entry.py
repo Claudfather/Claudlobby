@@ -1,5 +1,7 @@
 """Exercise the entry over the real canonical host gate with synthetic ingress."""
 
+import base64
+import hashlib
 from dataclasses import asdict, replace
 import json
 import sqlite3
@@ -14,7 +16,9 @@ from fastapi.testclient import TestClient
 from claudlobby.plane.owner_connected_http import BINDING_PRECONDITION, PREFIX
 from claudlobby.plane.owner_connector import ConnectorPeer
 from claudlobby.plane.owner_read_entry import TICKET_HEADER, WorkspaceReadEntry, WorkspaceReadEntryConfig
-from claudlobby.plane.workspace_entry_assertion import ExpectedEntryTicket, PURPOSE
+from claudlobby.plane.workspace_entry_assertion import (
+    ENROLLMENT_PATH, ENROLLMENT_PURPOSE, ExpectedEntryTicket, PURPOSE,
+)
 from tests.test_plane_owner_connected_http import assertion, connected_http, http
 from tests.test_plane_owner_workspace_http import OWNER, PLANE
 from tests.test_plane_workspace_assertion import profile
@@ -444,3 +448,181 @@ def test_ticket_deadline_releases_a_blocked_client_send(entry, connected_http, m
     asyncio.run(run())
     assert len(sent) == 1 and sent[0]["type"] == "http.response.start"
     assert cancelled == [True] and gateway._active[False] == 0
+
+
+ENROLL_RESPONSE_BYTES = bytes(range(32))
+ENROLL_RESPONSE = base64.urlsafe_b64encode(ENROLL_RESPONSE_BYTES).decode().rstrip("=")
+ENROLL_RESPONSE_SHA256 = hashlib.sha256(ENROLL_RESPONSE_BYTES).hexdigest()
+
+
+def enrollment_ticket(entry, fixture, **claims):
+    return signed(fixture, entry[1], **{
+        "aud": ENTRY + ENROLLMENT_PATH,
+        "purpose": ENROLLMENT_PURPOSE,
+        "exp": int(fixture[3][0]) + 120,
+        "response_sha256": ENROLL_RESPONSE_SHA256,
+        **claims,
+    })
+
+
+def stage_enrollment(entry, fixture, ticket, response=ENROLL_RESPONSE):
+    connector = fixture[1].connected().connector
+    digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+    connector.stage_enrollment(connector.status(), entry[3], ticket_sha256=digest,
+        response=response, expires_at=int(fixture[3][0]) + 120)
+    return digest
+
+
+def test_real_workspace_enrollment_redeems_only_the_current_exact_grant(entry, connected_http):
+    gateway, config, requests, _ = entry
+    ticket = enrollment_ticket(entry, connected_http)
+    digest = stage_enrollment(entry, connected_http, ticket)
+    proof = {"Origin": config.ticket.issuer, AUTH: ticket}
+    with TestClient(gateway, base_url=ENTRY) as client:
+        result = client.post(ENROLLMENT_PATH, headers=proof)
+        assert result.status_code == 200 and result.json() == {"response": ENROLL_RESPONSE}
+        assert "access-control-allow-origin" not in result.headers
+        assert BINDING not in result.headers
+        assert "no-store" in result.headers["cache-control"]
+        assert len(requests) == 1
+        request = requests[0]
+        assert request.method == "POST" and request.url == PRIVATE + PREFIX + "enrollment"
+        assert request.headers[BINDING] == config.binding
+        assert request.headers["Origin"] == PLANE
+        assert json.loads(request.content) == {"ticket_sha256": digest}
+        assert not any(header in request.headers for header in (AUTH, "Cookie", "Authorization"))
+        assert ticket.encode() not in request.content
+
+        # A different signed credential for the same fixed tuple cannot obtain the retained proof.
+        assert client.post(ENROLLMENT_PATH, headers={**proof, AUTH: enrollment_ticket(entry, connected_http)}).status_code == 403
+        connected_http[2][0] = ConnectorPeer("nDifferentConnector")
+        assert client.post(ENROLLMENT_PATH, headers=proof).status_code == 403
+        connected_http[2][0] = ConnectorPeer(SERVICE)
+        connector = connected_http[1].connected().connector
+        assert connector.replace(connector.status())
+        assert client.post(ENROLLMENT_PATH, headers=proof).status_code == 403
+
+
+def test_workspace_enrollment_isolated_from_entry_reads_and_accepts_only_empty_shell_post(entry, connected_http):
+    gateway, config, requests, _ = entry
+    signed_enrollment = enrollment_ticket(entry, connected_http)
+    good = {"Origin": config.ticket.issuer, AUTH: signed_enrollment}
+    with TestClient(gateway, base_url=ENTRY) as client:
+        for response in (
+            client.post(ENROLLMENT_PATH, headers={**good, AUTH: signed(connected_http, config)}),
+            client.post(ENROLLMENT_PATH, headers={**good, "Origin": PLANE}),
+            client.post(ENROLLMENT_PATH, headers={**good, "Cookie": "not-forwarded"}),
+            client.post(ENROLLMENT_PATH, headers={**good, "Authorization": "not-forwarded"}),
+            client.post(ENROLLMENT_PATH, headers={**good, "Content-Type": "application/json"}),
+            client.post(ENROLLMENT_PATH, headers={**good, "Host": "unrelated.example.test"}),
+            client.post(ENROLLMENT_PATH, headers={**good, BINDING: config.binding}),
+            client.post(ENROLLMENT_PATH, headers=good, content=b"{}"),
+            client.post(ENROLLMENT_PATH + "?anything=1", headers=good),
+            client.post(ENROLLMENT_PATH.replace("enrollment", "%65nrollment"), headers=good),
+            client.get(ENROLLMENT_PATH, headers=good),
+            client.options(ENROLLMENT_PATH, headers=good),
+            client.post(PREFIX + "enrollment", headers={**good, "Origin": PLANE}),
+            post(client, "challenge", headers(entry, connected_http, purpose=ENROLLMENT_PURPOSE)),
+            post(client, "issue", {**good, "Origin": PLANE}, {"nonce": "ignored", "assertion": "ignored"}),
+        ):
+            assert response.status_code in (400, 403)
+            assert "response" not in response.json()
+        assert not requests
+
+
+@pytest.mark.parametrize("claims", [
+    {"response_sha256": "A" * 64}, {"response_sha256": 1}, {"response_sha256": "a" * 63},
+    {"response_sha256": None}, {"aud": ENTRY + "/api/workspace-entry"}, {"purpose": PURPOSE},
+    {"context_generation": "bad"}, {"revision": True}, {"reference_id": str(uuid4())},
+])
+def test_enrollment_wrong_ticket_never_reaches_private_host(entry, connected_http, claims):
+    gateway, config, requests, _ = entry
+    with TestClient(gateway, base_url=ENTRY) as client:
+        ticket = enrollment_ticket(entry, connected_http, **claims)
+        assert client.post(ENROLLMENT_PATH, headers={"Origin": config.ticket.issuer, AUTH: ticket}).status_code == 403
+        assert not requests
+
+
+def test_enrollment_ticket_caps_lifetime_without_extending_read_ticket(entry, connected_http):
+    gateway, config, requests, _ = entry
+    with TestClient(gateway, base_url=ENTRY) as client:
+        now = int(connected_http[3][0])
+        ticket = enrollment_ticket(entry, connected_http, exp=now + 121)
+        assert client.post(ENROLLMENT_PATH, headers={"Origin": config.ticket.issuer, AUTH: ticket}).status_code == 403
+        assert post(client, "challenge", headers(entry, connected_http, exp=now + 31)).status_code == 403
+        assert not requests
+
+
+@pytest.mark.parametrize("body", [
+    b'{"response":"too-short"}',
+    b'{"response":"' + ENROLL_RESPONSE.encode() + b'","extra":false}',
+    b'{"response":"different","response":"' + ENROLL_RESPONSE.encode() + b'"}',
+    json.dumps({"response": "A" * 43}).encode(),
+])
+def test_entry_refuses_an_unbound_or_noncanonical_enrollment_response(entry, connected_http, body):
+    _, config, _, _ = entry
+    calls = []
+
+    async def upstream(request):
+        calls.append(request)
+        return httpx.Response(200, stream=Chunks([body]), headers={
+            "content-type": "application/json", BINDING: config.binding})
+
+    gateway = WorkspaceReadEntry(config, upstream_transport=httpx.MockTransport(upstream))
+    gateway.keys.get = entry[0].keys.get
+    with TestClient(gateway, base_url=ENTRY) as client:
+        proof = enrollment_ticket(entry, connected_http)
+        refused = client.post(ENROLLMENT_PATH, headers={"Origin": config.ticket.issuer, AUTH: proof})
+        assert refused.status_code == 503 and refused.json() == {"state": "unavailable"}
+        assert len(calls) == 1
+
+
+def test_private_enrollment_requires_post_binding_and_fresh_tagged_peer(entry, connected_http):
+    _, config, _, _ = entry
+    app, _, identity, _, _ = connected_http
+    digest = stage_enrollment(entry, connected_http, enrollment_ticket(entry, connected_http))
+    expected = {"Origin": PLANE, BINDING: config.binding, "X-Claudlobby-Owner": "1"}
+    path = PREFIX + "enrollment"
+    with TestClient(app, base_url=PRIVATE) as client:
+        for response in (
+            client.post(path, headers={"Origin": PLANE, "X-Claudlobby-Owner": "1"}, json={"ticket_sha256": digest}),
+            client.post(path, headers={**expected, BINDING: config.binding.replace(config.binding_generation, str(uuid4()))},
+                        json={"ticket_sha256": digest}),
+            client.post(path, headers={**expected, AUTH: "unexpected"}, json={"ticket_sha256": digest}),
+            client.post(path, headers=expected, json={"ticket_sha256": digest, "extra": True}),
+            client.post(path, headers=expected, json={"ticket_sha256": "A" * 64}),
+            client.options(path, headers=expected),
+            client.get(path, headers=expected),
+        ):
+            assert response.status_code in (400, 403)
+            assert "response" not in response.json()
+        identity[0] = OWNER
+        denied = client.post(path, headers=expected, json={"ticket_sha256": digest})
+        assert denied.status_code == 403 and "response" not in denied.json()
+        identity[0] = ConnectorPeer(SERVICE)
+        admitted = client.post(path, headers=expected, json={"ticket_sha256": digest})
+        assert admitted.status_code == 200 and admitted.json() == {"response": ENROLL_RESPONSE}
+
+        peers = iter((ConnectorPeer(SERVICE), ConnectorPeer("nReplacement")))
+        async def drifting_peer(_):
+            return next(peers)
+        app.connected_reads.verify_connected_peer = drifting_peer
+        changed = client.post(path, headers=expected, json={"ticket_sha256": digest})
+        assert changed.status_code == 403 and "response" not in changed.json()
+
+
+def test_enrollment_never_follows_a_private_redirect(entry, connected_http):
+    _, config, _, _ = entry
+    calls = []
+
+    async def upstream(request):
+        calls.append(request)
+        return httpx.Response(307, headers={"Location": PRIVATE + PREFIX + "read/summary"})
+
+    gateway = WorkspaceReadEntry(config, upstream_transport=httpx.MockTransport(upstream))
+    gateway.keys.get = entry[0].keys.get
+    with TestClient(gateway, base_url=ENTRY) as client:
+        proof = enrollment_ticket(entry, connected_http)
+        response = client.post(ENROLLMENT_PATH, headers={"Origin": config.ticket.issuer, AUTH: proof})
+        assert response.status_code == 503 and "location" not in response.headers
+        assert len(calls) == 1 and calls[0].url.path == PREFIX + "enrollment"
