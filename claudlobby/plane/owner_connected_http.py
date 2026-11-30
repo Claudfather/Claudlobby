@@ -6,7 +6,8 @@ from urllib.parse import parse_qsl
 
 from starlette.responses import JSONResponse
 
-from .owner_access import AccessDenied, AccessUnavailable, VerifiedReader
+from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef, VerifiedReader
+from .owner_connector import ConnectorPeer
 from .owner_source import SourceUnavailable
 from .owner_observation import owner_read_profile
 from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _header, _json, _DEADLINE
@@ -39,8 +40,9 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
 
     def response_seconds(self, scope):
         return 35 if scope["method"] == "POST" and scope["path"] == PREFIX + "issue" else 15
-    def __init__(self, access, *, config, authority, verify_principal, read_app):
+    def __init__(self, access, *, config, authority, verify_principal, read_app, verify_connected_peer=None):
         super().__init__(access, config=config, authority=authority, verify_principal=verify_principal)
+        self.verify_connected_peer = verify_connected_peer
         self.connected = access.connected()
         self.read_app = read_app.with_admission(self._reader, self._admit_reader)
         self._readers = set()
@@ -71,6 +73,15 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
         principal = await self._read_principal(scope)
         return VerifiedReader(principal, token)
 
+    async def _principal(self, scope, deadline):
+        if self.verify_connected_peer is None:
+            return await super()._principal(scope, deadline)
+        principal = await asyncio.wait_for(self.verify_connected_peer(scope),
+                                          max(0, deadline - time.monotonic()))
+        if type(principal) not in (PrincipalRef, ConnectorPeer):
+            raise AccessDenied("connected_session_denied")
+        return principal
+
     async def _read_principal(self, scope):
         try:
             return await self._principal(scope, time.monotonic() + READ_SECONDS)
@@ -85,7 +96,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             principal = await self._read_principal(scope)
             if principal != reader.principal:
                 raise AccessDenied("connected_session_denied")
-            admission = await self._blocking(self.connected.authorize, reader.token, principal,
+            admission = await self._blocking(self.connected.authorize_reader, reader.token, principal,
                 host_uid=host_uid, operational_origin=self.config.operational_origin)
             self._binding_config(admission.binding)
         except asyncio.TimeoutError:
@@ -94,6 +105,8 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             _DEADLINE.reset(token)
 
     def _session_source(self,principal):
+        if type(principal) is ConnectorPeer:
+            return self._source()
         from .owner_setup import OwnerSetup
         try: return self._setup_source()
         except SourceUnavailable:
@@ -106,28 +119,42 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                 pass
             raise  # Preserve the original recorder classification.
 
+    @staticmethod
+    def _connector_source(principal, host_uid, expected_host_uid):
+        if type(principal) is ConnectorPeer and host_uid != expected_host_uid:
+            raise AccessDenied("connected_session_denied")
+
+    async def _check_closing_source(self, principal, expected_host_uid):
+        host_uid = await self._blocking(self._session_source, principal)
+        self._connector_source(principal, host_uid, expected_host_uid)
+
     async def _admission(self, token, principal):
         # A fresh source preflight precedes any session mutation.
         host_uid = await self._blocking(self._session_source,principal)
-        admission = await self._blocking(self.connected.authorize, token, principal,
+        admission = await self._blocking(self.connected.authorize_reader, token, principal,
             host_uid=host_uid, operational_origin=self.config.operational_origin)
         self._binding_config(admission.binding)
         return admission
 
-    def _ready(self, admission):
+    def _ready(self, admission, principal):
         binding = admission.binding
         now = self.access._now()
         if not admission.created_at <= now < admission.expires_at:
             raise AccessDenied("connected_session_denied")
         try:
-            self._source()
+            host_uid = self._source()
+            self._connector_source(principal, host_uid, admission.owner.host_uid)
             setup_only=False
         except SourceUnavailable:
+            if type(principal) is ConnectorPeer:
+                raise
             # Setup-only is a positive admission, never a generic outage label.
             if self._session_source(admission.owner.principal) != admission.owner.host_uid:
                 raise AccessDenied("connected_session_denied")
             setup_only=True
-        return {"version": 1, "state": "setup_only" if setup_only else "ready", "expires_in": max(0, math.floor(admission.expires_at - now)),
+        return {"version": 1, "state": "setup_only" if setup_only else "ready",
+            **({"session_mode": "website-read-only"} if type(principal) is ConnectorPeer else {}),
+            "expires_in": max(0, math.floor(admission.expires_at - now)),
             ("setup_profile" if setup_only else "read_profile"): (
                 {"version": 2, "profile": "first-team-setup-v2", "host_uid": admission.owner.host_uid}
                 if setup_only else owner_read_profile(admission.owner.host_uid)),
@@ -155,7 +182,11 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                 raise AccessDenied("connected_session_denied")
             payload = await asyncio.wait_for(_json(receive, 16384 if action == "issue" else 1024), 5)
             if action == "issue":
-                if (set(payload) != {"nonce", "assertion"} or not _canonical_32_bytes(payload["nonce"])
+                fields = {"nonce", "assertion"}
+                if type(principal) is ConnectorPeer and "replace_token" in payload:
+                    fields.add("replace_token")
+                if (set(payload) != fields or not _canonical_32_bytes(payload["nonce"])
+                        or "replace_token" in fields and not _canonical_32_bytes(payload["replace_token"])
                         or not isinstance(payload["assertion"], str) or not payload["assertion"].isascii()
                         or not 1 <= len(payload["assertion"]) <= 8192):
                     raise InvalidRequest
@@ -163,8 +194,9 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                 raise InvalidRequest
         if action == "challenge":
             # Refuse mismatched configuration before inserting a challenge.
-            with_binding = await self._blocking(self.workspace.active_binding, principal)
+            with_binding = await self._blocking(self.connected.active_binding, principal)
             self._binding_config(with_binding)
+            self._connector_source(principal, host_uid, with_binding.owner.host_uid)
             challenge = await self._blocking(self.connected.begin, principal)
             e = challenge.expected
             self._binding_config(e)
@@ -173,17 +205,19 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                 "binding_revision": e.binding_revision, "binding_generation": e.binding_generation,
                 "expires_at": math.floor(challenge.expires_at)}
             principal = await self._principal(scope, deadline)
-            await self._blocking(self._session_source,principal)
+            await self._check_closing_source(principal, e.host_uid)
             await self._blocking(self.connected.admit_challenge, challenge, principal)
             return body, 202
         if action == "issue":
             expected = await self._blocking(self.connected.expected, payload["nonce"], principal)
             self._binding_config(expected)
+            self._connector_source(principal, host_uid, expected.host_uid)
             keys = await self.keys.get(payload["assertion"])
             attestation = await self._blocking(verify_session_assertion, payload["assertion"], keys, expected=expected)
             principal = await self._principal(scope, deadline)
-            await self._blocking(self._session_source,principal)
-            session = await self._blocking(self.connected.issue, attestation, principal)
+            await self._check_closing_source(principal, expected.host_uid)
+            session = await self._blocking(self.connected.issue, attestation, principal,
+                                           replace_token=payload.get("replace_token"))
             token = session.token
         else:
             admission = await self._admission(token, principal)
@@ -192,8 +226,9 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                                      operational_origin=self.config.operational_origin)
                 # Final current owner/binding check, without requiring the deleted token.
                 principal = await self._principal(scope, deadline)
-                await self._blocking(self._session_source,principal)
-                binding = await self._blocking(self.workspace.active_binding, principal)
+                closing_host_uid = await self._blocking(self._session_source,principal)
+                binding = await self._blocking(self.connected.active_binding, principal)
+                self._connector_source(principal, closing_host_uid, binding.owner.host_uid)
                 if binding != admission.binding:
                     raise AccessDenied("connected_session_denied")
                 return {"version": 1, "state": "signed_out"}, 200
@@ -203,7 +238,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                 token = session.token
         principal = await self._principal(scope, deadline)
         admission = await self._admission(token, principal)
-        body = await self._blocking(self._ready,admission)
+        body = await self._blocking(self._ready, admission, principal)
         if action in {"issue", "renew"}:
             body["token"] = token
         return body, 200
@@ -219,11 +254,12 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
         try:
             principal = await self._read_principal(scope)
             if scope["path"].startswith(PREFIX+"read/"):
-                await self._blocking(self._source)
+                host_uid = await self._blocking(self._source)
             else:
-                await self._blocking(self._session_source,principal)
-            binding = await self._blocking(self.workspace.active_binding, principal)
+                host_uid = await self._blocking(self._session_source,principal)
+            binding = await self._blocking(self.connected.active_binding, principal)
             self._binding_config(binding)
+            self._connector_source(principal, host_uid, binding.owner.host_uid)
         except asyncio.TimeoutError:
             raise AccessUnavailable() from None
         finally:

@@ -29,6 +29,8 @@ def register_host_owner(hosts):
         ("initialize-connected", "Prepare optional connected read-session storage (interactive)"),
         ("confirm-workspace", "Bind a verified workspace proposal at this terminal (interactive)"),
         ("revoke-workspace", "Revoke this host's workspace binding only (interactive)"),
+        ("allow-workspace-connector", "Approve one tagged peer for signed-in workspace reads (interactive)"),
+        ("revoke-workspace-connector", "Revoke the retained workspace connector grant (interactive)"),
         ("initialize", "Prepare owner authority on an existing installation (interactive)"),
         ("bind-source", "Attest that this Plane database belongs to this installation (interactive)"),
         ("confirm", "Approve a browser's pairing request at this terminal (interactive)"),
@@ -36,6 +38,8 @@ def register_host_owner(hosts):
     ):
         route = actions.add_parser(action, help=help_text)
         route.add_argument("--json", action="store_true", help="Structured result (status only)")
+        if action == "allow-workspace-connector":
+            route.add_argument("--node-id", required=True, help="Exact tagged connector Tailscale stable node ID")
         if action == "initialize-connected":
             route.add_argument("--prepare-workspace", action="store_true",
                 help="Also prepare optional workspace storage, with both local confirmations")

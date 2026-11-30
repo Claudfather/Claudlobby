@@ -1,0 +1,1 @@
+- A paired host with an approved workspace can opt one tagged Tailscale node into short-lived signed-in workspace reads using `host owner allow-workspace-connector --node-id`. The grant can be revoked locally with `host owner revoke-workspace-connector`.
