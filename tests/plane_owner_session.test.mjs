@@ -66,11 +66,13 @@ test('default and synthetic transports do not mount session controls or probe ow
     const carrierURL = moduleURL((await readUI('connected-read-client.js')).replace('"./owner-api-client.js"', JSON.stringify(ownerURL)).replace('"./connected-actions.js"',JSON.stringify(actionsURL)));
     const adapterURL = moduleURL((await readUI('two-source-read.js')).replace('"./owner-api-client.js"', JSON.stringify(ownerURL)));
     const enrollmentURL = moduleURL(await readUI('workspace-enrollment.js'));
-    const setupURL = moduleURL(await readUI('guided-setup.js'));
+    const setupURL = moduleURL((await readUI('guided-setup.js')).replace('"./claude-signin.js"', JSON.stringify(new URL('../claudlobby/plane/ui/claude-signin.js', import.meta.url).href)));
     const workspaceURL = moduleURL((await readUI('connected-workspace.js'))
-      .replace('"./guided-setup.js"', JSON.stringify(setupURL))
+      .replace('"./guided-setup.js"', JSON.stringify(setupURL)).replace('"./workspace-parts.js"', JSON.stringify(moduleURL((await readUI('workspace-parts.js')).replace('"./claude-signin.js"', JSON.stringify(new URL('../claudlobby/plane/ui/claude-signin.js', import.meta.url).href)))))
       .replace('"./workspace-enrollment.js"', JSON.stringify(enrollmentURL)).replace('"./connected-read-client.js"', JSON.stringify(carrierURL)).replace('"./two-source-read.js"', JSON.stringify(adapterURL)));
-    const normal = await load((await readUI('api-client.js')).replace('"./connected-workspace.js"', JSON.stringify(workspaceURL)));
+    const browserURL = moduleURL(await readUI('browser-owner-transport.js'));
+    const normal = await load((await readUI('api-client.js')).replace('"./connected-workspace.js"', JSON.stringify(workspaceURL))
+      .replace('"./browser-owner-transport.js"', JSON.stringify(browserURL)));
     assert.equal(normal.mountSessionControls, undefined);assert.equal(normal.nudgeContext,undefined);assert.equal(normal.feedbackContext,undefined);assert.equal(normal.prepareAction,undefined);
     await normal.jget('/api/tasks');
     const synthetic = await load(await readFile(new URL('./fixtures/plane_work_loop/api-client.js', import.meta.url), 'utf8'));
@@ -891,8 +893,75 @@ for(const lifecycle of ['renew','logout'])test(`session ${lifecycle} fences late
 });
 
 const inspectionApp = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
-const inspectionHelpers = inspectionApp.slice(inspectionApp.indexOf('function closeEquipment()'));
+const inspectionHelpers = inspectionApp.slice(inspectionApp.indexOf('function clearRoomSearch()'), inspectionApp.indexOf('function paintConversationFocus()'))
+  + inspectionApp.slice(inspectionApp.indexOf('function closeEquipment()'));
 const rosterHelpers = inspectionApp.slice(inspectionApp.indexOf('function railRow('), inspectionApp.indexOf('// The header in the operator'));
+test('one recorded conversation choice reopens its exact thread and keeps the bot filters', () => {
+  const lead = {uid: 'local-lead', alias: 'local::bot:team/lead', short: 'Lead'};
+  const goal = 'Make a sign-up review checklist.';
+  const thread = (key, sender, senderShort, recipient, occurred_at) => ({
+    key, messages: [{body_words: goal, sender_alias: sender, sender_short: senderShort,
+      recipient_alias: recipient, recipient_short: 'Lead', occurred_at}],
+  });
+  const original = thread('local::chain:first', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:01Z');
+  const sameTime = {...original, key: 'local::chain:another-at-same-time'};
+  const repeated = thread('local::chain:later', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:05Z');
+  const other = thread('other::chain:first', 'other::human:requester', 'Other / Requester', 'other::bot:team/lead');
+  const all = [other, repeated, original, sameTime];
+  const recent = {state: 'ok', data: {threads: all}};
+  const element = (id = '') => ({
+    id, children: [], dataset: {},
+    querySelectorAll() { return []; },
+    appendChild(child) { this.children.push(child); },
+    replaceChildren(fragment) { this.children = fragment.children; },
+  });
+  const nodes = new Map(['room-focus', 'room-bot', 'room-participant', 'room-message-bot',
+    'search', 'search-results', 'channel'].map(id => [id, element(id)]));
+  const document = {getElementById: id => nodes.get(id), createDocumentFragment: element, createElement: element};
+  const channel = nodes.get('channel');
+  const rendered = () => channel.children.map(node => node.dataset.key || node.textContent);
+  const state = {document, clip: (text, limit) => text.slice(0, limit), esc: String, ago: () => '1m ago',
+    clearTimeout() {}, searchTimer: null, nudgeReason: () => null,
+    rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
+    rosterMessageRecipient: () => lead, currentFleet: null, activityRecovery: null,
+    threadArticle: t => ({dataset: {key: t.key}}), checkinArticle: () => element('check-ins'),
+    renderActivityRecovery() {},
+    renderState: (_el, env, {idleWhenEmpty}) => idleWhenEmpty(env.data),
+  };
+  const focus = inspectionApp.slice(inspectionApp.indexOf('const $ ='), inspectionApp.indexOf('// Plain-language transmission states'));
+  const title = inspectionApp.slice(inspectionApp.indexOf('function threadTitle('), inspectionApp.indexOf('function channelReceiptKey('));
+  const channelRender = inspectionApp.slice(inspectionApp.indexOf('function renderChannel('), inspectionApp.indexOf('// WHY a card'));
+  runInNewContext(focus + title + channelRender, state);
+  const change = (id, value) => nodes.get(id).onchange({target: {value}});
+  state.renderChannel(recent);
+  const choices = nodes.get('room-focus').innerHTML;
+  assert.match(choices, /Recorded conversations/);
+  assert.ok(choices.includes(goal) && choices.includes('Local / Requester') && choices.includes('Other / Requester'));
+  const option = key => choices.match(new RegExp(`value="thread/${key}">([^<]+)</option>`))[1];
+  assert.notEqual(option(original.key), option(repeated.key));
+  assert.ok(option(sameTime.key));
+  nodes.get('search').value = 'earlier search';
+  nodes.get('channel').hidden = true;
+  change('room-bot', 'thread/' + original.key);
+  assert.deepEqual(rendered(), [original.key]);
+  assert.equal(nodes.get('channel').hidden, false);
+  assert.equal(nodes.get('room-message-bot').disabled, true);
+  for (const data of [{threads: []}, {threads: [other], checkins: [{}]}]) {
+    state.renderChannel({state: 'ok', data});
+    assert.deepEqual(rendered(), ['No matching conversation in this recent window.']);
+  }
+  assert.match(nodes.get('room-focus').innerHTML, /Conversation outside this recent window/);
+  state.resetConversationFocus();
+  state.renderChannel(recent);
+  assert.deepEqual(rendered(), all.map(t => t.key));
+  change('room-bot', 'thread/' + other.key);
+  assert.deepEqual(rendered(), [other.key]);
+  change('room-bot', lead.alias);
+  change('room-participant', original.messages[0].sender_alias);
+  assert.deepEqual(rendered(), [repeated.key, original.key, sameTime.key]);
+  assert.equal(nodes.get('room-message-bot').disabled, false);
+});
+
 const botIdentity = { uid: 'actor_' + '4'.repeat(32), alias: 'bot:team/with/slash/worker',
   fleet: 'team/with/slash', fleet_uid: 'fleet_' + '5'.repeat(32), provisional: false };
 const equipmentEnvelope = alias => ({ state: 'ok', data: { alias, short: 'Worker', equipment: {}, posture: {},

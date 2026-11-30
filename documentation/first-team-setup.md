@@ -24,6 +24,31 @@ Review the original request ID, target revision, configuration fingerprint, team
 
 If a response is lost, inspect and continue the original operation. Do not rerun fleet setup, invent replacement identifiers, or resend an unknown action. Separately observe `host doctor`, `host status` and a bounded reviewed task; a committed configuration or launch receipt is not proof of useful work or restart durability.
 
+## Starting a computer with no team
+
+A paired computer whose workspace is linked can also be started with no team. The start is one first install that names no team files. It lays down the computer's own database, recorder, view and scheduled host jobs, and the owner service when this host's settings turn it on. The committed configuration holds an empty team table. No agent starts and no Claude program is installed: the daily `claude-update` job does nothing until a team exists. The start's approval lists, before anything is written, the database, the native directory and whether the start creates it, each service and job it installs, the updater's own job unit, the programs it installs, and the path and hash of this computer's settings file. A declined start leaves the computer as it was. A native directory that does not exist yet, as on a new account, is created only after approval. A start is refused before its approval when the native directory is not one of this computer's or is not a real directory, when an update is already recorded, or when today's guided setup has state on this computer. It is refused after approval, with nothing started, when another update is running, the pairing or workspace changed, or the settings file changed while the approval waited. There is no terminal command for it yet. A start that stops is read with `host update status` and continued with `host update continue`, like any other update. This follows the workspace-first setup flow approved on 2026-11-21. Today's guided first-team setup still refuses a computer it did not start.
+
+## The computer run
+
+The hidden typed run `host owner setup --stdio-computer` (prelude mode `computer`) is the way a client adds a computer and starts it with no team. It asks the folders card, the access list and pairing, one storage card (`initialize_link_storage`) and the workspace link, each only when an earlier run has not, then the start card, dispatches the start, answers `computer_starting` and exits; its exit is what lets the updater proceed. After a declined card the next run asks the cards that remain. After the hand-off a run asks nothing: `computer_ready` once the computer is started and, on Linux, its lasting service answers; `computer_starting` while the start is under way; `start_failed` with core's line when it stopped. It never continues a start: a stopped start is continued by its request id with `host update continue`. A computer where today's guide retains a first-team approval or a Launch, or one in any other state, answers `use_full_guide`; a computer part-way through today's cards with nothing retained is taken over by this run. Today's guide is unchanged. A computer updated after its start is admitted at the later revision only when the run names the finished update record that moved it there; the preparation receipt keeps its first revision and is never rewritten. Only with its link intent (`link_claude: true`) does the run ask anything on a started Linux computer: Claude's install when it is missing, then one card allowing Claude sign-ins for a short time, and it answers `link_ready`. Its refusals are decided before the first card, except the sign-in scope's, which can only be read once Claude is installed, and the approval writer's own checks after the yes; an ending that leaves Claude newly installed and nothing approved is prefixed `installed_` ([the website boundary](architecture/website-boundary.md#the-computer-runs-link-intent)).
+
+## Updating a started computer
+
+The preparation script reads and moves a computer it prepared with three
+actions. `update-status` reports the receipt's revision, the installed revision,
+whether the computer is started and the update record, if any. `update` moves a
+started computer forward to a named revision from the receipt's remote and
+exits; the updater carries on alone. `update-continue` continues the unfinished
+record it names: a start, an ordinary update, any dispatched record, or a
+finished one with health errors. It never dispatches a Preview, a prepared first
+team or a prepared addition; only its Launch does. A computer that is prepared
+but not started, untouched or partway through its cards, is not moved: it
+answers `needs_reset`. None of the three waits for the updater, rewrites the
+receipt or asks a card. `update` installs whatever fast-forward commit the
+client names: the client's pinned revision decides what is installed, as it
+does for preparation. The [owner SSH carrier](architecture/owner-ssh-carrier.md)
+lists their requests, answers and refusals.
+
 ## Browser connection remains a separate gate
 
 The existing workspace/owner boundary requires native identity and private ingress, explicit pairing, workspace binding and exact local launch/action grants. Managed Git preparation grants none of those. Browser reading does not grant messages, task feedback or permission decisions, and those grants do not authorize repository merges or deployments.
@@ -43,7 +68,7 @@ In an interactive local operator terminal, keep the same `CLI` and `DATA` from
 preparation and run:
 
 ```bash
-"$CLI" --root "$DATA" host owner setup
+"$CLI" --root "$DATA" host owner setup --managed-owner
 ```
 
 The guide asks for this computer's exact private HTTPS origin, the absolute native
@@ -58,14 +83,48 @@ that native configuration separately.
 Choose the approved existing `OWNER/REPO`, a team name and an observed native
 installation directory. The default is the persistent user directory only when
 the native catalog observes it. Review the displayed configuration. Keep this
-terminal open: owner serving stays in the foreground and does not enroll a
-persistent owner service.
+terminal open through Preview. `--managed-owner` also asks you to approve a
+persistent local connection service in the same browser-created operation.
+Select an owned private host-policy file through `CLAUDLOBBY_HOST_SYSTEM_YAML`
+before running the guide; its owned parent directory must already exist with mode0700 and trusted ancestors. The guide
+does not edit the shared default `~/.config/claudlobby/system.yaml`. It preserves
+your other host jobs and namespace, shows the exact ingress configuration and
+only writes the owner-service entry after `ALLOW-SETUP`. A conflicting existing
+owner or changed file refuses without replacing it. This does not configure
+Tailscale or grant browser messages. Omitting the flag retains foreground-only
+serving and the manual reconnect procedure.
 
 Follow the terminal prompts to pair the browser locally, prepare connected
 storage, confirm the signed-in workspace proposal and approve the exact first-team
 scope. Each approval is separate. In the browser, save the private computer
 address under **Your computers**, open the workspace, provide the approved goal,
-review the exact prepared plan and launch once. Reading or downloading instructions
+review the exact prepared plan and launch once. The guide then drains admitted
+work, releases its runtime readers and waits for that same original update using
+the stable installation entry. The wait imports no changing runtime and holds no
+runtime reader; it is bounded to ten minutes with ten seconds per status read.
+Ctrl-C cancels only waiting and its own status-read child, not the update or team.
+With managed serving, the updater starts the approved connection at the same
+private address; keep this browser view open while it checks the original
+receipt and existing session. Connection may return while agents are still
+starting. Wait for DONE, empty health errors and actual native readiness before
+asking the team to work. Expired or refused access needs explicit reconnection;
+the guide never silently issues authority or repeats Launch. After healthy DONE,
+the same local guide reenters current source and checks current configuration,
+source and operator ancestry before offering optional message approval. Enter
+your canonical `human:` alias, confirm `REGISTER` if it is new, then explicitly
+confirm `ALLOW-ACTIONS` for messages only. Enter/skip, decline or EOF completes
+without a new message grant; already confirmed registration alone grants none.
+A storage failure or interrupted effect needs inspection, not automatic retry.
+Choose **Check action access** in the browser after approval; nothing is sent by
+the guide. This does not approve nudges, feedback or permission decisions.
+The printed stable-CLI
+status command remains available for local recovery. In foreground-only mode,
+after DONE run the printed `host owner serve` command to reconnect.
+Do not replay Launch to restore browser access. An older copied stable launcher
+that lacks this continuation refuses automatic waiting without repairing itself.
+After inspecting the original operation and healthy DONE, reopen the same guide
+to finish local consent; configuration and serving are not repeated. A lost browser response
+does not discard the retained original identifiers. Reading or downloading instructions
 has not performed these steps. Local setup approval does not grant ordinary
 messages, task feedback or permission decisions.
 
@@ -76,4 +135,175 @@ request exists, inspect its original receipt and use the returned stable-CLI
 replace a retained pending operation. Do not start another setup or replay an
 unknown response. After successful launch, observe native readiness and useful
 provider behavior separately. Closing the foreground guide disconnects browser
-access; it does not stop bots or revoke approvals.
+access; it does not stop bots or revoke approvals. Stop a standalone foreground
+owner server normally before a later update so it does not retain a runtime reader.
+
+## Local project without a repository connection
+
+The `local-project` template offers the same three roles for an existing local
+directory. It needs no GitHub account, Git repository, PAT or MCP connection.
+Select one real absolute project directory beneath the native user home locally; do not choose your home,
+data/installation directory, native service directory or an ancestor of those.
+Symlinked paths, authority/provider directories and wildcard path characters are refused. No project files are created or copied by setup.
+
+After managed preparation, stop at the provider credential gate. Complete the
+provider's interactive first-run prompts in the intended private profile before
+activation; sign-in status alone does not establish readiness. Native ingress,
+website login and exact local approvals remain separate prerequisites. This
+option has not yet completed native/browser newcomer acceptance.
+
+For the CLI route, replace each placeholder with its approved value:
+
+```bash
+"$CLI" --root "$DATA" --fleet local-team fleet setup \
+  --template local-project --project-directory "$PROJECT_DIRECTORY" \
+  --goal "Work only on explicitly assigned tasks within this local project" \
+  --install-directory "$NATIVE_DIRECTORY" --plan-only --json
+```
+
+For a fresh browser-first installation, choose this route **instead** of the
+CLI fleet setup above:
+
+```bash
+"$CLI" --root "$DATA" host owner setup --template local-project \
+  --managed-owner \
+  --project-directory "$PROJECT_DIRECTORY" \
+  --account-directory "$CLAUDE_ACCOUNT_DIRECTORY"
+```
+
+`CLAUDE_ACCOUNT_DIRECTORY` is the real absolute directory of the intended Claude
+profile, not a token. Setup checks directory metadata and never reads or copies
+credentials. If the option is omitted, the local terminal proposes its
+`CLAUDE_CONFIG_DIR` when set; otherwise the conventional default remains unchanged.
+Confirm the displayed account path along with project access. The selected path
+is bound into the approved local template and its native session identity; the
+browser cannot supply or replace it. Existing retained approvals are not silently
+retargeted. Provider authentication and useful native work still require observation.
+
+The terminal approves read/write access to that exact local project; the browser
+can describe a bounded goal and review the frozen plan, but cannot select a path
+or supply configuration. Launch starts native services and may use the provider.
+After the team is ready and messages are locally approved, tell the lead what to
+do, for example: “Create TRIAL.md in this project with a short description of the
+team, then have the reviewer check it.” The lead records that explicit human
+request as a canonical task and coordinates implementation and independent
+review. The setup goal does not start a task; setup sends no task, message or
+feedback and does not grant ordinary messages. Shell/test commands still require ordinary tool approval; these project
+permissions are not an operating-system sandbox. Existing host recorder/health
+policy remains effective and must be reviewed in the native consumer plan.
+
+Keep the original request/fingerprint/source identifiers across interruption.
+Use the same receipt/status/continue procedure above, never a new setup request.
+Closing the guide does not stop agents or revoke local access. Stop the exact
+fleet and owned host/fleet jobs through supported public lifecycle commands;
+cleanup and private network/grant revocation must be scoped before activation.
+Revoke only this trial's message/setup/workspace/owner grants while a bound native
+anchor (normally the recorder) still exists, then stop the recorder last. After
+revocation, stop an enrolled connection service with the same stable CLI:
+
+```bash
+"$CLI" --root "$DATA" host supervision stop --host-job plane-owner --json
+```
+
+This stops only the committed owner service and proves its private endpoint and
+lifetime lock quiet; it does not change Tailscale Serve or your other host jobs.
+Retain a refused or unknown result rather than retrying a new action. After
+all current native definitions are removed, local mutation admission deliberately
+refuses an empty inventory; an idle updater is not a substitute ancestry anchor.
+Do not restart workloads or weaken that guard solely to revoke stored offline grants.
+
+### Sign in to Claude from the setup page
+
+Existing privately configured tokens remain supported; omit this option to keep
+that route. For a new subscription sign-in, the local operator can instead add
+`--provider-signin /absolute/path/to/claude` to `host owner setup`. This optional
+route currently accepts only the independently inspected Claude Code 2.1.325
+Darwin arm64, Linux arm64 glibc and Linux x86_64 glibc artifacts, verified by
+their exact file hash.
+Each attempt stages one verified public executable copy (roughly 350 MiB) in
+its private owner state, so an ordinary provider auto-update cannot replace the
+approved executable between verification and launch. The copy is removed when
+its attempt ends (signed in, timed out, cancelled or refused), unless its
+sign-in process could not be proven stopped; **Try again** (below) also removes
+a replaced attempt's copy if one is left. One setup
+approval allows at most ten attempts, so about 3.5 GiB even if every removal failed. A matching version string
+alone is insufficient. An unsupported binary is
+refused before invocation; use your existing private provider setup instead.
+
+Keep the explicitly selected `--account-directory`; create/choose that private
+profile directory before invoking the guide. This filesystem choice does not
+authenticate the provider. The data root must be private
+0700 and its routing `.env` an owned, single-link regular file, mode 0600. The
+operator separately confirms `ALLOW-CLAUDE-SIGNIN`: one provider sign-in (at most
+one attempt ever receives an authorization code) and storage of its subscription
+token on this host. This does not grant
+ordinary messages, native activation, or a model turn. Website sign-in is not
+provider consent or local authority.
+
+In the connected setup page choose **Sign in to Claude**, open its Claude link,
+and approve at the provider. If Claude gives a code, paste it into the private
+Claude code field on the connected setup page, by the time the page shows beside
+the link (**Paste the code by …**, in your local time: the host's last moment for a
+code, 20 seconds before the attempt's own deadline, so a code is never cut off
+while it is exchanged; a later code is refused, and with no code sent the sign-in
+ends then and offers **Try again**). A sign-in is not started when the setup
+approval has less than 50 seconds left. The code is sent directly to the
+selected host, never through the website server. Choose **Check sign-in
+progress** for the original attempt. **Claude connected** means the token was
+stored in this host's private routing file; it does not mean bots started or
+passed native readiness. Preview and Launch keep their separate approvals.
+
+The official `claude setup-token` process owns OAuth and its browser/code flow.
+The host captures its output privately; token/code/terminal output are never
+shown by Plane, placed in request receipts or sent through Vercel. Only the
+validated provider link, its deadline and finite progress states are exposed. The credential
+update appends one literal token while preserving unrelated routing bytes and
+refuses existing tokens, unsafe files or unsupported environment syntax. In
+those cases choose local private setup/recovery rather than overwriting another
+credential. Only this child receives the supported process-local auto-update/nonessential
+traffic disables and browser-opener override; standard proxy, CA, temporary and
+cache routing is preserved without exposing values. No global browser or
+provider setting is changed.
+
+Keep the original attempt after a lost response. Cancel or guide shutdown stops
+its owned process, but cannot promise that the provider did not already mint a
+token, and does not revoke one. Interrupted attempts need local attention; setup
+never automatically remints or retries. Provider acceptance and native background
+readiness still require an authorized real trial; synthetic tests are not those
+observations.
+
+Two endings can be retried from the browser, only before the code reached the
+Claude CLI and while the setup approval has at least 50 seconds left: an attempt
+that timed out (no code by its paste-by time), and one that was
+cancelled (**Cancel sign-in**, or a lost connection that closed the sign-in). The
+host records that a code was delivered before it types the code, so a restart
+cannot make a later ending look retryable. The panel then says **The sign-in took
+too long.** or **The sign-in stopped before a code was sent.**, followed by **Choose
+Try again for a new sign-in link.** **Try again** starts a new attempt, with a new
+attempt ID and a new sign-in link, under the same approval, and only when you
+choose it. The old link and its code stop working. A new attempt still refuses a
+saved credential, and one approval allows at most ten attempts. If the computer
+refuses Try again or it could not be sent, the page keeps following the ended
+attempt, also after a reload. If its answer was lost, the computer may still start
+it, so the page follows whichever of the two attempts the computer names next, also
+after a reload. With less approval left the page says **Setup approval expired.** or
+**Setup approval ends too soon for a new sign-in.** instead of offering Try again. Every
+other ending, including a timeout or cancel after the code was sent
+and an interrupted attempt, keeps the single attempt: recover setup on the computer.
+While the Claude tab is in front, the setup page keeps checking every 25 seconds so
+the sign-in is not closed while you approve.
+
+When the computer cannot read Claude's reply (`unsupported_output`,
+`ambiguous_output` or `output_limit`), its sign-in record also names which of its
+rules refused the reply, in a `detail` column: a short fixed phrase such as
+`csi final z 5` or `exit 0 without token`. Claude's reply itself is not kept: the
+most a phrase can hold of it is one letter and 16 digits or punctuation marks of
+what followed an escape character. The setup page is not sent it. Read it on the computer, for example with
+`sqlite3 -readonly` on `state/plane/owner-access.db` under the data root:
+`SELECT state, reason, detail, code_delivered FROM setup_provider;`
+
+Before downgrading Claudlobby, finish or recover setup first. This version adds
+columns to the host's sign-in record (`setup_provider`) when it approves setup or
+starts a sign-in (two for Try again, then `detail`), and older versions refuse that
+table: their sign-in steps answer unavailable until the record is recovered on the
+computer.

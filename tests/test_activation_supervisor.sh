@@ -6,7 +6,7 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TEST_DIR/../claudlobby/_runtime_scripts/supervisor.sh"
 T="$(mktemp -d "${TMPDIR:?}/activation-supervisor.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 TRACE="$T/trace"; : > "$TRACE"
-DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0
+DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0
 file="$T/worker.service"; target=worker.service; : > "$file"
 CALLER_RC=0; QUERY_FAIL=0; FAIL_ACTION=""; SHADOW=0; TEST_MANAGER=Aqua; JOB_PID=600
 enabled=enabled; load=loaded; active=active; group=/user.slice/worker.service
@@ -15,6 +15,10 @@ old_enabled=enabled; launched=1
 systemctl() {
     [ "$1" = --user ]; shift
     if [ "$1" = show ]; then
+        if [ "$2" = --property=KillMode,KillSignal,SendSIGKILL ]; then
+            printf 'KillMode=%s\nKillSignal=15\nSendSIGKILL=yes\n' "${JOB_KILL_MODE:-control-group}"
+            return
+        fi
         [ "$QUERY_FAIL" = 0 ] || return 7
         local fragment="$file"
         [ "$load" != masked ] || fragment="${MASK_FRAGMENT:-/dev/null}"
@@ -48,6 +52,7 @@ launchctl() {
     case "$1" in
         manageruid) printf '501\n' ;;
         managername) printf '%s\n' "$TEST_MANAGER" ;;
+        print) printf '%s = {\n\tproperties = runatload | inferred program\n}\n' "$2" ;;
         list)
             [ "$QUERY_FAIL" = 0 ] || return 7
             printf 'PID\tStatus\tLabel\n799\t0\tcom.apple.Terminal\n'
@@ -67,6 +72,7 @@ launchctl() {
             [ "$1" != "$FAIL_ACTION" ] || return 9
             if [ "$1" = bootout ]; then
                 launched=0
+                QUERY_FAIL="$QUERY_FAIL_ON_BOOTOUT"
                 if [ "$DELAY_ON_BOOTOUT" -gt 0 ]; then
                     printf '%s' "$DELAY_ON_BOOTOUT" > "$DELAY_UNLOAD"
                 fi
@@ -419,3 +425,75 @@ with patch.object(module, 'ancestry', return_value=[100, 600]):
         assert module.main('cgroup', '100', '/user.slice/worker.service') == 3
 print('PASS: activation ordering, refusal, restoration and membership contracts')
 PY
+
+# Exact job stop keeps generated/installed bytes for the Python owner to
+# remove only after process/cgroup/socket witnesses are proved quiet.
+python3() {
+    # The policy parser reads stdin; its double must drain the producer too.
+    if [ "${1:-}" = -I ]; then cat >/dev/null; fi
+    return "$CALLER_RC"
+}
+# Verify the policy double consumes a shared input descriptor even when the
+# producer wins the pipe race; otherwise a tiny printf can hide the defect.
+printf 'policy fixture input\n' > "$T/policy-input"
+exec 9< "$T/policy-input"
+python3 -I -c fixture-policy <&9
+remaining=$(cat <&9)
+exec 9<&-
+[ -z "$remaining" ]
+
+_OS=Linux; CALLER_RC=0; QUERY_FAIL=0; FAIL_ACTION=""; SHADOW=0
+file="$T/scoped-job.service"; target=scoped-job.service
+source="$T/generated/scoped-job.service"; mkdir -p "${source%/*}"
+printf 'owned\n' > "$file"; cp "$file" "$source"
+enabled=enabled; load=loaded; active=active; group=/user.slice/scoped-job.service
+main_pid=0; control_pid=0; sub=running
+: > "$TRACE"
+output=$(svc_job_stop_exact "$source" "$file" "$target" 0)
+[ "$output" = $'effect-attempted\nstopped' ]
+[ "$(cat "$TRACE")" = 'disable --now scoped-job.service' ]
+[ -f "$file" ] && [ -f "$source" ]
+: > "$TRACE"; printf 'foreign\n' > "$source"
+expect 3 svc_job_stop_exact "$source" "$file" "$target" 0
+[ ! -s "$TRACE" ]
+cp "$file" "$source"; JOB_KILL_MODE=process
+expect 3 svc_job_stop_exact "$source" "$file" "$target" 0
+[ ! -s "$TRACE" ]; JOB_KILL_MODE=control-group
+CALLER_RC=1
+expect 3 svc_job_stop_exact "$source" "$file" "$target" 0
+[ ! -s "$TRACE" ]; CALLER_RC=0
+
+_OS=Darwin; TEST_MANAGER=Aqua; launched=1; JOB_PID=600
+file="$T/scoped-job.plist"; source="$T/generated/scoped-job.plist"; target=gui/501/scoped-job
+printf 'owned\n' > "$file"; cp "$file" "$source"; : > "$TRACE"
+expect 3 svc_job_stop_exact "$source" "$file" "$target" 601
+[ ! -s "$TRACE" ]
+output=$(svc_job_stop_exact "$source" "$file" "$target" 600)
+[ "$output" = $'effect-attempted\nstopped' ]
+[ "$(cat "$TRACE")" = 'bootout gui/501/scoped-job' ]
+[ -f "$file" ] && [ -f "$source" ]
+# Public stop must observe the same delayed unload as activation pause.
+launched=1; : > "$TRACE"; DELAY_ON_BOOTOUT=2
+output=$(svc_job_stop_exact "$source" "$file" "$target" 600)
+[ "$output" = $'effect-attempted\nstopped' ]
+[ "$(cat "$DELAY_UNLOAD")" = 0 ] || { echo 'FAIL: public stop returned before unload'; exit 1; }
+[ "$(cat "$TRACE")" = 'bootout gui/501/scoped-job' ]
+[ -f "$file" ] && [ -f "$source" ]
+# A persistent loaded job or failed observation retains both definitions and
+# reports an attempted effect, without another bootout or a success marker.
+for failure in loaded observation; do
+    launched=1; QUERY_FAIL=0; : > "$TRACE"; rm -f "$DELAY_UNLOAD"
+    DELAY_ON_BOOTOUT=99; QUERY_FAIL_ON_BOOTOUT=0
+    [ "$failure" != observation ] || QUERY_FAIL_ON_BOOTOUT=1
+    rc=0
+    output=$(svc_job_stop_exact "$source" "$file" "$target" 600 2> "$T/job-stop.err") || rc=$?
+    [ "$rc" = 3 ] && [ "$output" = effect-attempted ]
+    [ "$(cat "$TRACE")" = 'bootout gui/501/scoped-job' ]
+    [ -f "$file" ] && [ -f "$source" ]
+    if [ "$failure" = loaded ]; then
+        grep -Fq "$target did not unload after bootout" "$T/job-stop.err"
+    else
+        grep -Fq "$target state after bootout" "$T/job-stop.err"
+    fi
+done
+printf 'scoped job stop adapter: passed\n'

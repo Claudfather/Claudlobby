@@ -150,6 +150,19 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `public-write-guard.sh` — PreToolUse hook: refuses a GitHub-bound write that would put a term from the host's list into a public repository (opt-in)
 - `public-write-guard.py` — the decision half of `public-write-guard.sh`
 
+## Preinstall boundary
+
+`claudlobby/preinstall/linux-system-v1.sh` is the sole root-native exception to the
+bot `supervisor.sh` door: a pinned standalone stdlib bundle cannot execute an
+ordinary-user installation as root. Its fixed Ubuntu24 apt/system-manager/linger
+operations, its one fixed `/usr/sbin/useradd` call that creates the team account
+`claudlobby` (run once, before apt, with a uid the bundle computes itself), and native
+Serve CAS operations use root-owned immutable proposals and mutable retained state receipts;
+it never imports user code, supervises bots, or changes or removes any other account.
+Native/cold qualification remains open. The existing bot/lifecycle adapter policy is
+unchanged. Tests fence this exception, `useradd` included, in
+`tests/test_supervisor_ratchet.py`.
+
 ## Repository Hygiene — MANDATORY
 
 ### What goes in git (shared, reusable, generalized)

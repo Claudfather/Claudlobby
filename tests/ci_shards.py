@@ -50,9 +50,10 @@ import xml.etree.ElementTree as ET
 # why in its pull request; when a change removes skips, the check prints a
 # notice until the ceiling comes down to the count.
 SKIP_CEILINGS = {
-    # 18: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
+    # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
+    # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
     # which the Ubuntu runner image does not install; the macOS lane runs it.
-    "supported (ubuntu-latest, py3.10)": 18,
+    "supported (ubuntu-latest, py3.10)": 34,
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
     # #3112: its test of a list read that runs out of memory needs an

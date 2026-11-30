@@ -22,6 +22,10 @@ def _lines(view) -> tuple[str, ...]:
         lines.append(f"transmission {attempt.attempt_no}\ttransport={transport}\t"
                      f"recorded={attempt.recorded_status}\trecording_proof={proof}"
                      + (f"\treason={reason}" if reason else ""))
+    if view.provenance is not None:
+        lines.append("provenance\t" + "\t".join(f"{key}={view.provenance[key]}"
+                                                 for key in ("carrier", "account", "binding_revision")
+                                                 if key in view.provenance))
     return tuple(lines)
 
 

@@ -17,14 +17,17 @@ protocol's own. This protocol adds only what a manager checks around them.
 
 ## Manager task flow
 
-Choose a concrete outcome and prepare an existing UTF-8 delivery file with the
-worker's instructions and relevant plan, repo, deadline, and project context.
+Choose a concrete outcome and prepare the worker's instructions with the relevant
+plan, repo, deadline, and project context. Deliver them with `--text` or from an
+existing UTF-8 file with `--file`.
 Admit with the task's repo and project; the guide shows the assign and deliver
 steps that follow:
 
 ```bash
 claudlobby --json task admit --title "Run the security audit" --repo org/repo-a --project PROJECT_KEY --request-id ADMIT_UUID
 ```
+
+A folder project has no repo: leave out `--repo`.
 
 Every admitted task belongs to a workstream: admit opens the task's own, or
 `--workstream ID` joins an open one. File the next related task with

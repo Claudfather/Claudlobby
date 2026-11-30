@@ -5,6 +5,35 @@ from types import SimpleNamespace
 
 import pytest
 
+
+def test_local_template_freezes_explicit_account_directory(tmp_path, monkeypatch):
+    import yaml
+    from claudlobby.commands import setup
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "project"; project.mkdir()
+    account = tmp_path / "private account"; account.mkdir()
+    content = setup._template_config("local-project", "local-team", None, "Review local work",
+        project_directory=str(project), account_directory=str(account))
+    fleet = yaml.safe_load(content)["fleet"]
+    assert fleet["accounts"] == {"default": str(account)}
+    assert fleet["defaults"]["account"] == "default"
+
+
+@pytest.mark.parametrize("invalid", ["relative", "file", "link"])
+def test_local_template_refuses_unbound_account_directory(tmp_path, monkeypatch, invalid):
+    from claudlobby.commands import setup
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "project"; project.mkdir()
+    selected = tmp_path / "selected"; selected.mkdir()
+    if invalid == "relative": account = "relative"
+    elif invalid == "file":
+        account = tmp_path / "file"; account.write_text("not an account")
+    else:
+        account = tmp_path / "link"; account.symlink_to(selected, target_is_directory=True)
+    with pytest.raises(CommandFailure):
+        setup._template_config("local-project", "local-team", None, "Review local work",
+            project_directory=str(project), account_directory=str(account))
+
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import setup
 
@@ -102,6 +131,7 @@ def team_setup(tmp_path, monkeypatch):
         def _assert_locked(self):
             assert args.retained["locked"]
         def load(self):
+            self._assert_locked()
             return deepcopy(args.retained["record"])
     def prepare(store, *, target, initialization, prepare_only):
         store._assert_locked()
@@ -155,7 +185,7 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
     monkeypatch.setattr(git_update, "apply_or_continue", replaced)
     with pytest.raises(CommandFailure) as refused:
         setup.dispatch(args)
-    assert refused.value.data["request_id"] == original
+    assert refused.value.data == {"request_id": original, "config_declaration": "retained"}
     assert args.retained["record"] == replacement and not args.dispatches
     assert (root / "local/shop/fleet.yaml").is_file() and len(effects) == 1
 
@@ -316,25 +346,44 @@ def test_fleet_setup_refuses_invalid_authored_config_before_any_record(team_setu
 
 
 @pytest.mark.parametrize("recorded", [False, True])
-def test_fleet_setup_rolls_back_only_before_operation_record(team_setup, monkeypatch, recorded):
+@pytest.mark.parametrize("existing", ["absent", "different", "identical"])
+def test_fleet_setup_rolls_back_only_before_operation_record(team_setup, monkeypatch, recorded, existing):
     from claudlobby import git_update
     args, root, effects = team_setup
+    monkeypatch.setenv("HOME", str(root.parent))
+    project = root.parent / "project"
+    project.mkdir()
+    args.template, args.repository, args.project_directory = "local-project", None, str(project)
     args.replace_config = True
     destination = root / "local/shop/fleet.yaml"
-    destination.parent.mkdir(parents=True)
-    prior = b"fleet:\n  name: shop\n  prior: true\n"
-    destination.write_bytes(prior)
+    expected = setup._template_config(args.template, args.fleet, None, args.goal,
+                                      project_directory=args.project_directory)
+    prior = (expected if existing == "identical" else
+             b"fleet:\n  name: shop\n  prior: true\n" if existing == "different" else None)
+    if prior is not None:
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(prior)
+    request = "00000000-0000-4000-8000-000000000001"
+
     def refused(store, **_kwargs):
         store._assert_locked()
+        assert destination.read_bytes() == expected
         if recorded:
-            args.retained["record"] = {"target": "a" * 40, "phase": "prepare"}
+            args.retained["record"] = {"target": "a" * 40, "phase": "prepare", "request_id": request}
         raise git_update.UpdateError("unknown retained preparation" if recorded else "preparation refused")
+
     monkeypatch.setattr(git_update, "_prepare_update_locked", refused)
     with pytest.raises(CommandFailure) as failure:
         setup.dispatch(args)
-    assert failure.value.data["config_declaration"] == ("unchanged" if recorded else "restored")
-    assert (destination.read_bytes() != prior) is recorded
-    assert not effects
+    declaration = "unchanged" if existing == "identical" else (
+        "retained" if recorded else "removed" if prior is None else "restored")
+    assert failure.value.data == {"config_declaration": declaration,
+                                  **({"request_id": request} if recorded else {})}
+    if recorded or prior is not None:
+        assert destination.read_bytes() == (expected if recorded else prior)
+    else:
+        assert not destination.exists() and not destination.parent.exists()
+    assert not effects and not args.dispatches
 
 
 @pytest.mark.parametrize("kind", ["nested", "system-container"])
@@ -555,6 +604,216 @@ def git_preparation(tmp_path, monkeypatch):
     return bootstrap, tmp_path / 'managed', tmp_path / 'data', kwargs, git, revision, calls
 
 
+
+def _interrupt_preparation_after_fetch(git_preparation, monkeypatch):
+    """Leave a real fetched commit, but no recorded resolution or dependencies."""
+    import json
+    import subprocess
+    bootstrap, directory, data, kwargs, _git, _revision, calls = git_preparation
+    original = subprocess.run
+
+    def interrupted(arguments, *args, **options):
+        result = original(arguments, *args, **options)
+        if 'fetch' in arguments and result.returncode == 0:
+            raise subprocess.TimeoutExpired(arguments, 300)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, 'run', interrupted)
+        with pytest.raises(bootstrap.BundleError, match='did not complete'):
+            bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert json.loads((directory / 'preparation.json').read_bytes())['revision'] is None
+    assert not calls and not (directory / 'env').exists() and not (directory / 'bin').exists()
+
+
+def _managed_preparation_git(directory, *arguments):
+    import subprocess
+    from tests.conftest import constructed_env
+    return subprocess.run(['git', '-C', str(directory / 'src'), *arguments],
+        env=constructed_env(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null',
+                            GIT_TERMINAL_PROMPT='0'),
+        capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+
+
+@pytest.mark.parametrize('retained', ['stale-requested-ref', 'different-ref'])
+def test_unfrozen_symbolic_preparation_resolves_explicit_ref_instead_of_retained_fetch(
+        git_preparation, monkeypatch, retained):
+    import json
+    bootstrap, directory, data, kwargs, git, first, calls = git_preparation
+    _interrupt_preparation_after_fetch(git_preparation, monkeypatch)
+    if retained == 'different-ref':
+        git('checkout', '--quiet', '-b', 'other')
+    (Path(kwargs['remote']) / 'new-file').write_text('another commit')
+    git('add', '.')
+    git('commit', '--quiet', '-m', 'advance fixture ref')
+    another = git('rev-parse', 'HEAD')
+    if retained == 'different-ref':
+        _managed_preparation_git(directory, 'fetch', '--no-tags', '--', kwargs['remote'], 'other')
+        expected = first
+    else:
+        expected = another
+    fetched_before = _managed_preparation_git(directory, 'rev-parse', 'FETCH_HEAD^{commit}')
+    assert fetched_before != expected
+    result = bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert result['source_revision'] == expected
+    assert json.loads((directory / 'preparation.json').read_bytes())['revision'] == expected
+    assert _managed_preparation_git(directory, 'rev-parse', 'FETCH_HEAD^{commit}') == expected
+    assert calls
+    assert not (data / 'state/config.json').exists() and not (data / 'state/update.json').exists()
+
+
+def test_full_commit_preparation_recovers_matching_unrecorded_fetch_without_refetch(
+        git_preparation, monkeypatch):
+    import subprocess
+    bootstrap, directory, data, kwargs, _git, revision, _calls = git_preparation
+    kwargs['ref'] = revision
+    _interrupt_preparation_after_fetch(git_preparation, monkeypatch)
+    fetched = (directory / 'src/.git/FETCH_HEAD').read_bytes()
+    original = subprocess.run
+
+    def no_refetch(arguments, *args, **options):
+        assert 'fetch' not in arguments, 'matching pinned fetch must recover without a new fetch'
+        return original(arguments, *args, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, 'run', no_refetch)
+        result = bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert result['source_revision'] == revision
+    assert (directory / 'src/.git/FETCH_HEAD').read_bytes() == fetched
+
+
+def test_full_commit_preparation_refuses_different_retained_fetch_before_effects(
+        git_preparation, monkeypatch):
+    bootstrap, directory, data, kwargs, git, revision, calls = git_preparation
+    kwargs['ref'] = revision
+    _interrupt_preparation_after_fetch(git_preparation, monkeypatch)
+    (Path(kwargs['remote']) / 'new-file').write_text('unexpected fetched commit')
+    git('add', '.')
+    git('commit', '--quiet', '-m', 'advance fixture ref')
+    _managed_preparation_git(directory, 'fetch', '--no-tags', '--', kwargs['remote'], 'main')
+    receipt = (directory / 'preparation.json').read_bytes()
+    fetched = (directory / 'src/.git/FETCH_HEAD').read_bytes()
+    assert _managed_preparation_git(directory, 'rev-parse', 'FETCH_HEAD^{commit}') != revision
+    with pytest.raises(bootstrap.BundleError, match='explicit Git commit'):
+        bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert not calls and not (directory / 'env').exists() and not (directory / 'bin').exists()
+    assert (directory / 'preparation.json').read_bytes() == receipt
+    assert (directory / 'src/.git/FETCH_HEAD').read_bytes() == fetched
+
+
+def test_full_commit_preparation_refuses_unexpected_new_fetch_resolution_before_effects(
+        git_preparation, monkeypatch):
+    import json
+    import subprocess
+    from tests.conftest import constructed_env
+    bootstrap, directory, data, kwargs, git, revision, calls = git_preparation
+    kwargs['ref'] = revision
+    (Path(kwargs['remote']) / 'new-file').write_text('different available commit')
+    git('add', '.')
+    git('commit', '--quiet', '-m', 'advance fixture ref')
+    another = git('rev-parse', 'HEAD')
+    original = subprocess.run
+
+    def replaced_fetch(arguments, *args, **options):
+        result = original(arguments, *args, **options)
+        if 'fetch' in arguments and result.returncode == 0:
+            # Model FETCH_HEAD replacement after the requested fetch completes,
+            # before the caller records its resolution. Both commits are real.
+            original(['git', '-C', str(directory / 'src'), 'fetch', '--no-tags', '--',
+                      kwargs['remote'], another],
+                     env=constructed_env(GIT_CONFIG_GLOBAL='/dev/null',
+                         GIT_CONFIG_SYSTEM='/dev/null', GIT_TERMINAL_PROMPT='0'),
+                     capture_output=True, check=True, timeout=30)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, 'run', replaced_fetch)
+        with pytest.raises(bootstrap.BundleError, match='explicit Git commit'):
+            bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert json.loads((directory / 'preparation.json').read_bytes())['revision'] is None
+    assert not calls and not (directory / 'env').exists() and not (directory / 'bin').exists()
+    assert _managed_preparation_git(directory, 'rev-parse', 'FETCH_HEAD^{commit}') == another
+
+
+@pytest.mark.parametrize('completed', [False, True], ids=['dependency-interrupted', 'completed'])
+def test_full_commit_preparation_refuses_different_recorded_revision_without_effects(
+        git_preparation, monkeypatch, completed):
+    import json
+    from claudlobby import git_update
+    bootstrap, directory, data, kwargs, git, revision, calls = git_preparation
+    kwargs['ref'] = revision
+    if completed:
+        bootstrap.prepare_git_installation(directory, data, **kwargs)
+    else:
+        with monkeypatch.context() as patch:
+            def interrupted(_arguments):
+                raise RuntimeError('fixture dependency interruption')
+            patch.setattr(git_update, 'run_dependency_command', interrupted)
+            with pytest.raises(RuntimeError, match='fixture dependency interruption'):
+                bootstrap.prepare_git_installation(directory, data, **kwargs)
+    (Path(kwargs['remote']) / 'new-file').write_text('different retained source commit')
+    git('add', '.')
+    git('commit', '--quiet', '-m', 'advance fixture ref')
+    another = git('rev-parse', 'HEAD')
+    _managed_preparation_git(directory, 'fetch', '--no-tags', '--', kwargs['remote'], 'main')
+    _managed_preparation_git(directory, 'checkout', '--quiet', '--detach', another)
+    receipt_path = directory / 'preparation.json'
+    state = json.loads(receipt_path.read_bytes())
+    state['revision'] = another
+    receipt_path.write_text(json.dumps(state, sort_keys=True))
+    receipt = receipt_path.read_bytes()
+    entries = {entry.name: (entry.read_bytes(), entry.stat().st_mode)
+               for entry in (directory / 'bin').iterdir()} if (directory / 'bin').exists() else {}
+    before_calls = list(calls)
+    data_before = {str(path.relative_to(data)): (path.read_bytes(), path.stat().st_mode)
+                   for path in data.rglob('*') if path.is_file()}
+    with pytest.raises(bootstrap.BundleError, match='explicit Git commit'):
+        bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert calls == before_calls and receipt_path.read_bytes() == receipt
+    assert _managed_preparation_git(directory, 'rev-parse', 'HEAD^{commit}') == another
+    if entries:
+        assert {entry.name: (entry.read_bytes(), entry.stat().st_mode)
+                for entry in (directory / 'bin').iterdir()} == entries
+    else:
+        assert not (directory / 'bin').exists()
+    assert {str(path.relative_to(data)): (path.read_bytes(), path.stat().st_mode)
+            for path in data.rglob('*') if path.is_file()} == data_before
+    assert not (data / 'state/config.json').exists() and not (data / 'state/update.json').exists()
+
+
+
+@pytest.mark.parametrize('progress', ['complete', 'environment_owned', 'lock_sha256'])
+def test_unresolved_preparation_refuses_retained_progress_before_writes_or_git(
+        git_preparation, monkeypatch, progress):
+    import json
+    from claudlobby import installation
+    bootstrap, directory, data, kwargs, _git, _revision, calls = git_preparation
+    _interrupt_preparation_after_fetch(git_preparation, monkeypatch)
+    receipt_path = directory / 'preparation.json'
+    state = json.loads(receipt_path.read_bytes())
+    state[progress] = 'a' * 64 if progress == 'lock_sha256' else True
+    receipt_path.write_text(json.dumps(state, sort_keys=True))
+    retained = {path: path.read_bytes() for path in (
+        receipt_path, directory / 'installation.json', directory / 'src/.git/FETCH_HEAD')}
+    effects = []
+
+    def unexpected_write(*_args, **_kwargs):
+        effects.append('installation-write')
+        pytest.fail('inconsistent unresolved receipt reached installation writing')
+
+    def unexpected_git(*_args, **_kwargs):
+        effects.append('git')
+        pytest.fail('inconsistent unresolved receipt reached Git')
+
+    monkeypatch.setattr(installation, 'write_installation', unexpected_write)
+    monkeypatch.setattr(bootstrap.subprocess, 'run', unexpected_git)
+    with pytest.raises(bootstrap.BundleError, match='unresolved.*retained progress'):
+        bootstrap.prepare_git_installation(directory, data, **kwargs)
+    assert not effects and not calls
+    assert {path: path.read_bytes() for path in retained} == retained
+    assert not (directory / 'env').exists() and not (directory / 'bin').exists()
+
+
 def test_git_preparation_uses_final_paths_without_activation_and_verifies_retry(git_preparation):
     bootstrap, directory, data, kwargs, git, revision, calls = git_preparation
     result = bootstrap.prepare_git_installation(directory, data, **kwargs)
@@ -714,3 +973,122 @@ def test_locked_dependency_verification_refuses_missing_report_contract(tmp_path
     with pytest.raises(UpdateError, match='supported pip installation report'):
         verify_locked_dependencies(tmp_path / 'python', tmp_path / 'requirements.lock', runner=runner)
     assert len(calls) == 1 and '--find-links' not in calls[0]
+
+
+def test_local_template_is_repo_free_scoped_and_idle(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from claudlobby.config import load_fleet_snapshot
+    project = tmp_path / "project"
+    project.mkdir()
+    content = setup._template_config("local-project", "local-team", None, "Review this local project",
+                                     project_directory=str(project))
+    fleet, defaults = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
+    assert set(fleet.bots) == {"lead", "engineer", "reviewer"}
+    assert fleet.manager == "lead" and not fleet.plugins.required
+    lead = fleet.bots["lead"]
+    assert "explicit delivered human request" in lead.mission
+    assert "Do not admit from the startup goal" in lead.startup_prompt
+    assert "inbound-acknowledgment" in lead.protocols
+    for name in ("engineer", "reviewer"):
+        assert "Wait for an explicit assignment" in fleet.bots[name].startup_prompt
+        assert "do not admit or seek tasks" in fleet.bots[name].startup_prompt
+    for bot in fleet.bots.values():
+        assert bot.mounts == {"project": str(project)}
+        assert not bot.mcp and not bot.channels and (bot.scope is None or not bot.scope.repos)
+        assert not bot.remote_control and not bot.dangerously_skip_permissions
+        assert "Wait" in bot.startup_prompt
+        assert "Read(./mounts/project/**)" in bot.tool_permissions.allow
+        assert bot.expertise == ["local-project"]
+    for name in ("manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"):
+        assert defaults["jobs"][name]["enroll"] is False
+    assert b"github" not in content.lower()
+
+
+def test_local_template_declares_the_approved_folder_as_the_leads_project(tmp_path, monkeypatch):
+    """A first team set up from the website can admit work in its folder (41-05).
+
+    The person approved one folder. Nobody using only the website can write
+    projects.yaml, so the project comes from the template's own `project`
+    mount, and the authored fleet.yaml carries no new block.
+    """
+    import yaml
+    from claudlobby.config import load_fleet_snapshot
+    from claudlobby.task_operations import _scope_links
+    from claudlobby.task_queries import TaskQueryError
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "claudfather-projects" / "first-team"; project.mkdir(parents=True)
+    content = setup._template_config("local-project", "web-app", None, "Build a one-page hello website",
+                                     project_directory=str(project))
+    assert set(yaml.safe_load(content)) == {"fleet"} and "projects" not in yaml.safe_load(content)["fleet"]
+    fleet, _ = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
+    # The admission door the lead uses accepts the folder's key and nothing else.
+    ctx = SimpleNamespace(context=SimpleNamespace(fleet=fleet))
+    _scope_links(ctx, None, "first-team", None, None)
+    with pytest.raises(TaskQueryError, match="not declared"):
+        _scope_links(ctx, None, "web-app", None, None)
+    with pytest.raises(TaskQueryError, match="^folder project first-team has no repositories; omit --repo$"):
+        _scope_links(ctx, None, "first-team", None, "example-org/shop")
+    assert fleet.projects_derived and set(fleet.projects) == {"first-team"}
+    declared = fleet.projects["first-team"]
+    assert (declared.directory, declared.title, declared.repos, declared.validation.tier) == (
+        str(project), str(project), [], "review")
+    from claudlobby.config import derived_project_sources
+    assert derived_project_sources(fleet.projects) == ["mounts.project"]
+
+
+def test_revenue_template_projects_are_unchanged_by_project_mounts():
+    from claudlobby.config import derived_project_sources, load_fleet_snapshot
+    from claudlobby.task_operations import _scope_links
+    from claudlobby.task_queries import TaskQueryError
+    content = setup._template_config("revenue-web-app", "shop", "example-org/shop", "Improve checkout tests")
+    fleet, _ = load_fleet_snapshot(Path("/unused/fleet.yaml"), content, None)
+    assert all(not bot.mounts for bot in fleet.bots.values())
+    assert set(fleet.projects) == {"shop"}
+    assert (fleet.projects["shop"].repos, fleet.projects["shop"].directory) == (["example-org/shop"], None)
+    assert derived_project_sources(fleet.projects) == ["scope.repos"]
+    # A repo project still takes its own repository and refuses another, as before.
+    ctx = SimpleNamespace(context=SimpleNamespace(fleet=fleet))
+    _scope_links(ctx, None, "shop", None, "example-org/shop")
+    with pytest.raises(TaskQueryError, match="^repository does not belong to the declared project$"):
+        _scope_links(ctx, None, "shop", None, "example-org/other")
+
+
+def test_local_template_refuses_unsafe_or_mixed_scope(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "project"; project.mkdir()
+    link = tmp_path / "link"; link.symlink_to(project, target_is_directory=True)
+    for name in (".claude", ".ssh", ".config"):
+        (tmp_path/name).mkdir()
+    outside = tmp_path.parent / (tmp_path.name + "-outside"); outside.mkdir()
+    for path in (None, "relative", "/", str(Path.home()), str(link), str(tmp_path / "missing"),
+                 str(tmp_path/".claude"), str(tmp_path/".ssh"), str(tmp_path/".config"), str(outside), str(tmp_path/"project*")):
+        with pytest.raises(CommandFailure):
+            setup._template_config("local-project", "local-team", None, "Review local code", project_directory=path)
+    with pytest.raises(CommandFailure):
+        setup._template_config("local-project", "local-team", "a/b", "Review local code", project_directory=str(project))
+    with pytest.raises(CommandFailure):
+        setup._template_config("revenue-web-app", "shop", "a/b", "Review checkout", project_directory=str(project))
+
+
+def test_local_template_public_dispatch_prepares_once(team_setup, tmp_path, monkeypatch):
+    from claudlobby.__main__ import main
+    args, root, effects = team_setup
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / "project"; project.mkdir()
+    flags = ["--root", str(root), "--fleet", "shop", "fleet", "setup", "--template", "local-project",
+             "--project-directory", str(project), "--goal", "Review local code", "--install-directory", args.install_directory,
+             "--plan-only", "--json"]
+    assert main(flags) == 0
+    assert len(effects) == 1 and not args.dispatches
+    assert main(flags) != 0 and len(effects) == 1
+
+
+@pytest.mark.parametrize("name", [".claude", ".ssh", ".config"])
+def test_local_project_protects_resolved_authority_directories(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    target = tmp_path / "profiles" / "private"; target.mkdir(parents=True)
+    child = target / "nested"; child.mkdir()
+    (tmp_path / name).symlink_to(target, target_is_directory=True)
+    for path in (target, child, target.parent):
+        with pytest.raises(CommandFailure):
+            setup._local_project(str(path))

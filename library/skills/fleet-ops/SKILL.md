@@ -287,8 +287,12 @@ To admit work into your own fleet, retain one canonical UUID for the operation: 
 Every task belongs to a workstream: admit opens the task's own, or `--workstream ID` joins an open one.
 
 Only the fleet manager routes, delivers, or changes its fleet's assignments.
-Assign first; then deliver the exact assignment using an existing UTF-8
-message file you supply and retain through an uncertain outcome: §Task lifecycle.
+Assign first. Deliver the exact assignment with `--text` or pass an existing
+UTF-8 instructions file with `--file` (see §Task lifecycle). Keep the exact
+instructions and request UUID for reconciliation, including any final newline.
+Quote direct text as one shell argument. A literal apostrophe can be written
+by closing the single quotes, writing `\'`, and reopening them, as in
+`--text='Don'\''t skip review'`.
 
 If delivery is unknown, the message may already have been sent. Inspect the
 same request and receipt; do not automatically resend or mint another request.
@@ -334,8 +338,28 @@ it); one dispatched after it waits for a newer report. `block` is not progress.
 
 The table of what each `status` means and what changes it is in §Deadline watch.
 
-**Ending it.** `complete`, `fail` and `return` end the assignment, and it leaves
-your open work. `block` keeps it and changes nothing in the table. Only your
+**Ending it.** `assignment complete` closes the whole task, not just your part
+of it. `fail` also ends the task; `return` ends only your assignment and leaves
+the task available to route again. Do not complete an implementation while its
+review is still pending. Report implementation-ready work with `assignment
+progress`; the manager then reassigns that same open task to the reviewer.
+The reviewer accepts the new assignment and reports the verdict with
+`assignment progress`. After checking the verdict and evidence, the manager
+reassigns the same task to itself, accepts that final assignment, and records
+`assignment complete`. Only complete once the reviewed outcome is verified.
+
+For each handoff, the manager runs `task reassign TASK_ID --bot BOT --reason
+TEXT --request-id UUID` and retains the returned successor assignment ID. Send
+instructions for that exact assignment with `claudlobby --json assignment deliver
+ASSIGNMENT_ID --text 'Instructions for this assignment' --request-id UUID` before
+the worker accepts it. Reassignment preserves the task and workstream; it does
+not itself deliver instructions. The manager's own final assignment needs no
+delivery to another bot. If review requests changes, reassign the still-open
+task to the engineer instead of admitting a duplicate. A completed task cannot
+be reassigned; when all tasks in a workstream have ended, it refuses new tasks
+joining it.
+
+`complete`, `fail` and `return` leave your open assignments. `block` keeps it and changes nothing in the table. Only your
 manager or an operator moves a deadline (`assignment reschedule`, above). If you
 are waiting on something outside you, put what and until when in the
 `block --reason`, which notifies the manager, and keep reporting progress while
