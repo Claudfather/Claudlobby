@@ -1,0 +1,143 @@
+"""Fixture-only foreground Serve lifecycle; no daemon or external connection."""
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from claudlobby.preinstall import workspace_trial_publication as pub
+from claudlobby.plane import workspace_entry_preflight as pf
+
+
+@pytest.mark.parametrize("scenario", ["expires", "conflict", "daemon", "entry_changed", "unknown_post",
+                                       "profile_changed", "occupied_during_apply", "foreign_change"])
+def test_once_only_foreground_lease(monkeypatch, scenario):
+    dns = "owner.fixture.ts.net"
+    owner = Path("/run/fixture/owner.sock")
+    previous = {"TCP": {"443": {"HTTPS": True}}, "Web": {dns + ":443": {
+        "Handlers": {"/": {"Proxy": "unix:" + str(owner)}}}}, "Foreground": {"foreign": {"TCP": {"8080": {"HTTP": True}}}}}
+    current = deepcopy(previous)
+    generation = (1, 2, 3, "4")
+    approved = pf.Observation(("nFixture", "synthetic-key", dns), generation, '"original"', previous)
+    now = [1]
+    records, writes, checks = [], [], []
+    session = "1234567890abcdef"
+    request_id = str(uuid4())
+    rejection = scenario != "expires"
+
+    def inspect(path):
+        assert path == owner
+        pf._routes(current, dns, path)
+        return approved
+
+    @contextmanager
+    def pinned(pin, uid, authority, unit):
+        assert pin.name == request_id + ".sock" and (uid, authority) == (1234, dns + ":8443")
+        def check():
+            checks.append(1)
+            if scenario == "entry_changed" and len(checks) > 1:
+                raise pub.PublicationRefused("entry_listener_changed")
+        check()
+        yield check
+
+    class Reply:
+        status = 200
+        def readline(self, limit):
+            return (json.dumps({"SessionID": session}) + "\n").encode()
+
+    @contextmanager
+    def connection(end, expected_daemon):
+        assert expected_daemon == generation and end > now[0]
+        method = []
+        def request(verb, path, body=None, headers=None):
+            method.append(verb)
+            if verb == "GET":
+                assert path == "/localapi/v0/watch-ipn-bus?mask=2"
+            else:
+                assert path == "/localapi/v0/serve-config"
+                assert headers["If-Match"] == approved.etag
+                writes.append(1)
+                if scenario == "conflict":
+                    return
+                current.update(json.loads(body))
+                if scenario == "unknown_post":
+                    raise TimeoutError
+        reply = Reply()
+        def response():
+            if method == ["POST"] and scenario == "conflict":
+                reply.status = 412
+            return nullcontext(reply)
+        try:
+            yield SimpleNamespace(request=request, getresponse=response), generation
+        finally:
+            if method == ["GET"]:
+                current["Foreground"].pop(session, None)
+
+    def record(state, sid, pin_identity):
+        assert pin_identity == (1, 2)
+        assert sid == session
+        records.append(state)
+        if scenario == "occupied_during_apply" and state == "publishing":
+            current["TCP"]["8443"] = {"HTTPS": True}
+        if state == "published" and scenario == "foreign_change":
+            current["Foreground"]["foreign"]["TCP"]["8443"] = {"HTTPS": True}
+
+    monkeypatch.setattr(pub, "time", SimpleNamespace(monotonic=lambda: now[0],
+                                                     sleep=lambda delay: now.__setitem__(0, now[0] + delay)))
+    monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_dev=1, st_ino=2))
+    monkeypatch.setattr(pub, "_pinned_listener", pinned)
+    monkeypatch.setattr(pf, "inspect_workspace_entry", inspect)
+    monkeypatch.setattr(pf, "native_connection", connection)
+    monkeypatch.setattr(pf, "_get", lambda endpoint, _: (
+        0 if scenario == "daemon" else generation, None,
+        approved.node if endpoint.startswith("status") else deepcopy(current)))
+    monkeypatch.setattr(pf, "_node", lambda n: n)
+    profile = lambda: not (scenario == "profile_changed" and records)
+    with pytest.raises((pub.PublicationRefused, pf.PreflightRefused, TimeoutError)) if rejection else nullcontext():
+        pub.run_publication(pf, owner, approved, 1234, None, profile, record, 4, request_id)
+    assert len(writes) <= 1
+    assert "foreign" in current["Foreground"] and session not in current["Foreground"]
+    assert current["Web"] == previous["Web"] and current["TCP"]["443"] == previous["TCP"]["443"]
+    if not rejection:
+        assert records == ["publishing", "published"] and current == previous
+    if scenario in {"entry_changed", "profile_changed", "occupied_during_apply"}:
+        assert not writes
+
+
+def test_pinned_socket_cannot_follow_a_replaced_entry(monkeypatch, tmp_path):
+    import os
+    import socket
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
+        base = Path(scratch)
+        origin = base / "service"
+        origin.mkdir(mode=0o700)
+        entry = origin / "entry.sock"
+        parent = base / "pinned"
+        pin = parent / "receipt.sock"
+        monkeypatch.setattr(pub, "_TRIAL_ENTRY", entry)
+        monkeypatch.setattr(pub, "_TRIAL_PIN_DIR", parent)
+        uid = os.getuid()
+        monkeypatch.setattr(pub.os, "geteuid", lambda: 0)
+        monkeypatch.setattr(pub, "_entry_generation", lambda _: ("fixture", 123))
+        monkeypatch.setattr(pub, "_check_listener", lambda *_: None)
+        with socket.socket(socket.AF_UNIX) as original, socket.socket(socket.AF_UNIX) as replacement:
+            original.bind(str(entry))
+            entry.chmod(0o600)
+            original.listen()
+            before = entry.stat()
+            with pub._pinned_listener(pin, uid, "owner.fixture.ts.net:8443", None) as check:
+                entry.unlink()
+                replacement.bind(str(entry))
+                assert os.path.samestat(before, pin.stat()) and not os.path.samestat(entry.stat(), pin.stat())
+                with socket.socket(socket.AF_UNIX) as proof:
+                    proof.connect(str(pin))
+                    connected, _ = original.accept()
+                    connected.close()
+                with pytest.raises(pub.PublicationRefused, match="entry_listener_changed"):
+                    check()
+            assert not parent.exists() and entry.is_socket()
