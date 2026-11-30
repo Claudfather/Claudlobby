@@ -4018,9 +4018,9 @@ test('on a bridged page a started computer with a team and a ready session shows
   const fleets=await l.workspace.jget('/api/fleets');assert.equal(fleets.state,'ok');assert.equal(fleets.data.fleets.length,1);
   for(const path of ['/api/channel?limit=120','/api/tasks'])assert.equal((await l.workspace.jget(path)).state,'ok',path);
   assert.equal(l.h.calls.filter(c=>/[bc]\.example\.test/.test(c.url)).length,0,'no request is sent toward a hidden computer');
-  // Without the marker no rule hides the header, the sidebar, the room or the message box; the shared focus hides nothing.
+  // Setup never eats the working room. On a phone the Rooms options button owns the sidebar.
   for(const selector of await hidingRules())
-    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]/,selector);
+    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$/,selector);
 });
 // The card's disclosure: only connection options in the working form; first-time setup with its paragraph otherwise.
 const disclosure=l=>{const help=descendants(l.cards()[0]).find(n=>n.className==='connection-approval');
@@ -4284,7 +4284,6 @@ test('app.js marks how many teams the view has, hidden ones included, from its o
      main.dataset.computers='1';const d={open:false,contains:()=>false},l2=teamsList(ui,[{alias:'one'}],d);l2.markTeams();l2.openComputersForAttention();
      l2.keepComputersOpenOnLine(event);l2.attentionCleared();
      assert.equal(d.open,kept,`${event.type} on ${event.target===line?'the line itself':'a child'}: ${kept?'counts as use':'does not'}`);}}
-  assert.match(appText,/document\.addEventListener\("toggle", composerToggled, \{ capture: true \}\);/,'Message team\'s drawer is heard though toggle does not bubble');
   assert.doesNotMatch(drawerText,/connection_state/,'attention clearing comes from the connected view, never a team snapshot');
   assert.doesNotMatch(drawerText.replace(/\/\/.*$/gm,''),/scrollIntoView|scrollTo\(|scrollBy\(/,'only the line scrolls, by its own scrollTop');
 });
@@ -4310,15 +4309,6 @@ test('opened in the fold, Computers & status brings its computer\'s card and but
   assert.equal(opened({computers:'2'}).line.scrollTop,0,'two computers: not folded');
   assert.equal(opened({hidden:true}).line.scrollTop,0,'only a listed computer\'s card');
   // Message team opened after Computers & status: its narrower cap shrinks the line, so the card is shown again.
-  const narrowed=opened({cardAt:20,end:70,view:117});narrowed.line.clientHeight=40;
-  narrowed.list.composerToggled({target:{id:'work-composer',open:true}});
-  assert.equal(narrowed.line.scrollTop,30,'the buttons stay reachable after the cap shrinks');
-  const closed=opened({cardAt:20,end:70,view:117});closed.line.clientHeight=40;
-  closed.list.composerToggled({target:{id:'work-composer',open:false}});assert.equal(closed.line.scrollTop,0,'closing Message team moves nothing');
-  const other=opened({cardAt:20,end:70,view:40});other.line.scrollTop=0;
-  other.list.composerToggled({target:{id:'something-else',open:true}});assert.equal(other.line.scrollTop,0,'only Message team\'s drawer counts');
-  const shut=opened({cardAt:20,end:70,view:40});shut.line.scrollTop=0;shut.details.open=false;
-  shut.list.composerToggled({target:{id:'work-composer',open:true}});assert.equal(shut.line.scrollTop,0,'with Computers & status closed nothing moves');
   const closing=opened({scrollTop:0,end:70,cardAt:20});closing.details.open=false;closing.line.scrollTop=5;
   closing.list.computersToggled({target:closing.details});assert.equal(closing.line.scrollTop,5,'closing moves nothing');
 });
@@ -4343,14 +4333,12 @@ test('one team on one computer folds the teams list and the computer\'s parts st
   assert.ok(rules.length>=10&&rules.every(rule=>rule.selector.includes(FOLD)),'every fold rule needs both markers at 1');
   assert.equal(foldedFor(rules,main).length,rules.length,'and here every one applies');
   // The teams list is one wrapping row; on a wide screen it sits above the room and, with a drawer open on it, takes at
-  // most a quarter of the column (15% while the composer is open) and scrolls inside itself, so the room keeps the rest.
+  // most a quarter of the column and scrolls inside itself, so the room keeps the rest.
   assert.equal(foldDecl(rules,' > #rail-fleet','display'),'flex');assert.equal(foldDecl(rules,' > #rail-fleet','flex-flow'),'row wrap');
   assert.equal(foldDecl(rules,' #fleet-tabs','flex-direction'),'row');
   const wide='(min-width:761px)';
   assert.equal(foldDecl(rules,'','flex-direction',wide),'column');
   assert.deepEqual(['max-height','overflow','min-height'].map(p=>foldDecl(rules,' > #rail-fleet',p,wide)),['25%','auto','0']);
-  assert.equal(rules.find(rule=>rule.media===wide&&rule.selector===`.plane-workspace ${FOLD}:has(> #rail-channel > #work-loop > #work-composer[open]) > #rail-fleet`)
-    ?.decls['max-height'],'15%');
   assert.deepEqual(['flex','min-height'].map(p=>foldDecl(rules,' > #rail-channel',p,wide)),['1 1 0','0']);
   // A drawer opens below the line, across it.
   assert.equal(foldDecl(rules,' > #rail-fleet > details[open]','flex'),'1 1 100%');
@@ -4383,7 +4371,7 @@ test('folded or not, the conversation and message box stay; the fold leaves out 
     ['(max-width:650px)',' > #rail-fleet > h2']]);
   // A browser without :has() drops a whole rule, so each fold rule that uses it stands alone.
   const hasRules=[...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].map(([,selectors])=>selectors.trim()).filter(s=>s.includes(FOLD)&&s.includes(':has('));
-  assert.equal(hasRules.length,2);for(const selectors of hasRules)assert.ok(!selectors.includes(','),selectors);
+  assert.equal(hasRules.length,1);for(const selectors of hasRules)assert.ok(!selectors.includes(','),selectors);
   // No fixed or viewport heights and no new scroller on a phone, so the message box rides above the on-screen keyboard as
   // today; only a wide screen's teams line scrolls, and only while a drawer opened on it outgrows the space.
   for(const rule of rules){

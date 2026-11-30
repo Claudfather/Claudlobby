@@ -52,6 +52,8 @@ def test_context_and_send_receipt_renewal(browser_actions, monkeypatch):
     first = context(client)
     assert first["room"] == first["scope"]["fleet"] == "example"
     assert first["simulation"] is False and first["actions"] == ["message"]
+    assert first["viewer_actor_uid"] == ctx.caller.uid
+    assert first["viewer_actor_uid"] not in first["scope"].values()
     assert {r["id"] for r in first["recipients"]} == {a.uid for a in ctx.bots.values()}
     # Exactly one recipient is marked: the team's configured manager, the lead its task contexts name.
     manager = ctx.context.fleet.manager

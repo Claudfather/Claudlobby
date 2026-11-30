@@ -21,6 +21,96 @@ const $ = (id) => document.getElementById(id);
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
 const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
+function roomAddress(message, side) {
+  const name = message[side + "_short"];
+  return typeof name === "string" && name.trim() && !name.endsWith(" / ")
+    ? name : side === "sender" ? "Sender not recorded" : "Recipient not recorded";
+}
+const humanSender = message => /^(?:[a-z][a-z0-9-]{0,31}::)?human:/.test(message.sender_alias);
+let directConversation = null, directNotice = "", directProofStamp = "";
+const actorSource = alias => /^([a-z][a-z0-9-]{0,31})::/.exec(alias)?.[1] || "";
+const botAlias = alias => typeof alias === "string" && /^(?:[a-z][a-z0-9-]{0,31}::)?bot:.+/.test(alias);
+function currentRoomViewer() {
+  const proof = typeof workLoop !== "undefined" && workLoop?.messageHistoryContext?.();
+  if (!proof || proof.scope.fleet !== activeRoom()) return null;
+  const source = actorSource(proof.scope.host);
+  const actor = roomHumans.get(proof.viewerActorUid);
+  if (!actor || actorSource(actor.uid) !== source || actorSource(actor.alias) !== source
+      || actor.fleet != null && actor.fleet !== proof.scope.fleet) return null;
+  return {...proof, alias:actor.alias, source, stamp:JSON.stringify([
+    proof.scope.workspace, proof.scope.host, proof.scope.fleet, proof.scope.viewer, actor.uid, actor.alias])};
+}
+function directBot(proof, uid) {
+  const bot = proof && rosterMessageRecipient(uid);
+  return bot && botAlias(bot.alias) && actorSource(bot.uid) === proof.source
+    && actorSource(bot.alias) === proof.source ? bot : null;
+}
+function directPeerByAlias(proof, alias) {
+  if (!proof || !botAlias(alias)) return null;
+  const matches = [...rosterIdentities.values()].filter(bot => bot.alias === alias && bot.fleet === proof.scope.fleet);
+  return matches.length === 1 ? directBot(proof, matches[0].uid) : null;
+}
+function directRows(threads, proof, view) {
+  if (!view || !proof || proof.stamp !== view.stamp) return [];
+  const peer = view.uid ? directBot(proof, view.uid) : null;
+  if (view.uid && !peer) return [];
+  const scopedBots = view.uid ? new Set([peer.alias])
+    : new Set([...rosterIdentities.values()].filter(bot => !bot.provisional && bot.fleet === proof.scope.fleet
+      && actorSource(bot.uid) === proof.source && actorSource(bot.alias) === proof.source && botAlias(bot.alias)).map(bot => bot.alias));
+  const matches = m => m.sender_alias === proof.alias && scopedBots.has(m.recipient_alias)
+    || m.recipient_alias === proof.alias && scopedBots.has(m.sender_alias);
+  return threads.map(thread => ({...thread, messages:thread.messages.filter(matches)}))
+    .filter(thread => thread.messages.length);
+}
+function paintDirectView(proof = currentRoomViewer()) {
+  const button = $("room-history-view"), status = $("room-history-status"), title = $("room-type");
+  if (!button || !status || !title) return;
+  button.textContent = directConversation ? "Team chat" : "My messages";
+  const hideFilters = !!directConversation || typeof currentView !== "undefined" && currentView !== "channel";
+  const search = $("search"), filters = $("room-focus");
+  if (search) search.hidden = hideFilters;
+  if (filters) filters.hidden = hideFilters;
+  title.textContent = directConversation ? directConversation.label : "Team chat";
+  const text = directConversation && proof?.stamp !== directConversation.stamp
+    ? "Personal history is unavailable until this browser’s identity is verified." : directNotice;
+  if (status.textContent !== text) status.textContent = text;
+}
+function setDirectView(view, notice = "") {
+  if (directConversation && !view) conversationFocus = {bot:"",other:""};
+  directConversation = view;
+  directNotice = notice;
+  if (view && $("search")?.value) clearRoomSearch();
+  if (conversationSnapshot) renderChannel(conversationSnapshot);
+  else paintDirectView();
+}
+function selectPersonalHistory() {
+  if (directConversation) { setDirectView(null); return; }
+  const proof = currentRoomViewer();
+  if (proof) setDirectView({stamp:proof.stamp, label:"My messages"});
+  else setDirectView(null, "This computer couldn’t verify your personal history. Team chat is still available.");
+}
+function personalHistoryEscape(event) {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && directConversation && currentView === "channel"
+      && !document.querySelector("dialog[open]") && $("focus-overlay").hidden) {
+    event.preventDefault();
+    setDirectView(null);
+  }
+}
+function activateRoomRecipient({id, scope}) {
+  if (currentView !== "channel") {
+    if (directConversation?.uid && directConversation.uid !== id) setDirectView(null);
+    return false;
+  }
+  const proof = currentRoomViewer();
+  const peer = proof?.scope === scope && directBot(proof, id);
+  if (!peer) {
+    setDirectView(null, "This computer couldn’t verify your personal conversation. You can still address your message here.");
+    return false;
+  }
+  setDirectView({uid:id, stamp:proof.stamp, label:`Chat with ${peer.short || "this bot"}`});
+  return true;
+}
+
 function focusedThreads(threads) {
   const {bot, other, thread} = conversationFocus;
   if (thread) return threads.filter(t => t.key === thread);
@@ -29,9 +119,29 @@ function focusedThreads(threads) {
     ? m.sender_alias === bot && m.recipient_alias === other || m.sender_alias === other && m.recipient_alias === bot
     : m.sender_alias === bot || m.recipient_alias === bot));
 }
+function retireRoomRead() {
+  conversationSnapshot = null;
+  roomMessages.clear(); closeRoomInfo(false);
+  renderedRoom = ""; roomTail = ""; latestUnseen = false;
+  roomControls($("channel"));
+  paintDirectView();
+}
 function resetConversationFocus() {
-  conversationFocus = {bot:"", other:""}; conversationSnapshot = null;
+  if (directConversation) $("channel").replaceChildren();
+  directConversation = null; directNotice = ""; directProofStamp = "";
+  conversationFocus = {bot:"", other:""};
+  retireRoomRead();
   paintConversationFocus();
+}
+function roomProofStamp(proof) {
+  return JSON.stringify([proof?.stamp, proof?.recipientIds, typeof rosterGeneration === "undefined" ? 0 : rosterGeneration]);
+}
+function syncRoomProof() {
+  if (!conversationSnapshot || currentView !== "channel") return;
+  const proof = currentRoomViewer();
+  if (roomProofStamp(proof) === directProofStamp) return;
+  if (proof) directNotice = "";
+  renderChannel(conversationSnapshot);
 }
 function updateRoomHeading() {
   const heading = $("room-title");
@@ -54,14 +164,14 @@ function paintConversationFocus() {
   for (const thread of threads) for (const m of thread.messages)
     for (const side of ["sender","recipient"]) if (m[side + "_alias"])
       participants.set(m[side + "_alias"], m[side + "_short"] || m[side + "_alias"]);
-  if (!participants.has(conversationFocus.other)) conversationFocus.other = "";
+  if (conversationSnapshot && !participants.has(conversationFocus.other)) conversationFocus.other = "";
   const options = (rows, selected) => rows.map(([id,label]) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(label)}</option>`).join("");
   const recorded = threads.map(t => {
     const first = t.messages[0];
     const title = threadTitle(t, first ? nudgeReason(first, t) : null);
     const at = new Date(first?.occurred_at || "");
     const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.toLocaleString()}`;
-    const label = first ? `${title} · ${first.sender_short} → ${first.recipient_short || "—"}${when}` : title;
+    const label = first ? `${title} · ${roomAddress(first, "sender")} → ${roomAddress(first, "recipient")}${when}` : title;
     return [THREAD_OPTION + t.key, label];
   });
   const selected = conversationFocus.thread ? THREAD_OPTION + conversationFocus.thread : conversationFocus.bot;
@@ -70,11 +180,11 @@ function paintConversationFocus() {
   const bots = identities.map(a => [a.alias, a.short || participants.get(a.alias) || a.alias]);
   const group = (label, rows) => rows.length ? `<optgroup label="${label}">${options(rows, selected)}</optgroup>` : "";
   const focused = document.activeElement?.id;
-  root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">Whole team</option>
-    ${group("Recorded conversations", recorded)}${group("By bot", bots)}</select></label>
+  root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">All recent conversations</option>
+    ${group("Recorded conversations", recorded)}${group("Filter by bot", bots)}</select></label>
     <label>With <select id="room-participant"${conversationFocus.bot ? '' : ' disabled'}><option value="">Anyone</option>${options([...participants].filter(([id])=>id !== conversationFocus.bot),conversationFocus.other)}</select></label>
-    <button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' disabled'}>Message bot</button>
-    <small>Recent recorded threads, not complete message history. Whole threads may include other participants.</small>`;
+    <button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' hidden'}>Message bot</button>
+    <small>Recent recorded conversations only. Bot filters can include other participants.</small>`;
   const repaint = () => { if (conversationSnapshot) renderChannel(conversationSnapshot); };
   $("room-bot").onchange = event => {
     const value = event.target.value;
@@ -292,7 +402,7 @@ function bodyBlock(m, prose = null) {
        + ` (${esc(m.body_bytes)} bytes${m.truncated ? ", truncated" : ""})</div>`;
 }
 
-function machineryBlock(m, prose = null) {
+function machineryBlock(m, prose = null, disclosure = true) {
   const t = latestTx(m);
   const parts = [
     `msg ${esc(m.msg_id)}`,
@@ -310,8 +420,8 @@ function machineryBlock(m, prose = null) {
   const raw = m.body && (m.report && m.report.state !== "legacy"
     || m.body !== (prose ?? (m.body_words || "")))
     ? `<div class="machinery raw">${esc(m.body)}</div>` : "";
-  return `<details><summary>Technical detail</summary>`
-       + `<div class="machinery">${parts}</div>${raw}</details>`;
+  const data = `<div class="machinery">${parts}</div>${raw}`;
+  return disclosure ? `<details><summary>Technical detail</summary>${data}</details>` : data;
 }
 
 // Task-linked conversation delivery cannot establish assignment delivery.
@@ -389,11 +499,7 @@ function threadArticle(t, taskOpener = true) {
     ? `<span class="tag xfleet" title="sender and recipient are on`
       + ` different fleets">cross-fleet</span>` : "";
   const title = threadTitle(t, reasons[0]);
-  const taskLink = taskOpener ? conversationTaskLink(t) : null;
-  const taskButton = taskLink ? `<button class="pill ghost" type="button" data-task-open="${esc(taskLink.task_id)}"
-    data-task-fleet="${esc(taskLink.fleet)}" data-task-host="${esc(taskLink.host_uid)}"
-    data-task-fleet-uid="${esc(taskLink.fleet_uid)}" data-task-thread="${esc(t.key)}"
-    aria-label="View task: ${esc(title)}">View task</button>` : "";
+  const taskButton = taskOpener ? roomTaskButton(t, title) : "";
   const msgs = t.messages.map((m, i) => {
     const reason = reasons[i];
     return `
@@ -422,6 +528,219 @@ function threadArticle(t, taskOpener = true) {
     ${ladder(t, conversation)}
     ${msgs}`;
   return el;
+}
+
+const ROOM_TASK_EVENTS = { accepted: "Task accepted", completed: "Task completed" };
+const roomSource = key => /^([a-z][a-z0-9-]{0,31})::/.exec(key)?.[1] || "";
+function roomEntries(threads, includeTaskEvents = true) {
+  const entries = new Map(), statuses = new Map();
+  for (const thread of threads) {
+    const source = roomSource(thread.key);
+    for (const message of thread.messages) if (message.msg_id && !entries.has("message:" + message.msg_id)) {
+      entries.set("message:" + message.msg_id, {id:"message:" + message.msg_id, source, thread, message,
+        seq: message.ingest_seq, at: Date.parse(message.occurred_at)});
+    }
+    // A person filter describes recorded participants. Task events have no
+    // participant attribution in the channel projection.
+    if (!includeTaskEvents || conversationFocus.bot || !conversationTaskLink(thread)) continue;
+    for (const event of thread.task_events || []) {
+      if (!Object.hasOwn(ROOM_TASK_EVENTS, event.event) || !Number.isSafeInteger(event.ingest_seq) || event.ingest_seq <= 0
+          || event.work_item_id !== thread.work_item_id
+          || (event.event === "accepted" ? !event.assignment_id : thread.terminal !== "completed")) continue;
+      const status = JSON.stringify([source, thread.work_item_id, event.event, event.event === "accepted" ? event.assignment_id : null]);
+      if (statuses.get(status)?.seq <= event.ingest_seq) continue;
+      statuses.set(status, {id:`task:${source}:${event.ingest_seq}`, source, thread, event,
+        seq: event.ingest_seq, at: Date.parse(event.occurred_at)});
+    }
+  }
+  for (const entry of statuses.values()) entries.set(entry.id, entry);
+  const groups = new Map();
+  const byTime = (a, b) => (a.at || 0) - (b.at || 0) || a.id.localeCompare(b.id);
+  for (const entry of entries.values()) {
+    if (!groups.has(entry.source)) groups.set(entry.source, []);
+    groups.get(entry.source).push(entry);
+  }
+  const queues = [...groups.values()].map(rows => ({
+    rows: rows.sort((a,b) => (Number.isSafeInteger(a.seq) ? a.seq : Infinity)
+      - (Number.isSafeInteger(b.seq) ? b.seq : Infinity) || byTime(a,b)),
+    index: 0,
+  }));
+  // Hosts have independent record sequences. Merge their heads by recorded
+  // time without changing the ledger order within any host.
+  const ordered = [];
+  while (queues.length) {
+    queues.sort((a,b) => byTime(a.rows[a.index], b.rows[b.index]));
+    const head = queues[0];
+    ordered.push(head.rows[head.index++]);
+    if (head.index === head.rows.length) queues.shift();
+  }
+  return ordered;
+}
+function roomParticipant(message, side, proof) {
+  const label = roomAddress(message, side);
+  const peer = directPeerByAlias(proof, message[side + "_alias"]);
+  return peer ? `<button class="room-participant-name" type="button" data-room-peer="${esc(peer.uid)}"
+    aria-label="Open your chat with ${esc(label)}">${esc(label)}</button>` : esc(label);
+}
+function roomRow(entry, proof) {
+  const {thread, message:m, event} = entry;
+  const row = document.createElement("article");
+  row.dataset.key = entry.id;
+  if (event) {
+    row.className = "room-task-event";
+    row.innerHTML = `<span class="tag">${ROOM_TASK_EVENTS[event.event]}</span>
+      <span>${esc(threadTitle(thread, null))}</span><time>${esc(ago(event.occurred_at))}</time>`;
+    return row;
+  }
+  const reason = nudgeReason(m, thread);
+  const human = humanSender(m);
+  row.className = "msg room-message";
+  row.dataset.msgId = m.msg_id;
+  if (human) row.dataset.humanSender = "true";
+  row.innerHTML = `<div class="who"><span class="message-route"><b>${roomParticipant(m, "sender", proof)}</b>
+      ${human ? '<small class="message-origin">Human</small>' : ""}
+      <span class="to">→ ${roomParticipant(m, "recipient", proof)}</span></span><time>${esc(ago(m.occurred_at))}</time>
+      <button class="room-message-info-button" type="button" data-message-info
+        aria-label="Message info from ${esc(roomAddress(m, "sender"))} to ${esc(roomAddress(m, "recipient"))}">ⓘ</button></div>
+    ${bodyBlock(m, reason)}
+    ${deliveryLine(m, reason !== null)}`;
+  return row;
+}
+let roomInfo = null, roomMessages = new Map();
+function roomTaskButton(thread, title) {
+  const link = conversationTaskLink(thread);
+  return link ? `<button class="pill ghost" type="button" data-task-open="${esc(link.task_id)}"
+    data-task-fleet="${esc(link.fleet)}" data-task-host="${esc(link.host_uid)}"
+    data-task-fleet-uid="${esc(link.fleet_uid)}" data-task-thread="${esc(thread.key)}"
+    aria-label="View task: ${esc(title)}">View task</button>` : "";
+}
+function closeRoomInfo(restoreFocus = true) {
+  const dialog = $("room-message-info");
+  if (!roomInfo || !dialog?.open) return;
+  roomInfo.restoreFocus = restoreFocus;
+  dialog.close();
+}
+function roomMessageStamp({message:m, thread}) {
+  return JSON.stringify([m.ingest_seq,m.sender_short,m.recipient_short,m.delivery,m.delivery_state,m.tx,
+    conversationTaskLink(thread)]);
+}
+function selectedRoomText(node) {
+  const selection = document.getSelection?.();
+  return !!selection && !selection.isCollapsed && selection.containsNode?.(node, true);
+}
+function messageInfoTrigger(key) {
+  const channel = $("channel");
+  return !channel.hidden && [...channel.children].find(node => node.dataset.key === key)?.querySelector("[data-message-info]");
+}
+function paintRoomInfo() {
+  if (!roomInfo) return;
+  const entry = roomMessages.get(roomInfo.key);
+  if (!entry) return closeRoomInfo();
+  const {message:m,thread} = entry, reason = nudgeReason(m, thread);
+  const link = conversationTaskLink(thread), title = link ? threadTitle(thread, null) : "";
+  const at = new Date(m.occurred_at);
+  const content = `<dl class="room-info-facts">
+    <dt>From</dt><dd>${esc(roomAddress(m, "sender"))}</dd>
+    <dt>To</dt><dd>${esc(roomAddress(m, "recipient"))}</dd>
+    <dt>Time</dt><dd>${esc(!m.occurred_at || Number.isNaN(at.getTime()) ? "Time not recorded" : at.toLocaleString())}</dd>
+    <dt>Delivery</dt><dd>${deliveryLine(m, reason !== null) || "No delivery status recorded"}</dd>
+    ${link ? `<dt>Related task</dt><dd>${esc(title)} ${roomTaskButton(thread, title)}</dd>` : ""}
+    </dl>
+    <details><summary>Technical details</summary>${machineryBlock(m, reason, false)}</details>`;
+  if (roomInfo.content === content) return;
+  const body = $("room-message-info-body");
+  if (selectedRoomText(body)) return;
+  const technical = body.querySelector("details")?.open;
+  const active = document.activeElement;
+  const control = body.contains(active) && (active?.closest?.("[data-task-open]") ? "[data-task-open]"
+    : active?.closest?.("summary") ? "summary" : null);
+  roomInfo.content = content;
+  body.innerHTML = content;
+  const details = body.querySelector("details");
+  if (details) details.open = !!technical;
+  if (control) (body.querySelector(control) || $("room-message-info-close")).focus();
+}
+function openRoomInfo(event) {
+  const target = event.target;
+  const row = target?.closest?.(".room-message");
+  const peerButton = target?.closest?.("[data-room-peer]");
+  if (row && peerButton && roomMessages.has(row.dataset.key)) {
+    const proof = currentRoomViewer();
+    const peer = directBot(proof, peerButton.dataset?.roomPeer);
+    const message = roomMessages.get(row.dataset.key).message;
+    if (peer && (message.sender_alias === peer.alias || message.recipient_alias === peer.alias)
+        && workLoop.selectMessageRecipient(peer, {focus:false})) {
+      const history = $("channel");
+      history.tabIndex = -1;
+      history.focus({preventScroll:true});
+    }
+    return;
+  }
+  const trigger = target?.closest?.("[data-message-info]");
+  if (!row || !roomMessages.has(row.dataset.key)
+      || !trigger && target.closest("button,a,input,textarea,select,summary")) return;
+  if (!trigger && selectedRoomText(row)) return;
+  const dialog = $("room-message-info");
+  if (!dialog || dialog.open) return;
+  roomInfo = {key:row.dataset.key, restoreFocus:true};
+  paintRoomInfo();
+  dialog.showModal();
+  $("room-message-info-close").focus();
+}
+function roomInfoClosed() {
+  if ($("room-message-info").open) return;
+  const state = roomInfo;
+  roomInfo = null;
+  $("room-message-info-body").replaceChildren();
+  if (!state?.restoreFocus) return;
+  const channel = $("channel");
+  const trigger = messageInfoTrigger(state.key);
+  if (trigger) trigger.focus();
+  else if (!channel.hidden) { channel.tabIndex = -1; channel.focus(); }
+}
+
+let renderedRoom = "", roomTail = "", latestUnseen = false;
+let roomFollowing = true, roomControlsBound = null, roomScrollTop = 0;
+const roomAtLatest = el => el.scrollHeight - el.clientHeight - el.scrollTop <= 40;
+function showRoomLatest(el) {
+  roomFollowing = true;
+  el.scrollTop = el.scrollHeight;
+  roomScrollTop = el.scrollTop;
+  latestUnseen = false;
+}
+function roomControls(el) {
+  const latest = $("room-latest");
+  const notice = $("room-latest-status");
+  if (latest?.id !== "room-latest" || !notice) return;
+  latest.hidden = !roomTail;
+  const text = latestUnseen ? "New activity" : "";
+  if (notice.textContent !== text) notice.textContent = text;
+  if (roomControlsBound === el) return;
+  roomControlsBound = el;
+  latest.onclick = () => { showRoomLatest(el); roomControls(el); };
+  el.onscroll = () => {
+    if (el.hidden) return;
+    if (el.scrollTop < roomScrollTop || !roomFollowing) roomFollowing = roomAtLatest(el);
+    roomScrollTop = el.scrollTop;
+    if (latestUnseen && roomFollowing) { latestUnseen = false; roomControls(el); }
+  };
+  // A late change to the dock’s height should keep the end in view only
+  // while the reader is following it.
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => {
+    if (roomFollowing && roomTail && !el.hidden) {
+      showRoomLatest(el);
+      roomControls(el);
+    }
+  }).observe(el);
+}
+function placeRoomRows(el, rows) {
+  const nodes = new Set(rows);
+  for (const child of [...el.children]) if (!nodes.has(child)) child.remove();
+  let next = el.firstElementChild;
+  for (const row of rows) {
+    if (row === next) next = next.nextElementSibling;
+    else el.insertBefore(row, next);
+  }
 }
 
 // Keyed render: unchanged threads keep their existing DOM node (open
@@ -487,23 +806,68 @@ function renderActivityRecovery(env, restoreFocus) {
 }
 function renderChannel(env) {
   if (env?.state === "ok") conversationSnapshot = env;
-  else {conversationSnapshot = null; conversationFocus = {bot:"",other:""};}
+  else conversationSnapshot = null;
+  const proof = currentRoomViewer();
+  directProofStamp = roomProofStamp(proof);
+  if (directConversation?.uid && proof && (proof.stamp !== directConversation.stamp
+      || proof.recipientIds && !proof.recipientIds.includes(directConversation.uid))) {
+    // A new grant can choose another default recipient. Retire the old DM
+    // heading before that composer is available, and let the user pick again.
+    directConversation = null;
+    conversationFocus = {bot:"",other:""};
+  }
   paintConversationFocus();
   if (typeof refreshRoomBot === "function") refreshRoomBot();
   const el = $("channel");
   const retryFocused = !!activityRecovery && activityRecovery.button === document.activeElement;
-  if (renderState(el, env, { idleWhenEmpty: (d) => !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
+  if (renderState(el, env, { idleWhenEmpty: (d) => !directConversation && !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
+    retireRoomRead();
+    if (env?.state === "ok") conversationSnapshot = env;
     renderActivityRecovery(env, retryFocused); return;
   }
-  const existing = new Map(
-    [...el.querySelectorAll("article.thread")].map((n) => [n.dataset.key, n]));
-  const frag = document.createDocumentFragment();
-  // A card is reused only when its thread is unchanged AND it was rendered
-  // for THIS room: the same thread carries bare names in its room and
-  // fleet-qualified names under `all`, so a card kept across a tab switch
-  // showed the previous room's names (live on the Mini, U follow-up)
+  const existing = new Map([...el.children].map(node => [node.dataset.key, node]));
   const room = currentFleet || "all";
-  if (!conversationFocus.thread && (env.data.checkins?.length || env.data.checkins_state === 'unavailable')) {
+  paintDirectView(proof);
+  const scope = JSON.stringify([room, conversationFocus.bot, conversationFocus.other, conversationFocus.thread,
+    directConversation?.stamp, directConversation?.uid]);
+  const changedScope = scope !== renderedRoom;
+  // A resized dock can move the end before this read paints. Only a
+  // scroll away from the end changes the reader’s follow intent.
+  const atLatest = !el.hidden && roomFollowing;
+  const source = directConversation ? directRows(env.data.threads, proof, directConversation)
+    : focusedThreads(env.data.threads);
+  const entries = roomEntries(source, !directConversation);
+  if (changedScope) closeRoomInfo(false);
+  roomMessages = new Map(entries.filter(entry => entry.message).map(entry => [entry.id,entry]));
+  let restoreInfoFocus;
+  const rows = entries.map(entry => {
+    const previous = existing.get(entry.id);
+    const m = entry.message;
+    const recorded = m ? JSON.stringify([roomMessageStamp(entry), directPeerByAlias(proof, m.sender_alias)?.uid,
+      directPeerByAlias(proof, m.recipient_alias)?.uid]) : JSON.stringify([entry.event.event,entry.thread.title]);
+    if (previous && previous.dataset.room === room && previous.dataset.receipts === recorded) return previous;
+    // A refresh won't replace selected text or a control being used.
+    if (previous && !changedScope) {
+      if (selectedRoomText(previous)) return previous;
+      if (previous.contains(document.activeElement)) {
+        if (!document.activeElement.matches?.("[data-message-info]")) return previous;
+        restoreInfoFocus = entry.id;
+      }
+    }
+    const row = roomRow(entry, proof);
+    row.dataset.room = room;
+    row.dataset.receipts = recorded;
+    return row;
+  });
+  if (!entries.length && (directConversation || conversationFocus.bot || conversationFocus.thread)) {
+    const empty = document.createElement("p"); empty.className = "dim";
+    empty.textContent = directConversation
+      ? proof?.stamp !== directConversation.stamp || directConversation.uid && !directBot(proof,directConversation.uid)
+        ? "Personal history isn’t available for this selection." : "No direct messages in this recent window."
+      : "No matching conversation in this recent window.";
+    rows.push(empty);
+  }
+  if (!directConversation && !conversationFocus.thread && (env.data.checkins?.length || env.data.checkins_state === 'unavailable')) {
     let article = checkinArticle(env.data);
     const prev = existing.get('lead-checkins');
     if (prev?.dataset.room === room) {
@@ -520,29 +884,24 @@ function renderChannel(env) {
       button.disabled = !current();
       button.onclick = () => { if (!button.disabled && button.isConnected && !sessionPaused && current()) inspectBot(current()); };
     }
-    frag.appendChild(article);
+    rows.unshift(article);
   }
-  const threads = focusedThreads(env.data.threads);
-  for (const t of threads) {
-    const prev = existing.get(t.key);
-    const reuse = prev && prev.dataset.seq === String(t.latest_seq)
-      && prev.dataset.room === room && prev.dataset.receipts === channelReceiptKey(t);
-    const article = reuse ? prev : threadArticle(t);
-    if (prev && !reuse && prev.dataset.room === room) {
-      const expanded = new Set([...prev.querySelectorAll(".msg[data-msg-id]")]
-        .filter(message => message.querySelector("details")?.open).map(message => message.dataset.msgId));
-      for (const message of article.querySelectorAll(".msg[data-msg-id]")) {
-        const disclosure = message.querySelector("details");
-        if (disclosure) disclosure.open = expanded.has(message.dataset.msgId);
-      }
+  placeRoomRows(el, rows);
+  if (restoreInfoFocus) messageInfoTrigger(restoreInfoFocus)?.focus({preventScroll:true});
+  if ($("room-message-info")?.open) paintRoomInfo();
+  const tail = entries.at(-1)?.id || "";
+  const newActivity = !!tail && (tail !== roomTail || entries.some(entry => !existing.has(entry.id)));
+  if (!el.hidden) {
+    if (changedScope || atLatest && !el.contains(document.activeElement)) {
+      showRoomLatest(el);
+    } else {
+      roomFollowing = atLatest;
+      latestUnseen ||= newActivity;
     }
-    frag.appendChild(article);
-  }
-  if (!threads.length && (conversationFocus.bot || conversationFocus.thread)) {
-    const empty = document.createElement("p"); empty.className = "dim";
-    empty.textContent = "No matching conversation in this recent window."; frag.appendChild(empty);
-  }
-  el.replaceChildren(frag);
+    renderedRoom = scope;
+  } else if (!changedScope && !roomFollowing) latestUnseen ||= newActivity;
+  roomTail = tail;
+  roomControls(el);
   renderActivityRecovery(env, retryFocused);
 }
 
@@ -946,7 +1305,10 @@ function refreshRosterActions() {
 // alias at all. Nothing here asks which room the page thinks it is in —
 // whether the READ spans fleets is what decides the grouping, and only the
 // `all` read ever does.
+const humanAlias = alias => typeof alias === "string" && /^(?:[a-z][a-z0-9-]{0,31}::)?human:.+/.test(alias);
+let roomHumans = new Map();
 function renderFleet(env) {
+  roomHumans = new Map();
   const el = $("fleet");
   const focused = [...el.querySelectorAll("[data-bot-inspect]"), ...el.querySelectorAll("[data-bot-message]")]
     .find(button => button === document.activeElement);
@@ -957,6 +1319,10 @@ function renderFleet(env) {
     adoptRoster(new Map()); return;
   }
   const rows = env.data.identities;
+  for (const actor of rows) if (actor.kind === "actor" && !actor.provisional && humanAlias(actor.alias)) {
+    if (roomHumans.has(actor.uid)) roomHumans.set(actor.uid, null);
+    else roomHumans.set(actor.uid, {uid:actor.uid, alias:actor.alias, fleet:actor.fleet});
+  }
   adoptRoster(new Map(rows.filter(a => a.kind === "actor" && a.fleet)
     .map(a => [a.uid, Object.freeze({ uid: a.uid, alias: a.alias, short: a.short, fleet: a.fleet,
       fleet_uid: fleets.find(f => f.alias === a.fleet)?.uid, provisional: !!a.provisional })])));
@@ -1538,7 +1904,10 @@ async function refreshBoards() {
   });
   await Promise.all([
     conversation,
-    panel("/api/identities" + q, value => { renderFleet(value); renderFleetTabs(); }),
+    panel("/api/identities" + q, value => {
+      renderFleet(value); renderFleetTabs();
+      if (typeof syncRoomProof === "function") syncRoomProof();
+    }),
     panel("/api/summary", renderSummary),
   ]);
   if (!current()) return;
@@ -1602,7 +1971,7 @@ function openStream() {
       invalidateOverview();
       scheduleRefresh();
       renderSummary(env);
-      renderState($("channel"), env);
+      renderChannel(env);
       workLoop.updateChannel(env);
     } catch { /* next refresh corrects */ }
   });
@@ -1727,6 +2096,8 @@ function channelUrl() {
 // their own. A drawer the person opened is never closed for them, and outside the fold nothing closes it.
 let computersAttention = null;   // null, or "raised"/"cleared" for a drawer the page opened for attention
 function openComputersForAttention() {
+  const options = $("room-options");
+  if (options) options.textContent = "Connection & filters";
   const details = $("computers-details");
   if (details && !details.open) { details.open = true; computersAttention = "raised"; }
   else if (computersAttention === "cleared") computersAttention = "raised";
@@ -1754,9 +2125,6 @@ function showComputerCard() {
   else if (end > line.scrollTop + view) line.scrollTop = Math.min(top, end - view + 8);
   else if (top < line.scrollTop) line.scrollTop = top;
 }
-// Opening Message team narrows the line's cap (25% to 15%): show the opened drawer's card again, so its buttons stay reachable.
-// Only on open: closing it moves nothing. work-loop.js's own opens of it (the Tasks view) re-show the card too, which is acceptable.
-function composerToggled(event) { if (event.target?.id === "work-composer" && event.target.open) showComputerCard(); }
 function closeComputersAfterAttention() {
   const main = typeof document === "undefined" ? null : document.querySelector?.("main");
   const details = $("computers-details"), teams = Number(main?.dataset?.teams || 0);
@@ -1768,6 +2136,8 @@ function closeComputersAfterAttention() {
   if (!details.contains(document.activeElement)) details.open = false;
 }
 function attentionCleared() {
+  const options = $("room-options");
+  if (options) options.textContent = "Filters & teams";
   if (computersAttention === "raised") computersAttention = "cleared";
   closeComputersAfterAttention();
 }
@@ -2085,17 +2455,26 @@ function renderPresenceStrip(counts, recordedDown) {
   el.hidden = parts.length === 0;
 }
 
+function setRoomOptions(open) {
+  document.body.classList.toggle("room-options-open", open);
+  $("room-options")?.setAttribute?.("aria-expanded", String(open));
+}
+
 function setView(view) {
   if (view !== "channel" && typeof closeRoomBot === "function") closeRoomBot();
   const wasDirectory = agentDirectoryVisible();
   if (view !== "fleet") closeEquipment();
   currentView = view;
+  if (view !== "channel" && typeof closeRoomInfo === "function") closeRoomInfo(false);
+  setRoomOptions(false);
   if (workLoop) workLoop.setView(view);
+  document.body.classList.toggle("rooms-view", view === "channel");
   document.body.classList.toggle("agent-directory-view", agentDirectoryVisible());
   $("channel").hidden = view !== "channel";
+  if (view === "channel" && typeof syncRoomProof === "function") syncRoomProof();
   $("rail-right").hidden = view !== "tasks";
-  $("room-focus").hidden = view !== "channel";
-  $("search").hidden = view !== "channel";
+  $("room-focus").hidden = view !== "channel" || typeof directConversation !== "undefined" && !!directConversation;
+  $("search").hidden = view !== "channel" || typeof directConversation !== "undefined" && !!directConversation;
   $("search-results").hidden = true;   // any view switch closes results
   if (view !== "channel") $("search").value = "";
   $("grid").hidden = view !== "grid";
@@ -2141,6 +2520,9 @@ async function pollTrust() {
   if (gen !== trustGen || currentView !== "trust" || document.hidden) return;
   renderTrust(env);
 }
+$("room-options")?.setAttribute("aria-controls", "room-focus rail-fleet search");
+setRoomOptions(false);
+$("room-options")?.addEventListener("click", event => setRoomOptions(event.currentTarget.getAttribute("aria-expanded") !== "true"));
 document.querySelectorAll("#view-nav button").forEach((b) =>
   b.addEventListener("click", () => setView(b.dataset.view)));
 
@@ -2338,7 +2720,7 @@ function renderSearch(env) {
 let searchTimer = null;
 $("search").addEventListener("input", () => {
   clearTimeout(searchTimer);
-  const q = $("search").value.trim();
+  const q = directConversation ? "" : $("search").value.trim();
   if (!q) {
     $("search-results").hidden = true;
     $("channel").hidden = false;
@@ -2378,11 +2760,28 @@ function showLoading() {
 }
 showLoading();
 let workLoop = null;
-workLoop = mountWorkLoop({ api: interactionApi, renderThread: thread => threadArticle(thread, false), refresh: scheduleRefresh, onActionsChange() { refreshEquipmentAction(); refreshRosterActions(); paintConversationFocus(); refreshRoomBot(); } });
+workLoop = mountWorkLoop({ api: interactionApi, renderThread: thread => threadArticle(thread, false), refresh: scheduleRefresh,
+  onMessageRecipientActivate: activateRoomRecipient,
+  onActionsChange() {
+    refreshEquipmentAction(); refreshRosterActions(); paintConversationFocus(); refreshRoomBot(); syncRoomProof();
+  }
+});
+$("room-history-view").onclick = selectPersonalHistory;
+document.addEventListener("keydown", personalHistoryEscape);
+$("channel").addEventListener("click", openRoomInfo);
+$("room-message-info-close").addEventListener("click", () => closeRoomInfo());
+$("room-message-info").addEventListener("close", roomInfoClosed);
+$("room-message-info-body").addEventListener("click", event => {
+  const key = roomInfo?.key;
+  if (key && event.target.closest("[data-task-open]")
+      && workLoop.openRoomTask(event, () => messageInfoTrigger(key))) closeRoomInfo(false);
+});
+
 let workRoom;
 function syncWorkRoom() {
   const room = activeRoom();
   if (workRoom === room) return false;
+  if (directConversation) resetConversationFocus();
   if (typeof resetTaskFilters === "function") resetTaskFilters();
   workRoom = room;
   workLoop.setRoom(room);
@@ -2422,8 +2821,6 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });
 for (const type of ["pointerdown", "wheel"]) $("rail-fleet")?.addEventListener(type, keepComputersOpenOnLine, { passive: true });
-// toggle does not bubble, so the page listens while it travels down to Message team's own drawer.
-document.addEventListener("toggle", composerToggled, { capture: true });
 
 // Injected multi-source transports own their streams; disposal never signs out a host.
 if (typeof interactionApi.dispose === 'function') {
@@ -2800,6 +3197,7 @@ async function openRoomBot(identity) {
     if (!conversation.isConnected || ticket !== roomBotEpoch || !currentRoomBot(snapshot)) return;
     const actor = conversationIdentity(snapshot.identity.uid);
     if (!actor) { refreshRoomBot(); return; }
+    directConversation = null; directNotice = "";
     conversationFocus = {bot:actor.alias,other:""};
     clearRoomSearch();
     closeRoomBot(); renderChannel(conversationSnapshot);
