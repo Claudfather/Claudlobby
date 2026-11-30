@@ -687,24 +687,30 @@ def relay_plan(selection):
             "state": relay_state(selection["uid"], selection["account"], selection["home"])}
 
 
+def relay_loaded(uid, account, home):
+    # The manager loaded what the files say: both units from their own files,
+    # with no drop-ins and no reload pending, reporting the expected account,
+    # limits, target and socket. Returns the socket unit, or None.
+    units = {}
+    for name, expected in relay_expected(uid, account, home).items():
+        unit = units[name] = relay_unit(name, tuple(expected))
+        if (unit.get("LoadState") != "loaded" or unit.get("FragmentPath") != str(RELAY_DIR / name)
+                or unit.get("DropInPaths", "") != "" or unit.get("NeedDaemonReload") != "no"):
+            return None
+        for key, value in expected.items():
+            seen = unit.get(key, "")
+            if not (seen.startswith(value) if key == "ExecStart" else seen == value):
+                return None
+    return units["claudlobby-owner-relay-" + str(uid) + ".socket"]
+
+
 def relay_running(uid, account, home):
-    # The manager runs what the files say: both units load from their own files
-    # with no drop-ins and no reload pending, and report the expected account,
-    # limits, target and socket. The socket unit is enabled and active, and its
-    # socket is root-owned, mode 0600.
+    # Loaded as written; the socket unit is enabled and active, and its socket
+    # is root-owned, mode 0600.
     try:
-        for name, expected in relay_expected(uid, account, home).items():
-            unit = relay_unit(name, tuple(expected))
-            if (unit.get("LoadState") != "loaded" or unit.get("FragmentPath") != str(RELAY_DIR / name)
-                    or unit.get("DropInPaths", "") != "" or unit.get("NeedDaemonReload") != "no"):
-                return False
-            for key, value in expected.items():
-                seen = unit.get(key, "")
-                if not (seen.startswith(value) if key == "ExecStart" else seen == value):
-                    return False
-            if name.endswith(".socket") and (unit.get("ActiveState") != "active"
-                                             or unit.get("UnitFileState") != "enabled"):
-                return False
+        unit = relay_loaded(uid, account, home)
+        if unit is None or unit.get("ActiveState") != "active" or unit.get("UnitFileState") != "enabled":
+            return False
         path = relay_socket(uid)
         trusted_parents(Path(path))
         info = lstat(path)
@@ -756,6 +762,8 @@ def relay_activate(selection, planned):
         # Reload before enabling, also for files an interrupted run wrote but
         # the manager never read.
         require(native(["/usr/bin/systemctl", "daemon-reload"], effect=True) == 0, "relay_failed")
+        # A drop-in or another fragment is never enabled or started.
+        require(relay_loaded(uid, account, home) is not None, "relay_custom")
         require(native(["/usr/bin/systemctl", "enable", "--now", socket_unit], effect=True) == 0, "relay_failed")
     require(relay_running(uid, account, home), "relay_postcondition_unproved")
 
@@ -1019,6 +1027,8 @@ def observe(record, api):
         return result
     if record["proposal"]["kind"] == "ingress":
         result["causality"] = "not_proved_by_status"
+        if "reconciled" in record:
+            result["reconciled"] = record["reconciled"]
         try:
             current = binding(record["selection"], api)
             result["context_continuity_observed"] = current == record["proposal"]["binding"]
@@ -1059,12 +1069,13 @@ def continuity(value):
 
 
 def reconcile(record, api):
-    # An uncertain ingress receipt can never take effect again once its exact
-    # postcondition is observed on the same account, node and profile: its one
-    # CAS either applied or its ETag is gone. Record that once, under the store
-    # lock, so a later route change (such as moving to the relay) cannot make
-    # every new request refuse. The request, its state and its unknown
-    # causality are kept, and nothing is replayed.
+    # An uncertain ingress request was sent at most once, under this lock, and
+    # is never sent again; tailscaled keeps no request after its connection
+    # closes. So once its exact postcondition is observed on the same account,
+    # node and profile, nothing of it is left to happen. Record that once,
+    # under the store lock, so a later route change (such as moving to the
+    # relay) cannot make every new request refuse. The request, its state and
+    # its unknown causality are kept, and nothing is replayed.
     try:
         same = continuity(binding(record["selection"], api)) == continuity(record["proposal"]["binding"])
         _, current = api_get(api, "serve-config")

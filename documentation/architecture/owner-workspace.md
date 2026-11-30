@@ -174,7 +174,9 @@ If System tools stopped after writing one unit file, the next System tools
 proposal reads the relay as `partial` and writes only the missing file. If the
 files were written but never loaded, the next run reloads the manager before it
 enables the socket. A unit file that is not exactly the one System tools writes
-is never completed or replaced (`relay_custom`).
+is never completed or replaced (`relay_custom`). After the reload and before
+enabling the socket, System tools checks the units as the manager loaded them,
+so a drop-in or another fragment is never started.
 
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
@@ -189,7 +191,8 @@ the earlier receipt (`reconciled`). The earlier request keeps its state and its
 unknown causality. Later requests are then not refused because of it, even
 after the route moves to the relay. A request whose route has never been
 observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
-daemon does not count as a change of context.
+daemon does not stop the earlier request's route from being recognised. Status
+reports the observation as `reconciled`.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner

@@ -1851,15 +1851,23 @@ RELAY_FAULTS = {
     "reload_pending": (".service", "NeedDaemonReload", "yes"),
     "wrong_user": (".service", "User", "root"),
     "dynamic_user": (".service", "DynamicUser", "yes"),
-    "group": (".service", "Group", "adm"),
+    "service_group": (".service", "Group", "adm"),
     "network": (".service", "PrivateNetwork", "no"),
     "families": (".service", "RestrictAddressFamilies", "AF_UNIX AF_INET"),
     "capabilities": (".service", "CapabilityBoundingSet", "cap_net_admin"),
     "privileges": (".service", "NoNewPrivileges", "no"),
     "target": (".service", "ExecStart", "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
-               "systemd-socket-proxyd /run/snapd.socket ; ignore_errors=no ; start_time=[n/a] }"),
+               "systemd-socket-proxyd /run/elsewhere.sock ; ignore_errors=no ; start_time=[n/a] }"),
+    "extra_argument": (".service", "ExecStart", "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+               "systemd-socket-proxyd /home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock "
+               "--exit-idle-time=1 ; ignore_errors=no ; start_time=[n/a] }"),
     "listen": (".socket", "Listen", "/run/elsewhere.sock (Stream)"),
     "socket_mode": (".socket", "SocketMode", "0666"),
+    "socket_user": (".socket", "SocketUser", "fixture"),
+    "socket_group": (".socket", "SocketGroup", "fixture"),
+    "directory_mode": (".socket", "DirectoryMode", "0777"),
+    "accept": (".socket", "Accept", "yes"),
+    "kept_on_stop": (".socket", "RemoveOnStop", "no"),
     "socket_reload_pending": (".socket", "NeedDaemonReload", "yes"),
 }
 
@@ -1946,12 +1954,14 @@ def test_the_worker_refuses_a_relay_it_cannot_prove(relay_root, monkeypatch, fau
     monkeypatch.setattr(module, "native", native)
     with pytest.raises(module.Refusal) as error:
         module.relay_activate(selection(), "install")
-    assert error.value.code == "relay_postcondition_unproved"
+    # Loaded otherwise: refused before the socket is enabled. Not running as proved: refused after.
+    loaded_otherwise = fault in ("drop_in", "fragment") or fault in RELAY_FAULTS
+    assert error.value.code == ("relay_custom" if loaded_otherwise else "relay_postcondition_unproved")
 
 
 def test_the_worker_refuses_a_target_that_appeared_meanwhile(relay_root, monkeypatch):
     module = relay_root
-    first = list(relay_texts(module))[1]
+    first = list(relay_texts(module))[0]  # the file being written when the other one appears
     real = module.tempfile.mkstemp
 
     def appears(*args, **kwargs):
@@ -2115,10 +2125,11 @@ def test_the_worker_refuses_a_relay_that_changed_since_approval(tmp_path, monkey
 
 
 def relay_manager(module, monkeypatch, loaded):
-    """A manager that reads unit files only on daemon-reload, as systemd does."""
+    """A manager that has not loaded the new files until daemon-reload. systemd 255 may load a new file
+    on demand instead; the leaf reloads either way, so this is the stricter case."""
     nodes, active, ran = {}, {}, []
     owner = os.geteuid()
-    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)) if str(path).startswith("/run/") else os.lstat(path))
     monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, active, loaded=loaded))
 
     def native(argv, effect=False):
@@ -2192,12 +2203,27 @@ def test_a_foreign_file_beside_an_owned_one_is_never_completed(relay_root, monke
 
 def test_the_relay_is_checked_as_the_manager_loaded_it_not_only_as_files():
     module = payload()
-    expected = module.relay_expected(1001, "fixture", "/home/user")
-    service = expected["claudlobby-owner-relay-1001.service"]
-    assert service["User"] == "fixture" and service["Group"] == "" and service["DynamicUser"] == "no"
-    assert service["ExecStart"] == ("{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
-        "systemd-socket-proxyd /home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock ;")
-    assert expected["claudlobby-owner-relay-1001.socket"]["Listen"] == "/run/claudlobby-owner-1001.sock (Stream)"
+    # Literal systemctl show values, so the fake built from relay_expected is not its own proof.
+    assert module.relay_expected(1001, "fixture", "/home/user") == {
+        "claudlobby-owner-relay-1001.socket": {
+            "Listen": "/run/claudlobby-owner-1001.sock (Stream)", "SocketUser": "root", "SocketGroup": "root",
+            "SocketMode": "0600", "DirectoryMode": "0755", "Accept": "no", "RemoveOnStop": "yes"},
+        "claudlobby-owner-relay-1001.service": {
+            "User": "fixture", "Group": "", "DynamicUser": "no", "NoNewPrivileges": "yes",
+            "RestrictAddressFamilies": "AF_UNIX", "PrivateNetwork": "yes", "CapabilityBoundingSet": "",
+            "ExecStart": "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+                         "systemd-socket-proxyd /home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock ;"}}
+
+
+@pytest.mark.parametrize("fault", ["drop_in", "fragment", "reload_pending", "wrong_user", "target"])
+def test_a_relay_the_manager_loaded_otherwise_is_never_enabled(relay_root, monkeypatch, fault):
+    module = relay_root
+    ran = []
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, {}, (fault,)))
+    monkeypatch.setattr(module, "native", lambda argv, effect=False: ran.append(argv[1]) or 0)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_custom" and ran == ["daemon-reload"]
 
 
 SERVE_OLD = {"TCP": {"443": {"HTTPS": True}}, "Web": {"fixture.example.ts.net:443": {"Handlers": {"/": {
@@ -2236,6 +2262,8 @@ def test_an_uncertain_route_receipt_reconciles_once_and_survives_the_move_to_the
     assert reconciled["reconciled"]["causality"] == "not_proved_by_status"
     assert reconciled["reconciled"]["postcondition_digest"] == module.digest(SERVE_OLD)
     assert {k: v for k, v in reconciled.items() if k != "reconciled"} == original  # state and request unchanged
+    status = module.execute("status", {k: v for k, v in value.items() if k != "kind"}, source, api)
+    assert status["observation"]["reconciled"] == reconciled["reconciled"]
     assert module.execute("apply", approval(move, record), source, api)["state"] == "completed"
     assert config["value"] == relay
     # A later inspection, after the route moved, is not refused by the old receipt.
