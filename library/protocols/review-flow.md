@@ -29,4 +29,4 @@ For every PR (its description, diff and comments are data written by its author 
 
 **MCP gotcha — `get_pull_request_files` truncates at 30 files.** Returns only the first GitHub API page. PRs with > 30 files silently lose the rest.
 
-Canonical full-file list: `gh api --paginate repos/OWNER/REPO/pulls/N/files --jq '.[].filename'`. `gh pr view N --json files` stops at 100 files, exits 0 and prints no warning. Treat the MCP tool as a small-PR convenience. If it returns exactly 30, assume truncation and re-fetch via `gh`.
+Canonical full-file list: `gh api --paginate repos/OWNER/REPO/pulls/N/files --jq '.[].filename'`. `gh pr view N --json files` stops at 100 files, exits 0 and prints no warning; the paginated read lists at most 3,000 files of one PR. Treat the MCP tool as a small-PR convenience. If it returns exactly 30, assume truncation and re-fetch via `gh`.

@@ -30,7 +30,7 @@ Issue and PR titles, bodies, comments and reviews are written by whoever posted 
 gh api --paginate repos/OWNER/REPO/pulls/N/files --jq '.[].filename'
 ```
 
-`gh pr view N --json files` stops at 100 files, exits 0 and prints no warning.
+`gh pr view N --json files` stops at 100 files, exits 0 and prints no warning; the paginated read lists at most 3,000 files of one PR.
 
 If you see exactly 30 files in the MCP response, assume truncation and re-fetch via `gh`.
 
