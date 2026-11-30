@@ -63,7 +63,27 @@ def _require_prepared_resources():
         raise pytest.UsageError(f"{guidance}: {exc}") from exc
 
 
-_require_prepared_resources()
+# The variables git itself scopes to one repository.
+_GIT_REPOSITORY_VARIABLES = subprocess.check_output(
+    ["git", "rev-parse", "--local-env-vars"], text=True, timeout=10).split()
+
+
+def _forget_ambient_git(patch):
+    """Drop the repository variables the suite inherited.
+
+    An exported GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE (from a hook, a wrapper
+    or a test runner) redirects every repository a fixture builds, and
+    GIT_CONFIG_COUNT adds config above every composed gitconfig; either failure
+    reads as a flake or a stale checkout (#1015). The list is git's own: a
+    caller's GIT_CONFIG_GLOBAL or GIT_TRACE is not on it, and stays theirs."""
+    for key in _GIT_REPOSITORY_VARIABLES:
+        patch.delenv(key, raising=False)
+
+
+# The resource check runs git before any fixture exists to isolate it.
+with pytest.MonkeyPatch.context() as _import_patch:
+    _forget_ambient_git(_import_patch)
+    _require_prepared_resources()
 
 
 _HOME_KEYS = ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "TMPDIR")
@@ -91,8 +111,13 @@ def _isolate_home(patch, base):
 
 def _silence_plane(patch):
     patch.setenv("PLANE_EMIT_DISABLED", "1")
-    for key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_CLI", "PLANE_SOCKET", "PLANE_EMIT_CLI"):
+    for key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_CLI", "PLANE_SOCKET", "PLANE_EMIT_CLI",
+                "FLEET_NAME", "CLAUDLOBBY_FLEET"):
         patch.delenv(key, raising=False)
+
+
+# The session directory a failed session kept, for pytest_terminal_summary to name.
+_KEPT_SESSION_DIRECTORY = pytest.StashKey[Path]()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -109,6 +134,7 @@ def _isolate_plane_session(tmp_path_factory, request):
     with pytest.MonkeyPatch.context() as patch:
         _isolate_home(patch, base)
         _silence_plane(patch)
+        _forget_ambient_git(patch)
         # Installed-wheel subprocesses must import their own package, not a
         # source tree inherited from the parent validation environment (#1316).
         patch.delenv("PYTHONPATH", raising=False)
@@ -117,9 +143,22 @@ def _isolate_plane_session(tmp_path_factory, request):
         tmp_path_factory.getbasetemp()
         yield base
     if request.session.testsfailed:
-        print(f"retained failed-test files: {base}", file=sys.stderr)
+        # Kept to be read. pytest usually runs this teardown inside the last
+        # test's, with output captured, so a line printed here showed only when
+        # that test failed (#3102); pytest_terminal_summary names it instead.
+        request.config.stash[_KEPT_SESSION_DIRECTORY] = base
     else:
         shutil.rmtree(base)
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    """Name the directory a failed session kept, whichever test ran last.
+
+    The terminal reporter writes outside output capture, once every test and
+    every session fixture has finished."""
+    kept = config.stash.get(_KEPT_SESSION_DIRECTORY, None)
+    if kept is not None:
+        terminalreporter.write_line(f"retained failed-test files: {kept}")
 
 
 @pytest.fixture(autouse=True)

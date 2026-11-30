@@ -1274,7 +1274,7 @@ def progress(record, dispatch, now):
 
 
 def summary(record, now=None):
-    # The update record as `host update status --json` prints it, in the names a client reads.
+    # The update record as `host update status --full --json` prints it, in the names a client reads.
     if record is None:
         return None
     if (not isinstance(record, dict) or not isinstance(record.get("request_id"), str)
@@ -1333,7 +1333,11 @@ def launch(runner, env, python, found, *arguments, timeout=15):
 
 
 def read_record(runner, env, python, found):
-    result = launch(runner, env, python, found, "status", "--json")
+    # The whole record: `status` alone prints a compact one since #2914. An updater
+    # from before #2914 has no --full, so argparse exits 2, and prints it whole without.
+    result = launch(runner, env, python, found, "status", "--full", "--json")
+    if result.returncode == 2:
+        result = launch(runner, env, python, found, "status", "--json")
     try:
         value = json.loads(result.stdout, object_pairs_hook=unique)
         if result.returncode or not isinstance(value, dict) or value.get("read_only") is not True:

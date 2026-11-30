@@ -41,7 +41,8 @@ or `claudlobby --json bot status BOT`. Each bot's `context` there is the input,
 cache-read and cache-write tokens of its newest main-chain call, with that
 call's time, read from its transcript; `tokens` is null with a `reason`, never 0,
 when the transcript cannot answer, and `compacted_after` names a compaction
-written since that call. `claudlobby --json bot session BOT` reads
+written since that call. `context.model` is the model that answered that call,
+null whenever `tokens` is. `claudlobby --json bot session BOT` reads
 the selected private session and native enrollment; it does not inspect another
 process by name. Use `claudlobby --json bot logs BOT` or the manager's
 `claudlobby --json fleet logs` for bounded file tails.
@@ -56,6 +57,7 @@ When token counts are needed, run `claudlobby --json bot usage BOT --since 24h`,
 `claudlobby --json brief --usage-since 24h` for the brief viewer's concise
 summary. These on-demand reads cover only configured accounts' current bot
 directory transcripts in the selected window.
+`claudlobby --json bot usage BOT --calls N` also lists the newest N main-chain calls of the bot's newest own session in the window (20 when N is left out, at most 100), each with its context, its growth over the previous call and the rows stored before it; `ended` says where the read stopped.
 
 ## Bot lifecycle
 

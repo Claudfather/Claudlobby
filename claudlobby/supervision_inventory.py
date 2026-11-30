@@ -90,6 +90,62 @@ class InventoryError(ValueError):
     """Coverage or binding could not be proved; activation must not continue."""
 
 
+class SessionExiting(InventoryError):
+    """The inventory refused only because stopped bots' sessions are still exiting (#2981).
+
+    `bot stop` recorded each stop and removed the unit's file, and the unit reads
+    inactive, but processes its session started (tmux, claude, MCP servers) are
+    still in its cgroup: a bot unit runs KillMode=process, so systemd reads it
+    stopped while that session exits. The refusal is temporary: the same read
+    passes once they have gone. ``processes`` maps each unit to its count.
+    """
+
+    def __init__(self, message: str, processes: dict[str, int]):
+        self.processes = dict(processes)
+        super().__init__(message)
+
+
+class _StillExiting(InventoryError):
+    """One unit's refusal: its recorded stop's session is still exiting (#2981)."""
+
+    def __init__(self, processes: int):
+        self.processes = processes
+        super().__init__(f"its bot's stop is recorded and its session is still exiting "
+                         f"({processes} {'process' if processes == 1 else 'processes'} left in "
+                         "its cgroup); this is temporary: retry once the session has exited")
+
+
+class _ExitingIssue(str):
+    """An issue that is only a recorded stop's session still exiting (#2981).
+
+    It is a str, so an inventory's issues, payload and digest keep their shape;
+    `require_complete` reads its type to raise `SessionExiting`.
+    """
+
+    def __new__(cls, text: str, *, unit: str = "", processes: int = 0):
+        issue = super().__new__(cls, text)
+        issue.unit, issue.processes = unit, processes
+        return issue
+
+
+def remaining_processes(adapter, installed_file: Path, target: str) -> int | None:
+    """How many processes are still in a stopped unit's cgroup, or None (#2981).
+
+    A bot unit runs KillMode=process, so systemd reads it inactive once its
+    ExecStop returns, while the session it started is still exiting. None when
+    the unit is not inactive or its state or cgroup cannot be read, and on
+    Darwin, which has no cgroup.
+    """
+    try:
+        result = adapter.call("svc_activation_cgroup_members", installed_file, target)
+    except (OSError, subprocess.SubprocessError, InventoryError):
+        return None
+    count = (result.stdout or "").strip()
+    if result.returncode or not re.fullmatch(r"0|[1-9][0-9]{0,6}", count):
+        return None
+    return int(count)
+
+
 class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
@@ -105,7 +161,8 @@ class Adapter:
         "svc_activation_snapshot", "svc_activation_assert_external",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
-        "svc_activation_start", "svc_activation_quiet", "svc_activation_bot_fence",
+        "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
+        "svc_activation_bot_fence",
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
         "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
@@ -267,7 +324,11 @@ class EnrollmentInventory:
 
     def require_complete(self):
         if self.issues or (not self.units and not self.bootstrap_empty):
-            raise InventoryError("incomplete enrollment inventory: " + "; ".join(self.issues))
+            message = "incomplete enrollment inventory: " + "; ".join(self.issues)
+            if self.issues and all(isinstance(issue, _ExitingIssue) for issue in self.issues):
+                # Only stopped sessions still exiting: the same read passes once they have gone (#2981).
+                raise SessionExiting(message, {issue.unit: issue.processes for issue in self.issues})
+            raise InventoryError(message)
         if self.bootstrap_empty:
             if self.units or self.bootstrap_empty is not True:
                 raise InventoryError("bootstrap inventory must have no original declarations")
@@ -611,7 +672,8 @@ def _darwin_print(text: str, target: str, *, restore_pending: bool = False) -> d
             "Type": scalar["type"], "UnknownFields": json.dumps(sorted((scalar.keys() | blocks.keys()) - known))}
 
 
-def _darwin_foreign_print(text: str, target: str, anchors: set[str], owners: set[Path]) -> dict[str, str]:
+def _darwin_foreign_print(text: str, target: str, anchors: set[str], owners: set[Path],
+                          kinds: dict[str, str] | None = None) -> dict[str, str]:
     """Accept only sufficient foreign identity when a desktop job has extra grammar.
 
     The strict managed parser remains authoritative for every declared unit.
@@ -636,8 +698,9 @@ def _darwin_foreign_print(text: str, target: str, anchors: set[str], owners: set
             or any(not fields[key] or any(ord(char) < 32 for char in fields[key]) for key in execution)
             or not re.fullmatch(re.escape(native_domain) + r"(?: \[[0-9]+\])?", fields["domain"])):
         raise InventoryError("foreign launchd print domain or execution identity is incomplete")
-    if any(anchor and anchor in text for anchor in anchors):
-        raise InventoryError("foreign launchd print mentions a reviewed root or release")
+    found = [anchor for anchor in anchors if anchor and anchor in text]
+    if found:
+        raise InventoryError(_foreign_anchor_refusal(lines, target, found, kinds or {}))
     directory = fields.get("working directory", "")
     if directory:
         path = Path(directory)
@@ -645,6 +708,53 @@ def _darwin_foreign_print(text: str, target: str, anchors: set[str], owners: set
             raise InventoryError("foreign launchd working directory ownership is unknown")
     return {"Id": target.rsplit("/", 1)[1] + ".plist", "LoadState": "loaded",
             "ActiveState": "unknown", "ObservedDomain": target.rsplit("/", 1)[0]}
+
+
+# The print fields a foreign-job refusal may name. Any other is "another field",
+# so no text of the print itself reaches the refusal (#2945).
+_PRINT_FIELDS = frozenset({"inherited environment", "default environment", "environment", "program",
+                           "arguments", "working directory", "path", "stdout path", "stderr path"})
+_ENVIRONMENT_FIELDS = frozenset({"inherited environment", "default environment", "environment"})
+
+
+def _foreign_anchor_refusal(lines: list[str], target: str, found: list[str], kinds: dict[str, str]) -> str:
+    """Why a foreign job whose print mentions an anchor refuses, and what to do (#2945).
+
+    It names the job's label, the most specific anchor found, the fields it was
+    found in (from a fixed list) and a next step. Nothing else of the print: its
+    environment blocks hold values. A mention in an environment block alone means
+    the job inherited a bot's environment, as an app opened from a bot's shell does.
+    """
+    # The longest anchor is the most specific. Among anchors of one length the
+    # first by its text, so the anchor named never follows the order a set gave (#2954).
+    anchor = min(found, key=lambda item: (-len(item), item))
+    fields, other, block = set(), False, None
+    for line in lines[1:-1]:
+        if line == "\t}":
+            block = None
+            continue
+        match = re.fullmatch(r"\t([^\t=]+) = (.*)", line)
+        field = block or (match[1] if match else None)
+        if match and block is None and match[2] == "{":
+            block = match[1]
+        if any(item in line for item in found):
+            if field in _PRINT_FIELDS:
+                fields.add(field)
+            else:
+                other = True
+    # A field off the list is "another field", named after the listed ones, and the
+    # sentence never reads "in its another field" (#2954).
+    named = " and ".join(sorted(fields))
+    where = (f"in its {named} and in another field" if named and other
+             else f"in its {named}" if named else "in another field")
+    if fields and not other and fields <= _ENVIRONMENT_FIELDS:
+        step = ("it most likely inherited a bot's environment (an app opened from a bot's shell): "
+                "quit it, then start it again from a shell that did not come from a bot pane")
+    else:
+        step = (f"if it is a leftover of this installation, unload it (launchctl bootout {target}); "
+                "otherwise start it from outside this installation")
+    return (f"foreign launchd print mentions a reviewed root or release: job {target.rsplit('/', 1)[1]} "
+            f"names {kinds.get(anchor, 'a reviewed anchor')} {where}; {step}")
 
 
 class _PlistKeys(dict):
@@ -762,7 +872,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                        package: PackageResources | None = None, runner=None,
                        bootstrap_empty: bool = False, legacy_source: bool = False,
                        adapter=None, only_names: frozenset[str] | None = None,
-                       historical_release=None, historical_parked=None) -> EnrollmentInventory:
+                       historical_release=None, historical_parked=None,
+                       stop_recorded=None) -> EnrollmentInventory:
     """Observe every installed/loaded candidate, preserving incomplete evidence.
 
     This accepts the current manifest, including intentionally uninstalled units;
@@ -777,6 +888,14 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     ``only_names`` is for exact selected bot/fleet reads, not activation: it
     still proves each named unit's source, installed shadows, effective native
     binding and stability without unrelated host timer activity vetoing it.
+
+    ``stop_recorded`` answers, from a bot's working directory, whether its stop
+    is recorded; the lifecycle doors pass it (#2981). With it, a listed bot unit
+    with no file, whose quiet proof fails and whose cgroup still holds processes
+    after a recorded stop, is a temporary issue, not a consumer without its
+    bytes. Without it that unit keeps the old refusal: this module reads no stop
+    record itself, because the updater imports a retained copy of it that holds
+    only what ``git_update._JOB_SUPPORT`` names.
     """
     data_root = data_root.resolve(strict=True)
     historical_identity = None
@@ -888,6 +1007,17 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     anchors = {str(owner) for owner in owners}
     anchors.update(anchor for declaration in declarations for key, anchor in declaration.environment
                    if key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))
+    # What each anchor is, so a foreign job's refusal can say which one it found (#2945).
+    named = {"CLAUDLOBBY_ROOT": "the data root", "CLAUDLOBBY_NATIVE_DIR": "the installation's native directory",
+             "CLAUDLOBBY_CLI": "the installation's CLI"}
+    kinds = {str(data_root): "the data root"}
+    for declaration in declarations:
+        kinds.setdefault(str(declaration.working_directory.resolve()),
+                         f"the working directory of {declaration.source.name}")
+    for declaration in declarations:
+        for key, anchor in declaration.environment:
+            if key in named:
+                kinds.setdefault(anchor, named[key])
     # This deterministic name only routes validation. Exemption requires the
     # independent job owner's exact files, placement and effective native argv.
     independent_name = None
@@ -961,7 +1091,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 return props
             if name in expected:
                 return _darwin_print(observed.stdout, target)
-            foreign = _darwin_foreign_print(observed.stdout, target, anchors, owners)
+            foreign = _darwin_foreign_print(observed.stdout, target, anchors, owners, kinds)
             try:
                 return _darwin_print(observed.stdout, target)
             except InventoryError:
@@ -1175,6 +1305,15 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     try:
                         assert_quiescent(adapter, installed_file=directories[0] / name, target=name)
                     except RuntimeEvidenceError as exc:
+                        # #2981: `bot stop` recorded the stop and removed the file, and the
+                        # session it stopped is still leaving the cgroup. That is temporary,
+                        # not a consumer without its bytes.
+                        processes = (remaining_processes(adapter, directories[0] / name, name)
+                                     if declaration.scope == "bot" and stop_recorded is not None
+                                     and stop_recorded(declaration.working_directory)
+                                     else None)
+                        if processes:
+                            raise _StillExiting(processes) from exc
                         raise InventoryError("loaded consumer lacks installed source bytes") from exc
             else:
                 reviewed_content = sources[0].content if legacy_source and sources else generated.content
@@ -1182,7 +1321,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                                         str(declaration.working_directory), dict(declaration.environment),
                                         props, name in loaded, disabled)
         except (OSError, RuntimeError, InventoryError) as exc:
-            issues.append(f"{name}: {exc}")
+            issues.append(_ExitingIssue(f"{name}: {exc}", unit=name, processes=exc.processes)
+                          if isinstance(exc, _StillExiting) else f"{name}: {exc}")
         if generated is not None:
             target = domain + "/" + name.removesuffix(".plist") if domain else name
             units.append(EnrolledUnit(declaration, target, generated, sources, tuple(sorted(props.items()))))

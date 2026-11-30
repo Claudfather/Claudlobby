@@ -671,10 +671,15 @@ def check_credentials(
     no value, or a value exists only in the shell -- and collapsing them into
     one reassuring line is the defect this function already shipped once.
     """
-    from .credentials import declared_for_fleet, resolved_view
+    from .credentials import DeclarationsUnreadable, declared_for_fleet, resolved_view
 
     try:
         declarations, _ = declared_for_fleet(fleet, paths)
+    except DeclarationsUnreadable as exc:
+        # Named, rather than read as a bot that declares nothing (#2968).
+        report.add("credentials", "warn",
+                   f"could not read fleet declarations, so nothing was probed: {exc}")
+        return
     except Exception:  # noqa: BLE001 - a broken manifest must not crash doctor
         report.add("credentials", "warn", "could not read fleet declarations")
         return
@@ -1319,13 +1324,13 @@ def check_manifest_provenance(
     prov = read_manifest_provenance(paths)
     if prov is None:
         report.add("manifest-provenance", "warn",
-                   "composed by a claudlobby without provenance — stage `claudlobby --root <data-root> config plan --release <sealed-release-id>` and activate the returned plan with `claudlobby --root <data-root> host activate <plan-id> --install-directory <native-user-unit-dir>` to record its source")
+                   "composed by a claudlobby without provenance — apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record its source")
         return
     if prov.get("schema") != MANIFEST_PROVENANCE_SCHEMA:
         report.add("manifest-provenance", "warn",
                    f"provenance schema {prov.get('schema')!r} is not the "
                    f"{MANIFEST_PROVENANCE_SCHEMA} this build reads — not "
-                   "interpreting it; stage a config plan for a sealed release and activate the returned plan to re-record")
+                   "interpreting it; apply the configuration with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA` to record it again")
         return
 
     changed = changed_manifest_inputs(fleet, paths, prov)
@@ -1337,7 +1342,7 @@ def check_manifest_provenance(
                    f"manifest changed since the running fleet was composed "
                    f"({', '.join(changed)}; composed {prov.get('composed_at')})"
                    + (f"; {how}" if how else "") +
-                   " — stage `claudlobby --root <data-root> config plan --release <sealed-release-id>` and activate the returned plan with `claudlobby --root <data-root> host activate <plan-id> --install-directory <native-user-unit-dir>`; activation restarts bots that read bot.conf and CLAUDE.md at session start")
+                   " — apply it with `claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`; a bot reads bot.conf and CLAUDE.md at session start, so a running bot takes the change at its next restart")
         return
 
     # Compose-time conditions are reported even when nothing has changed since:

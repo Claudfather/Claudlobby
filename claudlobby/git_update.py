@@ -854,6 +854,12 @@ def _interruption(exc, stage):
     return output[-(2000 - len(cause) - 1):] + "\n" + cause if output else cause
 
 
+# A stage's refusal prints its first line only, cut to 1,000 characters, and
+# exits 6 (#2945). An inventory refusal can end with a native tool's whole
+# stderr; printed whole, as a traceback, its last line is what the record's
+# reader and the job's notice took for the cause. Any other exception keeps its
+# traceback. The cut is written out here, not imported, because the stage may
+# run a source of another version.
 _STAGE_IMPORT = """import pathlib,sys
 source=pathlib.Path(sys.argv[1]); sys.path.insert(0,str(source))
 import claudlobby
@@ -862,7 +868,13 @@ if pathlib.Path(claudlobby.__file__).resolve()!=source/'claudlobby/__init__.py':
 from claudlobby import update_entry
 if pathlib.Path(update_entry.__file__).resolve()!=source/'claudlobby/update_entry.py':
     raise SystemExit('application stage entry differs from explicit source')
-raise SystemExit(update_entry.main(sys.argv[2:]))
+try:
+    code=update_entry.main(sys.argv[2:])
+except (OSError,ValueError,RuntimeError) as exc:
+    line=(str(exc).strip().splitlines() or [''])[0]
+    print((line[:997]+'...' if len(line)>1000 else line) or type(exc).__name__,file=sys.stderr)
+    code=6
+raise SystemExit(code)
 """
 
 
@@ -2092,6 +2104,79 @@ def _run_native_update(installation):
                     _notify_unfinished(store, failure)
 
 
+#: The record's collections that grow with the units and files an update touches. On one host with
+#: 136 units they made 1.56 MB of a 1.57 MB status (#2783), so `host update status` leaves them out
+#: unless it is given `--full`, and counts them instead. `health_errors` is one of them: it holds an
+#: error for each unit that reported one (#2915).
+_BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "scope")
+#: The member collections a compact status counts in the two of them that are not keyed by unit.
+_COUNTED = {"candidate_config": ("fleets", "owned_outputs", "units"), "publication": ("blobs", "rows")}
+
+
+def _left_out(key, value):
+    """What a compact status says about one collection it leaves out: its size and its counts."""
+    row = {"bytes": len(json.dumps(value, sort_keys=True).encode())}
+    if not isinstance(value, dict):
+        return row
+    if key in _COUNTED:
+        row.update((name, len(value[name])) for name in _COUNTED[key] if isinstance(value.get(name), (dict, list)))
+        if key == "publication" and isinstance(value.get("status"), str):
+            row["status"] = value["status"]
+        return row
+    row["units"] = len(value)
+    if key == "consumers":
+        progress = [entry for entry in value.values() if isinstance(entry, dict)]
+        for field in ("park", "stop", "restore", "checkpoint_state"):
+            states = {}
+            for entry in progress:
+                if isinstance(entry.get(field), str):
+                    states[entry[field]] = states.get(entry[field], 0) + 1
+            row[field] = dict(sorted(states.items()))
+        for mark in ("publication_complete", "session_gone"):
+            row[mark] = sum(entry.get(mark) is True for entry in progress)
+        row["restore_error"] = sum("restore_error" in entry for entry in progress)
+    return row
+
+
+def status_view(record, *, action="status", written_at=None):
+    """`host update status` without `--full` (#2783): the record less its bulky collections.
+
+    `update` keeps every other key at its path, led by `phase` and `target`, so a reader that sees
+    only the start of the output sees both. `omitted` sizes and counts what was left out.
+    `record_written_at` is when the record was last saved, not when it reached its phase.
+    """
+    if record is None:
+        return {"read_only": True, "update": None}
+    update = {"phase": record["phase"], "target": record["target"]}
+    update.update((key, record[key]) for key in sorted(record) if key not in update and key not in _BULKY)
+    view = {"update": update, "record_written_at": written_at}
+    omitted = {key: _left_out(key, record[key]) for key in _BULKY if key in record}
+    if omitted:
+        view["omitted"] = omitted
+        view["full_record"] = f"claudlobby host update {action} --full"
+    view["read_only"] = True
+    return view
+
+
+def _record_stamp(path):
+    try:
+        observed = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return observed.st_ino, observed.st_size, observed.st_mtime_ns
+
+
+def _status(installation, action):
+    """The compact status, timed only when the record did not change while it was read."""
+    path = installation.data_root / "state/update.json"
+    before = _record_stamp(path)
+    record = read_update(installation)
+    written_at = None
+    if record is not None and before is not None and _record_stamp(path) == before:
+        written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
+    return status_view(record, action=action, written_at=written_at)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -2115,6 +2200,8 @@ def main(argv=None):
     # Hidden: holds `continue` to the record a client read (the preparation
     # script's update-continue). Without it `continue` is unchanged.
     parser.add_argument("--expected-request", help=argparse.SUPPRESS)
+    parser.add_argument("--full", action="store_true",
+                        help="with status or recovery, print the whole record, each unit's progress included")
     args = parser.parse_args(argv)
     if Path(args.root) != installation.data_root:
         raise UpdateError("updater data root differs from the recorded installation")
@@ -2122,9 +2209,15 @@ def main(argv=None):
         raise UpdateError("conversion preview requires apply --convert-sealed --prepare-only")
     if args.expected_request is not None and args.action != "continue":
         raise UpdateError("an expected request is accepted only by continue")
+    if args.full and args.action not in {"status", "recovery"}:
+        raise UpdateError("--full applies only to read-only update inspection")
     if args.action in {"status", "recovery"}:
         if args.target is not None:
             raise UpdateError("read-only update inspection takes no target")
+        if not args.full:
+            # Unsorted, so `phase` and `target` lead what a reader sees first (#2783).
+            print(json.dumps(_status(installation, args.action)))
+            return 0
         result = {"update": read_update(installation), "read_only": True}
     else:
         if args.fleet or args.seed:
@@ -2145,12 +2238,33 @@ def main(argv=None):
     return 0
 
 
-if __name__ == "__main__":
+_ERROR_LIMIT = 1000
+
+
+def error_line(exc: BaseException) -> str:
+    """A refusal's first line, cut to 1,000 characters, as the updater's entry prints it (#2945).
+
+    An inventory refusal can end with a native tool's whole stderr, which this
+    entry used to print whole. It names the exception's class when it has no message.
+    """
+    text = next(iter(str(exc).strip().splitlines()), "")
+    if len(text) > _ERROR_LIMIT:
+        text = text[:_ERROR_LIMIT - 3] + "..."
+    return text or type(exc).__name__
+
+
+def _entry(argv=None) -> int:
+    """The updater's entry: main, and a refusal printed as its first line: exit 7 when
+    `continue --expected-request` finds nothing to continue, exit 6 for any other (#2945)."""
     try:
-        sys.exit(main())
+        return main(argv)
     except NotContinuable as exc:
-        print(f"claudlobby update: {exc}", file=sys.stderr)
-        sys.exit(NOT_CONTINUABLE_EXIT)
+        print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
+        return NOT_CONTINUABLE_EXIT
     except (UpdateError, OSError, ValueError) as exc:
-        print(f"claudlobby update: {exc}", file=sys.stderr)
-        sys.exit(6)
+        print(f"claudlobby update: {error_line(exc)}", file=sys.stderr)
+        return 6
+
+
+if __name__ == "__main__":
+    sys.exit(_entry())

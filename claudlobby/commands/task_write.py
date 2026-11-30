@@ -127,7 +127,8 @@ def _inputs(args) -> dict:
                                    artifacts=tuple(args.artifact), issues=tuple(args.issue),
                                    skill=args.skill)
         except ReportPayloadError as exc:
-            raise CommandFailure("invalid_argument", "invalid linked report fields") from exc
+            # The payload's own reason names the field and the rule, never the value (#2933).
+            raise CommandFailure("invalid_argument", f"invalid linked report fields: {exc}") from exc
         return {"assignment_id": _reference(args.assignment_id, "ASSIGNMENT_ID"),
                 "report": report}
     return {"assignment_id": _reference(args.assignment_id, "ASSIGNMENT_ID")}
@@ -255,7 +256,8 @@ def dispatch(args) -> CommandOutput:
                                                         values["report"], route=route.receipt_binding())
                 notification_data = _committed_notification(
                     ctx, route, selected.paths.package, result,
-                    _report_envelope(result, route, values["report"]))
+                    _report_envelope(result, route, values["report"]),
+                    retry_uncertain=args.retry_uncertain)
             elif args.public_command == "task.feedback":
                 return feedback_bound_task(ctx, route, selected.paths.package,
                                            request_id=args.request_id, **values)

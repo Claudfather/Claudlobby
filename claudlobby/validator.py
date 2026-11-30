@@ -28,7 +28,9 @@ from .config import (
     _PROJECT_VALIDATION_KEYS,
     _qualified_repo,
     GITHUB_APP_ENV_VARS,
+    AlertSender,
     FleetConfig,
+    fleet_alert_sender,
     is_pos_int,
     load_projects,
     manager_alert_target,
@@ -38,6 +40,9 @@ from .known_values import (
     AUTO_ELIGIBLE_SKILLS,
     BYPASS_ACTIONS,
     CLAUDNA_SKILL_RENAMES,
+    CODE_AUDIT_BY_HAND_TYPES,
+    CODE_AUDIT_RENAMED_TYPES,
+    CODE_AUDIT_SWEEP_TYPES,
     DEPRECATED_ENV_TIERS,
     ENV_TIERS,
     EXPERTISE_CORE_TOOLS,
@@ -51,6 +56,7 @@ from .known_values import (
     VALID_TIERS,
     closest_match,
     hint,
+    is_known_model,
 )
 from .mcp_resolve import required_vars as _mcp_required_vars
 from .paths import Paths, _iter_fleet_dirs, detect_vault
@@ -207,6 +213,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "briefing-no-source": "a briefing-equipped bot has no integration or MCP server to read",
     "repo-format": "a repos entry is not <org>/<repo>",
     "schedule-format": "sweep.schedule has no HH:MM time",
+    "audit-type": "a sweep.audit_types entry is not a type code-audit-sweep runs",
     "mission-file": "a mission_file is absolute, escapes its directory, or is missing",
     # fleet wiring
     "plugin-config": "default plugins are off, or a plugin or marketplace name is malformed",
@@ -216,6 +223,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "job-inert": "manager-checkin is armed on a fleet with no leaf manager, so nothing composes",
     "alert-unpaired": "an alert chat has no sender that can post to it",
     "alert-pane-only": "fleet alerts have no Telegram target, so they reach the manager's pane only",
+    "alert-sender": "fleet alerts are sent as a bot that is not the fleet manager",
     "ignition-unarmed": "no ignition door is armed, so nothing gives an idle bot a turn",
     # goal binding
     "projects-missing": "a check-in-equipped leaf manager has no Projects table to dispatch against",
@@ -1367,7 +1375,7 @@ def _validate_bots(
                                           f"rename or remove it", bot_name)
 
         # Model validation (warn + pass-through)
-        if bot.model and bot.model not in KNOWN_MODELS:
+        if bot.model and not is_known_model(bot.model):
             suggestion = closest_match(bot.model, KNOWN_MODELS)
             hint = f" — did you mean '{suggestion}'?" if suggestion else ""
             report.warn(
@@ -1383,7 +1391,7 @@ def _validate_bots(
                 ("base", bot.model_strategy.base),
                 ("escalate_to", bot.model_strategy.escalate_to),
             ]:
-                if val and val not in KNOWN_MODELS:
+                if val and not is_known_model(val):
                     suggestion = closest_match(val, KNOWN_MODELS)
                     hint = f" — did you mean '{suggestion}'?" if suggestion else ""
                     report.warn(
@@ -1983,6 +1991,50 @@ def _validate_sweep(fleet: FleetConfig, report: ValidationReport) -> None:
             f"systemd OnCalendar expression like '*-*-* 03:00:00'"
         )
 
+    _validate_sweep_audit_types(sweep.audit_types, report)
+
+
+def _validate_sweep_audit_types(audit_types: list[str], report: ValidationReport) -> None:
+    """Warn on each ``sweep.audit_types`` entry the code-audit-sweep skill does not run.
+
+    The selector hands the skill one entry per run, by day of year. The skill runs
+    the types in its table (``CODE_AUDIT_SWEEP_TYPES``); for any other name it
+    audits nothing and emits ``audit_failed`` (a ``notice``) on the day the rotation
+    picks that entry. Said here instead, once per name, so it is read before any
+    run; a warning, never an error: an old manifest must load, as with a retired
+    key (#2992).
+
+    A name the skill's table listed before #2991 names the type that replaced it
+    (``CODE_AUDIT_RENAMED_TYPES``), read before the closest-type suggestion, which
+    misses two of the three.
+    """
+    runs = ", ".join(CODE_AUDIT_SWEEP_TYPES)
+    for entry in dict.fromkeys(audit_types):
+        if entry in CODE_AUDIT_SWEEP_TYPES:
+            continue
+        successor = CODE_AUDIT_RENAMED_TYPES.get(entry)
+        lens = successor or entry
+        if lens in CODE_AUDIT_BY_HAND_TYPES:
+            report.warn(
+                "audit-type",
+                f"sweep.audit_types entry '{entry}' runs only by hand, as "
+                f"/claudna:audit {lens} in an attended session: code-audit-sweep "
+                f"runs {runs}, so a run that picks it audits nothing and emits "
+                f"audit_failed",
+            )
+        else:
+            suffix = (
+                f" — the skill renamed it to '{successor}'"
+                if successor
+                else hint(entry, CODE_AUDIT_SWEEP_TYPES)
+            )
+            report.warn(
+                "audit-type",
+                f"sweep.audit_types entry '{entry}' is not a type code-audit-sweep "
+                f"runs ({runs}): a run that picks it audits nothing and emits "
+                f"audit_failed{suffix}",
+            )
+
 
 def _manifest_leading_comment(fleet_yaml: Path) -> str:
     """The run of `#` lines at the top of a manifest, before any YAML.
@@ -2301,8 +2353,8 @@ def _validate_timers(fleet: FleetConfig, report: ValidationReport) -> None:
             "default — no beat runs, and a check-in happens only when the "
             "operator sends /checkin by hand. Arm it with `defaults: { "
             "jobs: { manager-checkin: { enroll: true } } }` in fleet.yaml, "
-            "then stage with `config plan --release RELEASE_ID`, review with "
-            "`config diff PLAN_ID`, then ask the operator to apply with `claudlobby --root <data-root> host activate PLAN_ID --install-directory <native-user-unit-dir>`."
+            "then ask the operator to apply it with "
+            "`claudlobby --root <data-root> host update apply FULL_COMMIT_SHA`."
         )
 
 
@@ -2313,12 +2365,10 @@ def _validate_alert_pair(fleet: FleetConfig, report: ValidationReport) -> None:
     sender it cannot name, so both gaps are loud there — this says so before
     the first alert rather than at it. Gated like ``_validate_timers``: only a
     fleet whose timers are emitted has a fleet-timer alert to deliver."""
-    sd = fleet.system_defaults
-    if not (sd.enabled and sd.timers):
+    if not _fleet_timers_emitted(fleet):
         return
-    from .composer import fleet_alert_sender_state_dir
-
-    if fleet.telegram_group_chat_id and fleet_alert_sender_state_dir(fleet) is None:
+    chat = fleet.telegram_group_chat_id
+    if chat and fleet_alert_sender(fleet, str(chat)) is None:
         report.warn(
             "alert-unpaired",
             "telegram_group_chat_id: no declared channel bot is in the fleet chat "
@@ -2337,18 +2387,58 @@ def _validate_alert_pair(fleet: FleetConfig, report: ValidationReport) -> None:
         )
 
 
+def _fleet_timers_emitted(fleet: FleetConfig) -> bool:
+    """Whether this fleet's timers are composed, so it has fleet-timer alerts to send."""
+    sd = fleet.system_defaults
+    return bool(sd.enabled and sd.timers)
+
+
+def _validate_alert_sender(fleet: FleetConfig, report: ValidationReport) -> None:
+    """Warn where a fleet alert is sent as a bot that is not the fleet manager (#3127).
+
+    The sender is ``fleet_alert_sender``'s. The timers alert the fleet chat;
+    `fleet notify`, a failed job and a failed message write alert the manager's
+    own chat. A declared ``fleet_pulse`` pair sends those three, and fleet-pulse's
+    alerts: the one timer unit it is composed into. The other timers still alert
+    the fleet chat as this sender, so they are still warned.
+    This reads the configuration only: at send time the runtime also passes over
+    a manager whose channel state dir holds no token file, and logs that line."""
+    fp = fleet.fleet_pulse
+    declared_pair = fp is not None and bool(fp.escalation_chat_id)
+    uses: dict[str, tuple[AlertSender, list[str]]] = {}
+    chat = fleet.telegram_group_chat_id
+    if chat and _fleet_timers_emitted(fleet):
+        sender = fleet_alert_sender(fleet, str(chat))
+        if sender is not None and sender.bot_id != fleet.manager:
+            uses.setdefault(sender.bot_id, (sender, []))[1].append(
+                "the fleet-timer alerts to the fleet chat"
+                + (" other than fleet-pulse's" if declared_pair else ""))
+    target = None if declared_pair else manager_alert_target(fleet)
+    if target is not None and target[1].bot_id != fleet.manager:
+        uses.setdefault(target[1].bot_id, (target[1], []))[1].append(
+            "`fleet notify`, a failed job and a failed message write")
+    for bot_id, (sender, what) in uses.items():
+        report.warn(
+            "alert-sender",
+            f"{' and '.join(what)} are sent as '{bot_id}', not the fleet manager "
+            f"'{fleet.manager}': {sender.manager_why}. To send them as the manager, make "
+            "it a Telegram channel bot whose own chat is that chat (#3127)"
+        )
+
+
 def _validate_alert_target(fleet: FleetConfig, report: ValidationReport) -> None:
     """Warn where a fleet that uses Telegram leaves its alerts no Telegram target (#2654).
 
     `fleet notify`, a failed job's alert and a failed message write's alert go to
-    the declared ``fleet_pulse`` pair, else to the manager's own chat as the
-    manager's own bot (``manager_alert_target``). With neither they reach the
-    manager's pane only, which nobody reads when the manager's session is what is
-    down (#997). A chat declared without its sender is ``alert-unpaired``'s. A
-    fleet that configures no Telegram (no fleet chat, and no bot declares a
-    handle, a chat or a token) is not warned: its bots take the Telegram channel
-    by default, so the channel alone says nothing about whether Telegram is set
-    up, and a warning on every minimal manifest would be noise."""
+    the declared ``fleet_pulse`` pair, else to the manager's own chat, sent as
+    the manager's own bot or, when the manager cannot send there, the first other
+    channel bot in it (``manager_alert_target``, #3127). With neither they reach
+    the manager's pane only, which nobody reads when the manager's session is
+    what is down (#997). A chat declared without its sender is
+    ``alert-unpaired``'s. A fleet that configures no Telegram (no fleet chat, and
+    no bot declares a handle, a chat or a token) is not warned: its bots take the
+    Telegram channel by default, so the channel alone says nothing about whether
+    Telegram is set up, and a warning on every minimal manifest would be noise."""
     fp = fleet.fleet_pulse
     if (fp is not None and fp.escalation_chat_id) or manager_alert_target(fleet) is not None:
         return
@@ -2357,7 +2447,7 @@ def _validate_alert_target(fleet: FleetConfig, report: ValidationReport) -> None
             for bot in fleet.bots.values()):
         return
     if telegram_handle(fleet.bots[fleet.manager]) is None:
-        why, fix = "is not a Telegram channel bot", ""
+        why, fix = "is not a Telegram channel bot, nor is any other bot in its chat,", ""
     else:
         why = "has no Telegram chat (its telegram.chat_id or the fleet's telegram_group_chat_id)"
         fix = "set one of those, or "
@@ -2772,6 +2862,7 @@ def validate(
     _validate_timers(fleet, report)
     _validate_alert_pair(fleet, report)
     _validate_alert_target(fleet, report)
+    _validate_alert_sender(fleet, report)
     _validate_fleet_pulse_cap(fleet, report)
     # Resolved once for both rungs that ask (#1680) — the cascade shells out.
     # Gated on a leaf manager because neither rung can reach a doors-consuming

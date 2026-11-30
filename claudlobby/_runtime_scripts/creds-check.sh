@@ -19,13 +19,41 @@
 # `record_and_alert <provider> <status> <detail>`, or `record_probe` for what
 # the provider answered, then add it to the CHECKS list. Status is "ok" /
 # "fail" / "skip" / "unknown"
-# (skip = required env var missing — no transition alert, but re-surfaces
+# (skip = a missing value the check does not count as a fault: a canary
+# bot's Telegram token, and any token a direct run, which knows no
+# declarations, finds no value for — no transition alert, but re-surfaces
 # once it has persisted past day 3; unknown = the provider gave no verdict,
-# see record_probe; see next_alert_day).
+# see record_probe; see next_alert_day). A provider that keys on a library
+# credential asks `declared_by` first.
+#
+# A provider is checked only where the fleet DECLARES it (#1213). The selected
+# CLI reads the activated roster's declarations through the walk the reconcile
+# and doctor doors read too (#2968): the MCP fragments and integrations each
+# bot is equipped with, the GitHub App's variables for a bot routed through the
+# App (github_app:), the variable holding each org's push token in a bot's
+# git_credentials (#2969), and the variable holding a bot's Telegram token
+# (telegram.token_env). It passes them as `--declares VAR=SURFACE`. No check
+# reads a telegram/ declaration: check_telegram_tokens checks each channel bot
+# on its own, from its bot.conf, so a Telegram token has one row per bot. A
+# declared credential with no value is a FAIL, never a skip: the fleet said it
+# needs it. One no bot declares gets no probe and no row, so a fleet that never
+# wanted a provider never hears about it. A direct run has no declaration
+# source; it probes every provider and records a missing value as skip, as it
+# always did, and it checks no git_credentials token, since it knows none.
+#
+# State is per fleet (#1213): the selected CLI passes
+# state/creds-check/<fleet>.json (#1989), a direct run with a fleet writes
+# state/creds-check-state.<fleet>.json, and root mode keeps the one file it had.
 #
 # Env vars consulted (selected mode reads host/root/fleet tiers; a direct
 # source-only call reads its chosen .env file):
-#   GITHUB_PERSONAL_ACCESS_TOKEN   — fleet GitHub PAT
+#   GITHUB_PAT                     — the token the GitHub MCP server receives,
+#                                    and the one static token a selected tick
+#                                    probes for it (#2971); a direct run probes
+#                                    the first of GITHUB_PERSONAL_ACCESS_TOKEN,
+#                                    GITHUB_TOKEN and GITHUB_PAT with a value
+#   GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY_PATH
+#                                  — the GitHub App's, which mint its tokens
 #   RAILWAY_PERSONAL_TOKEN         — Railway ACCOUNT token; answers `me`
 #   RAILWAY_PERSONAL_PROJECT_TOKEN — Railway WORKSPACE token; answers
 #                                    `projects`, and CANNOT answer `me`
@@ -83,10 +111,15 @@ fi
 # (composer contract — same as fleet-pulse/log-rotate-fleet); the composed
 # unit env also carries CLAUDLOBBY_FLEET, the fallback for argless runs.
 # Used by the per-bot Telegram check to enumerate + namespace the right
-# fleet; other checks are fleet-agnostic.
+# fleet, and to choose the fleet's own state file.
 FLEET_ARG="${1:-${CLAUDLOBBY_FLEET:-}}"
 SELECTED_BOTS=""
 _cc_admitted=0
+# The credentials this fleet declares, one VAR=SURFACE per line, and whether
+# they are known. Only the selected CLI knows them; its list is complete, an
+# empty one included.
+_cc_declares=""
+_cc_declared_known=0
 if [ "${1:-}" = "--admitted-runtime" ]; then
     _claudlobby_parse_runtime_scope credentials "$LIB_DIR" "$@" || exit $?
     _cc_admitted=1
@@ -95,7 +128,16 @@ if [ "${1:-}" = "--admitted-runtime" ]; then
     for _cc_bot in ${_CL_RUNTIME_BOTS[@]+"${_CL_RUNTIME_BOTS[@]}"}; do
         SELECTED_BOTS="${SELECTED_BOTS}${SELECTED_BOTS:+$'\n'}$_cc_bot"
     done
+    _cc_declared_known=1
+    for _cc_decl in ${_CL_RUNTIME_DECLARES[@]+"${_CL_RUNTIME_DECLARES[@]}"}; do
+        _cc_declares="${_cc_declares}${_cc_declares:+$'\n'}$_cc_decl"
+    done
 fi
+# Fixed before any .env file is parsed: a tier cannot declare or undeclare.
+readonly _cc_declares _cc_declared_known
+case "$FLEET_ARG" in
+    */*|.|..) echo "creds-check: $FLEET_ARG cannot name a fleet" >&2; exit 2 ;;
+esac
 
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
@@ -136,12 +178,38 @@ if [ -z "$ENV_FILE" ] && [ -n "$FLEET_ARG" ]; then
 fi
 ENV_FILE="${ENV_FILE:-$CLAUDLOBBY_ROOT/.env}"
 LOG="${CLAUDLOBBY_CREDS_LOG:-$CLAUDLOBBY_ROOT/state/logs/creds-check.log}"
-STATE="${CLAUDLOBBY_CREDS_STATE:-$CLAUDLOBBY_ROOT/state/creds-check-state.json}"
+# One state file per fleet (#1213). The default used to be one file for the
+# host, so fleets ticking minutes apart overwrote each other's verdict on the
+# same keys: a run reset on every flip, the skip escalation never reached day 3
+# and a dead token alerted as a fresh FAIL at age 0 each day. The selected CLI
+# has passed a file per fleet since #1989; a direct run keeps a file of its
+# own, apart from that one, because it reads one .env file where the selected
+# run reads the tier cascade, and neither should reset the other's run. The
+# keys carry no fleet (the file is the fleet scope), so a selected run keeps
+# its age across this update; a direct run starts its fleet file fresh, and
+# the old host file is left as it was.
+if [ -n "$FLEET_ARG" ]; then
+    STATE="${CLAUDLOBBY_CREDS_STATE:-$CLAUDLOBBY_ROOT/state/creds-check-state.$FLEET_ARG.json}"
+else
+    STATE="${CLAUDLOBBY_CREDS_STATE:-$CLAUDLOBBY_ROOT/state/creds-check-state.json}"
+fi
 mkdir -p "$(dirname "$STATE")"
 TG_POST="$LIB_DIR/tg-post.sh"
 
 # Schedulers (launchd / systemd timer) start with a minimal PATH; .env is
 # the source of truth for runtime credentials. Parse it safely before any check.
+#
+# A tier line that assigns a name made readonly before the tiers are
+# read stops bash at that line, before any probe or state write. bash 3.2, the
+# macOS /bin/bash, then exits 0, which reads as a clean tick, so this window
+# makes any stop while the tiers are read exit 2 and say why. It keeps the
+# EXIT cleanup lib-common.sh set, as that file asks, and restores it after.
+_cc_tiers_stopped() {
+    _lc_cleanup
+    echo "creds-check: the tick stopped while reading the .env tiers, before any probe (a tier may not assign a name the check holds fixed)" >&2
+    exit 2
+}
+trap '_cc_tiers_stopped' EXIT
 if [ "$_cc_admitted" -eq 1 ]; then
     # A tier cannot redirect a selected probe after its paths were checked.
     readonly CLAUDLOBBY_ROOT FLEET_ROOT FLEET_ARG LIB_DIR \
@@ -171,6 +239,7 @@ if [ "$_cc_admitted" -eq 1 ]; then
 else
     parse_env_file "$ENV_FILE"
 fi
+trap '_lc_cleanup' EXIT
 
 JQ="$(command -v jq || echo "${_HOMEBREW:-/usr/local}/bin/jq")"
 CURL="$(command -v curl || echo /usr/bin/curl)"
@@ -181,6 +250,28 @@ mkdir -p "$(dirname "$LOG")"
 ts() { date -Iseconds; }
 log() { printf '%s %s\n' "$(ts)" "$*" >> "$LOG"; }
 _lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }  # bash 3.2 has no ${var,,}
+
+# declared_by VAR...: print the library surfaces (mcp/github,
+# integration/railway) through which this fleet declares any of VAR...,
+# comma-separated and each once; return 1 when it declares none of them. Read
+# it only when _cc_declared_known is 1: a direct run knows no declarations.
+declared_by() {
+    local line var out=""
+    while IFS= read -r line; do
+        for var in "$@"; do
+            if [ "${line%%=*}" = "$var" ]; then
+                case ", $out, " in
+                    *", ${line#*=}, "*) ;;
+                    *) out="${out:+$out, }${line#*=}" ;;
+                esac
+            fi
+        done
+    done <<EOF
+$_cc_declares
+EOF
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
 
 # ---------------------------------------------------------------------
 # State + alert plumbing
@@ -349,6 +440,32 @@ record_and_alert() {
     fi
 }
 
+# Remove one provider's row: the critical section run under with_lock.
+_drop_state() {
+    local provider="$1"
+    if "$JQ" --arg k "$provider" 'del(.[$k])' "$STATE" > "$STATE.tmp"; then
+        mv "$STATE.tmp" "$STATE"
+    else
+        rm -f "$STATE.tmp"
+        log "STATE WRITE FAILED for $provider — its row was not removed"
+    fi
+}
+
+# not_declared <provider> <what>: no bot of this fleet declares <what>, so the
+# provider gets no probe, no row and no alert (#1213). A row an earlier tick
+# wrote, before the declarations were read, is removed, so the state file
+# holds only what this fleet checks; its run ends without an alert, since the
+# fleet no longer asks for that credential.
+not_declared() {
+    local provider="$1" what="$2"
+    if "$JQ" -e --arg k "$provider" 'has($k)' "$STATE" >/dev/null 2>&1; then
+        with_lock "$STATE.lock" _drop_state "$provider"
+        log "$provider not checked: no bot of this fleet declares $what; its earlier row is removed"
+    else
+        log "$provider not checked: no bot of this fleet declares $what"
+    fi
+}
+
 # ---------------------------------------------------------------------
 # What a probe learned: a rejection, or no verdict at all (#2424)
 # ---------------------------------------------------------------------
@@ -422,44 +539,55 @@ provider_incident() {
     cat "$cache"
 }
 
-# record_probe <key> <provider> <noanswer|reject> <detail>: record a probe that
-# did not succeed, for the credential under state key <key>, as above.
-# <provider> names the status page to read: railway, github or telegram.
-record_probe() {
-    local key="$1" provider="$2" outcome="$3" detail="$4" incident
+# probe_verdict <provider> <noanswer|reject> <detail>: the verdict on a probe
+# that did not succeed, as above, left in _pv_status, _pv_detail and
+# _pv_reason (empty but for an unknown). <provider> names the status page to
+# read: railway, github or telegram. It records nothing, so a row that probes
+# two credentials can record one verdict for both (check_github_pat).
+probe_verdict() {
+    local provider="$1" outcome="$2" incident
+    _pv_detail="$3" _pv_reason=""
     if [ "$outcome" = "noanswer" ]; then
-        record_and_alert "$key" "unknown" "$detail" "no_answer"
-        return
+        _pv_status="unknown" _pv_reason="no_answer"
+        return 0
     fi
     incident="$(provider_incident "$provider")"
     if [ -n "$incident" ]; then
-        record_and_alert "$key" "unknown" \
-            "$detail, during an open incident on the provider's API: $incident" "provider_degraded"
+        _pv_status="unknown" _pv_reason="provider_degraded"
+        _pv_detail="$_pv_detail, during an open incident on the provider's API: $incident"
     else
-        record_and_alert "$key" "fail" "$detail"
+        _pv_status="fail"
     fi
+}
+
+# record_probe <key> <provider> <noanswer|reject> <detail>: record that
+# verdict for the credential under state key <key>.
+record_probe() {
+    probe_verdict "$2" "$3" "$4"
+    record_and_alert "$1" "$_pv_status" "$_pv_detail" "$_pv_reason"
 }
 
 # ---------------------------------------------------------------------
 # Provider checks
 # ---------------------------------------------------------------------
 
-# App-auth P4 (#1274): probe a fleet that mints App installation tokens at
-# use time instead of holding a static PAT. Reached only when GITHUB_APP_*
-# config is present (the gate is in check_github_pat), so an App-less fleet
-# never lands here even though the helper ships estate-wide in lib/.
-_check_github_app() {
+# App-auth P4 (#1274): the verdict on a fleet that mints App installation
+# tokens at use time instead of holding a static PAT, left in _pv_* (see
+# probe_verdict). Reached only when all three GITHUB_APP_* have a value (the
+# callers check), so an App-less fleet never lands here even though the helper
+# ships estate-wide in lib/.
+_github_app_verdict() {
     # Mint helper-DIRECT via the P1 mint CLI (D1: never `git credential fill`,
     # whose pathless context would serve whatever ambient config answers). A
     # mint failure has already emitted an auth_mint_failed event from the
     # helper, so this records the fleet-level verdict without re-alerting it.
     # A failed mint cannot say whether GitHub refused it or never answered, so
-    # it reads as a rejection and GitHub's status page decides (record_probe).
+    # it reads as a rejection and GitHub's status page decides (probe_verdict).
     local token
     if ! token="$("$LIB_DIR/mint-github-token.sh" 2>/dev/null)" || [ -z "$token" ]; then
-        record_probe "github_pat" github reject \
+        probe_verdict github reject \
             "GITHUB_APP_* configured but installation-token mint failed (see auth_mint_failed events)"
-        return
+        return 0
     fi
     # Probe an authenticated INSTALLATION endpoint. /user 403s a ghs_ token
     # ('Resource not accessible by integration'), so it cannot be reused here
@@ -478,37 +606,31 @@ _check_github_app() {
         https://api.github.com/installation/repositories 2>"$curl_err_file")" \
         || code="curl_err($(head -c 120 "$curl_err_file"))"
     case "$code" in
-        200) record_and_alert "github_pat" "ok" "App installation token OK (HTTP 200 on /installation/repositories)" ;;
-        401) record_probe "github_pat" github reject "App token HTTP 401 — JWT/mint rejected (wrong key, revoked, or clock skew)" ;;
-        403) record_probe "github_pat" github reject "App token HTTP 403 — installation lacks repository scope, or a secondary rate-limit" ;;
-        *)   record_probe "github_pat" github "$(probe_outcome "$code")" "App token probe: HTTP $code on /installation/repositories" ;;
+        200) _pv_status="ok" _pv_reason=""
+             _pv_detail="App installation token OK (HTTP 200 on /installation/repositories)" ;;
+        401) probe_verdict github reject "App token HTTP 401 — JWT/mint rejected (wrong key, revoked, or clock skew)" ;;
+        403) probe_verdict github reject "App token HTTP 403 — installation lacks repository scope, or a secondary rate-limit" ;;
+        *)   probe_verdict github "$(probe_outcome "$code")" "App token probe: HTTP $code on /installation/repositories" ;;
     esac
 }
 
-check_github_pat() {
-    local token="${GITHUB_PERSONAL_ACCESS_TOKEN:-${GITHUB_TOKEN:-${GITHUB_PAT:-}}}"
-    if [ -z "$token" ]; then
-        # No static token — but an App-mode fleet mints one at use time. Gate
-        # on CONFIG presence (all three vars), never on the helper file: the
-        # helper is a shared-lib/ install, so file-existence would make every
-        # App-less fleet attempt a doomed mint. This is the App half of #1213's
-        # 'a declared integration is a fail, not a skip' — the fleet declared
-        # App auth, so absence of a working token is a fail, not a skip.
-        # Boundary: reads only the .env tier (the vars are exported by
-        # parse_env_file above), so a manual setup that put GITHUB_APP_* ONLY
-        # in the helper's ~/.config/claudlobby/github-app.conf fallback reads
-        # as skip here — composed fleets always wire .env, so this bites only
-        # hand-configured operator/cron installs.
-        if [ -n "${GITHUB_APP_ID:-}" ] && [ -n "${GITHUB_APP_INSTALLATION_ID:-}" ] \
-                && [ -n "${GITHUB_APP_PRIVATE_KEY_PATH:-}" ]; then
-            _check_github_app
-            return
-        fi
-        record_and_alert "github_pat" "skip" "no GITHUB_PERSONAL_ACCESS_TOKEN and no GITHUB_APP_* config"
-        return
-    fi
-    local code
-    local curl_err_file auth_cfg
+# _github_app_missing: the GITHUB_APP_* variables with no value, comma
+# separated, and nothing when all three have one. The App is gated on this
+# CONFIG, never on the helper file: the helper is a shared-lib/ install, so
+# file-existence would make every App-less fleet attempt a doomed mint.
+_github_app_missing() {
+    local var out=""
+    for var in GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PATH; do
+        [ -n "${!var:-}" ] || out="${out:+$out, }$var"
+    done
+    printf '%s' "$out"
+}
+
+# _github_token_verdict VAR: the verdict on the static token VAR holds,
+# probed on /user, left in _pv_*.
+_github_token_verdict() {
+    local var="$1" token code curl_err_file auth_cfg
+    token="${!var:-}"
     curl_err_file=$(safe_mktemp)
     # auth_curl_cfg (lib-common, App-auth P1): the one owner of the
     # tokens-never-ride-argv invariant, escaping included.
@@ -521,10 +643,195 @@ check_github_pat() {
         https://api.github.com/user 2>"$curl_err_file")" \
         || code="curl_err($(head -c 120 "$curl_err_file"))"
     if [ "$code" = "200" ]; then
-        record_and_alert "github_pat" "ok" "HTTP 200"
+        _pv_status="ok" _pv_detail="HTTP 200" _pv_reason=""
     else
-        record_probe "github_pat" github "$(probe_outcome "$code")" "HTTP $code on /user"
+        probe_verdict github "$(probe_outcome "$code")" "HTTP $code on /user"
     fi
+}
+
+# A direct run reads no declarations, so it knows no consumer to match: it
+# probes the first of GITHUB_PERSONAL_ACCESS_TOKEN, GITHUB_TOKEN and GITHUB_PAT
+# with a value, else a complete App config, else records skip, as it did
+# before #2971. Boundary: it reads only the .env tier (the vars are exported
+# by parse_env_file above), so a manual setup that put GITHUB_APP_* ONLY in
+# the helper's ~/.config/claudlobby/github-app.conf fallback reads as skip
+# here; composed fleets always wire .env, so this bites only hand-configured
+# operator/cron installs.
+_check_github_direct() {
+    local var
+    for var in GITHUB_PERSONAL_ACCESS_TOKEN GITHUB_TOKEN GITHUB_PAT; do
+        if [ -n "${!var:-}" ]; then
+            _github_token_verdict "$var"
+            record_and_alert "github_pat" "$_pv_status" "$_pv_detail" "$_pv_reason"
+            return
+        fi
+    done
+    if [ -z "$(_github_app_missing)" ]; then
+        _github_app_verdict
+        record_and_alert "github_pat" "$_pv_status" "$_pv_detail" "$_pv_reason"
+        return
+    fi
+    record_and_alert "github_pat" "skip" "no GITHUB_PERSONAL_ACCESS_TOKEN and no GITHUB_APP_* config"
+}
+
+# The GitHub row. A selected tick probes what each surface that declares a
+# GitHub credential hands its consumer (#2971):
+#   - for GITHUB_PAT (the GitHub MCP, mcp/github), GITHUB_PAT itself: the
+#     server receives that one token, its fragment (library/mcp/github.json)
+#     setting the server's GITHUB_PERSONAL_ACCESS_TOKEN from it, so a value
+#     in GITHUB_PERSONAL_ACCESS_TOKEN or GITHUB_TOKEN never reaches it;
+#   - for the App's three variables (its MCP fragment, or a bot routed through
+#     it with github_app:), the App, even beside a static token: they mint
+#     the tokens their consumers use.
+# Before, the row probed the first of those three static tokens with a value
+# and reached the App only when none had one, so a GITHUB_TOKEN beside an
+# empty GITHUB_PAT read ok while the server started with no token, and a
+# static token kept a declared App from being probed. A fleet that declares
+# both gets both probed in the one row, which records the worse verdict (a
+# fail, then an unknown) and names each in its detail.
+check_github_pat() {
+    local pat_by="" app_by="" missing="" var stray="" status="" reason=""
+    local pat_status="" pat_detail="" pat_reason="" app_status="" app_detail="" app_reason=""
+    if [ "$_cc_declared_known" -ne 1 ]; then
+        _check_github_direct
+        return
+    fi
+    # The GitHub MCP declares GITHUB_PAT, and the App MCP or a bot routed
+    # through the App (github_app:) the GITHUB_APP_* trio (#1213): a fleet
+    # that declares none of them has no GitHub credential to check.
+    pat_by="$(declared_by GITHUB_PAT)" || pat_by=""
+    app_by="$(declared_by GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
+        GITHUB_APP_PRIVATE_KEY_PATH)" || app_by=""
+    if [ -z "$pat_by$app_by" ]; then
+        not_declared "github_pat" "GITHUB_PAT or GITHUB_APP_*"
+        return
+    fi
+    if [ -n "$pat_by" ]; then
+        # This row covers GITHUB_PAT, value or none, so a git_credentials push
+        # token in it is not checked again (#2969).
+        _cc_github_pat_var="GITHUB_PAT"
+        if [ -n "${GITHUB_PAT:-}" ]; then
+            _github_token_verdict GITHUB_PAT
+        else
+            # Declared and absent is a FAIL, never a skip (#1213). An empty
+            # token does not stop the GitHub MCP: it starts and calls GitHub
+            # with no credential, so public reads succeed and writes fail, and
+            # it looks healthy. A token in one of the other two variables is
+            # named, since that is where the value went.
+            for var in GITHUB_PERSONAL_ACCESS_TOKEN GITHUB_TOKEN; do
+                [ -z "${!var:-}" ] || stray="${stray:+$stray and }$var"
+            done
+            _pv_status="fail" _pv_reason=""
+            _pv_detail="declared by $pat_by, but GITHUB_PAT has no value at the host, root or fleet tier"
+            case "$stray" in
+                '') ;;
+                *' and '*) _pv_detail="$_pv_detail ($stray have values, which are not read in its place)" ;;
+                *) _pv_detail="$_pv_detail ($stray has a value, which is not read in its place)" ;;
+            esac
+        fi
+        pat_status="$_pv_status" pat_detail="$_pv_detail" pat_reason="$_pv_reason"
+    fi
+    if [ -n "$app_by" ]; then
+        missing="$(_github_app_missing)"
+        if [ -z "$missing" ]; then
+            _github_app_verdict
+        else
+            # Declared with a variable missing is a FAIL too: the App cannot mint.
+            _pv_status="fail" _pv_reason=""
+            _pv_detail="declared by $app_by, but no value at the host, root or fleet tier for $missing"
+        fi
+        app_status="$_pv_status" app_detail="$_pv_detail" app_reason="$_pv_reason"
+    fi
+    if [ -z "$app_by" ]; then
+        record_and_alert "github_pat" "$pat_status" "$pat_detail" "$pat_reason"
+    elif [ -z "$pat_by" ]; then
+        record_and_alert "github_pat" "$app_status" "$app_detail" "$app_reason"
+    else
+        status="ok"
+        if [ "$pat_status" = "fail" ] || [ "$app_status" = "fail" ]; then
+            status="fail"
+        elif [ "$pat_status" = "unknown" ]; then
+            status="unknown" reason="$pat_reason"
+        elif [ "$app_status" = "unknown" ]; then
+            status="unknown" reason="$app_reason"
+        fi
+        record_and_alert "github_pat" "$status" \
+            "GITHUB_PAT: $pat_detail; GITHUB_APP_*: $app_detail" "$reason"
+    fi
+}
+
+# The variables this fleet declares as push tokens through git_credentials
+# (#2969), each once, one a line: a bot maps each GitHub org to the variable
+# holding its token, and the selected CLI declares that variable as
+# VAR=git_credentials/<org>.
+_git_credential_vars() {
+    local line
+    while IFS= read -r line; do
+        case "${line#*=}" in
+            git_credentials/*) printf '%s\n' "${line%%=*}" ;;
+        esac
+    done <<EOF | LC_ALL=C sort -u
+$_cc_declares
+EOF
+}
+
+# One push token, probed as check_github_pat probes a token, under a row of its
+# own: one dead token among several working ones is not "GitHub is broken"
+# (check_railway_token). The composed git config reads exactly this variable
+# at push time, so its own value is what is probed.
+_check_one_git_token() {
+    local varname="$1" provider="git_credentials_$1" token surfaces code curl_err_file auth_cfg
+    surfaces="$(declared_by "$varname")" || surfaces="git_credentials"
+    token="${!varname:-}"
+    if [ -z "$token" ]; then
+        # Declared and absent is a FAIL, never a skip (#1213).
+        record_and_alert "$provider" "fail" \
+            "$varname is declared by $surfaces but has no value at the host, root or fleet tier"
+        return
+    fi
+    curl_err_file=$(safe_mktemp)
+    auth_cfg="$(auth_curl_cfg \
+        "Authorization: Bearer $token" \
+        "Accept: application/vnd.github+json")"
+    code="$("$CURL" -sS -o /dev/null -w '%{http_code}' \
+        --config "$auth_cfg" \
+        --max-time 10 \
+        https://api.github.com/user 2>"$curl_err_file")" \
+        || code="curl_err($(head -c 120 "$curl_err_file"))"
+    if [ "$code" = "200" ]; then
+        record_and_alert "$provider" "ok" "$varname (declared by $surfaces): HTTP 200"
+    else
+        record_probe "$provider" github "$(probe_outcome "$code")" \
+            "$varname (declared by $surfaces): HTTP $code on /user"
+    fi
+}
+
+# Each push token a bot of this fleet names in git_credentials (#2969). Before
+# it, a token no bot otherwise declared got no probe, no row and no alert, and
+# the first sign of a dead one was a failed git push. GITHUB_PAT, which the
+# GitHub row covers whenever a bot declares it (#2971), is not probed again,
+# and the log says it was checked as github_pat. A row for a token no bot names
+# any more is removed, as not_declared removes a provider row. A direct run
+# knows no declarations, so it checks none.
+check_git_credentials() {
+    local varname keep=" " stale named=0
+    [ "$_cc_declared_known" -eq 1 ] || return 0
+    for varname in $(_git_credential_vars); do
+        named=1
+        if [ "$varname" = "$_cc_github_pat_var" ]; then
+            log "git_credentials: $varname is checked as github_pat"
+            continue
+        fi
+        keep="${keep}git_credentials_$varname "
+        _check_one_git_token "$varname"
+    done
+    [ "$named" -eq 1 ] \
+        || log "git_credentials not checked: no bot of this fleet names a push token in git_credentials"
+    for stale in $("$JQ" -r 'keys[] | select(startswith("git_credentials_"))' "$STATE" 2>/dev/null || true); do
+        case "$keep" in *" $stale "*) continue ;; esac
+        with_lock "$STATE.lock" _drop_state "$stale"
+        log "$stale not checked: no bot of this fleet names it in git_credentials; its earlier row is removed"
+    done
 }
 
 # The Railway tokens a fleet may declare, and the query each is DEFINITIONALLY
@@ -552,13 +859,25 @@ SPEC
 # One Railway token, probed with its own query. Records under its own key.
 _check_one_railway_token() {
     local varname="$1" query="$2" scope="$3"
-    local provider token resp_body code curl_err_file auth_cfg
+    local provider token surfaces="" resp_body code curl_err_file auth_cfg
     provider="railway_$(_lc "${varname#RAILWAY_}")"
+    # The Railway integration declares both tokens (#1213): a fleet whose bots
+    # are not equipped with it gets no Railway probe and no Railway row.
+    if [ "$_cc_declared_known" -eq 1 ] && ! surfaces="$(declared_by "$varname")"; then
+        not_declared "$provider" "$varname"
+        return
+    fi
     # Indirect expansion: bash 3.2 has no nameref, and this file targets it.
     eval "token=\"\${$varname:-}\""
 
     if [ -z "$token" ]; then
-        record_and_alert "$provider" "skip" "$varname not declared"
+        if [ -n "$surfaces" ]; then
+            # Declared and absent is a FAIL, never a skip (#1213).
+            record_and_alert "$provider" "fail" \
+                "$varname is declared by $surfaces but has no value at the host, root or fleet tier"
+        else
+            record_and_alert "$provider" "skip" "$varname has no value (a direct run reads no declarations)"
+        fi
         return
     fi
 
@@ -665,9 +984,15 @@ check_telegram_tokens() {
                 continue
             fi
             # Configured for Telegram but no credential reaches it: an
-            # outage, not a skip — alert.
-            record_and_alert "$key" "fail" \
-                "token resolves empty across env tiers (var named in bot.conf)"
+            # outage, not a skip — alert. A name that is not a variable name
+            # is said as such, never repeated (#2975).
+            if [ "$(resolve_bot_telegram_token "$d" --cause)" = not_a_name ]; then
+                record_and_alert "$key" "fail" \
+                    "TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read"
+            else
+                record_and_alert "$key" "fail" \
+                    "token resolves empty across env tiers (var named in bot.conf)"
+            fi
             continue
         fi
 
@@ -748,14 +1073,17 @@ else
 fi
 
 # resolve_delivery_token sets _delivery_token / _delivery_state_dir /
-# _delivery_bot to the first declared channel bot IN the resolved chat (its own
-# TELEGRAM_GROUP_CHAT_ID is that chat) whose token getMe confirms live, the token
+# _delivery_bot to the first bot the resolver could pair with the resolved chat
+# (_alert_sender_unfit: declared, a channel bot, its own TELEGRAM_GROUP_CHAT_ID
+# that chat, a channel state dir) whose token getMe confirms live, the token
 # resolved through the token SSOT (resolve_bot_telegram_token, which reaches the
-# fleet's real tokens). That is #542's skip of a dead sender, kept INSIDE the
-# pair: a live token of a bot outside the chat is the split that silenced one
-# fleet's alerts for two months while getMe called it healthy (#1771). All empty
-# when no bot in the chat has a live token -- tg-post then reads the pair's own
-# state dir, and check_alert_pair reports what is wrong.
+# fleet's real tokens), taken in alert_sender_order: the fleet manager first,
+# then by name, the order the resolver picks a sender in (#3127). That is #542's
+# skip of a dead sender, kept INSIDE the pair: a live token of a bot outside the
+# chat is the split that silenced one fleet's alerts for two months while getMe
+# called it healthy (#1771). All empty when no bot in the chat has a live token
+# -- tg-post then reads the pair's own state dir, and check_alert_pair reports
+# what is wrong.
 resolve_delivery_token() {
     _delivery_token=""
     _delivery_state_dir=""
@@ -766,11 +1094,11 @@ resolve_delivery_token() {
     [ -d "$_dir" ] || return 0
     _fdir="$(check_fleet_dir)" || _fdir="$CLAUDLOBBY_ROOT/local/$FLEET_ARG"
     _declared="${SELECTED_BOTS:-$(parse_fleet_bots "$_fdir/fleet.yaml")}"
-    for _d in "$_dir"/*/; do
-        [ -f "$_d/bot.conf" ] || continue
-        bot_in_fleet "$(basename "$_d")" "$_declared" || continue
-        [ -n "$(bot_conf_get "$_d" TELEGRAM_BOT_HANDLE "")" ] || continue
-        [ "$(bot_conf_get "$_d" TELEGRAM_GROUP_CHAT_ID "")" = "$_alert_chat_id" ] || continue
+    # The list rides fd 3, so a probe in the loop body that reads stdin cannot
+    # swallow the rest of it.
+    while IFS= read -r _d <&3; do
+        [ -n "$_d" ] || continue
+        [ -z "$(_alert_sender_unfit "$_d" "$_alert_chat_id" "$_declared")" ] || continue
         _tok="$(resolve_bot_telegram_token "$_d")" || true
         [ -n "$_tok" ] || continue
         if [ "$(_telegram_api "$_tok" getMe | "$JQ" -r '.ok // false' 2>/dev/null)" = "true" ]; then
@@ -779,7 +1107,9 @@ resolve_delivery_token() {
             _delivery_bot="$(basename "$_d")"
             return 0
         fi
-    done
+    done 3<<EOF
+$(alert_sender_order "$_dir")
+EOF
 }
 
 # The sender's token, exported with ITS state dir so record_and_alert's tg-post
@@ -842,7 +1172,10 @@ check_alert_pair() {
 # Run all checks
 # ---------------------------------------------------------------------
 
-CHECKS=(check_github_pat check_railway_token check_telegram_tokens check_alert_pair)
+# Set by check_github_pat to GITHUB_PAT when a bot declares it, the GitHub row
+# then covering it; read by check_git_credentials.
+_cc_github_pat_var=""
+CHECKS=(check_github_pat check_git_credentials check_railway_token check_telegram_tokens check_alert_pair)
 
 for fn in "${CHECKS[@]}"; do
     "$fn" || log "$fn raised (non-fatal)"

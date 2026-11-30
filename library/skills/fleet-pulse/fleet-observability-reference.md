@@ -8,9 +8,9 @@ Reference that the `fleet-observability` protocol points to: the event writers a
 |--------|--------|-----------|--------------|
 | Bot vitals | `claudlobby/_runtime_scripts/bot-vitals.sh` | Every tool call (Claude Code hook) | `vitals` |
 | Fleet pulse | `claudlobby fleet pulse` (private `claudlobby/_runtime_scripts/fleet-pulse.sh` sweep) | Cron (every 5 min) | `pulse` |
-| Keepalive | `claudlobby/_runtime_scripts/keepalive.sh` | Every keepalive run (60s timer) | `keepalive` — `bot.heartbeat` / `bot.session_up` samples and `keepalive_*` and `bridge_heal` events on the plane, plus the `data/.idle` and `data/.last-no-turn` markers, and `data/.limit` while a usage limit holds the bot (#996) |
+| Keepalive | `claudlobby/_runtime_scripts/keepalive.sh` | Every keepalive run (60s timer) | `keepalive` — `bot.heartbeat` / `bot.session_up` samples and `keepalive_*` and `bridge_heal` events on the plane, plus the `data/.idle`, `data/.last-no-turn`, `data/.observed` and `data/.observed-since` markers, and `data/.limit` while a usage limit holds the bot (#996) |
 
-The idle marker is a special case: keepalive touches `data/.idle` when it classifies a pane as IDLE and removes it on BUSY. Fleet-pulse compares `.idle` mtime vs `.last-tool-call` mtime to determine idle state without parsing panes. keepalive also touches `data/.last-no-turn` on every tick that sees no turn running (IDLE, HELD or LIMIT) and never removes it, and `activity_stuck` times a stall from the later of `.last-no-turn` and `.last-tool-call`.
+The idle marker is a special case: keepalive touches `data/.idle` when it classifies a pane as IDLE and removes it on BUSY. Fleet-pulse compares `.idle` mtime vs `.last-tool-call` mtime to determine idle state without parsing panes. keepalive also touches `data/.last-no-turn` on every tick that sees no turn running (IDLE, HELD or LIMIT) and never removes it. It touches `data/.observed` on every tick that settles a verdict on a live session, and `data/.observed-since` on its first such tick and on the first after a silence longer than `OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD` (default 600 s). `activity_stuck` is judged only while `.observed` is within `KEEPALIVE_ACTIVE_WINDOW_S` (default 180 s), and times a stall from the latest of `.last-tool-call`, `.last-no-turn`, `.observed-since` and the session's `.spawn`.
 
 ## Where to Read
 
@@ -21,9 +21,11 @@ The idle marker is a special case: keepalive touches `data/.idle` when it classi
 Each row in the protocol keeps what its event means and what the manager does; the rest of the row is here.
 
 - `activity_stuck` — Uses marker-file mtime comparison, not pane regex.
+- `keepalive_silent` — fleet-pulse keeps the epoch it first saw each live, supervised bot unwatched in `state/pulse/<fleet>.<bot>.unwatched`, and the bots the open episode names in `<fleet>.keepalive_silent.named`; a bot not among them sends the alert again at once. It is raised through the FLEET ALERT primitive, so it reaches the manager's pane and the alert channel. The threshold is each bot's own (`OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD`; at `0` the sweep names the bot on stderr instead).
 - `usage_limit_held` — `reset` and `reset_epoch` name when it was due; `resume` says whether keepalive's one resume is `off`, `armed`, or already `tried`. While the menu is up, typed text goes to the menu, not the bot, so the framework's own sends refuse rather than type into it.
 - `pane_stuck` — Note: a live spinner animates the pane, so an animated-but-hung bot shows up as `activity_stuck`, not `pane_stuck`.
 - `crash_loop` — Before #1769 this read as "boot in flight" indefinitely and paged no one.
+- `bot_subreaper_missing` — `data.server` is the session's tmux server and `data.parent` the process it runs under (#2184). Every sweep that reads it records it, and the push is once an episode (#2892). A sweep that reads the session under its subreaper again ends the episode, and so does a read that gives no verdict, since `bot_subreaper_lost` prints nothing for either; a sweep with no live session leaves it open. A sweep that reads the loss with the push off ends it too. The push goes to the manager's session (#831): a worker's restart leaves that unchanged, so the debounce holds the push until the re-notify window passes, while the manager's own restart changes it, which fires the push at the next sweep: the first change at once, and later ones no more than once per re-arm window (`FLEET_PULSE_REARM_WINDOW_S`, 1800 s by default; #1088).
 - `browser_outside_render` — `owner` names the bot whose session started it (a login CLI, an Artifact preview, `claudlobby plane open`, a render run without the render profile); `owner: null` means no bot did (the desktop session, or a bot session that has since ended). The payload also carries `pid`, `age_s`, `processes`, `pss_mib` and its cgroup `unit`.
 - `unit_failed` — `data.surface` and `data.detail` say what was read: systemd's `ActiveState=failed` with its `Result`, or launchd's last exit status.
 - `compaction_sent` — It carries the request, the host compaction slot's lease and each guard's reading.
@@ -38,13 +40,13 @@ Once it has been stopped `fleet_pulse.stopped_remind_days` days (default 3, `0` 
 
 ## Active Notifications (push)
 
-Reading events at decision points is the default, but silent stalls — the reason `activity_stuck` exists — are exactly the case where a manager *can't* rely on remembering to poll. So `fleet-pulse.sh` also **pushes** a one-line note into your tmux session for the findings that need you (`crash_loop`, `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `input_held`, `usage_limit_held`, `activity_stuck`, `pane_unknown`, `overdue_dispatch`, `browser_outside_render` once per browser, and `worker_unassigned` where `OBSERVABILITY_UNASSIGNED_CHECK=1` arms it), debounced to once per episode:
+Reading events at decision points is the default, but silent stalls — the reason `activity_stuck` exists — are exactly the case where a manager *can't* rely on remembering to poll. So `fleet-pulse.sh` also **pushes** a one-line note into your tmux session for the findings that need you (`crash_loop`, `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `input_held`, `usage_limit_held`, `activity_stuck`, `pane_unknown`, `overdue_dispatch`, `browser_outside_render` once per browser, `bot_subreaper_missing` unless the bot's `OBSERVABILITY_SUBREAPER_PUSH=0` turns it off, and `worker_unassigned` where `OBSERVABILITY_UNASSIGNED_CHECK=1` arms it), debounced to once per episode:
 
 ```
 [FLEET-PULSE] <bot> activity_stuck — no tool calls for 11400s while not idle (likely hung mid-task)
 ```
 
-**An alert about you, the fleet manager, also posts to the fleet's alert channel**, once an episode (#997). Its push lands in your own pane, and when your pane is the one that cannot act, nobody else in the fleet sees it. The post goes through the escalation's chat and sender. The reminder about a bot stopped on purpose posts nothing.
+**An alert about you, the fleet manager, also posts to the fleet's alert channel**, once an episode (#997). Its push lands in your own pane, and when your pane is the one that cannot act, nobody else in the fleet sees it. The post goes through the escalation's chat and sender. The reminder about a bot stopped on purpose posts nothing, and neither does `bot_subreaper_missing` about you: your pane can act on that one.
 
 **Not yet captured via hooks:** several fleet-health signals are not derivable from the Claude Code PreToolUse/PostToolUse hook payload.
 
@@ -69,7 +71,7 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `session_missing`, `service_down`, `unit_missing`, `bridge_down`, `crash_loop`, `activity_stuck`, `input_held`, `usage_limit_held`, `pane_unknown`, `overdue_dispatch` | fleet-pulse, per bot | the bot |
 | `rc_timeout` | `start-bot.sh`, once per (re)start | the bot |
 | `script_error` | a runtime script's ERR trap | its bot; the fleet or the host for a script with none |
-| `bridge_down`, `channel_refused`, `reload_failed`, `restart_failed`, `keepalive_failed`, `alert_target_refused`, `alert_pair_unreachable`, `fleet_alert` | a FLEET ALERT raised with a fleet in scope: a fleet job, a bot's bring-up or keepalive, `fleet notify --level alert` (`fleet_alert`) | the fleet, read as bot `fleet` |
+| `bridge_down`, `channel_refused`, `reload_failed`, `plugin_update_failed`, `restart_failed`, `keepalive_failed`, `keepalive_silent`, `alert_target_refused`, `alert_pair_unreachable`, `fleet_alert` | a FLEET ALERT raised with a fleet in scope: a fleet job, a bot's bring-up or keepalive, `fleet notify --level alert` (`fleet_alert`) | the fleet, read as bot `fleet` |
 | `unit_failed` | fleet-pulse, once an episode, for an owned unit in the failed state (#2532) | the fleet for one of its own units (bot `fleet`); the host for a host unit |
 | `compaction_not_proven` | keepalive, once a request: no compaction proven within 10 minutes of the `/compact` it typed (#1053) | the bot |
 | `rolling_restart_stalled` | a FLEET ALERT from `rolling-restart.sh` when a roll halts | the fleet of the shell that ran it, else the host: not the fleet it was rolling (#2112) |

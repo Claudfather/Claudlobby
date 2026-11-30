@@ -923,7 +923,7 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None):
                         # Returning leaves _serving through its normal drain. Both
                         # the child and this guide must exit to release reader
                         # leases; never let imported owner code survive cutover.
-                        status = shlex.join([str(cli), "--root", str(paths.root), "host", "update", "status", "--json"])
+                        status = shlex.join([str(cli), "--root", str(paths.root), "host", "update", "status", "--full", "--json"])
                         reconnect = ("No owner service is enrolled. After DONE, open a fresh authenticated SSH connection to this computer; do not launch again."
                                      if ssh is not None else
                                      "The approved managed connection will return at the same address; keep the original browser view open."

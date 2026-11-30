@@ -50,8 +50,18 @@ import xml.etree.ElementTree as ET
 # why in its pull request; when a change removes skips, the check prints a
 # notice until the ceiling comes down to the count.
 SKIP_CEILINGS = {
-    "supported (ubuntu-latest, py3.10)": 33,  # +16 Darwin-only BSD-stat/Bash-3.2 cases: 8 + 3 + 4 + 1.
-    "supported (macos-latest, py3.11)": 129,
+    # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
+    # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
+    # which the Ubuntu runner image does not install; the macOS lane runs it.
+    "supported (ubuntu-latest, py3.10)": 34,
+    # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
+    # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
+    # #3112: its test of a list read that runs out of memory needs an
+    # address-space limit (RLIMIT_AS), which macOS does not enforce.
+    # 147 from #3038: tests/test_timer_phase.py reads the reload's copies with
+    # systemd-analyze, which macOS does not have. 148 from #3149: a test in
+    # tests/test_git_native_entry.py reads a process's start from /proc.
+    "supported (macos-latest, py3.11)": 148,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests

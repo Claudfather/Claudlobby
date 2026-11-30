@@ -28,6 +28,7 @@ import time
 from typing import NamedTuple
 from uuid import uuid4
 
+from . import handoff_file
 from .supervision_inventory import _target
 from .supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
@@ -39,9 +40,10 @@ from .plane.fleet_events import fleet_event_request
 from .runtime_admission import GitCurrentRuntime, RuntimeIdentity, mutation_admission
 from .compact_request import (CompactRequestError, CompactRequestResult,
                               record_own_compaction)
-from .stop_record import StopRecordError, check_reason, clear_stop, write_stop
+from .stop_record import StopRecordError, check_reason, clear_stop, read_stop, write_stop
 from .supervision import build_supervision_spec
-from .supervision_inventory import Adapter, InventoryError, _catalog, collect_enrollment
+from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
+                                    remaining_processes)
 
 
 _SELF_RESPONSE_WAIT_S = 30
@@ -71,6 +73,26 @@ class BotLifecycleError(RuntimeError):
         super().__init__(reason)
 
 
+class SessionStillExiting(BotLifecycleError):
+    """A stopped bot's session is still exiting (#2981).
+
+    The unit is gone and reads inactive, but its quiet check refused, and a read
+    after it found ``processes`` processes still in the unit's cgroup. A bot unit
+    runs KillMode=process, so systemd reads it stopped while the session it
+    started (tmux, claude, MCP servers) exits, which on a loaded host can take
+    longer than the stop's wait of ``settle_s`` seconds. A stop that ran has
+    nothing left to do: its record stays, and ``recording`` says whether its
+    record and its bot_stopped row landed. Run again once the session has gone,
+    the stop proves it quiet.
+    """
+
+    def __init__(self, processes: int, *, settle_s: int, recording: str | None = None, **kwargs):
+        self.processes, self.settle_s, self.recording = processes, settle_s, recording
+        super().__init__(f"the stopped session is still exiting: {processes} "
+                         f"{'process' if processes == 1 else 'processes'} left in its unit's cgroup",
+                         unavailable=True, **kwargs)
+
+
 class StaleHandoffError(BotLifecycleError):
     """A saved handoff the verifier read and found too old for its window (#2553).
 
@@ -82,6 +104,98 @@ class StaleHandoffError(BotLifecycleError):
     def __init__(self, *, age_s: float, mtime_age_s: float):
         self.age_s, self.mtime_age_s = age_s, mtime_age_s
         super().__init__("self restart requires a fresh owned session handoff")
+
+
+class HandoffDirectoryRefused(BotLifecycleError):
+    """A directory on the way to the session's handoff is refused (#2927, #2935).
+
+    It is redirected or not this user's own, on the way to the session's own
+    handoff below data/ (data/claudna, its sessions/ and the session's own
+    directory) or to .claude/session.md (the bot directory and its .claude). Or
+    the walk down to the session's own directory
+    (`handoff_file._directories_present`) cannot look up the next directory on
+    the way: an I/O error occurs, or the directory it looks in, data/claudna or
+    its sessions/, cannot be searched. The walk calls lstat on each directory,
+    which needs search permission on the directory it is in, not read
+    permission, so one that can be searched but not read is not refused. data/
+    itself is not refused when it is redirected, not this user's or cannot be
+    searched: it holds the native-session receipt that names the session, and
+    that receipt then cannot be read, so no session is named. Nor is the
+    session's own directory when it cannot be searched or an I/O error occurs
+    inside it: its handoff reads as absent. Either way the readers read
+    .claude/session.md.
+
+    The readers refuse such a directory rather than read past it, so `bot
+    handoff --check` cannot read the handoff as saved until it is repaired. It
+    reads unknown (file_unverified) for one below data/, and pending or unknown
+    (file_unverified) for a bot directory or .claude that is not this user's.
+    A redirected bot directory or .claude is refused before that, by the read
+    of the effective configuration. For a data/ it cannot search, --check
+    reads unknown (request_unreadable): it reads its request there first. So
+    `bot handoff`, meeting a refused directory as it verifies a save, says to
+    repair it first.
+    """
+
+
+class HandoffRequestRefused(BotLifecycleError):
+    """`bot handoff` refused before it recorded a request or sent anything (#2935).
+
+    A directory the request needs is redirected (a link), is not a directory,
+    is not this user's or cannot be searched: data/, which holds the request,
+    or the bot directory or its .claude, whose file clock stamps it. The answer
+    names the directory, the cause and the repair. Nothing was sent, so the
+    handoff is asked again once the directory is repaired: there is no request
+    for --check to read. One that fails after the request, as the save is
+    verified, is HandoffDirectoryRefused.
+    """
+
+    def __init__(self, bot: str, directory: str, cause: str, repair: str):
+        self.directory, self.cause, self.repair = directory, cause, repair
+        super().__init__(f"{bot}'s {directory} directory {cause}, so bot handoff recorded no "
+                         "request and sent nothing", unavailable=True)
+
+
+# A cause _unusable_directory names, and its repair.
+_DIRECTORY_REPAIRS = {
+    "is redirected (a link)": "put the directory itself back in place of the link",
+    "is not a directory": "put the directory itself back in its place",
+    "is not this user's": "give it back to this user",
+    "cannot be searched": "give this user search permission on it",
+}
+
+
+def _unusable_directory(path: Path) -> str | None:
+    """Why `bot handoff` cannot record its request through this directory, or None (#2935).
+
+    None also when it cannot tell: a directory that is not there, or one whose
+    own entry cannot be read, leaves the refusal that met it as it was.
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        return "is redirected (a link)"
+    if not stat.S_ISDIR(info.st_mode):
+        return "is not a directory"
+    if info.st_uid != os.getuid():
+        return "is not this user's"
+    if not os.access(path, os.X_OK):
+        return "cannot be searched"
+    return None
+
+
+def _refuse_unusable_directory(bot: str, bot_dir: Path, names: tuple[str, ...],
+                               exc: BotLifecycleError) -> None:
+    """Raise HandoffRequestRefused for the first of names (below bot_dir) that is unusable.
+
+    Called once a step before the request has refused: it names what refused
+    it, and returns when none of them is unusable (#2935).
+    """
+    for name in names:
+        cause = _unusable_directory(bot_dir / name if name != "bot" else bot_dir)
+        if cause is not None:
+            raise HandoffRequestRefused(bot, name, cause, _DIRECTORY_REPAIRS[cause]) from exc
 
 
 @dataclass(frozen=True)
@@ -162,7 +276,12 @@ def _owned_handoff_dir(bot_dir: Path) -> Path:
         raise BotLifecycleError("self restart requires an owned handoff directory") from exc
     if (not stat.S_ISDIR(bot_info.st_mode) or bot_info.st_uid != os.getuid()
             or not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.getuid()):
-        raise BotLifecycleError("self restart requires an owned handoff directory")
+        # Refused as a redirected session directory is, so bot handoff says to repair it
+        # (#2935). bot handoff meets a redirected one here only when it was redirected after
+        # the request: the read of the effective configuration refuses it before that. One
+        # the lstat above cannot read is not refused so: a missing one reads pending in
+        # --check, and a save can still land there.
+        raise HandoffDirectoryRefused("self restart requires an owned handoff directory")
     return handoff_dir
 
 
@@ -246,15 +365,27 @@ def _strip_envelope(previous: bytes, bot_dir: Path, path: Path) -> bytes:
     raise ValueError(f"existing canonical reference refresh is malformed: {path}")
 
 
-def _handoff_capture(bot_dir: Path, *, not_before: int | None = None) -> tuple[float, datetime]:
+def _handoff_capture(bot_dir: Path, *, not_before: int | None = None,
+                     path: Path | None = None) -> tuple[float, datetime]:
     """The owned handoff file's mtime and its session capture's last_updated.
 
+    The file is the current session's own when it has one, else the bot's
+    .claude/session.md (`handoff_file.resolve`, #2924), unless a caller names it.
     The session capture's own frontmatter decides. Under the activation's
     reference refresh envelope (#2094) that is the capture below it: the
     activation's own reader finds the envelope, so the two agree on it, and
-    one that reader refuses is refused here by name (#2119).
+    one that reader refuses is refused here by name (#2119). A directory below
+    data/ on the way to the session's own file that cannot be read (an I/O
+    error, or no search permission on data/claudna or its sessions/) is refused
+    the same way as a redirected one, so each door gives its own refusal
+    (#2927). data/ itself is not (`HandoffDirectoryRefused`, #2935).
     """
-    path = _owned_handoff_dir(bot_dir) / "session.md"
+    try:
+        path = handoff_file.resolve(bot_dir) if path is None else path
+    except (handoff_file.HandoffFileError, OSError) as exc:
+        raise HandoffDirectoryRefused("self restart requires a fresh owned session handoff") from exc
+    if path == handoff_file.legacy(bot_dir):
+        _owned_handoff_dir(bot_dir)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
@@ -434,6 +565,33 @@ def _new_handoff_request(bot_dir: Path, **fields) -> dict:
     return record
 
 
+_HANDOFF_STDERR_LINES = 20
+
+
+def _say_handoff_script_stderr(bot: str, stderr: str | None) -> None:
+    """Pass on what the explicit handoff script said on stderr, which the adapter captures (#2927).
+
+    It says there when its file list fell back to .claude/session.md (the CLI's
+    door gave no answer in 5 s, or refused) and why a receipt could not be read.
+    `bot handoff` printed none of it, so a wait that watched .claude/session.md
+    alone read as a slow save. At most _HANDOFF_STDERR_LINES lines, and how many
+    more there were. A stderr that cannot take them, closed or broken, loses
+    them and stops nothing: the script's result is recorded after this (#2927).
+    """
+    lines = [line for line in (stderr or "").splitlines() if line.strip()]
+    said = [f"bot handoff {bot}: {line}" for line in lines[:_HANDOFF_STDERR_LINES]]
+    if len(lines) > _HANDOFF_STDERR_LINES:
+        said.append(f"bot handoff {bot}: {len(lines) - _HANDOFF_STDERR_LINES} more lines of the handoff "
+                    "script's stderr not shown")
+    if sys.stderr is None:  # Closed when Python started: print would write to stdout.
+        return
+    try:
+        for line in said:
+            print(line, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass  # A closed or broken stderr: the lines are lost, and nothing else.
+
+
 def _record_native_handoff(bot_dir: Path, record: dict, outcome) -> list[str]:
     marker = outcome.stdout.strip().splitlines()[-1:] if outcome.stdout else []
     record["native_result"] = {"marker": marker[0] if marker else "unrecognized",
@@ -446,7 +604,13 @@ def _record_native_handoff(bot_dir: Path, record: dict, outcome) -> list[str]:
 
 def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Adapter, *,
                             operation_id: str, context=None) -> dict:
-    """Observe exact durable native continuation; never ask the model to save."""
+    """Observe exact durable native continuation; never ask the model to save.
+
+    While the native session is busy it waits, and says so on stderr every 30 s.
+    A stderr that cannot take that line, closed or broken, loses it and stops
+    nothing (#2935). bot restart's planned checkpoint and a host update's
+    checkpoint both wait here.
+    """
     from .native_session import checkpoint, checkpoint_account, NativeSessionBusy, NativeSessionError
     if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", operation_id):
         raise BotLifecycleError("checkpoint requires one exact operation ID")
@@ -466,8 +630,15 @@ def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Ada
                 raise BotLifecycleError("still waiting for native idle; original update is retained and no model request was sent",
                                         unavailable=True, handoff_reason="timeout") from exc
             if now >= next_progress:
-                print(f"waiting for native idle from {label} ({now - started:.0f} s elapsed); no model request",
-                      file=sys.stderr, flush=True)
+                if sys.stderr is not None:  # Closed when Python started: print would write to stdout.
+                    try:
+                        print(f"waiting for native idle from {label} ({now - started:.0f} s elapsed); "
+                              "no model request", file=sys.stderr, flush=True)
+                    except (OSError, ValueError):
+                        # A closed or broken stderr: the line is lost, and the wait goes on. Raised
+                        # here, in the busy session's handler, it would leave the wait raw: the
+                        # handler for an OSError beside it never takes it.
+                        pass
                 next_progress = now + 30
             time.sleep(min(_HANDOFF_CAPTURE_POLL_S, deadline - now))
         except (NativeSessionError, OSError, InventoryError, subprocess.SubprocessError) as exc:
@@ -527,7 +698,9 @@ def verify_checkpoint_after_stop(bot_dir: Path, proof: dict) -> None:
         return
     _checkpoint_request(bot_dir, proof)
     image = _checkpoint_image(bot_dir)
-    _, stamp = _handoff_capture(bot_dir, not_before=_handoff_boundary(proof["requested_ns"], proof["native_result"]))
+    # A proof from before native sessions hashed .claude/session.md, so it is read there (#2924).
+    _, stamp = _handoff_capture(bot_dir, not_before=_handoff_boundary(proof["requested_ns"], proof["native_result"]),
+                                path=handoff_file.legacy(bot_dir))
     if (image != {key: proof[key] for key in ("capture_sha256", "capture_mtime_ns")}
             or stamp.isoformat() != proof["last_updated"] or _checkpoint_image(bot_dir) != image):
         raise BotLifecycleError("checkpoint capture differs from its saved proof", unavailable=True)
@@ -559,6 +732,9 @@ def _planned_restart_handoff(bot_dir: Path, label: str, tmpdir: str,
 def handoff_state(bot_dir: Path) -> HandoffState:
     """What came of the door's last recorded handoff request, from files only (#990).
 
+    The handoff file is the current session's own when it has one, else
+    .claude/session.md (`handoff_file.resolve`, #2924), so a request the
+    per-directory reader left pending reads saved once the session saved its own.
     saved: the handoff file was written after the request, and its capture's
     own last_updated is no older than the request less the 300 s
     `_fresh_self_handoff` allows a model's timestamp, so a rewrite with no new
@@ -581,16 +757,17 @@ def handoff_state(bot_dir: Path) -> HandoffState:
         return HandoffState("unknown", "request_unreadable")
     pending = HandoffState("pending", "not_written_since_request", requested_at)
     try:
-        info = (bot_dir / ".claude" / "session.md").lstat()
+        path = handoff_file.resolve(bot_dir)
+        info = path.lstat()
     except FileNotFoundError:
         return pending
-    except OSError:
+    except (OSError, handoff_file.HandoffFileError):
         return HandoffState("unknown", "file_unverified", requested_at)
     if stat.S_ISREG(info.st_mode) and (info.st_mtime_ns < requested_ns if requested_ns is not None
                                       else info.st_mtime < requested):
         return pending
     try:
-        mtime, stamp = _handoff_capture(bot_dir)
+        mtime, stamp = _handoff_capture(bot_dir, path=path)
     except BotLifecycleError:
         return HandoffState("unknown", "file_unverified", requested_at)
     if mtime < requested:
@@ -820,7 +997,8 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
         # Prototype snapshots have no placement authority after de-enrollment.
         # Exact installed evidence can still support existing-session reads.
         inventory = collect_enrollment(root, declarations, adapter=adapter,
-                                       only_names=frozenset({declaration.source.name})).require_complete()
+                                       only_names=frozenset({declaration.source.name}),
+                                       stop_recorded=_stop_recorded).require_complete()
         units = [unit for unit in inventory.units if unit.declaration.source == declaration.source]
         if len(units) != 1 or len(units[0].installed) != 1:
             raise BotLifecycleError("current bot native placement is unavailable; explicit enrollment is required")
@@ -843,9 +1021,17 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
     return _CurrentBotBinding(adapter, manager, declaration, entry, declarations, spec, states[0])
 
 
+def _stop_recorded(bot_dir):
+    """The doors' stop check for the inventory: a recorded stop's session still
+    exiting is temporary (#2981). The inventory cannot read the record itself (see
+    collect_enrollment)."""
+    return read_stop(bot_dir) is not None
+
+
 def _observed(root, declarations, adapter, target, installed):
     inventory = collect_enrollment(root, declarations, adapter=adapter,
-                                   only_names=frozenset({installed.name})).require_complete()
+                                   only_names=frozenset({installed.name}),
+                                   stop_recorded=_stop_recorded).require_complete()
     matches = [unit for unit in inventory.units if unit.target == target]
     if len(matches) != 1:
         raise BotLifecycleError("bot has no unique native inventory observation")
@@ -904,16 +1090,26 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                                         entry["target"], "skipped", "no_session")
             if session != "ready":
                 raise BotLifecycleError("private bot session is unverified", unavailable=True)
-            prior_request = _read_handoff_request(spec.bot_dir)
+            try:
+                prior_request = _read_handoff_request(spec.bot_dir)
+            except BotLifecycleError as exc:
+                # #2935: a data/ that is redirected, not this user's or cannot be searched
+                # is named, with its repair; nothing has been recorded or sent.
+                _refuse_unusable_directory(bot, spec.bot_dir, ("data",), exc)
+                raise
             if (prior_request is not None and (prior_request.get("operation_id") is not None
                                               or handoff_state(spec.bot_dir).state != "saved")):
                 raise BotLifecycleError("existing handoff request is unresolved; inspect with --check; "
-                                        "it is never automatically resent", effect_attempted=True,
+                                        "it is never automatically resent, and it resolves once the "
+                                        "bot's session saves a handoff", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"], handoff_reason="pending")
             try:
                 request = _new_handoff_request(spec.bot_dir)
             except BotLifecycleError as exc:
+                # #2935: so is a bot directory or .claude that is not this user's, whose
+                # file clock the request is stamped by (item 3 of #2935, before the request).
+                _refuse_unusable_directory(bot, spec.bot_dir, ("bot", ".claude"), exc)
                 raise BotLifecycleError(str(exc), unavailable=True) from exc
             try:
                 outcome = adapter.call("svc_activation_handoff", spec.bot_dir, spec.label,
@@ -922,6 +1118,7 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                 raise BotLifecycleError("bot handoff outcome is unavailable", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"]) from exc
+            _say_handoff_script_stderr(bot, outcome.stderr)
             marker = _record_native_handoff(spec.bot_dir, request, outcome)
             skipped = (["handoff-skipped:recent"], ["handoff-skipped:capability"],
                        ["handoff-skipped:no-session"])
@@ -938,9 +1135,12 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                     wait_for_handoff(spec.bot_dir, requested=request["requested_ns"],
                                      native_result=request["native_result"], target=entry["target"])
                 except BotLifecycleError as exc:
-                    raise BotLifecycleError("fresh bot handoff file is unverified", effect_attempted=True,
-                                            unavailable=True, release_id=_release_id(release), **_provenance(release),
-                                            target=entry["target"]) from exc
+                    # A refused handoff directory keeps its type: the answer says to repair it (#2927).
+                    refusal = (HandoffDirectoryRefused if isinstance(exc, HandoffDirectoryRefused)
+                               else BotLifecycleError)
+                    raise refusal("fresh bot handoff file is unverified", effect_attempted=True,
+                                  unavailable=True, release_id=_release_id(release), **_provenance(release),
+                                  target=entry["target"]) from exc
                 return _bot_result(BotHandoffResult, release, destination.fleet.name, bot, _release_id(release),
                                         entry["target"], "saved", "fresh_file_verified")
             # A definitive no-send result is not an outstanding request.
@@ -1055,14 +1255,17 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
 
 
 def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,
-                      reason: str | None, request_id: str, changed: bool) -> str:
+                      reason: str | None, request_id: str, changed: bool,
+                      remaining_processes: int | None = None) -> str:
     """The plane's audit row for a stop or a start (#2243): "committed", or "degraded"
     when the plane did not take it. Never raises: a stop must not depend on the plane,
-    and the sweep reads the local stop record, not this row."""
+    and the sweep reads the local stop record, not this row. A stop whose session was
+    still exiting when its wait ended says how many processes were left (#2981)."""
+    data = {"by": by, "reason": reason, "request_id": request_id, "changed": changed}
+    if remaining_processes is not None:
+        data["remaining_processes"] = remaining_processes
     raw = fleet_event_request(event, fleet=fleet, subject_kind="actor", subject=f"bot:{fleet}/{bot}",
-                              source="lifecycle", key=request_id,
-                              data={"by": by, "reason": reason, "request_id": request_id,
-                                    "changed": changed})
+                              source="lifecycle", key=request_id, data=data)
     try:
         recorded = emit_batch(root, [raw], require_commit=True)[0]
     except Exception:
@@ -1095,6 +1298,14 @@ def _confirm_stopped(adapter, installed, target, socket_path, *, effect_attempte
         assert_quiescent(adapter, installed_file=installed, target=target, socket_path=socket_path,
                          settle_s=settle_s)
     except (RuntimeEvidenceError, OSError) as exc:
+        # #2981: the unit is gone and inactive, and processes its session started are
+        # still in its cgroup: that session is still exiting. Any other refusal, or a
+        # count that cannot be read, keeps the answer below (its reason is #2259's).
+        processes = (remaining_processes(adapter, installed, target)
+                     if state == "not-found not-found inactive" else None)
+        if processes:
+            raise SessionStillExiting(processes, settle_s=settle_s,
+                                      effect_attempted=effect_attempted) from exc
         raise BotLifecycleError("bot native/session quiescence is unavailable",
                                 effect_attempted=effect_attempted, unavailable=True) from exc
 
@@ -1182,6 +1393,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     recorded = True
                 except (StopRecordError, OSError):
                     recorded = False
+                exiting = None
                 if unit.installed:
                     effect_begun = False
                     try:
@@ -1194,6 +1406,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         after = _observed(root, declarations, adapter, entry["target"], installed)
                         if after.installed:
                             raise BotLifecycleError("bot unit remains installed")
+                    except SessionStillExiting as exc:
+                        exiting = exc
                     except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError) as exc:
                         attempted = effect_begun or (isinstance(exc, BotLifecycleError)
                                                      and exc.effect_attempted)
@@ -1210,11 +1424,24 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                 release_id=_release_id(release), **_provenance(release),
                                                 target=entry["target"]) from exc
                 else:
-                    _confirm_stopped(adapter, installed, entry["target"], socket,
-                                     settle_s=_STOP_SETTLE_S)
+                    try:
+                        _confirm_stopped(adapter, installed, entry["target"], socket,
+                                         settle_s=_STOP_SETTLE_S)
+                    except SessionStillExiting as exc:
+                        exiting = exc
                 row = _record_lifecycle(root, destination.fleet.name, bot, "bot_stopped", by=by,
                                         reason=reason, request_id=request_id,
-                                        changed=bool(unit.installed))
+                                        changed=bool(unit.installed),
+                                        remaining_processes=exiting.processes if exiting else None)
+                if exiting is not None:
+                    # #2981: every native step ran and the unit is gone; only the session it
+                    # stopped outlasted the wait. The stop is made, so its record stays and
+                    # its row is written, and the answer says to wait and run it again.
+                    raise SessionStillExiting(exiting.processes, settle_s=exiting.settle_s,
+                                              effect_attempted=exiting.effect_attempted,
+                                              recording=row if recorded else "degraded",
+                                              release_id=_release_id(release), **_provenance(release),
+                                              target=entry["target"]) from exiting
                 return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot, _release_id(release),
                                           entry["target"], "stopped", bool(unit.installed), "not_running",
                                           recording=row if recorded else "degraded")

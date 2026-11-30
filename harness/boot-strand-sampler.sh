@@ -325,11 +325,14 @@ queued_evidence() {
 }
 
 # seed_resume_handoff <bot_dir> — a fresh session handoff for a --resume boot.
-# Its last_updated is now, which start-bot's age gate (should_resume_session)
+# Its last_updated is now, which start-bot's age gate (fresh_session_resume)
 # reads, so start-bot sends the resume command and then types STARTUP_PROMPT
 # into the turn that command starts. It never carries the probe marker: the
 # resume turn reads this file, and a tool result must not look like the prompt.
 # Written to a temp file and moved, so start-bot never reads half of it.
+# It is the per-directory .claude/session.md: the gate reads a session's own
+# R/sessions/<ID>/handoff.md only for a session a renewal (`bot restart --fresh`)
+# recorded as replaced, and the boot resets remove that record (#2924).
 seed_resume_handoff() {
     local bot_dir="$1" now
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -515,8 +518,10 @@ count_send_retries() {
 # only ever runs when another sender holds the pane, which a boot sample does
 # not arrange, and PANE_SEND_LOCK_DIR is a test seam that a measurement must
 # never move (senders that disagree on it do not exclude each other).
+# PANE_SEND_IDLE_ONLY is here because no boot send is idle-only: only the
+# message transport sets it, for a report's uncertain retry.
 _FORWARDED_PANE_KNOBS="PANE_SEND_VERIFY_TICKS PANE_SEND_SETTLE_S PANE_SEND_SHOWN_TICKS PANE_SEND_ENTER_TRIES PANE_READY_TICKS PANE_VERIFY_TRACE"
-_UNFORWARDED_PANE_KNOBS="PANE_READY_POLL_S PANE_RECOVER_TICKS PANE_SEND_CHUNK_BYTES PANE_SEND_CHUNK_SETTLE_S PANE_RECEIPT_WAIT_S PANE_SEND_LOCK_WAIT_S PANE_SEND_LOCK_DIR"
+_UNFORWARDED_PANE_KNOBS="PANE_READY_POLL_S PANE_RECOVER_TICKS PANE_SEND_CHUNK_BYTES PANE_SEND_CHUNK_SETTLE_S PANE_RECEIPT_WAIT_S PANE_SEND_LOCK_WAIT_S PANE_SEND_LOCK_DIR PANE_SEND_IDLE_ONLY"
 
 # Field separator for the fate records below: ASCII unit separator, NOT a tab.
 # Tab is an IFS-whitespace character, so `IFS=<tab> read` collapses adjacent
@@ -1162,6 +1167,9 @@ YAML
         # gets a freshly seeded handoff instead of whatever the last one left;
         # a boot that cannot be seeded starts clean and is classified
         # other:resume_not_injected below, never as a resume boot.
+        # A renewal record would point the gate at a replaced session's own
+        # handoff instead of the seeded file, in either layout (#2924).
+        rm -f "$BOT_DIR/data/native-session-predecessor.json" 2>/dev/null || true
         if [ -n "$RESUME" ]; then
             seed_resume_handoff "$BOT_DIR" || {
                 rm -f "$BOT_DIR/.claude/session.md" 2>/dev/null || true
