@@ -43,6 +43,9 @@ def register_host_owner(hosts):
     ):
         route = actions.add_parser(action, help=help_text)
         route.add_argument("--json", action="store_true", help="Structured result (status only)")
+        if action == "workspace-status":
+            route.add_argument("--entry-preflight", action="store_true",
+                help="Check whether this Linux computer can serve workspace reads")
         if action == "allow-workspace-connector":
             route.add_argument("--node-id", required=True, help="Exact tagged connector Tailscale stable node ID")
         if action == "initialize-connected":
