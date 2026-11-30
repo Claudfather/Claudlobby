@@ -8,6 +8,7 @@ import hmac
 import json
 import re
 import time
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -41,8 +42,12 @@ class WorkspaceReadEntryConfig:
     private_origin: str
     host_uid: str
     binding_generation: str
+    connector_socket: str | None = None
 
     def __post_init__(self):
+        if self.connector_socket is not None and (not isinstance(self.connector_socket, str)
+                or not Path(self.connector_socket).is_absolute() or "\x00" in self.connector_socket):
+            raise ValueError("dedicated connector socket requires an absolute path")
         if (_origin(self.private_origin, False)
                 and urlsplit(self.private_origin).hostname.endswith(".ts.net")
                 and len({self.private_origin, self.ticket.entry_origin,
@@ -185,6 +190,9 @@ class WorkspaceReadEntry:
         self.config = config
         self.keys = WorkspaceKeyset(config.ticket.issuer)
         self.authority = urlsplit(config.ticket.entry_origin).netloc
+        if config.connector_socket is not None and upstream_transport is None:
+            from .owner_entry_dial import ConnectorTransport
+            upstream_transport = ConnectorTransport(config.connector_socket, config.private_origin)
         self.client = httpx.AsyncClient(verify=True, trust_env=False, follow_redirects=False,
             transport=upstream_transport, timeout=httpx.Timeout(15, connect=3),
             limits=httpx.Limits(max_connections=12, max_keepalive_connections=0))

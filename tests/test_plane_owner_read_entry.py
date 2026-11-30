@@ -227,9 +227,16 @@ def test_cli_loads_exact_owner_only_configuration(entry, tmp_path, monkeypatch):
     args = ["host", "owner", "serve-workspace-read-entry", "--config", str(path), "--socket", str(socket)]
     assert main(args) == 0
     assert calls == [(config, socket)]
+    path.write_text(json.dumps({**raw, "connector_socket": "/run/fixture/connector.sock"}))
+    assert main(args) == 0
+    assert calls[-1][0].connector_socket == "/run/fixture/connector.sock"
+    for invalid in (None, "relative.sock"):
+        path.write_text(json.dumps({**raw, "connector_socket": invalid}))
+        assert main(args) != 0
+    path.write_text(json.dumps(raw))
     path.chmod(0o644)
     assert main(args) != 0
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_ticket_expiring_during_request_admission_never_reaches_host(entry, connected_http, monkeypatch):
