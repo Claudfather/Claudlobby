@@ -211,6 +211,16 @@ def test_refuse_unacknowledged_or_redirecting_downstream(entry, connected_http):
         assert len(calls) == 1
 
 
+def test_configured_entry_selects_connector_transport(entry):
+    from claudlobby.plane.owner_entry_dial import ConnectorTransport
+
+    config = replace(entry[1], private_origin="https://xn--bcher-kva.fixture.ts.net",
+                     connector_socket="/run/fixture/connector.sock")
+    gateway = WorkspaceReadEntry(config)
+    with TestClient(gateway, base_url=ENTRY):
+        assert isinstance(gateway.client._transport, ConnectorTransport)
+
+
 def test_cli_loads_exact_owner_only_configuration(entry, tmp_path, monkeypatch):
     from claudlobby.__main__ import main
     from claudlobby.commands import owner_read_entry

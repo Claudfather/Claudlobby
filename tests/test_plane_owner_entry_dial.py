@@ -15,7 +15,7 @@ from claudlobby.plane.owner_entry_dial import ConnectorTransport
 
 
 def test_connector_dial_upgrades_on_private_socket_then_verifies_owner_tls(tmp_path, monkeypatch):
-    host = "owner.fixture.ts.net"
+    host = "xn--bcher-kva.fixture.ts.net"
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     # Avoid depending on openssl req -addext (absent on older LibreSSL).
     config = tmp_path / "openssl.cnf"
@@ -25,7 +25,12 @@ def test_connector_dial_upgrades_on_private_socket_then_verifies_owner_tls(tmp_p
                     "-config", str(config), "-out", str(cert), "-keyout", str(key)],
                    check=True, capture_output=True)
     client_tls = ssl.create_default_context(cafile=str(cert))
-    monkeypatch.setattr(httpx, "create_ssl_context", lambda *, verify, trust_env: client_tls)
+    def fixture_context(*, verify, trust_env):
+        assert verify is True
+        assert trust_env is False
+        return client_tls
+
+    monkeypatch.setattr(httpx, "create_ssl_context", fixture_context)
     server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_tls.load_cert_chain(cert, key)
     seen = []
@@ -67,7 +72,7 @@ def test_connector_dial_upgrades_on_private_socket_then_verifies_owner_tls(tmp_p
                     assert seen == [host]
                     assert attempts[0].startswith(b"POST /localapi/v0/dial HTTP/1.1\r\n")
                     for field in (b"Host: local-tailscaled.sock", b"Connection: upgrade", b"Upgrade: ts-dial",
-                                  b"Dial-Host: owner.fixture.ts.net", b"Dial-Port: 443", b"Dial-Network: tcp"):
+                                  f"Dial-Host: {host}".encode("ascii"), b"Dial-Port: 443", b"Dial-Network: tcp"):
                         assert field + b"\r\n" in attempts[0]
                     assert attempts[1].startswith(b"GET /read HTTP/1.1\r\n")
                     with pytest.raises(httpx.ConnectError):

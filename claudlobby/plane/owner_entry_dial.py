@@ -49,5 +49,5 @@ class ConnectorTransport(httpx.AsyncHTTPTransport):
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=httpx.create_ssl_context(verify=True, trust_env=False),
             max_connections=12, max_keepalive_connections=0,
-            network_backend=_ConnectorBackend(socket_path, (target.host, target.port or 443)),
+            network_backend=_ConnectorBackend(socket_path, (target.raw_host.decode("ascii"), target.port or 443)),
         )
