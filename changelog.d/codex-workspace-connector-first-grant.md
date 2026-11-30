@@ -1,1 +1,1 @@
-The Linux owner guide can approve the first workspace reader after both local Tailscale daemons confirm its tagged identity.
+The Linux owner guide can enable the first workspace reader and stage its enrollment with one approval after both local Tailscale daemons confirm the reader’s tagged identity.

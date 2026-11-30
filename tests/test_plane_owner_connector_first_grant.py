@@ -50,7 +50,7 @@ def test_observation_requires_both_official_daemons_and_exact_tagged_source(chan
             asyncio.run(read())
 
 
-@pytest.mark.parametrize("change", ["approve", "decline", "wrong_workspace", "existing", "concurrent_grant",
+@pytest.mark.parametrize("change", ["approve", "decline", "cancel", "wrong_workspace", "expired", "invalid_proof", "concurrent_grant",
                                     "binding_revoked", "owner_revoked", "peer_changed", "source_changed"])
 def test_first_grant_requires_consent_and_rechecks_authority(connected_http, monkeypatch, change):
     _, access, _, _, _ = connected_http
@@ -68,15 +68,19 @@ def test_first_grant_requires_consent_and_rechecks_authority(connected_http, mon
         return selected
     monkeypatch.setattr(observation, "observe_connector", observe)
     proposals = []
-    def approve(action, scope):
+    receipt = {"expires_at": int(connected_http[3][0]) + 100, "ticket_sha256": "a" * 64, "response": "A" * 43}
+    def approve(action, scope, *, expires_at):
+        assert expires_at == receipt["expires_at"]
         proposals.append(action)
-        assert action == "grant_workspace_connector"
+        assert action == "enable_workspace_connector_enrollment"
         assert scope == {"node_id": NODE, "tag": TAG, "host_uid": binding.owner.host_uid,
                          "owner_revision": binding.owner.revision, "binding_revision": binding.revision,
                          "binding_generation": binding.generation, "workspace": workspace}
         assert connector.status() is None
         if change == "decline":
             raise owner_stdio.StdioRefused("declined")
+        if change == "expired":
+            connected_http[3][0] = expires_at
         if change == "concurrent_grant":
             connector.replace(None, peer=replacement, expected_binding=binding)
         if change == "binding_revoked":
@@ -85,29 +89,34 @@ def test_first_grant_requires_consent_and_rechecks_authority(connected_http, mon
             access.revoke_owner(expected_revision=binding.owner.revision)
     if change == "wrong_workspace":
         workspace["subject"] = "another"
-    if change == "existing":
-        connector.replace(None, peer=replacement, expected_binding=binding)
+    if change == "invalid_proof":
+        receipt["response"] = "bad"
+    def cancel():
+        if change == "cancel":
+            raise owner_stdio.StdioRefused("cancelled")
     def grant():
-        return owner_stdio._workspace_connector(access, SimpleNamespace(approve=approve, check_cancel=lambda: None),
-                                               "grant", workspace)
+        return owner_stdio._workspace_connector(access, SimpleNamespace(approve=approve, check_cancel=cancel),
+                                               "enroll", workspace, enrollment=receipt)
     if change == "approve":
-        assert grant() == {"state": "workspace_connector_granted"}
+        assert grant() == {"state": "workspace_connector_enrollment_staged"}
         assert connector.status().peer == selected.peer
+        assert connector.enrollment_response(receipt["ticket_sha256"], selected.peer, expected_binding=binding,
+            host_uid=binding.owner.host_uid, operational_origin=binding.operational_origin) == receipt["response"]
     else:
         with pytest.raises(owner_stdio.StdioRefused):
             grant()
-        if change in {"concurrent_grant", "existing"}:
+        if change == "concurrent_grant":
             assert connector.status().peer == replacement
         else:
             assert connector.status() is None
-    assert len(proposals) == (0 if change in {"wrong_workspace", "existing"} else 1)
+    assert len(proposals) == (0 if change == "wrong_workspace" else 1)
 
 def test_first_grant_refuses_browser_supplied_peer_identity(pipes):
     incoming, outgoing, client, _ = pipes
     channel = owner_stdio.OwnerStdio(incoming, outgoing)
     os.write(client, wire(start(channel.session_id, workspace={}, node_id=NODE)))
     with pytest.raises(owner_stdio.StdioRefused):
-        channel.start(connector="grant")
+        channel.start(connector="enroll")
 
 
 def test_local_socket_must_be_in_private_runtime_directory():
