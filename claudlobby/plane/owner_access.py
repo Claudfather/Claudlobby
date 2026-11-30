@@ -30,6 +30,7 @@ from .ids import ID_PATTERNS, read_host_uid
 PAIRING_SECONDS = 300
 SESSION_SECONDS = 900
 MAX_PENDING = 32
+MAX_PENDING_PER_PRINCIPAL = 4
 MAX_SESSIONS = 32
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _HUMAN_ALIAS = re.compile(r"human:[^\s:/]+")
@@ -496,7 +497,11 @@ class OwnerAccess:
                 raise AccessDenied("owner_already_paired")
             now = self._now()
             conn.execute("DELETE FROM challenges WHERE expires_at <= ? OR created_at > ?", (now, now))
-            if conn.execute("SELECT count(*) FROM challenges").fetchone()[0] >= MAX_PENDING:
+            total, personal = conn.execute(
+                "SELECT count(*), count(CASE WHEN namespace = ? AND subject = ? THEN 1 END) "
+                "FROM challenges", (principal.namespace, principal.subject),
+            ).fetchone()
+            if total >= MAX_PENDING or personal >= MAX_PENDING_PER_PRINCIPAL:
                 raise AccessDenied("pairing_capacity")
             token = secrets.token_urlsafe(32)
             expires = now + PAIRING_SECONDS
