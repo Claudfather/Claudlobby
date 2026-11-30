@@ -131,6 +131,10 @@ export function samePreparation(request, prepared) {
     && rowKey(prepared) === rowKey(request);
 }
 
+// Host-local display metadata. The connected adapter adds a source qualifier.
+export const validViewerActorUid = value => typeof value === "string"
+  && /^actor_[0-9a-f]{32}$/.test(value);
+
 export function validContext(context) {
   return context?.version === 1 && validScope(context.scope)
     && typeof context.simulation === "boolean"
