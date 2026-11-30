@@ -85,7 +85,7 @@ function answer(value) {
 // browser carrier), the only place Link Claude can be asked. request(run) asks that page, with run 'link' or 'update',
 // and says whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
 export function createWorkspaceParts({client, name, names = null, key, hold = () => false, onChange = () => {},
-  onSetupPage = false, request = () => false, now = () => Date.now()/1000, visible = () => true,
+  onSetupPage = false, savedEntry = false, request = () => false, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
   let current = null, readFor = null, reading = null, disposed = false, mount = null, last = client.snapshot();
@@ -101,7 +101,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   // offer to show; cleared by a read with a link marker and by a new connection.
   let noOffer = false, waiting = false, stopShown = false, stopTimer = null, settling = 0, sg = null, busy = false, busyOp = null,
     epochs = 0, notice = null, noticeFor = null;
-  const ready = () => client.snapshot().state === 'ready';
+  // A saved browser entry can read parts on a setup-only session but never acts on setup.
+  const acceptsParts = state => state === 'ready' || savedEntry && state === 'setup_only';
+  const ready = () => acceptsParts(client.snapshot().state);
   function wait(on) {
     clearTimeout(stopTimer); stopTimer = null; stopShown = false; waiting = on;
     if (on) stopTimer = setTimeout(() => { stopTimer = null; if (!disposed && waiting) { stopShown = true; onChange(); } }, STOP_AFTER_MS);
@@ -117,9 +119,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (current && renewal && current.epoch === before.epoch) { current = {...current, epoch:state.epoch}; readFor = state.epoch; }
     else {
       if (state.epoch !== before.epoch) noOffer = false; // a new connection: the page is asked again
-      if (current && (current.epoch !== state.epoch || state.state !== 'ready')) { current = null; dropSignin(); }
+      if (current && (current.epoch !== state.epoch || !acceptsParts(state.state))) { current = null; dropSignin(); }
     }
-    if (state.state === 'ready' && readFor !== state.epoch) void read();
+    if (acceptsParts(state.state) && readFor !== state.epoch) void read();
   }
   async function read() {
     if (disposed || !ready() || typeof client.setupState !== 'function') return false;
@@ -160,7 +162,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (noticeFor !== signinKey()) { notice = null; noticeFor = signinKey(); }
     // A read sent before a Try again can say the sign-in ended while that begin is in flight: the step waits for its answer.
     if (mount && signin?.phase === 'ended' && current.provider !== 'linked' && sg?.beginning && sg.generation === signin.generation) return;
-    if (!mount || !signin || current.provider === 'linked' || signin.phase === 'ended') { dropSignin(); return; }
+    if (savedEntry || !mount || !signin || current.provider === 'linked' || signin.phase === 'ended') { dropSignin(); return; }
     const have = sg?.module.attempt()?.attempt_id ?? null;
     if (sg && sg.generation === signin.generation && (signin.attempt_id === have || busy)) return;
     dropSignin();
@@ -279,7 +281,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (request('link') === true) { wait(true); onChange(); }
   }
   // An answer kept through a renewal or a session check stays shown while it lasts.
-  const live = () => !!current && ['ready','renewing','checking'].includes(client.snapshot().state) && client.snapshot().epoch === current.epoch;
+  const live = () => !!current && (ready() || ['renewing','checking'].includes(client.snapshot().state)) && client.snapshot().epoch === current.epoch;
   const started = () => live() && current.computer === 'started';
   function mountView(document) {
     const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node; };
@@ -357,6 +359,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // Waiting for the page's answer: the line, and Stop waiting only once the wait has lasted (never where Link Claude was before then).
     const waitingView = {line:CLAUDE_TEXT.waiting, button:stopShown ? 'stop' : null};
     if (c.provider === 'linked' || sg?.module.state() === 'connected') return {line:CLAUDE_TEXT.saved};       // linked wins over any sign-in
+    if (savedEntry) return c.link === 'not_here' ? {} : {line:CLAUDE_TEXT.elsewhere};
     if (notice === 'closing') return {line:LINK_CLOSING, button:onSetupPage ? 'link' : null};
     if (signin && signin.phase !== 'ended') {
       const done = endedView();
@@ -407,6 +410,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     noTeam:() => live() && current.teams === 0 && current.team === 'none',
     // Whether an answer for this connection is held, whatever it says; until one is, the entry keeps its form.
     answered:() => live(),
+    checking:() => !!reading,
     // The computer says a Launch it dispatched has not finished cleanly (in progress, or needing attention). Not tied to
     // started(): a first team's Launch runs on a computer that reads not_started until its configuration is committed,
     // and the panel must not say "nothing runs yet" there either. It only hides that line and holds the panel.

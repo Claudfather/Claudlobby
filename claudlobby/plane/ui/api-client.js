@@ -10,10 +10,12 @@ if (contextElement) {
   contextElement.remove();
 }
 // Invalid connected metadata must never fall back to unauthenticated host reads.
-const selection = new URLSearchParams(globalThis.location?.search || '').getAll('owner_transport');
+const query = new URLSearchParams(globalThis.location?.search || '');
+const selection = query.getAll('owner_transport');
 const browser = selection.length ? createBrowserOwnerTransport({documentContext:context,selection}) : null;
 const connected = contextElement || browser ? createConnectedWorkspace({documentContext:context,
-  ...(browser ? {fetch:browser.fetch,onRetire:browser.dispose} : {})}) : null;
+  ...(browser ? {fetch:browser.fetch,onRetire:browser.dispose,
+    savedEntry:query.getAll('saved_workspace').join(',') === '1'} : {})}) : null;
 export const mountSessionControls = connected?.mountSessionControls;
 export const dispose = connected?.dispose;
 export const roomLabel = connected?.roomLabel;
