@@ -167,12 +167,10 @@ user-manager readiness remain explicitly unknown. It lives under `preinstall/`
 because initial inventory cannot depend on installed runtime helpers; no SSH
 transport, setup action or bot-runtime wiring is added.
 
-### Fixed — Stable Ubuntu test qualification
+### Changed — Ubuntu CI and website setup support
 
-The tests workflow pins Ubuntu 24.04, the previously passing qualification
-baseline, after `ubuntu-latest` moved to 26.04 and broke native process and
-command-mirror fixtures. Existing check names and artifact identifiers stay
-stable; Ubuntu 26.04 qualification remains pending.
+The test workflow runs on GitHub’s `ubuntu-latest` image. The release-branch
+tests passed on Ubuntu 26.04. Website-led Linux installation checks for Ubuntu 24.04.
 
 ### Fixed — Bootstrap commit pin and recovery validation
 
@@ -296,3 +294,14 @@ The fixture advances its clock from the first simulated Darwin refusal so runner
 ### Fixed — returning to a saved computer opens the workspace (#3197)
 
 - Returning to a saved computer through the browser opens with connection controls and reveals the workspace after its team is confirmed. First-team setup stays in the separate setup path.
+
+### Fixed — Preserve uncertain first-team goal delivery
+
+If the first goal has an uncertain outcome and its receipt later disappears,
+checking setup preserves that outcome and avoids a second send.
+
+### Fixed — Report first-team setup and update refusals accurately
+
+When the first fleet preparation saves its update request before failing, the
+error identifies that request and reports whether the declaration was retained.
+The browser update commands explain when the account’s PATH selects a different Claudlobby installation.

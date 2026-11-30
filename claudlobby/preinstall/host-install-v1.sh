@@ -1585,7 +1585,7 @@ def update_execute(action, value, deadline):
         foreign = shutil.which("claudlobby", path=os.environ.get("PATH", ""))
         family = home / ".local/share/claudlobby-browser"
         if foreign and Path(foreign) != family / "install/bin/claudlobby":
-            raise Refusal("existing_installation")
+            raise Refusal("foreign_cli")
         reads, env = fixed_environment(home), update_environment(home)
         found = installed(home, python, runner, reads)
         if found is None:
@@ -1672,6 +1672,9 @@ def update_main(action, fd=0):
     except Refusal as error:
         if error.code == "invalid_request":
             answer, exit_code = {"state": "refused", "code": "invalid_request"}, 2
+        elif error.state == "refused" and error.code == "foreign_cli":
+            # Managed-path ambiguity (including a Git lock) remains unavailable.
+            answer, exit_code = {"state": "refused", "code": "existing_installation"}, 4
         elif error.state == "refused" and error.code in UPDATE_REFUSALS[action]:
             answer, exit_code = {"state": "refused", "code": error.code}, 4
         else:

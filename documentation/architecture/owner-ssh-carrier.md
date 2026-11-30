@@ -439,10 +439,14 @@ with health errors included. Its refusals are `no_such_request`,
 `nothing_to_continue`, `not_continuable` and `not_prepared`. Without the flag
 `host update continue` is unchanged.
 
-Those are the only codes the three actions answer, beside `invalid_request`
-(exit 2). Anything else is `unavailable` (exit 6): the shell's own refusals (no
+All three actions return `existing_installation` (exit 4) if the account finds
+a different `claudlobby` executable on its PATH. The operator can inspect which
+installation the account uses before attempting an update.
+
+The other shared codes are `invalid_request` (exit 2) and `unavailable`
+(exit 6). The latter covers the shell's own refusals (no
 system Python, a Mac runtime that is not admitted), every check of the
-installation itself (another installation, a changed identity or source, a
+installation itself (a changed identity or source, a
 preparation in progress, an unusable prerequisite, an unsupported platform), a
 record the updater cannot read, an updater that refuses or does not know the
 flag, and a budget that runs out. A client reads `update-status` again after

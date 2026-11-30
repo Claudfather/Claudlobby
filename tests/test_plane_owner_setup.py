@@ -3368,7 +3368,8 @@ def test_a_revoke_between_the_first_check_and_the_registration_registers_nothing
     assert not card.registered and not card.sent and message_grants(access) == []
 
 
-def test_an_uncertain_send_is_reported_from_its_receipt_and_never_resent(setup_authority, monkeypatch):
+@pytest.mark.parametrize("receipt_retained", [True, False])
+def test_an_uncertain_send_is_never_resent(setup_authority, monkeypatch, receipt_retained):
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     card = FakeCard(access)
@@ -3381,9 +3382,11 @@ def test_an_uncertain_send_is_reported_from_its_receipt_and_never_resent(setup_a
     card.send = uncertain
     first = finish(setup_authority, request, card, monkeypatch)["messages"]
     assert first["goal"] == {"state": "unknown", "reason": "send_uncertain"} and len(card.sent) == 1
+    if not receipt_retained:
+        card.receipts.clear()
     again = finish(setup_authority, request, card, monkeypatch)["messages"]
     assert again["goal"] == {"state": "unknown", "reason": "send_uncertain"}
-    assert len(card.sent) == 1, "the receipt answers the rerun; nothing is resent"
+    assert len(card.sent) == 1
 
 
 @pytest.mark.parametrize("when", ["before_the_send", "after_the_send"])
