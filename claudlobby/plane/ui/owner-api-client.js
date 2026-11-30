@@ -1,4 +1,4 @@
-import { runtimeFields, validTaskActionTarget, validPermissionTarget } from "./action-state.js";
+import { runtimeFields, validViewerActorUid, validTaskActionTarget, validPermissionTarget } from "./action-state.js";
 
 // Shared finite navigation metadata limits; never host action authority.
 export const MAX_SAVED_COMPUTERS = 8;
@@ -278,7 +278,8 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       if (context?.version !== 1 || context.simulation !== false || context.room !== room ||
           context.scope?.fleet !== room || !Array.isArray(context.actions) ||
           context.actions.length !== 1 || context.actions[0] !== 'message') return null;
-      return context;
+      const {viewer_actor_uid:viewer, ...display} = context;
+      return validViewerActorUid(viewer) ? {...display,viewer_actor_uid:viewer} : display;
     } catch (error) { if (error?.code === 'action_not_authorized') throw error; return null; }
   }
   async function taskContext(room, kind) {

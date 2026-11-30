@@ -109,7 +109,9 @@ class OwnerActions:
                 reader.principal.subject, grant.owner.revision, grant.generation,
                 grant.actor_uid, grant.actor_alias], binding))}
         return {"version": 1, "room": room, "scope": scope, "simulation": False,
-                "recipients": recipients, "actions": ["message"]}, grant, binding
+                "recipients": recipients, "actions": ["message"],
+                # Display identity, admitted above with the exact message grant.
+                "viewer_actor_uid": grant.actor_uid}, grant, binding
 
     def context(self, reader, payload):
         if type(payload) is dict and "kind" in payload:
