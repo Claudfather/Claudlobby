@@ -26,6 +26,8 @@ export function conversationTaskLink(thread) {
 export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {}, onMessageRecipientActivate }) {
   const root = document.getElementById("work-loop");
   const dialog = document.getElementById("task-detail");
+  const readOnlyWorkspaceEntry = api.readOnlyWorkspaceEntry === true;
+  if (readOnlyWorkspaceEntry) root.hidden = true;
   let storage;
   try { storage = sessionStorage; } catch { storage = null; }
   const state = new ActionState(storage);
@@ -748,7 +750,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       if (deniedContexts.has(action)) return `${label} ${action === "feedback" ? "is" : "are"} not authorized for this team.`;
       return `${label} ${action === "feedback" ? "is" : "are"} unavailable in this view.`;
     };
-    const taskActions = task.resolved === false ? "Task history is unresolved. Refresh and resolve its links before using task actions."
+    const taskActions = readOnlyWorkspaceEntry ? "Read-only workspace."
+      : task.resolved === false ? "Task history is unresolved. Refresh and resolve its links before using task actions."
       : boardOnly ? "Full task detail is unavailable. Task actions require a fresh canonical task selection."
       : closed ? `This task is ${task.state === "completed" ? "complete" : "closed"}; it cannot be nudged. ${feedback ? "Use feedback to comment to the team lead without reopening it." : availability("feedback", feedback)}`
       : `${availability("feedback", feedback)} ${availability("nudge", nudge)}`;

@@ -45,6 +45,18 @@ function runEndedMessage(data) {
     || data.run === 'update' && !(data.outcome === 'stopped' || data.outcome === 'refused' && data.reason === 'other')) return null;
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
+const CONNECTED_PATH = '/api/owner/connected/';
+const ENTRY_READ = /^(?:summary|overview|fleets|trust|channel|tasks(?:\/wi_[0-9a-f]{32})?|identities|inventory|org|utilization|presence|equipment|search|grid|stream)$/;
+function entryRoute(path, options, endpoint) {
+  const url = new URL(path);
+  if (url.origin !== endpoint || url.username || url.password || url.hash || !url.pathname.startsWith(CONNECTED_PATH))
+    throw new Error('Workspace entry route refused.');
+  const route = url.pathname.slice(CONNECTED_PATH.length);
+  const allowed = options.method === 'POST' && !url.search && ['challenge','issue','logout'].includes(route)
+    || options.method === 'GET' && (route === 'status' && !url.search || route.startsWith('read/') && ENTRY_READ.test(route.slice(5)));
+  if (!allowed) throw new Error('Workspace entry route refused.');
+  return url.pathname + url.search;
+}
 const failure = (state = 'unavailable', remediation = 'Open this workspace again to check its connection.') => ({state, provenance:null, remediation});
 
 export function createConnectedWorkspace({ documentContext, documentOrigin = globalThis.location?.origin,
@@ -58,15 +70,23 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // part_names is optional: the embedding page's names for the parts view. A malformed value is dropped whole
   // (partNames), never the document.
   const documentFields = ['version', 'user_id', 'workspace_id', 'context_generation', 'shell_origin', 'operational_origin', 'references', 'expires_at'];
-  const validDocument = (keys(documentContext, documentFields) || keys(documentContext, [...documentFields, 'part_names']))
+  const entry = documentContext?.workspace_entry;
+  const validDocument = keys(documentContext, [...documentFields,
+    ...(Object.hasOwn(documentContext || {}, 'part_names') ? ['part_names'] : []),
+    ...(entry === undefined ? [] : ['workspace_entry'])])
     && documentContext.version === 1 && [documentContext.user_id, documentContext.workspace_id, documentContext.context_generation].every(uuid)
     && origin(documentContext.shell_origin) && origin(documentContext.operational_origin)
     && documentContext.operational_origin === documentOrigin && documentContext.shell_origin !== documentOrigin
     && references(documentContext.references) && Number.isSafeInteger(documentContext.expires_at) && documentContext.expires_at > 0
     // An SSH computer has no HTTPS door: without the browser carrier it is refused, never fetched.
-    && (browserTransport || documentContext.references.every(ref => ref.transport === undefined));
+    && (entry === undefined ? browserTransport || documentContext.references.every(ref => ref.transport === undefined)
+      : !browserTransport && keys(entry, ['reference_id', 'connector_origin']) && origin(entry.connector_origin)
+        && ![documentOrigin, documentContext.shell_origin].includes(entry.connector_origin)
+        && documentContext.expires_at > now()
+        && documentContext.references.some(ref => ref.reference_id === entry.reference_id && ref.transport === undefined));
   // Copy before asynchronous work; callers cannot retarget a live document.
   const doc = validDocument ? JSON.parse(JSON.stringify(documentContext)) : null;
+  const entryMode = !!doc?.workspace_entry;
   const partLabels = doc ? partNames(doc.part_names) : null;
   let current = null, transport = null, clients = [], unsubscribes = [], mount = null;
   let phase = doc ? 'checking' : 'denied', accountUnavailable = false, disposed = false;
@@ -140,13 +160,13 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     clearTimeout(refreshTimer); refreshTimer = null;
     for (const request of requests) request.abort();
     for (const stop of unsubscribes) stop(); unsubscribes = [];
-    for (const {client,enrollment,setup,parts} of clients) { parts?.dispose(); setup?.dispose(); enrollment.dispose(); client.dispose(); }
+    for (const {client,enrollment,setup,parts} of clients) { parts?.dispose(); setup?.dispose(); enrollment?.dispose(); client.dispose(); }
     transport?.dispose(); transport = null;
     for (const stream of streams) stream.detach();
     paused = true; invoke(mount?.onPause);
     if (mount) {
       // A changed account cannot leave private records in a paused old document.
-      mount.element.replaceChildren(); mount.controls = null;
+      mount.element.replaceChildren(); mount.controls = null; mount.entryControls = null;
       // render below hides the emptied host and leaves the main area as it was; a setup-only view keeps its status line
       mount.setupHost?.replaceChildren(...(mount.setupStatus ? [mount.setupStatus] : []));
       mount.document.querySelector('main')?.replaceChildren(mount.element);
@@ -197,6 +217,40 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (reader) void reader.cancel().catch(() => {}).finally(() => { try { reader.releaseLock(); } catch {} });
     }
   }
+  // Only this client can obtain a live ticket and only its signed connector receives it.
+  function entryFetch(reference) {
+    const connector = doc.workspace_entry.connector_origin;
+    const payload = {workspace_id:doc.workspace_id, reference_id:reference.reference_id,
+      expected_context_generation:doc.context_generation, expected_revision:reference.revision};
+    let cached = null, until = 0, minting = null;
+    const ticket = () => {
+      if (cached && monotonicNow() < until && now() < cached.expires_at) return Promise.resolve(cached);
+      if (minting) return minting;
+      const start = monotonicNow();
+      minting = jsonRequest(doc.shell_origin + '/api/plane/workspace-entry-ticket', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)}).then(({status,data}) => {
+        if ([401,403,409].includes(status) && !disposed && phase === 'ready') retire('denied');
+        if (status !== 200 || !keys(data, ['version','ticket','expires_at','connector_origin']) || data.version !== 1
+          || data.connector_origin !== connector || !Number.isSafeInteger(data.expires_at) || data.expires_at <= now()
+          || typeof data.ticket !== 'string' || data.ticket.length > 8192
+          || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(data.ticket)) throw new Error('Workspace entry ticket unavailable.');
+        cached = data; until = start + 30000;
+        return data;
+      }).finally(() => { minting = null; });
+      return minting;
+    };
+    return async (path, options) => {
+      const route = entryRoute(path, options, reference.endpoint_origin), at = sequence;
+      if (disposed || phase !== 'ready' || !current || options.signal?.aborted) throw new Error('Workspace entry closed.');
+      const credential = await ticket();
+      if (disposed || sequence !== at || !current || options.signal?.aborted || now() >= credential.expires_at)
+        throw new Error('Workspace entry closed.');
+      const headers = {...options.headers, 'X-Claudlobby-Workspace-Access':credential.ticket};
+      const response = await fetch(connector + route, {...options, headers, credentials:'omit', redirect:'error', cache:'no-store'});
+      if ([401,403].includes(response.status) && cached === credential) cached = null;
+      return response;
+    };
+  }
   function matches(data) {
     const names = data?.computer_names;
     return keys(data, ['version','user','workspace','context_generation','references',...(names === undefined ? [] : ['computer_names'])]) && data.version === 2
@@ -231,15 +285,18 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const nextClients = [], nextSubscriptions = [];
     let nextTransport = null;
     try {
-      for (const reference of doc.references) {
+      const refs = entryMode ? doc.references.filter(ref => ref.reference_id === doc.workspace_entry.reference_id) : doc.references;
+      for (const reference of refs) {
         const row = {reference,label:names?.find(row => row.reference_id === reference.reference_id)?.name,
         key:'c-' + BigInt('0x' + reference.reference_id.replaceAll('-','')).toString(36), client:createClient({reference,
         documentContext:{issuer:doc.shell_origin, operational_origin:doc.operational_origin, subject:doc.user_id,
           workspace_id:doc.workspace_id, context_generation:doc.context_generation},
         currentContext:() => current, obtainSessionAssertion:(input,options) => accountAssertion('/api/plane/session-assertion',input,options),
-        onContinuityChange:changed, monotonicNow, documentOrigin, fetch, setTimeout, clearTimeout})};
+        onContinuityChange:changed, monotonicNow, documentOrigin, fetch:entryMode ? entryFetch(reference) : fetch,
+        requireReadOnly:entryMode, setTimeout, clearTimeout})};
         nextClients.push(row);
         row.client.activity?.({visible:mount?.document.visibilityState === 'visible'});
+        if (entryMode) continue;
         if (!returning) row.setup = createGuidedSetup({client:row.client,setTimeout,clearTimeout,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           storageKey:`claudlobby:first-team:${doc.user_id}:${doc.workspace_id}:${doc.context_generation}:${reference.reference_id}:${reference.revision}`,
@@ -265,9 +322,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         let previous = client.snapshot();
         nextSubscriptions.push(client.subscribe(state => {
           if (!state.readOnly) setup?.connectionChanged(state);
-          if (shown(reference)) parts.connectionChanged(state); // a computer the carrier cannot reach is never read
+          if (shown(reference)) parts?.connectionChanged(state); // a computer the carrier cannot reach is never read
           if (state.epoch !== previous.epoch || state.state !== previous.state) {
-            previous = state; actions.invalidate(); invoke(mount?.onActionSourceChange,key);
+            previous = state; actions?.invalidate(); invoke(mount?.onActionSourceChange,key);
           }
           changed();
         }));
@@ -299,7 +356,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         if ([401,403,409].includes(result.status) || result.status === 200 && !matches(result.data)) { retire('denied'); return false; }
         if (result.status !== 200) throw new Error();
         const created = admit(result.data); accountUnavailable = false; phase = clients.length ? 'ready' : 'empty';
-        if (created) for (const {client} of clients) void client.start();
+        if (created) for (const [index,{client}] of clients.entries()) {
+          if (entryMode) void act(index, 'connect');
+          else void client.start();
+        }
         changed();
         if (paused && mount) { paused = false; invoke(mount.onResume); }
         return true;
@@ -352,7 +412,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     return value;
   }
   function actionSource(room) {
-    if (disposed || phase !== 'ready' || !current || typeof room !== 'string') return null;
+    if (entryMode || disposed || phase !== 'ready' || !current || typeof room !== 'string') return null;
     const route = transport?.routeRoom(room);
     const row = route && clients.find(row => row.key === route.key);
     return row && !row.client.snapshot().readOnly ? {row,fleet:route.fleet} : null;
@@ -409,7 +469,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   async function act(index, operation) {
     if (disposed || phase !== 'ready' || !current) return false;
     const row = clients[index];
-    if (!row || pending.has(index) || row.enrollment.snapshot().busy) return false;
+    if (!row || pending.has(index) || row.enrollment?.snapshot().busy) return false;
+    if (entryMode && !['connect','check','renew','logout'].includes(operation)) return false;
     if (!['connect','check','renew','logout','enroll'].includes(operation) && !(returning && operation === 'parts')) return false;
     pending.set(index, operation); changed();
     try {
@@ -421,7 +482,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       }
       const result = await row.client[operation]();
       if (operation === 'connect' && result) {
-        row.enrollment.cancel();
+        row.enrollment?.cancel();
         transport?.retryOverview?.(row.key);
       }
       return result;
@@ -429,9 +490,47 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     catch { return false; }
     finally { pending.delete(index); if (!disposed) changed(); }
   }
+  function renderEntry({document, element}) {
+    if (!mount.entryControls) {
+      element.className = 'owner-session connected-session';
+      const note = document.createElement('p');
+      note.setAttribute('role','status');
+      const buttons = document.createElement('div'); buttons.className = 'connection-actions';
+      const button = (label, select) => {
+        const control = document.createElement('button'); control.type = 'button'; control.className = 'pill ghost';
+        control.textContent = label;
+        control.addEventListener('click', () => { if (control.isConnected && !control.disabled && !control.hidden) select(); });
+        buttons.append(control); return control;
+      };
+      mount.entryControls = {note, retry:button('Reconnect', () => void act(0,'connect')),
+        keep:button('Keep connected', () => void act(0,'renew')), disconnect:button('Disconnect', () => void act(0,'logout')),
+        account:button('Check account', () => void checkAccount())};
+      element.replaceChildren(note,buttons);
+    }
+    const {note,retry,keep,disconnect,account} = mount.entryControls;
+    const row = clients[0], state = row?.client.snapshot().state, continuity = row?.client.continuity?.();
+    const ready = state === 'ready', busy = pending.has(0) || continuity?.renewing;
+    note.textContent = phase === 'disposed' ? 'Workspace closed.'
+      : phase === 'denied' || continuity?.ended ? 'Workspace access ended. Open your workspace again to reconnect.'
+      : phase === 'checking' ? 'Checking your workspace…'
+      : phase === 'unavailable' ? 'Your workspace account could not be checked.'
+      : ready ? (row.label || computerLabel(row.reference)) + ' · Read-only workspace. You can view Rooms and Tasks.'
+        + (continuity?.refreshFailure ? ' Could not extend this connection. Try Keep connected again.' : '')
+        + (continuity?.renewing ? ' Checking continued access…' : '')
+      : busy ? 'Connecting to your workspace…'
+      : state === 'signed_out' ? 'Disconnected from this workspace.'
+      : continuity?.reconnectRequired ? 'Your workspace connection expired. Reconnect to continue.'
+      : 'Could not connect to your workspace. Reconnect to try again.';
+    retry.hidden = phase !== 'ready' || ready || !!continuity?.ended;
+    keep.hidden = disconnect.hidden = !ready;
+    account.hidden = phase !== 'unavailable';
+    retry.disabled = keep.disabled = disconnect.disabled = !!busy;
+    account.disabled = !!loading;
+  }
   function render() {
     if (!mount) return;
     const {document, element} = mount; element.hidden = false;
+    if (entryMode) { renderEntry(mount); return; }
     if (!mount.controls) {
       element.replaceChildren();
       element.className = 'owner-session connected-session';
@@ -782,7 +881,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const frame = document.defaultView;
     const regained = () => {
       if (disposed || phase !== 'ready') return;
-      for (const {client,parts,reference} of clients) if (shown(reference) && client.snapshot().state === 'ready') void parts.refresh();
+      for (const {client,parts,reference} of clients) if (shown(reference) && client.snapshot().state === 'ready') void parts?.refresh();
     };
     invoke(() => frame?.addEventListener?.('focus',regained));
     // A page shown again (a tab switched back to: active, above; or restored from the back-forward cache: pageshow)
@@ -792,7 +891,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const runEnded = event => {
       if (disposed || !doc || !frame || frame.parent === frame || event.source !== frame.parent || event.origin !== doc.shell_origin) return;
       const message = runEndedMessage(event.data);
-      if (message) for (const {parts,reference} of clients) if (shown(reference)) void parts.runEnded(message);
+      if (message) for (const {parts,reference} of clients) if (shown(reference)) void parts?.runEnded(message);
     };
     invoke(() => frame?.addEventListener?.('message',runEnded));
     mount.cleanup = () => {
