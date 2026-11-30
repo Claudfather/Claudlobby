@@ -1,10 +1,31 @@
 """Explicit host-local permission for one tagged peer on one workspace binding."""
 from dataclasses import dataclass
+from hmac import compare_digest
+import math
 import re
 from uuid import uuid4
 
 from .owner_access import AccessDenied, AccessUnavailable
-from .workspace_assertion import _canonical_uuid
+from .workspace_assertion import _canonical_32_bytes, _canonical_uuid
+
+
+_ENROLLMENT_LIFETIME = 120
+_TICKET_HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def valid_enrollment(ticket_sha256, response, expires_at, *, now):
+    return (type(ticket_sha256) is str and _TICKET_HASH.fullmatch(ticket_sha256) is not None
+            and _canonical_32_bytes(response)
+            and type(expires_at) is int and now < expires_at <= now + _ENROLLMENT_LIFETIME)
+
+
+def _enrollment_table_exists(conn):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connector_enrollment'").fetchone() is not None
+
+
+def clear_enrollment(conn):
+    if _enrollment_table_exists(conn):
+        conn.execute("DELETE FROM connector_enrollment")
 
 
 @dataclass(frozen=True)
@@ -78,6 +99,9 @@ class OwnerConnector:
             raise AccessUnavailable() from None
 
     def active_binding(self, conn, peer):
+        return self._active_context(conn, peer)[0]
+
+    def _active_context(self, conn, peer):
         owner = self.access._grant(conn)
         if type(peer) is not ConnectorPeer or owner is None or not owner.active or not self._present(conn):
             raise AccessDenied("connected_connector_denied")
@@ -87,7 +111,49 @@ class OwnerConnector:
         binding = self.workspace._active_binding(conn, owner.principal)
         if (binding.revision, binding.generation) != (grant.binding_revision, grant.binding_generation):
             raise AccessDenied("connected_connector_denied")
-        return binding
+        return binding, grant
+
+    def stage_enrollment(self, expected_grant, expected_binding, *, ticket_sha256, response, expires_at):
+        """Stage only the explicitly approved current binding and grant."""
+        with self.access._connection(write=True) as conn:
+            binding, grant = self._active_context(conn, expected_grant.peer)
+            now = self.access._now()
+            if (grant != expected_grant or binding != expected_binding
+                    or not valid_enrollment(ticket_sha256, response, expires_at, now=now)):
+                raise AccessDenied("connector_enrollment_denied")
+            if not _enrollment_table_exists(conn):
+                conn.execute("""CREATE TABLE connector_enrollment(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),grant_generation TEXT NOT NULL,
+                    ticket_sha256 TEXT NOT NULL,response TEXT NOT NULL,created_at REAL NOT NULL,
+                    expires_at INTEGER NOT NULL)""")
+            conn.execute("INSERT INTO connector_enrollment(singleton,grant_generation,ticket_sha256,response,created_at,expires_at) "
+                         "VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET grant_generation=excluded.grant_generation,"
+                         "ticket_sha256=excluded.ticket_sha256,response=excluded.response,created_at=excluded.created_at,"
+                         "expires_at=excluded.expires_at",
+                         (grant.generation, ticket_sha256, response, now, expires_at))
+
+    def enrollment_response(self, ticket_sha256, peer, *, expected_binding, host_uid, operational_origin):
+        """Release only the matching, unexpired proof through authenticated connector ingress."""
+        if type(ticket_sha256) is not str or _TICKET_HASH.fullmatch(ticket_sha256) is None:
+            raise AccessDenied("connector_enrollment_denied")
+        with self.access._connection() as conn:
+            binding, grant = self._active_context(conn, peer)
+            if (binding != expected_binding or binding.owner.host_uid != host_uid
+                    or binding.operational_origin != operational_origin or not _enrollment_table_exists(conn)):
+                raise AccessDenied("connector_enrollment_denied")
+            row = conn.execute("SELECT grant_generation,ticket_sha256,response,created_at,expires_at "
+                               "FROM connector_enrollment WHERE singleton=1").fetchone()
+            if row is None or row["grant_generation"] != grant.generation:
+                raise AccessDenied("connector_enrollment_denied")
+            created_at = row["created_at"]
+            if (type(created_at) not in (int, float) or not math.isfinite(created_at)
+                    or not valid_enrollment(row["ticket_sha256"], row["response"], row["expires_at"],
+                                            now=created_at)):
+                raise AccessUnavailable()
+            if (not created_at <= self.access._now() < row["expires_at"]
+                    or not compare_digest(row["ticket_sha256"], ticket_sha256)):
+                raise AccessDenied("connector_enrollment_denied")
+            return row["response"]
 
     def status(self):
         with self.access._connection() as conn:
@@ -145,6 +211,7 @@ class OwnerConnector:
                     self._schema(conn)
             elif expected_grant is None:
                 raise AccessDenied("connected_connector_denied")
+            clear_enrollment(conn)
             conn.execute("DELETE FROM workspace_connector_grant")
             conn.execute("DELETE FROM connector_challenges")
             conn.execute("DELETE FROM connector_sessions")

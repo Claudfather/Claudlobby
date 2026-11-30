@@ -26,7 +26,7 @@ ADMISSION_SECONDS = 1800
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider", "revoke_workspace_connector"))
+    "start_workspace", "initialize_link_storage", "link_provider", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -182,7 +182,8 @@ class OwnerStdio:
         if computer:
             self._extra = {"start": {"update_record"}}
         elif connector:
-            self._extra = {"start": {"workspace"}}
+            fields = {"workspace", "enrollment"} if connector == "enroll" else {"workspace"}
+            self._extra = {"start": fields}
         value = self._read({"start"})
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
                 or not 0 < value["expected_uid"] < 2**32 - 1
@@ -198,6 +199,12 @@ class OwnerStdio:
                     or set(workspace) != {"issuer", "subject", "workspace_id"}
                     or not _origin(workspace["issuer"], False)
                     or not all(_canonical_uuid(workspace[key]) for key in ("subject", "workspace_id"))):
+                raise StdioRefused()
+        if connector == "enroll":
+            from ..plane.owner_connector import valid_enrollment
+            enrollment = value["enrollment"]
+            if (type(enrollment) is not dict or set(enrollment) != {"ticket_sha256", "response", "expires_at"}
+                    or not valid_enrollment(**enrollment, now=time.time())):
                 raise StdioRefused()
         if value["finish_setup"] is not None:
             from ..installation import _setup_binding, InstallationError
@@ -383,10 +390,10 @@ def _status(paths, store, *, profile=None):
     return value
 
 
-def _workspace_connector(store, channel, operation, workspace):
+def _workspace_connector(store, channel, operation, workspace, *, enrollment=None):
     from ..plane.owner_access import AccessDenied
 
-    if operation not in {"status", "revoke"}:
+    if operation not in {"status", "revoke", "enroll"}:
         raise StdioRefused()
     connector = store.connected().connector
     binding, grant = connector.current(workspace) if os.path.lexists(store.path) else (None, None)
@@ -403,9 +410,15 @@ def _workspace_connector(store, channel, operation, workspace):
         return {"state": "workspace_connector_status", "connector": scope}
     if scope is None:
         return {"state": "workspace_connector_absent"}
-    channel.approve("revoke_workspace_connector", scope)
+    if operation == "enroll":
+        channel.approve("stage_workspace_connector_enrollment", scope, expires_at=enrollment["expires_at"])
+    else:
+        channel.approve("revoke_workspace_connector", scope)
     channel.check_cancel()
     try:
+        if operation == "enroll":
+            connector.stage_enrollment(grant, binding, **enrollment)
+            return {"state": "workspace_connector_enrollment_staged"}
         connector.replace(grant, expected_binding=binding)
     except AccessDenied:
         raise StdioRefused("workspace_connector_changed") from None
@@ -427,7 +440,7 @@ def dispatch(args):
         channel.hello()
         _selectors(args)
         if connector_operation is not None:
-            request = channel.start(connector=True)
+            request = channel.start(connector=connector_operation)
         else:
             request = channel.start(computer=True) if computer else channel.start()
         paths = _admit(args, request)
@@ -449,7 +462,8 @@ def dispatch(args):
         with profile.environment(), interrupted():
             store = OwnerAccess(paths.root)
             if connector_operation is not None:
-                channel.emit("result", **_workspace_connector(store, channel, connector_operation, request["workspace"]))
+                channel.emit("result", **_workspace_connector(store, channel, connector_operation, request["workspace"],
+                    enrollment=request.get("enrollment")))
                 return 0
             if args.stdio_status:
                 channel.emit("result", **_status(paths, store, profile=profile))

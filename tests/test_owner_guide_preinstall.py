@@ -714,7 +714,7 @@ def test_computer_with_the_link_key_takes_the_same_route_and_revision_check(inst
     assert snapshot(home) == before
 
 
-@pytest.mark.parametrize("action", ["connector-status", "connector-revoke"])
+@pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
 def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path, monkeypatch):
     module = payload()
     captured = []
@@ -732,7 +732,7 @@ def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path,
     assert captured[0][-5:] == ["host", "owner", "setup", "--stdio-connector", action.removeprefix("connector-")]
 
 
-@pytest.mark.parametrize("action", ["connector-status", "connector-revoke"])
+@pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
 def test_connector_prelude_admits_current_source_after_update(installed, tmp_path, action):
     module, home, install, value, python = installed
     current = advance_source(module, install, python, home)
