@@ -74,6 +74,7 @@ const stubLocalStorage=()=>{const store=new Map();return stubGlobal('localStorag
 const visible=node=>{for(let n=node;n;n=n.parentNode)if(n.hidden)return false;return true;};
 function harness(options={}) {
   const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count)},calls=[],timers=[],streams=[],overrides=new Map();
+  if(options.entry)doc.workspace_entry={reference_id:doc.references[0].reference_id,connector_origin:'https://connector.example.test',...options.entry};
   let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0;
   const tokens=new Map(),receipts=new Map(), grants=new Set(['message','nudge','feedback']);
   const fetch=async(url,init)=>{
@@ -81,11 +82,17 @@ function harness(options={}) {
     if(overrides.has(url))return overrides.get(url)(init);
     if(u.origin===doc.shell_origin){
       if(path==='/api/plane/context')return reply(metadataStatus,metadata);
+      if(path==='/api/plane/workspace-entry-ticket')return reply(200,{version:1,ticket:'e30.e30.AAAA',expires_at:1800000090,connector_origin:doc.workspace_entry.connector_origin});
       if(path==='/api/plane/host-assertion')return reply(200,{version:1,assertion:'e30.e30.AAAA',expires_at:1800000120});
       if(path==='/api/plane/session-assertion')return reply(200,{version:1,assertion:'e30.e30.AAAA',expires_at:1800000120});
       throw new Error('Unexpected website route');
     }
-    const n=u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
+    if(options.entry) {
+      assert.equal(u.origin,doc.workspace_entry.connector_origin);
+      assert.equal(init.headers['X-Claudlobby-Workspace-Access'],'e30.e30.AAAA');
+      assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');
+    }
+    const n=options.entry ? 'a' : u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
     const ready=token=>({version:1,state:'ready',expires_in:options.connector?120:900,...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
     if(path==='/api/owner/workspace/challenge')return reply(202,{version:1,state:'awaiting_assertion',issuer:doc.shell_origin,host_uid:host,nonce:'A'.repeat(43),operational_origin:doc.operational_origin,expires_at:1800000300});
     if(path==='/api/owner/workspace/stage')return reply(202,{version:1,state:'awaiting_local_approval',expires_at:1800000120});
@@ -5594,4 +5601,80 @@ test('the read-only browser workspace keeps the board through fresh website proo
   assert.notEqual((await l.workspace.jget('/api/summary')).state, 'ok');
   assert.equal(l.h.calls.length, before, 'expiration closes the read gate before network dispatch');
   stream.close();
+});
+
+test('workspace entry opens only the signed reference and shares fresh connector tickets across canonical reads', async () => {
+  const h = harness({entry:{},connector:true,references:[refs[0],{...refs[1],transport:'mac_openssh'}]});
+  const stream = h.api.createEventSource('/api/stream');
+  h.mount();
+  try {
+    assert.equal(await h.api.checkAccount(),true);
+    await flush();
+    assert.deepEqual(h.api.snapshot().computers.map(row=>[row.reference_id,row.state,row.readOnly]),[[refs[0].reference_id,'ready',true]]);
+    assert.match(h.ui.get('owner-session').children[0].textContent,/Read-only workspace/);
+    assert.equal((await h.api.jget('/api/overview')).state,'ok');
+    const tickets=()=>h.calls.filter(({url})=>url.endsWith('/api/plane/workspace-entry-ticket'));
+    assert.equal(tickets().length,1);
+    assert.equal(tickets()[0].init.credentials,'include');
+    assert.deepEqual(JSON.parse(tickets()[0].init.body),{workspace_id:id(2),reference_id:refs[0].reference_id,
+      expected_context_generation:id(3),expected_revision:1});
+    const assertion=h.calls.find(({url})=>url.endsWith('/api/plane/session-assertion'));
+    assert.equal(assertion.url,h.doc.shell_origin+'/api/plane/session-assertion');
+    assert.equal(assertion.init.headers['X-Claudlobby-Workspace-Access'],undefined);
+    assert.equal(h.streams.length,1);
+    h.time=30001;
+    const [rooms,tasks]=await Promise.all([h.api.jget('/api/channel'),h.api.jget('/api/tasks')]);
+    assert.equal(rooms.state,'ok'); assert.equal(tasks.state,'ok');
+    assert.equal(tickets().length,2);
+    assert.equal(await h.api.interactionContext('all'),null);
+    assert.equal(await h.api.act(0,'enroll'),false);
+    assert.equal(await h.api.act(0,'logout'),undefined);
+    assert.equal(h.api.snapshot().computers[0].state,'signed_out');
+    assert.ok(h.calls.every(({url})=>[h.doc.shell_origin,h.doc.workspace_entry.connector_origin].includes(new URL(url).origin)));
+    assert.ok(h.calls.every(({url})=>!url.match(/\/(actions|setup|renew)(\/|$)/)));
+  } finally { stream.close();h.api.dispose(); }
+});
+
+test('workspace entry fails closed for nonmatching, SSH, expired and unsigned connector responses', async () => {
+  for (const options of [
+    {entry:{reference_id:id(9)}},
+    {entry:{},references:[{...refs[0],transport:'mac_openssh'}]},
+    {entry:{},dependencies:{now:()=>1800000060}},
+    {entry:{connector_origin:'https://connector.example.test/path'}},
+  ]) {
+    const h=harness(options);
+    try {
+      assert.equal(await h.api.checkAccount(),false);
+      assert.equal(h.api.snapshot().phase,'denied');
+      assert.equal(h.calls.length,0);
+    } finally {h.api.dispose();}
+  }
+  const h=harness({entry:{},connector:true});
+  h.overrides.set(h.doc.shell_origin+'/api/plane/workspace-entry-ticket',()=>reply(200,
+    {version:1,ticket:'e30.e30.AAAA',expires_at:1800000090,connector_origin:'https://other.example.test'}));
+  try {
+    await h.api.checkAccount(); await flush();
+    assert.deepEqual(h.calls.map(({url})=>new URL(url).origin),[h.doc.shell_origin,h.doc.shell_origin]);
+    assert.equal(h.api.snapshot().computers[0].state,'unavailable');
+  } finally {h.api.dispose();}
+});
+
+test('workspace entry rejects native sessions and clears account scope on ticket refusal', async () => {
+  const native=harness({entry:{}});
+  try {
+    await native.api.checkAccount(); await flush();
+    assert.equal(native.api.snapshot().computers[0].state,'unavailable');
+    assert.notEqual((await native.api.jget('/api/channel')).state,'ok');
+  } finally {native.api.dispose();}
+  const h=harness({entry:{},connector:true});
+  try {
+    h.mount();
+    await h.api.checkAccount(); await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    h.time=31000;
+    h.overrides.set(h.doc.shell_origin+'/api/plane/workspace-entry-ticket',()=>reply(403,{}));
+    assert.equal((await h.api.jget('/api/channel')).state,'denied');
+    assert.equal(h.api.snapshot().phase,'denied');
+    assert.match(h.ui.get('owner-session').children[0].textContent,/access ended/);
+  } finally {h.api.dispose();}
 });

@@ -72,7 +72,7 @@ function finiteReadGate() {
  */
 export function createConnectedReadClient({ reference, documentContext, currentContext,
   obtainSessionAssertion, fetch = globalThis.fetch.bind(globalThis),
-  documentOrigin = globalThis.location?.origin,
+  documentOrigin = globalThis.location?.origin, requireReadOnly = false,
   monotonicNow = () => globalThis.performance.now(),
   onContinuityChange = () => {},
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout } = {}) {
@@ -95,7 +95,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   let renewing = false, disconnectRequested = false, reconnectRequired = false;
   let accessRejected = false, connectIncomplete = false;
   let sessionMode = null, refreshFailure = null, autoRefreshEligible = false;
-  const readOnly = () => sessionMode === WEBSITE_READ_ONLY;
+  const readOnly = () => requireReadOnly || sessionMode === WEBSITE_READ_ONLY;
   // While a sign-in conversation is admitted or live, no renewal may rotate the begin-time
   // bearer. ``renewalRun`` lets begin wait for a renewal already in flight.
   let signinAdmitting = false, signinLive = false, renewalPermit = false, renewalRun = null, signinRenewing = false;
@@ -300,7 +300,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       ...(needsToken ? ['token'] : []), ...(connector ? ['session_mode'] : [])];
     const c = data?.session_context;
     if (!keys(data, fields) || data.version !== 1 || !['ready','setup_only'].includes(data.state)
-        || connector && setup || sessionMode !== null && (mode ?? 'native') !== sessionMode
+        || connector && setup || requireReadOnly && !connector || sessionMode !== null && (mode ?? 'native') !== sessionMode
         || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0 || data.expires_in > (connector ? 120 : 900)
         || !keys(c, ['issuer', 'subject', 'workspace_id', 'binding_revision', 'binding_generation', 'operational_origin'])
         || c.issuer !== doc.issuer || c.subject !== doc.subject || c.workspace_id !== doc.workspace_id
