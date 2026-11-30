@@ -14,6 +14,7 @@ import types
 
 import pytest
 
+from claudlobby.plane import workspace_entry_preflight
 from tests import test_linux_system_preinstall as root_card
 from tests.conftest import constructed_env
 from tests.test_host_install import (  # noqa: F401 — the preparation fixture and its helpers
@@ -149,6 +150,7 @@ def test_the_predicate_is_the_root_cards_own_byte_for_byte():
     assert [(type(node).__name__, [(alias.name, alias.asname) for alias in node.names]) for node in rest] == [
         ("Import", [("json", None)]), ("Import", [("re", None)])]
     # What the read shares with the root card beside the predicate.
+    assert workspace_entry_preflight._NATIVE_VERSION == root.NATIVE_VERSION
     assert (host.NATIVE_VERSION, host.TAILSCALE_SOCKET, host.LOCAL_API_LIMIT) == (root.NATIVE_VERSION, root.SOCKET,
                                                                                   root.LIMIT)
     assert 're.fullmatch(r"' + host.DNS_NAME.pattern + '", dns)' in body

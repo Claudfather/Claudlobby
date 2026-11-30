@@ -5,7 +5,9 @@ import json
 import pytest
 
 from claudlobby.__main__ import main
-from claudlobby.commands import host_owner, operator_context
+from claudlobby import config as host_config
+from claudlobby.command_result import CommandFailure
+from claudlobby.commands import host_owner, host_owner_setup, operator_context
 from claudlobby.plane import workspace_entry_preflight as preflight
 
 DNS = "fixture.example.ts.net"
@@ -19,7 +21,12 @@ def native(tmp_path, monkeypatch):
     for name in host_owner._GENERATED:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(preflight.sys, "platform", "linux")
-    socket = tmp_path / "state/owner/owner.sock"
+    socket = tmp_path / "custom" / "private.sock"
+    monkeypatch.setattr(host_config, "load_host_jobs", lambda: {"plane-owner": {
+        "enroll": True, "unit": "service", "script": "$CLAUDLOBBY_CLI",
+        "socket": str(socket), "origin": "https://" + DNS}})
+    monkeypatch.setattr(host_owner_setup, "_ready",
+                        lambda path, origin: path == socket and origin == "https://" + DNS)
     config = {"TCP": {"443": HTTPS_ROUTE.copy()}, "Web": {DNS + ":443": {
         "Handlers": {"/": {"Proxy": "unix:" + str(socket)}}}}}
     caps = {"https": None, "funnel": None, FUNNEL_PORTS + "443,8440-8444,10000": None}
@@ -72,6 +79,32 @@ def test_reserved_port_conflicts_on_every_node_listener(native, tmp_path, capsys
     listener = config if placement == "background" else config.setdefault("Foreground", {}).setdefault("fg", {})
     listener.setdefault(kind, {})[key] = value
     assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "occupied_8443"}
+
+
+def test_disabled_public_route_does_not_occupy_port(native, tmp_path, capsys):
+    native[1]["AllowFunnel"] = {DNS + ":8443": False}
+    assert inspect(tmp_path, capsys) == {"state": "ready"}
+
+
+def test_private_listener_must_respond(native, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(host_owner_setup, "_ready", lambda *args: False)
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "owner_service_unavailable"}
+
+
+def test_unverified_operator_stops_before_network_read(native, tmp_path, capsys, monkeypatch):
+    def refuse(_):
+        raise CommandFailure("unavailable", "private cause")
+
+    monkeypatch.setattr(operator_context, "require_operator_context", refuse)
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "operator_context_required"}
+    assert native[2] == []
+
+
+def test_configured_origin_must_match_private_route(native, tmp_path, capsys, monkeypatch):
+    jobs = host_config.load_host_jobs()
+    jobs["plane-owner"]["origin"] = "https://other.example.ts.net"
+    monkeypatch.setattr(host_config, "load_host_jobs", lambda: jobs)
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "private_owner_route_required"}
 
 
 @pytest.mark.parametrize("change", [

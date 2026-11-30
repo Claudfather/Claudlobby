@@ -717,11 +717,10 @@ def dispatch(args):
                 *(() if card is None else (card_line(card["messages"]),))))
         if args.owner_action == "workspace-status":
             if getattr(args, "entry_preflight", False):
-                from ..plane.workspace_entry_preflight import PreflightRefused, inspect_workspace_entry
-                from .operator_context import require_operator_context
-                require_operator_context(paths.root)
+                from ..plane.workspace_entry_preflight import PreflightRefused
+                from .host_owner_setup import check_workspace_read_ingress
                 try:
-                    inspect_workspace_entry(paths.root / "state/owner/owner.sock")
+                    check_workspace_read_ingress(paths.root)
                 except PreflightRefused as exc:
                     code = str(exc)
                     return CommandOutput({"state": "blocked", "code": code},
