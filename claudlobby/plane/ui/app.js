@@ -124,7 +124,7 @@ function retireRoomRead() {
   roomMessages.clear(); closeRoomInfo(false);
   renderedRoom = ""; roomTail = ""; latestUnseen = false;
   roomControls($("channel"));
-  paintDirectView(null);
+  paintDirectView();
 }
 function resetConversationFocus() {
   if (directConversation) $("channel").replaceChildren();
@@ -137,8 +137,11 @@ function roomProofStamp(proof) {
   return JSON.stringify([proof?.stamp, proof?.recipientIds, typeof rosterGeneration === "undefined" ? 0 : rosterGeneration]);
 }
 function syncRoomProof() {
-  if (conversationSnapshot && currentView === "channel"
-      && roomProofStamp(currentRoomViewer()) !== directProofStamp) renderChannel(conversationSnapshot);
+  if (!conversationSnapshot || currentView !== "channel") return;
+  const proof = currentRoomViewer();
+  if (roomProofStamp(proof) === directProofStamp) return;
+  if (proof) directNotice = "";
+  renderChannel(conversationSnapshot);
 }
 function updateRoomHeading() {
   const heading = $("room-title");
@@ -804,6 +807,15 @@ function renderActivityRecovery(env, restoreFocus) {
 function renderChannel(env) {
   if (env?.state === "ok") conversationSnapshot = env;
   else conversationSnapshot = null;
+  const proof = currentRoomViewer();
+  directProofStamp = roomProofStamp(proof);
+  if (directConversation?.uid && proof && (proof.stamp !== directConversation.stamp
+      || proof.recipientIds && !proof.recipientIds.includes(directConversation.uid))) {
+    // A new grant can choose another default recipient. Retire the old DM
+    // heading before that composer is available, and let the user pick again.
+    directConversation = null;
+    conversationFocus = {bot:"",other:""};
+  }
   paintConversationFocus();
   if (typeof refreshRoomBot === "function") refreshRoomBot();
   const el = $("channel");
@@ -815,8 +827,6 @@ function renderChannel(env) {
   }
   const existing = new Map([...el.children].map(node => [node.dataset.key, node]));
   const room = currentFleet || "all";
-  const proof = currentRoomViewer();
-  directProofStamp = roomProofStamp(proof);
   paintDirectView(proof);
   const scope = JSON.stringify([room, conversationFocus.bot, conversationFocus.other, conversationFocus.thread,
     directConversation?.stamp, directConversation?.uid]);

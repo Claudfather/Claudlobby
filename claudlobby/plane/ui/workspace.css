@@ -564,7 +564,7 @@ button:focus-visible,textarea:focus-visible,select:focus-visible { outline:3px s
 #work-recipient { flex:1 1 100%; min-width:0; margin:0; padding:0; border:0; }
 #work-recipient > legend { margin-bottom:3px; padding:0; color:var(--dim); font-size:12px; }
 #work-recipient-choices { display:flex; gap:6px; overflow-x:auto; padding:3px; }
-#work-recipient-choices .work-recipient-pill { flex:none; }
+#work-recipient-choices .work-recipient-pill { flex:none; max-width:100%; }
 .work-recipient-pill { position:relative; min-width:0; cursor:pointer; }
 .work-recipient-pill input { position:absolute; width:1px; height:1px; opacity:0; }
 .work-recipient-pill span { display:block; box-sizing:border-box; padding:6px 11px; border:1px solid var(--edge);

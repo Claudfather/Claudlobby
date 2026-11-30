@@ -137,11 +137,18 @@ test('recipient pills emit exact explicit choices and keep separate drafts witho
   assert.deepEqual(opened, [{id:'lead', scope:context.scope}]);
   h.get('work-body').value = 'Lead draft'; h.get('work-body').emit('input');
   const worker = h.recipientControls().find(choice => choice.value === 'worker');
+  const strip=h.get('work-recipient-choices');
+  strip.scrollLeft=0;
+  strip.getBoundingClientRect=()=>({left:0,right:120});
+  worker.parentElement={getBoundingClientRect:()=>({left:115,right:185})};
   worker.focus(); h.selectRecipient('worker', 'click');
   assert.equal(opened.length, 1, 'new radio activation is handled by the native change event');
   h.selectRecipient('worker');
   assert.deepEqual(opened.at(-1), {id:'worker', scope:context.scope});
   assert.equal(h.document.activeElement, worker, 'the native radio retains keyboard focus');
+  assert.equal(strip.scrollLeft,65,'scroll only the picker to reveal the newly selected recipient');
+  h.update();
+  assert.equal(strip.scrollLeft,65,'a background refresh leaves the strip alone');
   assert.equal(h.get('work-body').value, '');
   h.get('work-body').value = 'Worker draft'; h.get('work-body').emit('input');
   h.selectRecipient('lead'); assert.equal(h.get('work-body').value, 'Lead draft');

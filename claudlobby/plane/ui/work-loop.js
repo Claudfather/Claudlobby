@@ -47,7 +47,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let view = "channel";
   let notice = "Choose a team to see its available actions.";
   let showTaskComposer = false;
-  let recipientMarkup = "";
+  let recipientMarkup = "", shownRecipient = null;
   root.innerHTML = `<div id="work-composer">
     <div class="work-composer-heading"><h3 id="work-composer-label" tabindex="-1">Message</h3><span id="work-composer-status"></span>
       <button id="work-composer-toggle" class="pill ghost" type="button" aria-controls="work-composer-content" hidden>Show messages and receipts</button></div>
@@ -252,13 +252,23 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     const markup = recipients.map(r => `<label class="work-recipient-pill" title="${esc(label(r))}">
         <input type="radio" name="work-recipient" data-recipient-choice="true" value="${esc(r.id)}">
         <span>${esc(label(r))}</span></label>`).join("");
-    const restoreFocus = markup !== recipientMarkup && document.activeElement && choices.contains(document.activeElement);
-    if (markup !== recipientMarkup) { choices.innerHTML = markup; recipientMarkup = markup; }
+    const changed = markup !== recipientMarkup;
+    const restoreFocus = changed && document.activeElement && choices.contains(document.activeElement);
+    if (changed) { choices.innerHTML = markup; recipientMarkup = markup; }
     picker.disabled = !usable || kind !== "message";
     for (const choice of choices.querySelectorAll("[data-recipient-choice]")) {
       choice.checked = choice.value === target.recipient;
-      if (restoreFocus && !picker.disabled && choice.checked) choice.focus();
+      if (!choice.checked || picker.disabled) continue;
+      if (restoreFocus) choice.focus({preventScroll:true});
+      if ((changed || shownRecipient !== choice.value) && choice.parentElement) {
+        // Keep the selection visible by moving only the chip strip.
+        const pill = choice.parentElement.getBoundingClientRect();
+        const strip = choices.getBoundingClientRect();
+        if (pill.left < strip.left) choices.scrollLeft += pill.left - strip.left;
+        else if (pill.right > strip.right) choices.scrollLeft += pill.right - strip.right;
+      }
     }
+    shownRecipient = usable && kind === "message" ? target.recipient : null;
   }
   function paint({ restoreDraft = false } = {}) {
     const usable = !!context && !!target;
