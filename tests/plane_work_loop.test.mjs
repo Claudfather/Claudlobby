@@ -2313,3 +2313,12 @@ test('bot-written text in the task detail, recipients and saved requests is draw
   assert.equal(fields.size,17);
   for(const name of fields)assert.ok(text.includes(`${HOSTILE}·${name}`),`${name} is visible as its literal text`);
 });
+
+test('read-only workspace entry shows recorded tasks without their action controls', async () => {
+  const h = harness({transport:{readOnlyWorkspaceEntry:true,interactionContext:undefined,sendAction:undefined,actionReceipt:undefined}});
+  h.loop.setRoom('web'); await settle(); h.update(); h.open(); await settle();
+  assert.equal(h.get('work-loop').hidden,true);
+  assert.match(h.get('task-detail-content').innerHTML,/task-a/);
+  assert.doesNotMatch(h.get('task-detail-content').innerHTML,/Give feedback|Nudge task/);
+  assert.equal(h.get('task-action-note').textContent,'Read-only workspace.');
+});

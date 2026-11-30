@@ -925,7 +925,7 @@ test('one recorded conversation choice reopens its exact thread and keeps the bo
     rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
     rosterMessageRecipient: () => lead, currentFleet: null, activityRecovery: null,
     threadArticle: t => ({dataset: {key: t.key}}), checkinArticle: () => element('check-ins'),
-    renderActivityRecovery() {},
+    renderActivityRecovery() {}, interactionApi: {},
     renderState: (_el, env, {idleWhenEmpty}) => idleWhenEmpty(env.data),
   };
   const focus = inspectionApp.slice(inspectionApp.indexOf('const $ ='), inspectionApp.indexOf('// Plain-language transmission states'));
@@ -960,6 +960,10 @@ test('one recorded conversation choice reopens its exact thread and keeps the bo
   change('room-participant', original.messages[0].sender_alias);
   assert.deepEqual(rendered(), [repeated.key, original.key, sameTime.key]);
   assert.equal(nodes.get('room-message-bot').disabled, false);
+  state.interactionApi.readOnlyWorkspaceEntry = true;
+  state.renderChannel(recent);
+  assert.match(nodes.get('room-focus').innerHTML, /Recorded conversations/);
+  assert.doesNotMatch(nodes.get('room-focus').innerHTML, /Message bot/);
 });
 
 const botIdentity = { uid: 'actor_' + '4'.repeat(32), alias: 'bot:team/with/slash/worker',

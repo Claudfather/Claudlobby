@@ -9,6 +9,9 @@ const READS = { summary: [], overview: [], fleets: [], trust: [],
   inventory: ['fleet'], org: ['fleet'], utilization: ['fleet'], presence: ['fleet'],
   equipment: ['alias'], search: ['q', 'fleet', 'limit'], grid: ['fleet', 'focus'],
   stream: ['cursor', 'once'] };
+const connectedReadFields = suffix => /^tasks\/wi_[0-9a-f]{32}$/.test(suffix) ? ['fleet']
+  : Object.hasOwn(READS, suffix) ? READS[suffix] : undefined;
+export const isConnectedReadRoute = suffix => connectedReadFields(suffix) !== undefined;
 const keys = (v, fields) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && Object.keys(v).sort().join() === [...fields].sort().join();
 const uuid = v => typeof v === 'string' && v.length === 36 && UUID.test(v);
@@ -232,7 +235,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     const u = new URL(url, ref.endpoint_origin);
     if (u.origin !== ref.endpoint_origin || u.hash || u.username || u.password) throw new Error();
     const suffix = u.pathname.slice(5);
-    const fields = /^tasks\/wi_[0-9a-f]{32}$/.test(suffix) ? ['fleet'] : Object.hasOwn(READS, suffix) ? READS[suffix] : undefined;
+    const fields = connectedReadFields(suffix);
     if (!fields || (streaming && suffix !== 'stream') || (!streaming && suffix === 'stream')) throw new Error();
     const names = [...u.searchParams.keys()];
     if (names.length !== new Set(names).size || names.some(k => !fields.includes(k))) throw new Error();
@@ -395,8 +398,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       }
       return true;
     }
-    async run(url) {
-      let reader;
+    async run(url, ticketRotation = false) {
+      let reader, replaceTicket = false;
       try {
         if (!valid(true)) throw new Error();
         const route = readRoute(url, true), gen = epoch, controller = new AbortController();
@@ -415,7 +418,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
             || response.status !== 200 || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') || '')
             || !response.body?.getReader) throw new Error();
         reader = response.body.getReader();
-        this.emit('open', { type: 'open', resumedFromCursor: resumeCursor !== undefined });
+        const openedAt = requireReadOnly ? now() : 0;
+        if (!ticketRotation || resumeCursor === undefined) this.emit('open', { type: 'open', resumedFromCursor: resumeCursor !== undefined });
         const decoder = new TextDecoder('utf-8', { fatal: true });
         let buffer = '', data = [], event = 'message', id = null, size = 0;
         const line = text => {
@@ -453,13 +457,19 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         while (this.live()) {
           const chunk = await reader.read();
           if (!this.live()) return;
-          if (chunk.done) { buffer += decoder.decode(); lines(true); break; } // never dispatch an incomplete frame
+          if (chunk.done) {
+            buffer += decoder.decode(); lines(true); // never dispatch an incomplete frame
+            // Entry tickets end the gateway stream after at most 30 seconds.
+            // A clean late EOF can continue at the last fully delivered ID.
+            replaceTicket = requireReadOnly && this.live() && now() - openedAt >= 20000;
+            break;
+          }
           if (chunk.value.byteLength > 8 * 1024 * 1024) throw new Error();
           buffer += decoder.decode(chunk.value, { stream: true });
           if (buffer.length > 8 * 1024 * 1024) throw new Error();
           lines(false);
         }
-        if (!this.closed && gen === epoch) throw new Error();
+        if (!replaceTicket && !this.closed && gen === epoch) throw new Error();
       } catch {
         // A successful replacement closes this stream and opens another with
         // its last cursor. Let that finish before treating EOF as an outage.
@@ -469,6 +479,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         await reader?.cancel().catch(() => {}); reader?.releaseLock();
         if (this.controller) requests.delete(this.controller);
       }
+      if (replaceTicket && this.live()) this.done = this.run(url, true);
     }
   }
 
