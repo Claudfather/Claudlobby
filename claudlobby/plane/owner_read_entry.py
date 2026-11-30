@@ -22,6 +22,7 @@ from .workspace_entry_assertion import ExpectedEntryTicket, verify_entry_ticket
 TICKET_HEADER = b"x-claudlobby-workspace-access"
 _MAX_DATA_BYTES = 8 * 1024 * 1024
 _MAX_QUERY_BYTES = 65536
+_SEND_CHUNK_BYTES = 65536
 _LIFECYCLE = {"challenge": "POST", "issue": "POST", "status": "GET", "logout": "POST"}
 
 
@@ -153,18 +154,21 @@ class WorkspaceReadEntry:
     async def _frames(self, response, ticket_deadline):
         pending = bytearray()
         chunks = response.aiter_raw()
+        scanned = 0
         while (remaining := ticket_deadline.remaining()) > 0:
             try:
                 chunk = await asyncio.wait_for(anext(chunks), timeout=remaining)
             except (StopAsyncIteration, httpx.HTTPError, asyncio.TimeoutError):
                 return
             pending.extend(chunk)
-            while (boundary := pending.find(b"\n\n")) >= 0:
+            while (boundary := pending.find(b"\n\n", scanned)) >= 0:
                 end = boundary + 2
                 if end > _MAX_DATA_BYTES or ticket_deadline.remaining() <= 0:
                     return
                 yield bytes(pending[:end])
                 del pending[:end]
+                scanned = 0
+            scanned = max(0, len(pending) - 1)
             if len(pending) > _MAX_DATA_BYTES:
                 return
 
@@ -179,6 +183,15 @@ class WorkspaceReadEntry:
 
         async def send_live(message):
             nonlocal started
+            body = message.get("body", b"")
+            if not route.stream and len(body) > _SEND_CHUNK_BYTES:
+                # Let the server apply transport backpressure between chunks.
+                for offset in range(0, len(body), _SEND_CHUNK_BYTES):
+                    end = offset + _SEND_CHUNK_BYTES
+                    with anyio.fail_after(ticket_deadline.require_live()):
+                        await send({"type": "http.response.body", "body": body[offset:end],
+                                    "more_body": end < len(body)})
+                return
             if route.stream and message["type"] == "http.response.body" and not message.get("body"):
                 # Closing an expired stream sends no authenticated bytes.
                 if not message.get("more_body"):
@@ -192,7 +205,8 @@ class WorkspaceReadEntry:
                 await send(message)
 
         try:
-            with anyio.fail_after(min(ticket_deadline.require_live(), 35 if route.action == "issue" else 15)):
+            relay_budget = min(ticket_deadline.require_live(), 35 if route.action == "issue" else 15)
+            with anyio.fail_after(relay_budget):
                 content = None
                 if route.method == "POST":
                     limit = 16384 if route.action == "issue" else 1024
@@ -204,10 +218,11 @@ class WorkspaceReadEntry:
                     content = json.dumps(payload, ensure_ascii=True).encode()
                     if len(content) > limit:
                         raise InvalidRequest
-                ticket_deadline.require_live()
+                timeout = min(relay_budget, ticket_deadline.require_live())
                 # Build a fresh Request. AsyncClient's cookie jar can receive
                 # downstream cookies but is never consulted for subsequent sends.
-                request = httpx.Request(route.method, url, headers=forwarded, content=content)
+                request = httpx.Request(route.method, url, headers=forwarded, content=content,
+                    extensions={"timeout": httpx.Timeout(timeout, connect=min(3, timeout)).as_dict()})
                 response = await self.client.send(request, stream=True)
                 ticket_deadline.require_live()
                 expected_status = 202 if route.action == "challenge" else 200
@@ -234,6 +249,7 @@ class WorkspaceReadEntry:
                                 raise AssertionUnavailable()
                             body.extend(chunk)
                         outgoing = Response(bytes(body), expected_status, media_type=mime, headers=response_headers)
+                        del body
             ticket_deadline.require_live()
             await outgoing(scope, receive, send_live)
         except (AssertionRefused, TimeoutError, asyncio.TimeoutError):
@@ -303,7 +319,7 @@ class WorkspaceReadEntry:
             body, status = {"state": "denied"}, 403
         except InvalidRequest:
             body, status = {"state": "invalid_request"}, 400
-        except (AssertionUnavailable, httpx.HTTPError, TimeoutError):
+        except (AssertionUnavailable, httpx.HTTPError, TimeoutError, asyncio.TimeoutError):
             body, status = {"state": "unavailable"}, 503
         else:
             return

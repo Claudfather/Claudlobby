@@ -56,6 +56,7 @@ def verify_entry_ticket(ticket, public_jwks, *, expected):
         key = keys.get(header["kid"])
         if key is None:
             raise AssertionUnavailable()
+        # The entry ticket has an exact expiry and accepts no clock leeway.
         claims = jwt.decode_complete(ticket, key, algorithms=["EdDSA"],
             audience=fixed_claims["aud"], issuer=expected.issuer,
             options={"require": sorted(claims_set), "strict_aud": True})["payload"]

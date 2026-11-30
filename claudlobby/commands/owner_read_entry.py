@@ -54,7 +54,7 @@ def serve(config, socket_path):
     app = WorkspaceReadEntry(config)
     with private_listener(socket_path) as listener:
         server = EntryServer(uvicorn.Config(app, log_level="warning", access_log=False,
-            proxy_headers=False, timeout_graceful_shutdown=5))
+            proxy_headers=False, limit_concurrency=24, timeout_graceful_shutdown=5))
         try:
             server.run(sockets=[listener])
         except SystemExit:
@@ -65,6 +65,12 @@ def serve(config, socket_path):
 
 
 def dispatch(args):
+    from .host_owner import _GENERATED
+
+    if any(key in os.environ for key in _GENERATED):
+        raise CommandFailure("conflict", "workspace read entry requires an operator shell")
+    if any(getattr(args, key, None) for key in ("root", "fleet", "seed", "json")):
+        raise CommandFailure("invalid_argument", "workspace read entry uses only its explicit entry configuration")
     try:
         config = load_config(args.config)
     except (OSError, ValueError, RecursionError):
