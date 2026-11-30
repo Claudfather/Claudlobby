@@ -5452,10 +5452,10 @@ test('a saved workspace stays neutral through Connect and a pending parts read',
 });
 
 test('saved workspace shows recovery for a refusal, lost answer, or setup-only session without offering setup actions',async t=>{
-  for(const [replyIssue,text,button] of [
-    [()=>reply(403,{state:'denied'}),/did not accept/,'Connect'],
-    [()=>{throw new Error('lost');},/Couldn’t confirm a connection/,'Connect'],
-    [setupOnlyIssue,/Couldn’t confirm the workspace/,'Check workspace'],
+  for(const [replyIssue,text,button,reads] of [
+    [()=>reply(403,{state:'denied'}),/did not accept/,'Connect',0],
+    [()=>{throw new Error('lost');},/Couldn’t confirm a connection/,'Connect',0],
+    [setupOnlyIssue,/Couldn’t confirm the workspace/,'Check workspace',1],
   ]){
     const l=landing(t,{savedEntry:true});await l.workspace.checkAccount();await flush();
     const endpoint=landingRefs[0].endpoint_origin+'/api/owner/connected/';
@@ -5463,13 +5463,16 @@ test('saved workspace shows recovery for a refusal, lost answer, or setup-only s
     l.h.overrides.set(endpoint+'setup/state',()=>reply(403,{state:'denied'}));
     buttonOf(l.panel(),'Connect').click();await flush();
     assert.ok(l.shownText().some(line=>text.test(line)),l.shownText().join(' | '));
-    assert.ok(buttonOf(l.panel(),button));
+    const retry=buttonOf(l.panel(),button);
+    assert.equal(retry.getAttribute('aria-disabled'),'false');
     assert.deepEqual(stepsOf(l.panel()),[]);
-    const readCount=stateCalls(l.h).length;
-    assert.equal(readCount,replyIssue===setupOnlyIssue?1:0);
-    if(readCount) {
-      buttonOf(l.panel(),button).click();await flush();
+    assert.equal(stateCalls(l.h).length,reads);
+    if(reads) {
+      l.h.overrides.set(endpoint+'setup/state',()=>reply(200,partsAnswer({teams:1})));
+      retry.click();await flush();
       assert.equal(stateCalls(l.h).length,2);
+      assert.ok(l.shownText().includes('This computer currently allows setup access only.'));
+      assert.equal(setupMarker(l),'setup','the parts do not turn a setup-only session into workspace access');
     }
     assert.equal(l.mutations().filter(call=>call.url===endpoint+'issue').length,1);
     assert.equal(l.mutations().some(call=>/setup\/(?!state$)/.test(call.url)),false);

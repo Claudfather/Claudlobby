@@ -247,7 +247,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           onChange:() => { if (browserTransport && row.parts && !row.setup?.following()) void row.parts.release(); }});
         // On a bridged page the panel stays, and nothing is read for the parts, while it follows a launch this page sent.
         row.parts = createWorkspaceParts({client:row.client, key:row.key, names:partLabels, onChange:changed,
-          onSetupPage:browserTransport && !returning, signinControls:!returning, request:requestRun, now, setTimeout, clearTimeout,
+          onSetupPage:browserTransport && !returning, savedEntry:returning, request:requestRun, now, setTimeout, clearTimeout,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           hold:() => browserTransport && row.setup?.following(), name:() => row.label || computerLabel(reference)});
         row.actions = row.client.createActions({key:row.key,
@@ -413,8 +413,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (!['connect','check','renew','logout','enroll'].includes(operation) && !(returning && operation === 'parts')) return false;
     pending.set(index, operation); changed();
     try {
-      if (operation === 'parts')
-        return await (row.client.snapshot().state === 'setup_only' ? row.client.setupState() : row.parts.refresh());
+      if (operation === 'parts') return await row.parts.refresh();
       if (operation === 'enroll') {
         if (browserTransport) return false;
         if (['ready','setup_only'].includes(row.client.snapshot().state) || !await checkAccount()) return false;
@@ -424,10 +423,6 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (operation === 'connect' && result) {
         row.enrollment.cancel();
         transport?.retryOverview?.(row.key);
-        if (returning && row.client.snapshot().state === 'setup_only') {
-          // The saved page needs an authenticated parts read to distinguish incomplete setup from a retained Launch.
-          try { await row.client.setupState(); } catch { /* an unreadable workspace is still unconfirmed */ }
-        }
       }
       return result;
     }
@@ -543,7 +538,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // status. A Preview nothing launched is not dispatched, so it never holds the panel.
       const {parts,setup} = clients[index], bridged = bound === reference.reference_id;
       const held = browserTransport && (setup?.following() || parts.launchUnfinished());
-      const partsShown = phase === 'ready' && !!mount.setupHost && !row.hidden && parts.started() && !held && (!returning || parts.teams() !== 0);
+      const partsShown = phase === 'ready' && !!mount.setupHost && !row.hidden && parts.started() && !held
+        && (!returning || status.state !== 'setup_only' && parts.teams() !== 0);
       // The working form: in the browser carrier the bound computer, started with a team and showing its parts, is
       // the connected view a direct connection gets, with its parts as a strip above its teams. The same facts as the
       // 'shared' layout below, so a renewal of its session (which keeps the parts shown) does not change the form.
@@ -645,8 +641,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         const text = busy === 'connect' && !connected ? 'Connecting…'
           : busy === 'check' ? 'Checking connection…'
           : busy || reading ? 'Checking this computer’s workspace…'
-          : connected ? parts.answered() ? 'This computer hasn’t reported a workspace ready to open.'
-            : 'Couldn’t confirm the workspace on this computer.'
+          : connected && !parts.answered() ? 'Couldn’t confirm the workspace on this computer.'
+          : status.state === 'setup_only' ? 'This computer currently allows setup access only.'
+          : connected ? 'This computer hasn’t reported a workspace ready to open.'
           : connectHint(status, connection, continuity, expired) || 'Connect to open the workspace on this computer.';
         if (line.textContent !== text) line.textContent = text;
         button.dataset.operation = operation;
