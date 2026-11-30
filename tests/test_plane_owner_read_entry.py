@@ -652,7 +652,7 @@ def configured_enrollment(entry, connected_http, monkeypatch, tmp_path):
 
     from claudlobby import config
     from claudlobby.commands import owner_read_entry
-    from claudlobby.plane import owner_setup, owner_workspace_jwks
+    from claudlobby.plane import owner_setup
 
     binding = entry[3]
     seen = []
@@ -676,12 +676,6 @@ def configured_enrollment(entry, connected_http, monkeypatch, tmp_path):
                "workspace_origin": binding.operational_origin}
         monkeypatch.setattr(config, "load_host_jobs", lambda: {"plane-owner": job})
         monkeypatch.setattr(owner_setup, "managed_setup", lambda root: None)
-        monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: connected_http[3][0]))
-        keys = json.dumps({"keys": [connected_http[4][1]]}).encode()
-        async def public_keys(self, assertion):
-            assert self.url == binding.issuer + "/api/auth/jwks"
-            return keys
-        monkeypatch.setattr(owner_workspace_jwks.WorkspaceKeyset, "get", public_keys)
         try:
             yield owner_read_entry, SimpleNamespace(origin=lambda: PRIVATE), job, seen
         finally:
@@ -689,63 +683,116 @@ def configured_enrollment(entry, connected_http, monkeypatch, tmp_path):
             thread.join()
 
 
-def test_derive_entry_config_from_live_binding_and_signed_saved_selection(
-        entry, connected_http, configured_enrollment, tmp_path):
-    from claudlobby.plane.owner_connector_observation import CONNECTOR_SOCKET
+def test_first_grant_uses_the_existing_entry_config_and_redeems_a_signed_selection(
+        entry, connected_http, configured_enrollment, tmp_path, monkeypatch):
+    from claudlobby.__main__ import main
+    from claudlobby.commands import owner_stdio
+    from claudlobby.plane import owner_connector_observation as observation
+
     caller, native, _, seen = configured_enrollment
-    access = connected_http[1]
+    host_app, access, identity, _, _ = connected_http
     binding = entry[3]
+    workspace = {name: getattr(binding, name) for name in ("issuer", "subject", "workspace_id")}
+    peer = ConnectorPeer(SERVICE)
+    selected = observation.ConnectorObservation(peer, "100.64.0.24")
+    connector = access.connected().connector
+    assert connector.replace(connector.status())
+    monkeypatch.setattr(observation, "observe_connector", lambda: selected)
     ticket = enrollment_ticket(entry, connected_http, aud=PRIVATE + ":8443" + ENROLLMENT_PATH)
-    actual = caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
-                                  revision=1, selection_ticket=ticket)
-    assert actual.binding == f"{binding.owner.host_uid}:{binding.generation}:{binding.subject}:{binding.workspace_id}"
-    assert actual.private_origin == PRIVATE and actual.ticket.entry_origin == PRIVATE + ":8443"
-    assert actual.connector_socket == str(CONNECTOR_SOCKET)
-    assert actual.ticket.reference_id == REF and actual.ticket.revision == 1
+    receipt = {"ticket_sha256": hashlib.sha256(ticket.encode("ascii")).hexdigest(),
+               "response": ENROLL_RESPONSE, "expires_at": int(connected_http[3][0]) + 120}
+    approvals = []
+    staged_config = []
+    def approve(action, scope, **_):
+        approvals.append((action, scope))
+
+    def precommit():
+        staged_config.append(caller.derive_config(access, native, observed=observation.observe_connector(),
+            expected_binding=binding, expected_grant=None, reference_id=REF, revision=1))
+
+    channel = SimpleNamespace(approve=approve, check_cancel=precommit)
+    assert owner_stdio._workspace_connector(access, channel, "enroll", workspace,
+        enrollment=receipt) == {"state": "workspace_connector_enrollment_staged"}
+    assert len(approvals) == 1
+    assert approvals[0][0] == "enable_workspace_connector_enrollment"
+    assert approvals[0][1]["node_id"] == SERVICE
+    assert connector.status().peer == peer
+
+    assert len(staged_config) == 1
+    config = staged_config[0]
+    assert caller.derive_config(access, native, observed=selected, expected_binding=binding,
+                                expected_grant=connector.status(), reference_id=REF, revision=1) == config
+    assert config.binding == f"{binding.owner.host_uid}:{binding.generation}:{binding.subject}:{binding.workspace_id}"
+    assert config.private_origin == PRIVATE and config.ticket.entry_origin == PRIVATE + ":8443"
+    assert config.connector_socket == str(observation.CONNECTOR_SOCKET)
+    assert config.ticket.reference_id == REF and config.ticket.revision == 1
     assert seen == [("/owner", "host.example.ts.net")] * 2
     document = tmp_path / "entry.json"
-    document.write_text(json.dumps(caller.config_document(actual)))
+    document.write_text(json.dumps(caller.config_document(config)))
     document.chmod(0o600)
-    assert caller.load_config(document) == actual
+    assert caller.load_config(document) == config
     assert ticket not in document.read_text()
+    assert ENROLL_RESPONSE not in document.read_text()
+
+    listener = tmp_path / "entry.sock"
+    upstream = httpx.ASGITransport(app=host_app)
+    relayed = []
+    async def relay(request):
+        relayed.append(request)
+        return await upstream.handle_async_request(request)
+
+    def serve(loaded, socket_path):
+        assert loaded == config and socket_path == listener
+        gateway = WorkspaceReadEntry(loaded, upstream_transport=httpx.MockTransport(relay))
+        gateway.keys.get = entry[0].keys.get
+        identity[0] = peer
+        with TestClient(gateway, base_url=config.ticket.entry_origin) as client:
+            # A signed selection for different reference routing cannot reach
+            # the private host, even though a real connector has been approved.
+            other = enrollment_ticket(entry, connected_http, aud=config.ticket.entry_origin + ENROLLMENT_PATH,
+                                      reference_id=str(uuid4()))
+            assert client.post(ENROLLMENT_PATH, headers={"Origin": binding.issuer, AUTH: other}).status_code == 403
+            assert not relayed
+            result = client.post(ENROLLMENT_PATH, headers={"Origin": binding.issuer, AUTH: ticket})
+            assert result.status_code == 200 and result.json() == {"response": ENROLL_RESPONSE}
+            assert len(relayed) == 1
+
+    monkeypatch.setattr(caller, "serve", serve)
+    assert main(["host", "owner", "serve-workspace-read-entry", "--config", str(document),
+                 "--socket", str(listener)]) == 0
 
 
-def test_derive_entry_config_refuses_another_reference_host_or_connector(
+def test_derive_entry_config_refuses_another_installed_host_or_connector(
         entry, connected_http, configured_enrollment):
     from claudlobby.plane.owner_access import AccessDenied
-    from claudlobby.plane.workspace_assertion import AssertionRefused
+    from claudlobby.plane.owner_connector_observation import ConnectorObservation
     caller, native, installed, _ = configured_enrollment
-    access = connected_http[1]
-    ticket = enrollment_ticket(entry, connected_http, aud=PRIVATE + ":8443" + ENROLLMENT_PATH)
-    with pytest.raises(AssertionRefused):
-        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
-                             revision=2, selection_ticket=ticket)
-    with pytest.raises(AssertionRefused):
-        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
-                             revision=1, selection_ticket=enrollment_ticket(entry, connected_http))
+    access, binding = connected_http[1], entry[3]
+    grant = access.connected().connector.status()
+    selected = ConnectorObservation(grant.peer, "100.64.0.24")
     with pytest.raises(AccessDenied):
-        caller.derive_config(access, native, peer=ConnectorPeer("nUnrelated"), reference_id=REF,
-                             revision=1, selection_ticket=ticket)
+        caller.derive_config(access, native, observed=selected, expected_binding=binding,
+                             expected_grant=None, reference_id=REF, revision=1)
+    with pytest.raises(AccessDenied):
+        caller.derive_config(access, native, observed=ConnectorObservation(ConnectorPeer("nUnrelated"), "100.64.0.25"),
+                             expected_binding=binding, expected_grant=grant, reference_id=REF, revision=1)
     installed["origin"] = "https://other.example.ts.net"
     with pytest.raises(AccessDenied):
-        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
-                             revision=1, selection_ticket=ticket)
+        caller.derive_config(access, native, observed=selected, expected_binding=binding,
+                             expected_grant=grant, reference_id=REF, revision=1)
 
 
-def test_derive_entry_config_refuses_binding_drift_while_retrieving_website_keys(
-        entry, connected_http, configured_enrollment, monkeypatch):
+def test_derive_entry_config_refuses_binding_drift_during_native_status(
+        entry, connected_http, configured_enrollment):
     from claudlobby.plane.owner_access import AccessDenied
-    from claudlobby.plane.owner_workspace_jwks import WorkspaceKeyset
-    caller, native, _, _ = configured_enrollment
-    access = connected_http[1]
-    binding = entry[3]
-    ticket = enrollment_ticket(entry, connected_http, aud=PRIVATE + ":8443" + ENROLLMENT_PATH)
-    retrieve = WorkspaceKeyset.get
-    async def drift(keys, assertion):
-        public_keys = await retrieve(keys, assertion)
+    from claudlobby.plane.owner_connector_observation import ConnectorObservation
+    caller, _, _, _ = configured_enrollment
+    access, binding = connected_http[1], entry[3]
+    grant = access.connected().connector.status()
+    selected = ConnectorObservation(grant.peer, "100.64.0.24")
+    def drift():
         access.workspace().revoke(expected_binding=binding, expected_owner=binding.owner)
-        return public_keys
-    monkeypatch.setattr(WorkspaceKeyset, "get", drift)
+        return PRIVATE
     with pytest.raises(AccessDenied):
-        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
-                             revision=1, selection_ticket=ticket)
+        caller.derive_config(access, SimpleNamespace(origin=drift), observed=selected, expected_binding=binding,
+                             expected_grant=grant, reference_id=REF, revision=1)

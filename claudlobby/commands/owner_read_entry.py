@@ -1,13 +1,11 @@
 """Foreground runner for the separate workspace read entry."""
 
-import asyncio
 from contextlib import contextmanager
 from dataclasses import asdict, fields
 import json
 import os
 import signal
 import stat
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -68,32 +66,30 @@ def _installed_origin(binding, native_origin):
     return origin
 
 
-def derive_config(access, profile, *, peer, reference_id, revision, selection_ticket):
+def derive_config(access, profile, *, observed, expected_binding, expected_grant, reference_id, revision):
     """Derive restart-safe settings once the approved connector and native listener exist.
 
-    The owner guide supplies its fixed native profile and the verified LocalAPI
-    peer. The signed selection names only the saved reference and its exact
-    public audience. The existing listener does not retain the selection ticket.
+    The owner guide supplies a fresh authenticated connector observation and its
+    binding/grant snapshot. A prospective first grant must still be absent.
+    Reference and revision are routing filters. The public entry authenticates
+    the website's signed selection during the existing exchange.
     """
     from ..plane.owner_access import AccessDenied
-    from ..plane.owner_connector import ConnectorPeer
-    from ..plane.owner_connector_observation import CONNECTOR_SOCKET
+    from ..plane.owner_connector_observation import CONNECTOR_SOCKET, ConnectorObservation
     from ..plane.owner_read_entry import ExpectedEntryTicket, WorkspaceReadEntryConfig
     from ..plane.owner_setup import managed_setup
-    from ..plane.owner_workspace_jwks import WorkspaceKeyset
-    from ..plane.workspace_entry_assertion import verify_entry_enrollment_ticket
 
-    if type(peer) is not ConnectorPeer:
+    if type(observed) is not ConnectorObservation:
         raise AccessDenied("workspace_entry_connector_changed")
     managed_setup(access.root)
     state, binding = access.workspace().status()
-    if state != "active" or binding is None:
+    if state != "active" or binding is None or binding != expected_binding:
         raise AccessDenied("workspace_entry_connector_changed")
     workspace = {"issuer": binding.issuer, "subject": binding.subject,
                  "workspace_id": binding.workspace_id}
     connector = access.connected().connector
-    current, grant = connector.current(workspace)
-    if current != binding or grant is None or grant.peer != peer:
+    current, grant = connector.current(workspace, include_ungranted=True)
+    if current != binding or grant != expected_grant or (grant is not None and grant.peer != observed.peer):
         raise AccessDenied("workspace_entry_connector_changed")
 
     native_origin = profile.origin()
@@ -106,13 +102,9 @@ def derive_config(access, profile, *, peer, reference_id, revision, selection_ti
     config = WorkspaceReadEntryConfig(ticket, private_origin, binding.owner.host_uid,
         binding.generation, str(CONNECTOR_SOCKET))
 
-    keys = asyncio.run(WorkspaceKeyset(binding.issuer).get(selection_ticket))
-    proof = verify_entry_enrollment_ticket(selection_ticket, keys, expected=ticket)
-    # Recheck both installed listener and the full binding/grant snapshot
-    # after the only external request. An older snapshot cannot configure
-    # a replacement binding, even if its account and reference still match.
-    if (_installed_origin(binding, native_origin) != private_origin
-            or connector.current(workspace) != (binding, grant) or time.time() >= proof.expires_at):
+    # Native status and the socket check ran after the first snapshot.
+    # Refuse a binding or connector that changed during either read.
+    if connector.current(workspace, include_ungranted=True) != (binding, grant):
         raise AccessDenied("workspace_entry_connector_changed")
     return config
 
