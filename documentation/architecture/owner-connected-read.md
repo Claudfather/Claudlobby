@@ -478,8 +478,16 @@ that ends `ready` on the computer the answer came from, keeps the answer
 shown and sends no read; a connection change while a read is in flight is
 followed by one read for the new connection when it ends.
 Nothing else repeats it, nothing retries it, and the pane still connects only
-when the person chooses Connect. A `setup_only` session is never sent it. When the
-answer says `started`, the computer's parts show in the setup host: this
+when the person chooses Connect. The guided setup pane reads parts only with a
+`ready` session. The browser carrier's saved entry uses the same renderer at
+`/connected?owner_transport=browser-v1&saved_workspace=1`. The hint selects a
+neutral connection panel and grants no access. This entry also reads parts
+with a `setup_only` session so the shell can recognize an incomplete computer.
+It retains a neutral panel through failed reads and retained Launches, offers
+an explicit Check workspace, and opens Rooms and Tasks after a ready session
+and a confirmed team. It has no guided setup or Claude setup controls.
+
+When the answer says `started`, the computer's parts show in the setup host: this
 computer, Claude, bots and, only when the embedding page names it, the helper.
 Each part is one element with `data-part` and `data-state`, a name, one status
 sentence and at most one control; the only control is a "Create a bot" that is
