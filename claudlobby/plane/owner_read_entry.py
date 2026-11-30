@@ -1,0 +1,270 @@
+"""Separate website-authenticated read entry for one approved private host."""
+
+from dataclasses import dataclass
+import asyncio
+import json
+import re
+import time
+from urllib.parse import urlsplit
+
+import anyio
+import httpx
+from starlette.responses import JSONResponse, Response, StreamingResponse
+
+from .owner_access import AccessDenied
+from .owner_connected_http import BINDING_PRECONDITION, PREFIX, ConnectedReadHTTP, _token, _validate_issue_payload
+from .owner_workspace_http import InvalidRequest, _header, _json
+from .owner_workspace_jwks import WorkspaceKeyset
+from .workspace_assertion import AssertionRefused, AssertionUnavailable, _HOST, _canonical_uuid, _origin
+from .workspace_entry_assertion import ExpectedEntryTicket, verify_entry_ticket
+
+TICKET_HEADER = b"x-claudlobby-workspace-access"
+_MAX_DATA_BYTES = 8 * 1024 * 1024
+_MAX_QUERY_BYTES = 65536
+_LIFECYCLE = {"challenge": "POST", "issue": "POST", "status": "GET", "logout": "POST"}
+
+
+@dataclass(frozen=True)
+class WorkspaceReadEntryConfig:
+    ticket: ExpectedEntryTicket
+    private_origin: str
+    host_uid: str
+    binding_generation: str
+
+    def __post_init__(self):
+        if (_origin(self.private_origin, False)
+                and urlsplit(self.private_origin).hostname.endswith(".ts.net")
+                and len({self.private_origin, self.ticket.entry_origin,
+                         self.ticket.issuer, self.ticket.operational_origin}) == 4
+                and isinstance(self.host_uid, str) and _HOST.fullmatch(self.host_uid)
+                and _canonical_uuid(self.binding_generation)):
+            return
+        raise ValueError("entry requires an exact separate private tailnet origin and current host binding")
+
+    @property
+    def binding(self):
+        return f"{self.host_uid}:{self.binding_generation}:{self.ticket.subject}:{self.ticket.workspace_id}"
+
+
+@dataclass(frozen=True)
+class _Route:
+    action: str
+    method: str
+    forwarded_headers: dict[str, str]
+
+    @property
+    def stream(self):
+        return self.action == "read/stream" and self.method == "GET"
+
+    @property
+    def lifecycle(self):
+        return self.action in _LIFECYCLE
+
+
+def _route(scope):
+    path = scope["path"]
+    query = scope.get("query_string", b"")
+    if (not path.startswith(PREFIX) or scope.get("raw_path", path.encode()) != path.encode()
+            or len(query) > _MAX_QUERY_BYTES):
+        raise InvalidRequest
+    action = path[len(PREFIX):]
+    requested = scope["method"]
+    preflight = requested == "OPTIONS"
+    if preflight:
+        requested = _header(scope, b"access-control-request-method")
+    if action.startswith("read/"):
+        ConnectedReadHTTP._read_route(scope, action[5:])
+        if requested not in {"GET", "HEAD"}:
+            raise InvalidRequest
+    elif action not in _LIFECYCLE or _LIFECYCLE[action] != requested or query:
+        raise InvalidRequest
+    forwarded = {}
+    client_headers = {TICKET_HEADER.decode()}
+    if requested == "POST":
+        client_headers.update({"content-type", "x-claudlobby-owner"})
+        if not preflight and (_header(scope, b"x-claudlobby-owner") != "1"
+                or (_header(scope, b"content-type") or "").split(";", 1)[0].lower() != "application/json"):
+            raise AccessDenied("workspace_entry_denied")
+        forwarded.update({"Content-Type": "application/json", "X-Claudlobby-Owner": "1"})
+    if action not in {"challenge", "issue"}:
+        client_headers.add("authorization")
+        if not preflight:
+            forwarded["Authorization"] = "Bearer " + _token(scope)
+    elif _header(scope, b"authorization") is not None:
+        raise AccessDenied("workspace_entry_denied")
+    event_id = _header(scope, b"last-event-id")
+    if preflight:
+        fields = (_header(scope, b"access-control-request-headers") or "").lower().split(",")
+        requested_headers = {field.strip() for field in fields}
+        if action == "read/stream" and requested == "GET" and "last-event-id" in requested_headers:
+            client_headers.add("last-event-id")
+        if len(fields) != len(requested_headers) or requested_headers != client_headers:
+            raise AccessDenied("workspace_entry_denied")
+        forwarded = {"Access-Control-Allow-Headers": ", ".join(sorted(client_headers)),
+                     "Access-Control-Allow-Methods": requested}
+    elif event_id is not None:
+        if (action != "read/stream" or requested != "GET"
+                or not re.fullmatch(r"0|[1-9][0-9]{0,15}", event_id) or int(event_id) >= 2**53):
+            raise InvalidRequest
+        forwarded["Last-Event-ID"] = event_id
+    return _Route(action, requested, forwarded)
+
+
+class WorkspaceReadEntry:
+    """Authenticate each request before HTTPS relay to the one configured host."""
+
+    def __init__(self, config, *, upstream_transport=None):
+        self.config = config
+        self.keys = WorkspaceKeyset(config.ticket.issuer)
+        self.authority = urlsplit(config.ticket.entry_origin).netloc
+        self.client = httpx.AsyncClient(verify=True, trust_env=False, follow_redirects=False,
+            transport=upstream_transport, timeout=httpx.Timeout(15, connect=3),
+            limits=httpx.Limits(max_connections=12, max_keepalive_connections=0))
+        self._active = {False: 0, True: 0}
+
+    async def _lifespan(self, receive, send):
+        message = await receive()
+        if message["type"] != "lifespan.startup":
+            return
+        await send({"type": "lifespan.startup.complete"})
+        message = await receive()
+        if message["type"] == "lifespan.shutdown":
+            await self.client.aclose()
+            await send({"type": "lifespan.shutdown.complete"})
+
+    async def _frames(self, response):
+        pending = bytearray()
+        chunks = response.aiter_raw()
+        # The host session lasts at most 120 seconds. Bound this response
+        # independently, including a downstream which stops producing.
+        deadline = time.monotonic() + 125
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                chunk = await asyncio.wait_for(anext(chunks), timeout=remaining)
+            except (StopAsyncIteration, httpx.HTTPError, asyncio.TimeoutError):
+                return
+            pending.extend(chunk)
+            while (boundary := pending.find(b"\n\n")) >= 0:
+                end = boundary + 2
+                if end > _MAX_DATA_BYTES:
+                    return
+                yield bytes(pending[:end])
+                del pending[:end]
+            if len(pending) > _MAX_DATA_BYTES:
+                return
+
+    async def _relay(self, scope, receive, send, route, response_headers, expires_at):
+        forwarded = route.forwarded_headers
+        forwarded.update({"Origin": self.config.ticket.operational_origin,
+            "Accept-Encoding": "identity", BINDING_PRECONDITION.decode(): self.config.binding})
+        url = httpx.URL(self.config.private_origin + scope["path"]).copy_with(query=scope.get("query_string") or None)
+        response = None
+        outgoing = None
+        try:
+            with anyio.fail_after(35 if route.action == "issue" else 15):
+                content = None
+                if route.method == "POST":
+                    limit = 16384 if route.action == "issue" else 1024
+                    payload = await asyncio.wait_for(_json(receive, limit), timeout=5)
+                    if route.action == "issue":
+                        _validate_issue_payload(payload, connector=True)
+                    elif payload:
+                        raise InvalidRequest
+                    content = json.dumps(payload, ensure_ascii=True).encode()
+                    if len(content) > limit:
+                        raise InvalidRequest
+                if expires_at <= time.time():
+                    raise AssertionRefused()
+                # Build a fresh Request. AsyncClient's cookie jar can receive
+                # downstream cookies but is never consulted for subsequent sends.
+                request = httpx.Request(route.method, url, headers=forwarded, content=content)
+                response = await self.client.send(request, stream=True)
+                expected_status = 202 if route.action == "challenge" else 200
+                if response.status_code != expected_status:
+                    states = {400: "invalid_request", 401: "denied", 403: "denied", 503: "unavailable"}
+                    status = response.status_code
+                    outgoing = JSONResponse({"state": states.get(status, "unavailable")},
+                        status if status in states else 503, headers=response_headers)
+                else:
+                    mime = ("text/event-stream" if route.action == "read/stream" else "application/json")
+                    if (response.headers.get(BINDING_PRECONDITION.decode()) != self.config.binding
+                            or response.headers.get("content-type", "").split(";", 1)[0].lower() != mime
+                            or response.headers.get("content-encoding", "identity") != "identity"
+                            or "set-cookie" in response.headers):
+                        raise AssertionUnavailable()
+                    if route.stream:
+                        outgoing = StreamingResponse(self._frames(response), media_type=mime, headers=response_headers)
+                    else:
+                        body = bytearray()
+                        limit = 16384 if route.lifecycle else _MAX_DATA_BYTES
+                        async for chunk in response.aiter_raw():
+                            if len(body) + len(chunk) > limit:
+                                raise AssertionUnavailable()
+                            body.extend(chunk)
+                        outgoing = Response(bytes(body), expected_status, media_type=mime, headers=response_headers)
+            if route.stream:
+                # A blocked client send must not hold a stream slot forever.
+                with anyio.move_on_after(130):
+                    await outgoing(scope, receive, send)
+            else:
+                await outgoing(scope, receive, send)
+        finally:
+            if response is not None:
+                with anyio.move_on_after(2, shield=True):
+                    await response.aclose()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            await self._lifespan(receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            return
+        if scope["method"] == "HEAD":
+            downstream = send
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    message = {**message, "body": b""}
+                await downstream(message)
+        headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+                   "Vary": "Origin", "X-Content-Type-Options": "nosniff"}
+        try:
+            if (_header(scope, b"host") != self.authority
+                    or _header(scope, b"origin") != self.config.ticket.operational_origin
+                    or _header(scope, b"cookie") is not None
+                    or _header(scope, BINDING_PRECONDITION) is not None):
+                raise AccessDenied("workspace_entry_denied")
+            headers["Access-Control-Allow-Origin"] = self.config.ticket.operational_origin
+            ticket = _header(scope, TICKET_HEADER)
+            preflight = scope["method"] == "OPTIONS"
+            if preflight:
+                if ticket is not None or _header(scope, b"authorization") is not None:
+                    raise AccessDenied("workspace_entry_denied")
+            elif (not ticket or len(ticket) > 8192
+                  or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", ticket)):
+                raise AccessDenied("workspace_entry_denied")
+            route = _route(scope)
+            if preflight:
+                headers["Vary"] += ", Access-Control-Request-Method, Access-Control-Request-Headers"
+                await Response(status_code=204, headers={**headers, **route.forwarded_headers})(scope, receive, send)
+                return
+            if self._active[route.stream] >= (4 if route.stream else 8):
+                raise AssertionUnavailable()
+            self._active[route.stream] += 1
+            try:
+                keys = await self.keys.get(ticket)
+                expires_at = verify_entry_ticket(ticket, keys, expected=self.config.ticket)
+                await self._relay(scope, receive, send, route, headers, expires_at)
+            finally:
+                self._active[route.stream] -= 1
+        except (AccessDenied, AssertionRefused):
+            body, status = {"state": "denied"}, 403
+        except InvalidRequest:
+            body, status = {"state": "invalid_request"}, 400
+        except (AssertionUnavailable, httpx.HTTPError, TimeoutError):
+            body, status = {"state": "unavailable"}, 503
+        else:
+            return
+        await JSONResponse(body, status, headers=headers)(scope, receive, send)

@@ -178,3 +178,11 @@ If ordinary owner authority was initialized after an interrupted bootstrap,
 inspect the recorder's identity and use
 `claudlobby --root DATA_ROOT host owner bind-source` before resuming the same
 activation. Resume never silently attests existing recorder data.
+
+### Separate read entry for an approved workspace
+
+The foreground command `claudlobby host owner serve-workspace-read-entry --config /absolute/entry.json --socket /absolute/entry.sock` starts the entry on a Unix socket in an existing owner-only directory. The approved TLS ingress must preserve the exact public Host. The entry runs on a separate tagged Tailscale node that the private computer has approved with `host owner allow-workspace-connector`. The private owner service verifies the actual tagged peer with native WhoIs.
+
+The owner-only JSON file uses mode `0600` and requires `issuer`, `subject`, `workspace_id`, `reference_id`, `revision`, `operational_origin`, `entry_origin`, `private_origin`, `host_uid`, and `binding_generation`. Set `private_origin` to the exact approved private Tailscale HTTPS origin and `binding_generation` to the current host binding. The entry verifies the signed website ticket against the saved reference and the website validates its current context when issuing the ticket. The host verifies its own binding before accepting a challenge or read.
+
+The exact Plane origin can preflight the canonical connected read routes. It presents its short-lived website ticket in `X-Claudlobby-Workspace-Access` and retains the host bearer in `Authorization` for routes that require a host session. The entry forwards challenge, issue, status, logout, and the canonical reads, including SSE. Session refresh uses a fresh website assertion with the existing `issue` replacement contract.

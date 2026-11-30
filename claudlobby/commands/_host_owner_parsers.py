@@ -14,6 +14,10 @@ def _dispatch(args):
     if args.owner_action == "api":
         # Owns stdout completely, like the typed guide: no result wrapper.
         return import_module(".owner_api_stdio", __package__).dispatch(args)
+    if args.owner_action == "serve-workspace-read-entry":
+        return execute(args.public_command,
+            lambda: import_module(".owner_read_entry", __package__).dispatch(args),
+            json_output=False)
     return execute(args.public_command,
                    lambda: import_module(".host_owner", __package__).dispatch(args),
                    json_output=args.json)
@@ -116,3 +120,9 @@ def register_host_owner(hosts):
     serve.add_argument("--bootstrap-pairing-origin", help=SUPPRESS)
     serve.add_argument("--_parent-liveness-fd", type=int, help=SUPPRESS)
     serve.set_defaults(func=_dispatch, public_command="host.owner.serve")
+
+    entry = actions.add_parser("serve-workspace-read-entry",
+        help="Serve one website-authenticated workspace on a separate private Unix socket")
+    entry.add_argument("--config", required=True, type=Path, help="Absolute private entry configuration file")
+    entry.add_argument("--socket", required=True, type=Path, help="Absolute Unix socket in an owner-only directory")
+    entry.set_defaults(func=_dispatch, public_command="host.owner.serve-workspace-read-entry", json=False)
