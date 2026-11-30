@@ -465,6 +465,17 @@ test(`app renewal restores worker selection and draft only with fresh matching a
   const { mountWorkLoop } = await load(controller);
   const { ActionState } = await load(await readFile(new URL('../claudlobby/plane/ui/action-state.js', import.meta.url), 'utf8'));
   const elements = new Map(), values = new Map();
+  const choices = {
+    radios: [],
+    set innerHTML(html) {
+      this.radios = [...html.matchAll(/type="radio"[^>]* value="([^"]*)"/g)].map(([,value]) => ({
+        value, type:'radio', checked:false, dataset:{recipientChoice:'true'},
+      }));
+    },
+    contains(node) { return this.radios.includes(node); },
+    querySelectorAll() { return this.radios; },
+  };
+  elements.set('work-recipient-choices', choices);
   const document = { getElementById(id) {
     if (!elements.has(id)) elements.set(id, { value: '', hidden: false, disabled: false,
       innerHTML: '', querySelectorAll: () => [], addEventListener(name, callback) { this[name] = callback; } });
@@ -485,8 +496,8 @@ test(`app renewal restores worker selection and draft only with fresh matching a
       sendAction() { throw Error('No sends expected'); }, actionReceipt() { throw Error('No receipt reads expected'); },
     }, renderThread() {}, refresh() {} });
     workLoop.setRoom('synthetic'); await flush();
-    const recipient = document.getElementById('work-recipient');
-    recipient.value = 'worker-bot'; recipient.onchange();
+    const worker = choices.radios.find(radio => radio.value === 'worker-bot');
+    worker.checked = true; choices.onchange({target:worker, currentTarget:choices});
     const body = document.getElementById('work-body'); body.value = 'Keep this unsent draft'; body.input();
     const before = storage.getItem('plane.pending-actions.v1');
     assert.equal(document.getElementById('work-send').disabled, false);
@@ -505,7 +516,8 @@ test(`app renewal restores worker selection and draft only with fresh matching a
     paused = false; runInNewContext(`${sync}\nsyncWorkRoom()`, bindings); await flush();
     assert.deepEqual(rooms, ['synthetic', 'synthetic']);
     assert.doesNotMatch(document.getElementById('work-notice').textContent, /host has not enabled/);
-    assert.equal(recipient.value, renewal === 'same scope' ? 'worker-bot' : 'bot-example');
+    const selected = choices.radios.find(radio => radio.checked)?.value;
+    assert.equal(selected, renewal === 'same scope' ? 'worker-bot' : renewal === 'no message capability' ? undefined : 'bot-example');
     assert.equal(body.value, renewal === 'same scope' ? 'Keep this unsent draft' : '');
     assert.equal(document.getElementById('work-send').disabled, renewal === 'no message capability');
     assert.equal(storage.getItem('plane.pending-actions.v1'), before);
@@ -899,39 +911,48 @@ const rosterHelpers = inspectionApp.slice(inspectionApp.indexOf('function railRo
 test('one recorded conversation choice reopens its exact thread and keeps the bot filters', () => {
   const lead = {uid: 'local-lead', alias: 'local::bot:team/lead', short: 'Lead'};
   const goal = 'Make a sign-up review checklist.';
-  const thread = (key, sender, senderShort, recipient, occurred_at) => ({
-    key, messages: [{body_words: goal, sender_alias: sender, sender_short: senderShort,
+  const thread = (key, sender, senderShort, recipient, occurred_at, ingest_seq = 1) => ({
+    key, messages: [{msg_id:key, ingest_seq, body_words: goal, sender_alias: sender, sender_short: senderShort,
       recipient_alias: recipient, recipient_short: 'Lead', occurred_at}],
   });
   const original = thread('local::chain:first', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:01Z');
-  const sameTime = {...original, key: 'local::chain:another-at-same-time'};
-  const repeated = thread('local::chain:later', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:05Z');
+  const sameTime = thread('local::chain:another-at-same-time', 'local::human:requester',
+    'Local / Requester', lead.alias, '2026-01-01T12:00:01Z', 2);
+  const repeated = thread('local::chain:later', 'local::human:requester', 'Local / Requester', lead.alias, '2026-01-01T12:00:05Z', 3);
   const other = thread('other::chain:first', 'other::human:requester', 'Other / Requester', 'other::bot:team/lead');
   const all = [other, repeated, original, sameTime];
   const recent = {state: 'ok', data: {threads: all}};
   const element = (id = '') => ({
     id, children: [], dataset: {},
+    get firstElementChild() { return this.children[0] || null; },
+    get nextElementSibling() { return this.parent?.children[this.parent.children.indexOf(this)+1] || null; },
+    contains(node) { return node === this; },
+    querySelector() { return null; },
     querySelectorAll() { return []; },
-    appendChild(child) { this.children.push(child); },
+    remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this),1); this.parent=null; },
+    insertBefore(row,next) { row.remove(); row.parent=this; this.children.splice(next===null ? this.children.length : this.children.indexOf(next),0,row); },
+    appendChild(child) { this.insertBefore(child,null); },
     replaceChildren(fragment) { this.children = fragment.children; },
   });
-  const nodes = new Map(['room-focus', 'room-bot', 'room-participant', 'room-message-bot',
+  const nodes = new Map(['room-focus', 'room-bot', 'room-participant', 'room-message-bot', 'room-message-info',
     'search', 'search-results', 'channel'].map(id => [id, element(id)]));
   const document = {getElementById: id => nodes.get(id), createDocumentFragment: element, createElement: element};
   const channel = nodes.get('channel');
-  const rendered = () => channel.children.map(node => node.dataset.key || node.textContent);
+  const rendered = () => channel.children.map(node => node.dataset.msgId || node.textContent);
   const state = {document, clip: (text, limit) => text.slice(0, limit), esc: String, ago: () => '1m ago',
     clearTimeout() {}, searchTimer: null, nudgeReason: () => null,
     rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
     rosterMessageRecipient: () => lead, currentFleet: null, activityRecovery: null,
-    threadArticle: t => ({dataset: {key: t.key}}), checkinArticle: () => element('check-ins'),
+    conversationTaskLink: () => null, bodyBlock: m => m.body_words, deliveryLine: () => '', machineryBlock: () => '',
+    checkinArticle: () => element('check-ins'),
     renderActivityRecovery() {},
     renderState: (_el, env, {idleWhenEmpty}) => idleWhenEmpty(env.data),
   };
   const focus = inspectionApp.slice(inspectionApp.indexOf('const $ ='), inspectionApp.indexOf('// Plain-language transmission states'));
   const title = inspectionApp.slice(inspectionApp.indexOf('function threadTitle('), inspectionApp.indexOf('function channelReceiptKey('));
+  const room = inspectionApp.slice(inspectionApp.indexOf('const ROOM_TASK_EVENTS'), inspectionApp.indexOf('// Keyed render:'));
   const channelRender = inspectionApp.slice(inspectionApp.indexOf('function renderChannel('), inspectionApp.indexOf('// WHY a card'));
-  runInNewContext(focus + title + channelRender, state);
+  runInNewContext(focus + title + room + channelRender, state);
   const change = (id, value) => nodes.get(id).onchange({target: {value}});
   state.renderChannel(recent);
   const choices = nodes.get('room-focus').innerHTML;
@@ -953,12 +974,12 @@ test('one recorded conversation choice reopens its exact thread and keeps the bo
   assert.match(nodes.get('room-focus').innerHTML, /Conversation outside this recent window/);
   state.resetConversationFocus();
   state.renderChannel(recent);
-  assert.deepEqual(rendered(), all.map(t => t.key));
+  assert.deepEqual(rendered(), [other.key,original.key,sameTime.key,repeated.key]);
   change('room-bot', 'thread/' + other.key);
   assert.deepEqual(rendered(), [other.key]);
   change('room-bot', lead.alias);
   change('room-participant', original.messages[0].sender_alias);
-  assert.deepEqual(rendered(), [repeated.key, original.key, sameTime.key]);
+  assert.deepEqual(rendered(), [original.key, sameTime.key, repeated.key]);
   assert.equal(nodes.get('room-message-bot').disabled, false);
 });
 

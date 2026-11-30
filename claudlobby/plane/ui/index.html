@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/workspace.css">
 </head>
-<body class="plane-workspace">
+<body class="plane-workspace rooms-view">
 <header>
   <h1>Claudfather</h1>
   <nav id="view-nav" aria-label="Workspace views">
@@ -48,7 +48,9 @@
     </details>
   </section>
   <section id="rail-channel" aria-label="Team workspace">
-    <div class="room-heading"><h2 id="room-title">Choose a team</h2>
+    <div class="room-heading"><div class="room-title-group"><span class="room-type">Team chat</span><h2 id="room-title">Choose a team</h2></div>
+      <button id="room-options" class="pill ghost" type="button">Filters &amp; teams</button>
+      <span class="room-latest"><span id="room-latest-status" role="status"></span><button id="room-latest" type="button" class="pill ghost" hidden>Jump to latest</button></span>
       <input id="search" type="search" placeholder="Search recorded activity…" aria-label="search the channel" autocomplete="off">
     </div>
     <div id="room-focus"></div>
@@ -79,6 +81,13 @@
     <section id="work-loop" aria-label="Team messages"></section>
   </section>
 </main>
+<dialog id="room-message-info" aria-labelledby="room-message-info-title">
+  <div class="task-detail-toolbar">
+    <h2 id="room-message-info-title">Message info</h2>
+    <button class="pill ghost" id="room-message-info-close" type="button">Close</button>
+  </div>
+  <div id="room-message-info-body"></div>
+</dialog>
 <dialog id="task-detail" aria-labelledby="task-detail-title">
   <div class="task-detail-toolbar">
     <button id="task-detail-refresh" class="pill ghost" type="button" hidden>Show latest records</button>
