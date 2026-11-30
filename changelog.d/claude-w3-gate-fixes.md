@@ -8,4 +8,4 @@ A cursor position with an empty or zero column (`ESC [ ;H`, `ESC [ r;0 H`) put t
 
 ### Changed — A bot's start log says when its folder's trust was not seeded
 
-When the Claude profile or its config file is a link, folder trust is left unseeded rather than written through the link, and Claude may then ask to trust the folder. The start log now says so instead of staying silent.
+When the Claude profile or its config file is a link, or which config file to use is ambiguous, folder trust is left unseeded rather than guessed, and Claude may then ask to trust the folder. The start log now says so instead of staying silent.
