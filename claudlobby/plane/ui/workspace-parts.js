@@ -85,7 +85,7 @@ function answer(value) {
 // browser carrier), the only place Link Claude can be asked. request(run) asks that page, with run 'link' or 'update',
 // and says whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
 export function createWorkspaceParts({client, name, names = null, key, hold = () => false, onChange = () => {},
-  onSetupPage = false, request = () => false, now = () => Date.now()/1000, visible = () => true,
+  onSetupPage = false, signinControls = true, request = () => false, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
   let current = null, readFor = null, reading = null, disposed = false, mount = null, last = client.snapshot();
@@ -160,7 +160,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (noticeFor !== signinKey()) { notice = null; noticeFor = signinKey(); }
     // A read sent before a Try again can say the sign-in ended while that begin is in flight: the step waits for its answer.
     if (mount && signin?.phase === 'ended' && current.provider !== 'linked' && sg?.beginning && sg.generation === signin.generation) return;
-    if (!mount || !signin || current.provider === 'linked' || signin.phase === 'ended') { dropSignin(); return; }
+    if (!signinControls || !mount || !signin || current.provider === 'linked' || signin.phase === 'ended') { dropSignin(); return; }
     const have = sg?.module.attempt()?.attempt_id ?? null;
     if (sg && sg.generation === signin.generation && (signin.attempt_id === have || busy)) return;
     dropSignin();
@@ -357,6 +357,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // Waiting for the page's answer: the line, and Stop waiting only once the wait has lasted (never where Link Claude was before then).
     const waitingView = {line:CLAUDE_TEXT.waiting, button:stopShown ? 'stop' : null};
     if (c.provider === 'linked' || sg?.module.state() === 'connected') return {line:CLAUDE_TEXT.saved};       // linked wins over any sign-in
+    if (!signinControls) return {line:CLAUDE_TEXT.elsewhere};
     if (notice === 'closing') return {line:LINK_CLOSING, button:onSetupPage ? 'link' : null};
     if (signin && signin.phase !== 'ended') {
       const done = endedView();
@@ -407,6 +408,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     noTeam:() => live() && current.teams === 0 && current.team === 'none',
     // Whether an answer for this connection is held, whatever it says; until one is, the entry keeps its form.
     answered:() => live(),
+    checking:() => !!reading,
     // The computer says a Launch it dispatched has not finished cleanly (in progress, or needing attention). Not tied to
     // started(): a first team's Launch runs on a computer that reads not_started until its configuration is committed,
     // and the panel must not say "nothing runs yet" there either. It only hides that line and holds the panel.

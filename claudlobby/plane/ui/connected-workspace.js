@@ -48,11 +48,13 @@ function runEndedMessage(data) {
 const failure = (state = 'unavailable', remediation = 'Open this workspace again to check its connection.') => ({state, provenance:null, remediation});
 
 export function createConnectedWorkspace({ documentContext, documentOrigin = globalThis.location?.origin,
-  fetch = globalThis.fetch.bind(globalThis), createClient = createConnectedReadClient,
+  fetch = globalThis.fetch.bind(globalThis), savedEntry = false, createClient = createConnectedReadClient,
   createTransport = createWorkspaceReadTransport, createEnrollment = createWorkspaceEnrollment, setTimeout = globalThis.setTimeout,
   clearTimeout = globalThis.clearTimeout, onRetire = () => {}, now = () => Date.now() / 1000,
   monotonicNow = () => globalThis.performance.now(), MutationObserver = globalThis.MutationObserver } = {}) {
   const browserTransport = fetch.browserOwnerTransport === true; // Presentation only; core remains the grant authority.
+  const returning = browserTransport && savedEntry === true;
+  const reopen = returning ? 'Reopen your workspace' : 'Reopen setup from your workspace';
   // part_names is optional: the embedding page's names for the parts view. A malformed value is dropped whole
   // (partNames), never the document.
   const documentFields = ['version', 'user_id', 'workspace_id', 'context_generation', 'shell_origin', 'operational_origin', 'references', 'expires_at'];
@@ -75,7 +77,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // only to bring the page's own update offer into view; the page starts nothing from it.
   function requestRun(run) {
     const view = mount?.document.defaultView;
-    if (!browserTransport || !doc || disposed || !view || view.parent === view || !['link','update'].includes(run)) return false;
+    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update'].includes(run)) return false;
     try { view.parent.postMessage({type:'claudfather.workspace.request-run',version:1,run}, doc.shell_origin); return true; }
     catch { return false; }
   }
@@ -105,18 +107,20 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     return phase === 'checking' ? ['Checking your workspace…',true]
       : phase === 'unavailable' ? ['Your account could not be checked yet. This page tries again shortly.']
       : phase === 'empty' ? ['No computer is saved in your workspace yet.']
-      : phase === 'denied' ? ['Your account or saved computers changed. Reopen setup from your workspace.']
-      : bridgeSettled ? ['This page could not reach your computer. Reopen setup from your workspace.']
+      : phase === 'denied' ? ['Your account or saved computers changed. ' + reopen + '.']
+      : bridgeSettled ? ['This page could not reach your computer. ' + reopen + '.']
       : ['Opening the connection to your computer…',true];
   }
   // The Connect step's hint in the setup-only view: what happened and what to choose, without builder detail.
   function connectHint(status, connection, continuity, expired) {
     if (connection === 'not_connected' || ['ready','setup_only','checking','renewing','logout'].includes(status.state)) return '';
     // Ended for this page: no Connect or check here can undo it, so the hint says what to do instead of either.
-    if (continuity?.ended) return continuity.changed ? 'Your account or saved computers changed. Reopen setup from your workspace.'
+    if (continuity?.ended) return continuity.changed ? 'Your account or saved computers changed. ' + reopen + '.'
       : status.remediation || '';
     if (expired) return 'Your connection to this computer expired. Choose Connect to continue.';
-    if (continuity?.connectRequired) return 'Could not connect to this computer. Make sure it is on and online, then choose Connect again.';
+    if (continuity?.connectRequired) return returning
+      ? 'Couldn’t confirm a connection to this computer. Make sure it’s online, then choose Connect again.'
+      : 'Could not connect to this computer. Make sure it is on and online, then choose Connect again.';
     if (connection === 'denied') return 'This computer did not accept the connection. Make sure this workspace is approved on it, then choose Connect again.';
     if (['disconnected','signed_out'].includes(connection)) return 'Disconnected from this computer. Choose Connect to continue.';
     return 'The connection to this computer could not be confirmed. Choose Check connection to look again.';
@@ -236,16 +240,16 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         onContinuityChange:changed, monotonicNow, documentOrigin, fetch, setTimeout, clearTimeout})};
         nextClients.push(row);
         row.client.activity?.({visible:mount?.document.visibilityState === 'visible'});
-        row.setup = createGuidedSetup({client:row.client,setTimeout,clearTimeout,
+        if (!returning) row.setup = createGuidedSetup({client:row.client,setTimeout,clearTimeout,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           storageKey:`claudlobby:first-team:${doc.user_id}:${doc.workspace_id}:${doc.context_generation}:${reference.reference_id}:${reference.revision}`,
           // A followed Launch ends at its clean done receipt: a parts read held back meanwhile is sent then, once.
           onChange:() => { if (browserTransport && row.parts && !row.setup?.following()) void row.parts.release(); }});
         // On a bridged page the panel stays, and nothing is read for the parts, while it follows a launch this page sent.
         row.parts = createWorkspaceParts({client:row.client, key:row.key, names:partLabels, onChange:changed,
-          onSetupPage:browserTransport, request:requestRun, now, setTimeout, clearTimeout,
+          onSetupPage:browserTransport && !returning, signinControls:!returning, request:requestRun, now, setTimeout, clearTimeout,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
-          hold:() => browserTransport && row.setup.following(), name:() => row.label || computerLabel(reference)});
+          hold:() => browserTransport && row.setup?.following(), name:() => row.label || computerLabel(reference)});
         row.actions = row.client.createActions({key:row.key,
           onPause:(...args) => invoke(mount?.onActionPause,...args),
           onSourceChange:() => { row.actionRecoveryPending = {}; invoke(mount?.onActionSourceChange,row.key); }});
@@ -260,7 +264,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       for (const {client,actions,key,setup,parts,reference} of nextClients) {
         let previous = client.snapshot();
         nextSubscriptions.push(client.subscribe(state => {
-          setup.connectionChanged(state);
+          setup?.connectionChanged(state);
           if (shown(reference)) parts.connectionChanged(state); // a computer the carrier cannot reach is never read
           if (state.epoch !== previous.epoch || state.state !== previous.state) {
             previous = state; actions.invalidate(); invoke(mount?.onActionSourceChange,key);
@@ -404,9 +408,13 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   }
   async function act(index, operation) {
     if (disposed || phase !== 'ready' || !current) return false;
-    const row = clients[index]; if (!row || pending.has(index) || !['connect','check','renew','logout','enroll'].includes(operation) || row.enrollment.snapshot().busy) return false;
+    const row = clients[index];
+    if (!row || pending.has(index) || row.enrollment.snapshot().busy) return false;
+    if (!['connect','check','renew','logout','enroll'].includes(operation) && !(returning && operation === 'parts')) return false;
     pending.set(index, operation); changed();
     try {
+      if (operation === 'parts')
+        return await (row.client.snapshot().state === 'setup_only' ? row.client.setupState() : row.parts.refresh());
       if (operation === 'enroll') {
         if (browserTransport) return false;
         if (['ready','setup_only'].includes(row.client.snapshot().state) || !await checkAccount()) return false;
@@ -416,6 +424,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (operation === 'connect' && result) {
         row.enrollment.cancel();
         transport?.retryOverview?.(row.key);
+        if (returning && row.client.snapshot().state === 'setup_only') {
+          // The saved page needs an authenticated parts read to distinguish incomplete setup from a retained Launch.
+          try { await row.client.setupState(); } catch { /* an unreadable workspace is still unconfirmed */ }
+        }
       }
       return result;
     }
@@ -486,7 +498,19 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       const setupBody = document.createElement('div'); setupPanel.append(setupEyebrow,setupHeading,setupBody); help.append(setupPanel);
       clients[index].parts.mountView(document); // joins the setup host the first time it is shown (below)
       // In the browser carrier the panel is the whole view, and its first step is this computer's explicit Connect.
-      clients[index].setup.mountPanel({document,element:setupBody,...(browserTransport ? {standalone:true,connect:() => {
+      let savedControls;
+      if (returning) {
+        setupPanel.setAttribute('aria-label','Computer connection');
+        setupBody.className = 'setup-panel';
+        const status = document.createElement('p'); status.className = 'setup-lede'; status.setAttribute('role','status');
+        const actions = document.createElement('div'); actions.className = 'setup-actions';
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'pill setup-primary';
+        button.addEventListener('click', () => {
+          if (button.isConnected && button.getAttribute('aria-disabled') !== 'true') void act(index,button.dataset.operation);
+        });
+        actions.append(button); setupBody.append(status,actions);
+        savedControls = {status,button};
+      } else clients[index].setup.mountPanel({document,element:setupBody,...(browserTransport ? {standalone:true,connect:() => {
         const operation = mount?.controls?.rows[index]?.panelOperation;
         if (operation) void act(index,operation);
       }} : {})});
@@ -499,11 +523,11 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           const button = buttons.find(({operation}) => operation === 'enroll').button;
           (button.disabled ? row : button).focus();
         } }}); } element.append(row);
-      controls.rows.push({row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,setupEyebrow,focused:false,partsShown:false,working:false,panelPlace:help,approvalState:'idle',setupOnly:false,attentionState:null});
+      controls.rows.push({row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,setupEyebrow,savedControls,focused:false,partsShown:false,working:false,panelPlace:help,approvalState:'idle',setupOnly:false,attentionState:null});
     });
     const attentionCleared = [];
     controls.rows.forEach((controls,index) => {
-      const {row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,setupEyebrow} = controls;
+      const {row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,setupEyebrow,savedControls} = controls;
       const {reference,client,enrollment} = clients[index], status = client.snapshot();
       row.hidden = phase !== 'ready' || !shown(reference); // a computer the browser carrier cannot reach is not listed
       const continuity = client.continuity?.();
@@ -518,8 +542,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // while the computer says a Launch it dispatched has not finished cleanly, so a reloaded page keeps Check launch
       // status. A Preview nothing launched is not dispatched, so it never holds the panel.
       const {parts,setup} = clients[index], bridged = bound === reference.reference_id;
-      const held = browserTransport && (setup.following() || parts.launchUnfinished());
-      const partsShown = phase === 'ready' && !!mount.setupHost && !row.hidden && parts.started() && !held;
+      const held = browserTransport && (setup?.following() || parts.launchUnfinished());
+      const partsShown = phase === 'ready' && !!mount.setupHost && !row.hidden && parts.started() && !held && (!returning || parts.teams() !== 0);
       // The working form: in the browser carrier the bound computer, started with a team and showing its parts, is
       // the connected view a direct connection gets, with its parts as a strip above its teams. The same facts as the
       // 'shared' layout below, so a renewal of its session (which keeps the parts shown) does not change the form.
@@ -538,10 +562,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       controls.working = browserTransport && bridged && phase === 'ready' && !row.hidden && !held
         && (partsShown ? parts.teams() !== 0 : controls.working && lapsed);
       // The working form offers no first-time setup in the card: its disclosure holds only the connection options.
-      summary.textContent = controls.working ? 'Connection options' : 'Connection options and first-time setup';
-      steps.hidden = controls.working;
+      summary.textContent = controls.working || returning ? 'Connection options' : 'Connection options and first-time setup';
+      steps.hidden = controls.working || returning;
       // What the computer says of a Launch is shown in the panel's steps; it sends nothing and resumes nothing.
-      if (browserTransport) { setup.showLaunchUnderway?.(parts.launchUnfinished()); if (parts.noTeam()) setup.noTeam?.(); }
+      if (setup && browserTransport) { setup.showLaunchUnderway?.(parts.launchUnfinished()); if (parts.noTeam()) setup.noTeam?.(); }
       const focused = phase === 'ready' && !!mount.setupHost && !row.hidden && !partsShown && !controls.working
         && (browserTransport ? bridged : status.state === 'setup_only');
       let panelFocus = false; // keyboard focus inside a panel that leaves the main area goes to the parts instead
@@ -558,17 +582,17 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         controls.partsShown = partsShown;
         if (partsShown && panelFocus && !focused) parts.root?.focus?.({preventScroll:true});
       }
-      // Before Connect the panel says nothing about first-team setup (40-02): it is the computer's name, Connect, and why.
-      const beforeConnect = browserTransport && focused && ['not_connected','denied','disconnected','signed_out','unavailable'].includes(connection);
-      setupHeading.textContent = beforeConnect ? name : focused ? `Finish setting up ${name}` : 'First-team setup';
-      setupEyebrow.hidden = beforeConnect;
-      goto.hidden = !focused;
-      const labels = {ready:'Connected',setup_only:'First-team setup',not_connected:'Not connected',denied:'Access denied',disconnected:'Disconnected',signed_out:'Disconnected',checking:'Checking connection',unavailable:'Connection unavailable',renewing:'Keeping connected',logout:'Disconnecting'};
+      // The saved workspace panel never leads into the guide. The guide has a neutral heading before Connect.
+      const neutralPanel = returning || browserTransport && focused && ['not_connected','denied','disconnected','signed_out','unavailable'].includes(connection);
+      setupHeading.textContent = neutralPanel ? name : focused ? `Finish setting up ${name}` : 'First-team setup';
+      setupEyebrow.hidden = neutralPanel;
+      goto.hidden = returning || !focused;
+      const labels = {ready:'Connected',setup_only:returning ? 'Setup access only' : 'First-team setup',not_connected:'Not connected',denied:'Access denied',disconnected:'Disconnected',signed_out:'Disconnected',checking:'Checking connection',unavailable:'Connection unavailable',renewing:'Keeping connected',logout:'Disconnecting'};
       const pendingLabel = {connect:'Connecting',check:'Checking connection'}[pending.get(index)];
       label.textContent = `${name} · ${pendingLabel || (expired ? 'Session expired' : labels[connection] || 'Connection unconfirmed')}`;
       label.title = new URL(reference.endpoint_origin).hostname;
       row.setAttribute('aria-label', name + ' — ' + new URL(reference.endpoint_origin).hostname);
-      const toPanel = 'Finish setting up this computer in the setup panel.';
+      const toPanel = returning ? 'Open the workspace on this computer.' : 'Finish setting up this computer in the setup panel.';
       const retryRefused = connection === 'denied' && status.state === 'unavailable' && !continuity?.ended && !continuity?.renewalUnknown;
       detail.textContent = continuity?.renewalUnknown && status.state === 'unavailable'
         ? 'Connection renewal was not confirmed. Choose Check connection; if it expired, choose Connect again. Nothing will retry automatically.'
@@ -596,7 +620,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         : status.state === 'renewing' ? 'renew' : 'connect';
       const primaryTitle = {connect:'Connect',check:'Check connection',logout:'Disconnect',renew:'Keeping connected'}[primaryOperation];
       primary.dataset.operation = primaryOperation; primary.textContent = primaryTitle;
-      primary.classList.toggle('connection-primary-quiet', focused); // Go to setup leads instead
+      primary.classList.toggle('connection-primary-quiet', focused && !returning); // Go to setup leads instead
       primary.setAttribute('aria-label', primaryTitle + ' ' + new URL(reference.endpoint_origin).hostname);
       const disabled = operation => row.hidden || pending.has(index)
         || ['checking','renewing','logout'].includes(status.state)
@@ -612,7 +636,23 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           || ['renew','logout'].includes(operation) && !['ready','setup_only','unavailable','renewing','logout'].includes(status.state);
         button.disabled = disabled(operation);
       }
-      if (browserTransport) {
+      if (savedControls) {
+        const {status:line,button} = savedControls;
+        const busy = pending.get(index);
+        const connected = status.state === 'ready' || status.state === 'setup_only';
+        const reading = parts.checking();
+        const operation = connected ? 'parts' : primaryOperation === 'check' ? 'check' : 'connect';
+        const text = busy === 'connect' && !connected ? 'Connecting…'
+          : busy === 'check' ? 'Checking connection…'
+          : busy || reading ? 'Checking this computer’s workspace…'
+          : connected ? parts.answered() ? 'This computer hasn’t reported a workspace ready to open.'
+            : 'Couldn’t confirm the workspace on this computer.'
+          : connectHint(status, connection, continuity, expired) || 'Connect to open the workspace on this computer.';
+        if (line.textContent !== text) line.textContent = text;
+        button.dataset.operation = operation;
+        button.textContent = {parts:'Check workspace',check:'Check connection',connect:'Connect'}[operation];
+        button.setAttribute('aria-disabled', String(operation === 'parts' ? !!busy || reading : disabled(operation)));
+      } else if (browserTransport) {
         // The panel's Connect step mirrors this card's own Connect or Check connection; it adds no other operation.
         const operation = primaryOperation === 'check' ? 'check' : 'connect';
         controls.panelOperation = operation;
@@ -716,7 +756,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       clearTimeout(refreshTimer); refreshTimer = null;
       for (const {client,setup} of clients) {
         client.activity?.({visible:document.visibilityState === 'visible'});
-        if (document.visibilityState !== 'hidden') setup.resumeHandoff();
+        if (document.visibilityState !== 'hidden') setup?.resumeHandoff();
       }
       if (document.visibilityState !== 'hidden') void checkAccount();
       if (document.visibilityState === 'visible') regained();
