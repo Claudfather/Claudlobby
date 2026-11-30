@@ -22,7 +22,7 @@ from .owner_connected_http import (
 from .owner_workspace_http import InvalidRequest, _header, _json
 from .owner_workspace_jwks import WorkspaceKeyset
 from .workspace_assertion import (
-    AssertionRefused, AssertionUnavailable, _HOST, _canonical_32_bytes, _canonical_uuid, _origin,
+    AssertionRefused, AssertionUnavailable, _HOST, _canonical_32_bytes, _canonical_uuid, _origin, _unique_object,
 )
 from .workspace_entry_assertion import (
     ENROLLMENT_PATH, ExpectedEntryTicket, verify_entry_enrollment_ticket, verify_entry_ticket,
@@ -166,11 +166,10 @@ async def _require_empty_body(receive):
 
 def _verified_enrollment_response(body, expected_sha256):
     try:
-        fields = json.loads(body, object_pairs_hook=list)
-        if (not isinstance(fields, list) or len(fields) != 1 or not isinstance(fields[0], tuple)
-                or fields[0][0] != "response" or not _canonical_32_bytes(fields[0][1])):
+        fields = json.loads(body, object_pairs_hook=_unique_object)
+        if not isinstance(fields, dict) or set(fields) != {"response"} or not _canonical_32_bytes(fields["response"]):
             raise ValueError
-        response = fields[0][1]
+        response = fields["response"]
         digest = hashlib.sha256(base64.urlsafe_b64decode(response + "=")).hexdigest()
         if not hmac.compare_digest(digest, expected_sha256):
             raise ValueError

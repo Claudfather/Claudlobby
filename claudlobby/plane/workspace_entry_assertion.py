@@ -10,6 +10,7 @@ from .workspace_assertion import (
 PURPOSE = "claudfather-workspace-entry-read-v1"
 ENROLLMENT_PURPOSE = "claudfather-workspace-entry-enroll-v1"
 ENROLLMENT_PATH = "/api/workspace-entry/enrollment"
+ENROLLMENT_LIFETIME = 120
 SHA256 = re.compile(r"[a-f0-9]{64}")
 _TICKET_LIFETIME = 30
 _TIMES = ("iat", "nbf", "exp")
@@ -47,7 +48,7 @@ def verify_entry_ticket(ticket, public_jwks, *, expected):
 
 def verify_entry_enrollment_ticket(ticket, public_jwks, *, expected):
     claims = _verify_ticket(ticket, public_jwks, expected=expected, purpose=ENROLLMENT_PURPOSE,
-                            path=ENROLLMENT_PATH, lifetime=120)
+                            path=ENROLLMENT_PATH, lifetime=ENROLLMENT_LIFETIME)
     return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
 
 

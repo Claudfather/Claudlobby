@@ -8,15 +8,13 @@ from uuid import uuid4
 from .owner_access import AccessDenied, AccessUnavailable
 from .workspace_assertion import _canonical_32_bytes, _canonical_uuid
 
-
-_ENROLLMENT_LIFETIME = 120
-_TICKET_HASH = re.compile(r"[0-9a-f]{64}")
+from .workspace_entry_assertion import ENROLLMENT_LIFETIME, SHA256
 
 
 def valid_enrollment(ticket_sha256, response, expires_at, *, now):
-    return (type(ticket_sha256) is str and _TICKET_HASH.fullmatch(ticket_sha256) is not None
+    return (type(ticket_sha256) is str and SHA256.fullmatch(ticket_sha256) is not None
             and _canonical_32_bytes(response)
-            and type(expires_at) is int and now < expires_at <= now + _ENROLLMENT_LIFETIME)
+            and type(expires_at) is int and now < expires_at <= now + ENROLLMENT_LIFETIME)
 
 
 def _enrollment_table_exists(conn):
@@ -134,7 +132,7 @@ class OwnerConnector:
 
     def enrollment_response(self, ticket_sha256, peer, *, expected_binding, host_uid, operational_origin):
         """Release only the matching, unexpired proof through authenticated connector ingress."""
-        if type(ticket_sha256) is not str or _TICKET_HASH.fullmatch(ticket_sha256) is None:
+        if type(ticket_sha256) is not str or SHA256.fullmatch(ticket_sha256) is None:
             raise AccessDenied("connector_enrollment_denied")
         with self.access._connection() as conn:
             binding, grant = self._active_context(conn, peer)
