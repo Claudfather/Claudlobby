@@ -67,6 +67,9 @@ def test_first_grant_requires_consent_and_rechecks_authority(connected_http, mon
                                                     "100.64.0.25")
         return selected
     monkeypatch.setattr(observation, "observe_connector", observe)
+    from claudlobby.commands import owner_read_entry
+    monkeypatch.setattr(owner_read_entry, "derive_config", lambda *a, **kw: "fixture-config")
+    monkeypatch.setattr(owner_read_entry, "persist_installed_config", lambda *_: None)
     proposals = []
     receipt = {"expires_at": int(connected_http[3][0]) + 100, "ticket_sha256": "a" * 64, "response": "A" * 43}
     def approve(action, scope, *, expires_at):
@@ -96,7 +99,7 @@ def test_first_grant_requires_consent_and_rechecks_authority(connected_http, mon
             raise owner_stdio.StdioRefused("cancelled")
     def grant():
         return owner_stdio._workspace_connector(access, SimpleNamespace(approve=approve, check_cancel=cancel),
-                                               "enroll", workspace, enrollment=receipt)
+                                               "enroll", workspace, enrollment=receipt, reference={"id": workspace["workspace_id"], "revision": 1})
     if change == "approve":
         assert grant() == {"state": "workspace_connector_enrollment_staged"}
         assert connector.status().peer == selected.peer
@@ -136,3 +139,56 @@ def test_local_socket_must_be_in_private_runtime_directory():
             directory.chmod(0o777)
             with pytest.raises(AccessDenied):
                 observation._private_socket(path)
+
+
+@pytest.mark.parametrize("reference,ok", [
+    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": 1}, True),
+    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": True}, False),
+    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": 2**53}, False),
+    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": 1, "path": "/tmp"}, False),
+    ({"id": "other", "revision": 1}, False), (None, False),
+])
+def test_only_canonical_saved_reference_is_admitted(pipes, reference, ok):
+    import time
+    incoming, outgoing, client, _ = pipes
+    channel = owner_stdio.OwnerStdio(incoming, outgoing)
+    uid = "01234567-89ab-4def-a012-3456789abcde"
+    workspace = {"issuer": "https://shell.example", "subject": uid, "workspace_id": uid}
+    receipt = {"ticket_sha256": "a" * 64, "response": "A" * 43, "expires_at": int(time.time()) + 100}
+    os.write(client, wire(start(channel.session_id, workspace=workspace, enrollment=receipt, reference=reference)))
+    if ok:
+        assert channel.start(connector="enroll")["reference"] == reference
+    else:
+        with pytest.raises(owner_stdio.StdioRefused):
+            channel.start(connector="enroll")
+
+
+def test_missing_socket_is_not_configured_and_identity_refusal_is_distinct(connected_http, monkeypatch):
+    access = connected_http[1]
+    binding = access.workspace().active_binding(OWNER)
+    workspace = {k: getattr(binding, k) for k in ("issuer", "subject", "workspace_id")}
+    def request():
+        return owner_stdio._workspace_connector(access, None, "enroll", workspace, reference={"id": binding.workspace_id, "revision": 1})
+    def missing():
+        raise FileNotFoundError()
+    monkeypatch.setattr(observation, "observe_connector", missing)
+    with pytest.raises(owner_stdio.StdioRefused, match="workspace_connector_not_configured"):
+        request()
+    def denied():
+        raise AccessDenied("workspace_connector_identity_refused")
+    monkeypatch.setattr(observation, "observe_connector", denied)
+    with pytest.raises(AccessDenied, match="workspace_connector_identity_refused"):
+        request()
+    assert access.connected().connector.status() is None
+
+
+def test_enrollment_expiring_during_config_publication_rolls_back_authority(connected_http):
+    _, access, _, clock, _ = connected_http
+    binding = access.workspace().active_binding(OWNER)
+    connector = access.connected().connector
+    receipt = {"ticket_sha256": "a" * 64, "response": "A" * 43, "expires_at": int(clock[0]) + 120}
+    def expire():
+        clock[0] = receipt["expires_at"]
+    with pytest.raises(AccessDenied):
+        connector.stage_enrollment(None, binding, first_peer=ConnectorPeer(NODE), persist_config=expire, **receipt)
+    assert connector.status() is None

@@ -149,6 +149,8 @@ class OwnerStdio:
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             kind = value.get("type") if isinstance(value, dict) else None
             fields = _BASE | _FIELDS.get(kind, set()) | self._extra.get(kind, set())
+            if kind == "start" and "enrollment" in fields and "reference" in value:
+                fields |= {"reference"}
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
             if kind == "start" and "update_record" in self._extra.get("start", ()) and "link_claude" in value:
@@ -202,6 +204,12 @@ class OwnerStdio:
                 raise StdioRefused()
         if connector == "enroll":
             from ..plane.owner_connector import valid_enrollment
+            if "reference" in value:
+                reference = value["reference"]
+                if (type(reference) is not dict or set(reference) != {"id", "revision"}
+                        or not _canonical_uuid(reference["id"]) or type(reference["revision"]) is not int
+                        or not 0 < reference["revision"] < 2**53):
+                    raise StdioRefused()
             enrollment = value["enrollment"]
             if (type(enrollment) is not dict or set(enrollment) != {"ticket_sha256", "response", "expires_at"}
                     or not valid_enrollment(**enrollment, now=time.time())):
@@ -390,7 +398,7 @@ def _status(paths, store, *, profile=None):
     return value
 
 
-def _workspace_connector(store, channel, operation, workspace, *, enrollment=None):
+def _workspace_connector(store, channel, operation, workspace, *, enrollment=None, reference=None, profile=None):
     from ..plane.owner_access import AccessDenied
 
     if operation not in {"status", "revoke", "enroll"}:
@@ -403,25 +411,6 @@ def _workspace_connector(store, channel, operation, workspace, *, enrollment=Non
             raise StdioRefused("workspace_connector_changed") from None
 
     binding, grant = snapshot()
-    if operation == "enroll" and binding is not None and grant is None:
-        from ..plane.owner_connector_observation import CONNECTOR_TAG, observe_connector
-
-        observed = observe_connector()
-        if snapshot() != (binding, None):
-            raise StdioRefused("workspace_connector_changed")
-        channel.approve("enable_workspace_connector_enrollment", {
-            "node_id": observed.peer.node_id, "tag": CONNECTOR_TAG, "host_uid": binding.owner.host_uid,
-            "owner_revision": binding.owner.revision, "binding_revision": binding.revision,
-            "binding_generation": binding.generation, "workspace": workspace,
-        }, expires_at=enrollment["expires_at"])
-        if observe_connector() != observed:
-            raise StdioRefused("workspace_connector_changed")
-        channel.check_cancel()
-        try:
-            connector.stage_enrollment(None, binding, first_peer=observed.peer, **enrollment)
-        except AccessDenied:
-            raise StdioRefused("workspace_connector_changed") from None
-        return {"state": "workspace_connector_enrollment_staged"}
     scope = None if grant is None else {
         "node_id": grant.peer.node_id,
         "host_uid": binding.owner.host_uid,
@@ -433,11 +422,53 @@ def _workspace_connector(store, channel, operation, workspace, *, enrollment=Non
     }
     if operation == "status":
         return {"state": "workspace_connector_status", "connector": scope}
+    if operation == "enroll" and binding is None:
+        raise StdioRefused("workspace_connector_changed")
+    if operation == "enroll" and reference is not None:
+        from ..plane.owner_connector_observation import CONNECTOR_TAG, observe_connector
+        from .owner_read_entry import derive_config, persist_installed_config
+
+        def observe():
+            try:
+                return observe_connector()
+            except FileNotFoundError:
+                raise StdioRefused("workspace_connector_not_configured") from None
+
+        def derive(observed):
+            try:
+                return derive_config(store, profile, observed=observed, expected_binding=binding, expected_grant=grant,
+                                     reference_id=reference["id"], revision=reference["revision"])
+            except AccessDenied as exc:
+                if exc.code == "workspace_entry_listener_absent":
+                    raise StdioRefused("workspace_connector_not_configured") from None
+                raise StdioRefused("workspace_connector_changed") from None
+
+        observed = observe()
+        if grant is not None and observed.peer != grant.peer or snapshot() != (binding, grant):
+            raise StdioRefused("workspace_connector_changed")
+        config = derive(observed)
+        if grant is None:
+            scope = {"node_id": observed.peer.node_id, "tag": CONNECTOR_TAG, "host_uid": binding.owner.host_uid,
+                     "owner_revision": binding.owner.revision, "binding_revision": binding.revision,
+                     "binding_generation": binding.generation, "workspace": workspace}
+        action = "enable_workspace_connector_enrollment" if grant is None else "stage_workspace_connector_enrollment"
+        channel.approve(action, scope, expires_at=enrollment["expires_at"])
+        fresh = observe()
+        if fresh != observed or derive(fresh) != config:
+            raise StdioRefused("workspace_connector_changed")
+        channel.check_cancel()
+        try:
+            connector.stage_enrollment(grant, binding, first_peer=fresh.peer if grant is None else None,
+                persist_config=lambda: persist_installed_config(store.root, config), **enrollment)
+        except AccessDenied:
+            raise StdioRefused("workspace_connector_changed") from None
+        return {"state": "workspace_connector_enrollment_staged"}
     if scope is None:
         if operation == "enroll":
-            raise StdioRefused("workspace_connector_changed")
+            raise StdioRefused("invalid_request")
         return {"state": "workspace_connector_absent"}
     if operation == "enroll":
+        # Compatibility with the pinned receipt-only guide for an existing grant.
         channel.approve("stage_workspace_connector_enrollment", scope, expires_at=enrollment["expires_at"])
     else:
         channel.approve("revoke_workspace_connector", scope)
@@ -490,7 +521,7 @@ def dispatch(args):
             store = OwnerAccess(paths.root)
             if connector_operation is not None:
                 channel.emit("result", **_workspace_connector(store, channel, connector_operation, request["workspace"],
-                    enrollment=request.get("enrollment")))
+                    enrollment=request.get("enrollment"), reference=request.get("reference"), profile=profile))
                 return 0
             if args.stdio_status:
                 channel.emit("result", **_status(paths, store, profile=profile))

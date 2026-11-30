@@ -50,6 +50,8 @@ def _installed_origin(binding, native_origin):
     from .host_owner_setup import _ready
 
     job = load_host_jobs().get("plane-owner")
+    if job is None:
+        raise AccessDenied("workspace_entry_listener_absent")
     if type(job) is not dict:
         raise AccessDenied("workspace_entry_listener_unavailable")
     origin = job.get("origin")
@@ -167,3 +169,42 @@ def dispatch(args):
     except (OSError, ValueError):
         raise CommandFailure("unavailable", "workspace read entry could not serve on the configured socket") from None
     return CommandOutput({"state": "stopped"}, lines=("Workspace read entry stopped.",))
+
+
+def persist_installed_config(root, config):
+    """Publish once under the enrollment transaction's writer lock; retry only the identical config."""
+    from ..plane.owner_access import AccessDenied
+    from ..plane.owner_server import _private_directory
+
+    directory = root / "state/plane"
+    _private_directory(directory)
+    path = directory / "workspace-read-entry.json"
+    pending = directory / ".workspace-read-entry.pending"
+    dirfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # The only writer uses SQLite BEGIN IMMEDIATE. An interrupted hard-link
+        # publication may leave both names for the same private inode.
+        if os.path.lexists(pending):
+            info = pending.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_nlink != 1 and not (info.st_nlink == 2 and os.path.samestat(info, path.lstat()))):
+                raise AccessDenied("workspace_entry_config_changed")
+            pending.unlink()
+        if os.path.lexists(path):
+            if load_config(path) != config:
+                raise AccessDenied("workspace_entry_config_changed")
+        else:
+            data = json.dumps(config_document(config), sort_keys=True, separators=(",", ":")).encode("ascii")
+            fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(pending, path, follow_symlinks=False)
+            finally:
+                pending.unlink()
+        os.fsync(dirfd)
+    finally:
+        os.close(dirfd)

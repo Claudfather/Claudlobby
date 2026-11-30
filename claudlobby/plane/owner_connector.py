@@ -111,7 +111,7 @@ class OwnerConnector:
             raise AccessDenied("connected_connector_denied")
         return binding, grant
 
-    def stage_enrollment(self, expected_grant, expected_binding, *, ticket_sha256, response, expires_at, first_peer=None):
+    def stage_enrollment(self, expected_grant, expected_binding, *, ticket_sha256, response, expires_at, first_peer=None, persist_config=None):
         """Stage the receipt and, when approved, create the first grant atomically."""
         with self.access._connection(write=True) as conn:
             if first_peer is not None:
@@ -136,6 +136,10 @@ class OwnerConnector:
                          "ticket_sha256=excluded.ticket_sha256,response=excluded.response,created_at=excluded.created_at,"
                          "expires_at=excluded.expires_at",
                          (grant.generation, ticket_sha256, response, now, expires_at))
+            if persist_config is not None:
+                persist_config()
+                if not valid_enrollment(ticket_sha256, response, expires_at, now=self.access._now()):
+                    raise AccessDenied("connector_enrollment_denied")
 
     def enrollment_response(self, ticket_sha256, peer, *, expected_binding, host_uid, operational_origin):
         """Release only the matching, unexpired proof through authenticated connector ingress."""
