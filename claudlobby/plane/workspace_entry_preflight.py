@@ -168,7 +168,7 @@ def _routes(config, dns, owner_socket):
         if any(type(enabled) is not bool for enabled in funnel.values()):
             raise PreflightRefused("unknown_serve_schema")
         if ("8443" in tcp or any(key.endswith(":8443") for key in web)
-                or any(key.endswith(":8443") for key in funnel)):
+                or any(enabled and key.endswith(":8443") for key, enabled in funnel.items())):
             raise PreflightRefused("occupied_8443")
         web_443 = {key: item for key, item in web.items() if key.endswith(":443")}
         if any(enabled and key.endswith(":443") for key, enabled in funnel.items()):

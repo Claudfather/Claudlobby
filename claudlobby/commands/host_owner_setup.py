@@ -297,6 +297,33 @@ def _ready(path, origin):
         connection.close()
 
 
+def check_workspace_read_ingress(root):
+    from ..config import load_host_jobs
+    from ..plane.workspace_entry_preflight import PreflightRefused, inspect_workspace_entry
+    from .operator_context import require_operator_context
+
+    try:
+        require_operator_context(root)
+    except CommandFailure:
+        raise PreflightRefused("operator_context_required") from None
+    try:
+        owner = load_host_jobs()["plane-owner"]
+    except (KeyError, OSError, ValueError, RuntimeError):
+        raise PreflightRefused("private_owner_route_required") from None
+    address, origin = owner.get("socket"), owner.get("origin")
+    if (owner.get("enroll") is not True or owner.get("unit") != "service"
+            or owner.get("script") != "$CLAUDLOBBY_CLI" or not isinstance(address, str)
+            or not Path(address).is_absolute()):
+        raise PreflightRefused("private_owner_route_required")
+    path = Path(address)
+    observation = inspect_workspace_entry(path)
+    if origin != "https://" + observation.node[2]:
+        raise PreflightRefused("private_owner_route_required")
+    if not _ready(path, origin):
+        raise PreflightRefused("owner_service_unavailable")
+    return observation
+
+
 @contextmanager
 def _serving(command, path, origin, *, consent=None):
     from ..plane.owner_server import check_listener_available
