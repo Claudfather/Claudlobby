@@ -597,8 +597,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       <button id="task-conversation-update" class="pill ghost" type="button" hidden>New conversation available</button>
       <p id="task-lineage-note" class="note" hidden></p>
       <div id="task-reports"></div>
-      <div class="task-detail-actions"><button class="pill" type="button" data-kind="feedback">Give feedback</button>
-      <button class="pill ghost" type="button" data-kind="nudge">Nudge task</button></div>
+      ${readOnlyWorkspaceEntry ? "" : `<div class="task-detail-actions"><button class="pill" type="button" data-kind="feedback">Give feedback</button>
+      <button class="pill ghost" type="button" data-kind="nudge">Nudge task</button></div>`}
       <p class="note" id="task-action-note"></p>
       ${boardOnly ? "" : `<div id="task-permissions"></div>
       <details class="task-record-details"><summary>Task details and history</summary>

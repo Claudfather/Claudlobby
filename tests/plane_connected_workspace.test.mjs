@@ -5599,7 +5599,7 @@ test('workspace entry opens only the signed reference and shares fresh connector
     assert.equal(await h.api.checkAccount(),true);
     await flush();
     assert.deepEqual(h.api.snapshot().computers.map(row=>[row.reference_id,row.state,row.readOnly]),[[refs[0].reference_id,'ready',true]]);
-    assert.match(h.ui.get('owner-session').children[0].textContent,/Read-only workspace/);
+    assert.match(h.ui.get('owner-session').children[0].children[0].textContent,/Read-only workspace/);
     assert.equal((await h.api.jget('/api/overview')).state,'ok');
     const tickets=()=>h.calls.filter(({url})=>url.endsWith('/api/plane/workspace-entry-ticket'));
     assert.equal(tickets().length,1);
@@ -5614,7 +5614,7 @@ test('workspace entry opens only the signed reference and shares fresh connector
     const [rooms,tasks]=await Promise.all([h.api.jget('/api/channel'),h.api.jget('/api/tasks')]);
     assert.equal(rooms.state,'ok'); assert.equal(tasks.state,'ok');
     assert.equal(tickets().length,2);
-    assert.equal(await h.api.interactionContext('all'),null);
+    assert.equal(h.api.interactionContext,undefined);
     assert.equal(await h.api.act(0,'enroll'),false);
     assert.equal(await h.api.act(0,'logout'),undefined);
     assert.equal(h.api.snapshot().computers[0].state,'signed_out');
@@ -5623,11 +5623,10 @@ test('workspace entry opens only the signed reference and shares fresh connector
   } finally { stream.close();h.api.dispose(); }
 });
 
-test('workspace entry fails closed for nonmatching, SSH, expired and unsigned connector responses', async () => {
+test('workspace entry fails closed for nonmatching, SSH and unsigned connector responses', async () => {
   for (const options of [
     {entry:{reference_id:id(9)}},
     {entry:{},references:[{...refs[0],transport:'mac_openssh'}]},
-    {entry:{},dependencies:{now:()=>1800000060}},
     {entry:{connector_origin:'https://connector.example.test/path'}},
   ]) {
     const h=harness(options);
@@ -5663,6 +5662,74 @@ test('workspace entry rejects native sessions and clears account scope on ticket
     h.overrides.set(h.doc.shell_origin+'/api/plane/workspace-entry-ticket',()=>reply(403,{}));
     assert.equal((await h.api.jget('/api/channel')).state,'denied');
     assert.equal(h.api.snapshot().phase,'denied');
-    assert.match(h.ui.get('owner-session').children[0].textContent,/access ended/);
+    assert.match(h.ui.get('owner-session').children[0].children[0].textContent,/access ended/);
+  } finally {h.api.dispose();}
+});
+
+test('workspace entry restores recovery attention and gives a monotonic expiry warning despite wall clock skew', async () => {
+  const h=harness({entry:{},connector:true,dependencies:{now:()=>1800000600}});
+  const path=h.doc.shell_origin+'/api/plane/workspace-entry-ticket';
+  h.overrides.set(path,()=>reply(503,{}));
+  const attention=[], cleared=[];
+  h.mount({onConnectionAttention:e=>attention.push(e.state),onConnectionAttentionCleared:e=>cleared.push(e.state)});
+  const card=()=>h.ui.get('owner-session').children[0];
+  const reconnect=()=>card().children[1].children[0];
+  try {
+    assert.equal(await h.api.checkAccount(),true);
+    await flush();
+    assert.deepEqual(attention,['unavailable']);
+    assert.equal(reconnect().hidden,false);
+    assert.match((await h.api.jget('/api/channel')).remediation,/choose Reconnect/);
+    h.overrides.delete(path);
+    reconnect().click(); await flush();
+    assert.deepEqual(cleared,['ready']);
+    const held=deferred();
+    h.overrides.set(h.doc.workspace_entry.connector_origin+'/api/owner/connected/logout',()=>held.promise);
+    const loggingOut=h.api.act(0,'logout'); await flush();
+    assert.match(card().children[0].textContent,/Disconnecting/);
+    assert.equal(reconnect().hidden,true);
+    held.resolve(reply(403,{state:'denied'}));
+    await loggingOut;
+    reconnect().click(); await flush();
+    h.time=100001;
+    const timer=h.timers.find(t=>t.active && t.ms===100000);
+    assert.ok(timer); timer.fn();
+    assert.equal(attention.at(-1),'warning');
+    assert.match(card().children[0].textContent,/expires soon.*Keep connected/);
+  } finally {h.api.dispose();}
+});
+
+test('workspace entry resumes after clean ticket expiry at exactly the last delivered stream cursor', async () => {
+  const h=harness({entry:{},connector:true});
+  const stream=h.api.createEventSource('/api/stream'),ids=[],errors=[];
+  stream.onmessage=ev=>ids.push(...JSON.parse(ev.data).rows.map(row=>row.test));
+  stream.onerror=ev=>errors.push(ev);
+  const data=(stream,id,test,complete=true)=>stream.control.enqueue(new TextEncoder().encode(
+    'id: '+id+'\ndata: '+JSON.stringify({rows:[{test}]})+'\n'+(complete?'\n':'')));
+  try {
+    await h.api.checkAccount(); await flush();
+    assert.equal(h.streams.length,1);
+    assert.equal(h.streams[0].init.headers['Last-Event-ID'],undefined);
+    data(h.streams[0],10,'one'); await flush();
+    h.time=29000;
+    data(h.streams[0],11,'incomplete',false);
+    h.streams[0].control.close(); await flush();
+    assert.equal(h.streams.length,2);
+    assert.equal(h.streams[1].init.headers['Last-Event-ID'],'10');
+    assert.equal(h.calls.filter(({url})=>url.endsWith('/api/plane/workspace-entry-ticket')).length,2);
+    data(h.streams[1],11,'two'); await flush();
+    assert.deepEqual(ids,['one','two']);
+    assert.equal(errors.length,0);
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    assert.equal(h.calls.filter(({url})=>url.endsWith('/status')).length,0,'scheduled ticket boundary does not probe or rotate host session');
+  } finally {stream.close();h.api.dispose();}
+});
+
+test('invalid workspace entry still omits every action capability',()=>{
+  const h=harness({entry:{reference_id:id(9)}});
+  try {
+    assert.equal(h.api.readOnlyWorkspaceEntry,true);
+    for (const action of ['interactionContext','nudgeContext','feedbackContext','permissionContext','prepareAction','sendAction','actionReceipt'])
+      assert.equal(h.api[action],undefined);
   } finally {h.api.dispose();}
 });
