@@ -416,7 +416,12 @@ test('personal history follows the granted viewer UID and exact peer in both dir
   assert.deepEqual(keys(),['another-personal']);
   assert.equal(selectedPeers.at(-1).uid,reviewer);
   assert.equal(selectedPeers.at(-1).focus,false);
-  api.selectPersonalHistory();api.selectPersonalHistory();
+  viewerProof={viewerActorUid:viewer,scope:{...scope,viewer:'renewed-grant'},recipientIds:[bot]};
+  api.syncRoomProof();
+  assert.equal(historyTitle.textContent,'Team chat','a changed grant cannot leave the old recipient over a reset composer');
+  assert.ok(keys().includes('handoff'));
+  viewerProof={viewerActorUid:viewer,scope,recipientIds:[bot,reviewer]};
+  api.selectPersonalHistory();
   assert.deepEqual(keys(),['first','reply','another-personal']);
   assert.equal(historyNav.textContent,'Team chat');
   roomHumans.delete(viewer);
