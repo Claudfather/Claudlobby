@@ -27,7 +27,6 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   const root = document.getElementById("work-loop");
   const dialog = document.getElementById("task-detail");
   const readOnlyWorkspaceEntry = api.readOnlyWorkspaceEntry === true;
-  if (readOnlyWorkspaceEntry) root.hidden = true;
   let storage;
   try { storage = sessionStorage; } catch { storage = null; }
   const state = new ActionState(storage);
@@ -117,7 +116,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     $("work-composer-label").textContent = target?.task_id ? kind === "feedback" ? "Task feedback" : "Ask team lead" : "Message";
     const pending = state.pending.filter(visibleRequest).length;
     const inTasks = view === "tasks";
-    root.hidden = view !== "channel" && !inTasks;
+    root.hidden = readOnlyWorkspaceEntry || (view !== "channel" && !inTasks);
     const toggle = $("work-composer-toggle");
     toggle.hidden = !inTasks;
     toggle.textContent = showTaskComposer ? "Hide messages and receipts" : "Show messages and receipts";
