@@ -30,7 +30,7 @@ test('Rooms and Tasks switch existing main panels while keeping the composer mou
   assert.match(html,/<details id="computers-details"/);assert.doesNotMatch(html,/workspace-intro/);
   const nodes=new Map(),c={currentView:'channel',workLoop:null,agentDirectoryVisible:()=>false,closeEquipment(){},clearInterval(){},gridTimer:null,trustTimer:null,
     $:id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,value:''});return nodes.get(id);},document:{body:{classList:{toggle(){}}},querySelectorAll:()=>[]}};
-  runInNewContext(source.slice(source.indexOf('function setView('),source.indexOf('let trustTimer =')),c);
+  runInNewContext(source.slice(source.indexOf('function setRoomOptions('),source.indexOf('let trustTimer =')),c);
   c.setView('tasks');assert.equal(nodes.get('channel').hidden,true);assert.equal(nodes.get('rail-right').hidden,false);
   assert.equal(nodes.get('room-focus').hidden,true);c.$('work-loop');assert.equal(nodes.get('work-loop').hidden,false);
   c.setView('channel');assert.equal(nodes.get('channel').hidden,false);assert.equal(nodes.get('rail-right').hidden,true);
@@ -74,7 +74,15 @@ const panel = await import(`data:text/javascript;base64,${Buffer.from(panelSourc
 // Execute the real channel renderer, stopping before unrelated page mounting.
 const rendering = source.slice(0, source.indexOf('// WHY a card needs you')).replace(/^import .*;\n/gm, '');
 assert.ok(rendering.includes('function threadArticle('));
-const channel = { children: [], querySelectorAll() { return this.children; },
+const channel = { children: [], clientHeight:200, scrollHeight:500, scrollTop:0,
+  get firstElementChild() { return this.children[0] || null; },
+  querySelectorAll() { return this.children; },
+  contains(node) { return this.children.includes(node); },
+  focus() { roomDocument.activeElement=this; },
+  insertBefore(row, next) {
+    row.remove();
+    this.children.splice(next === null ? this.children.length : this.children.indexOf(next), 0, row);
+  },
   replaceChildren(fragment) { this.children = fragment.children; } };
 const workLoop = await readFile(new URL('../claudlobby/plane/ui/work-loop.js', import.meta.url), 'utf8');
 const controller = workLoop.replaceAll('from "./action-state.js"', `from "${new URL('../claudlobby/plane/ui/action-state.js', import.meta.url)}"`)
@@ -82,11 +90,32 @@ const controller = workLoop.replaceAll('from "./action-state.js"', `from "${new 
   .replaceAll('from "./panel-state.js"', `from "${new URL('../claudlobby/plane/ui/panel-state.js', import.meta.url)}"`);
 const {conversationTaskLink} = await import(`data:text/javascript;base64,${Buffer.from(controller).toString('base64')}`);
 const recipients = new Map(), inspected = [];
-const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, renderChannel, checkinArticle, pause(value) { sessionPaused=value; }})`, {
-  rosterIdentities: recipients, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
-  URL, ...panel, conversationTaskLink, renderState() { return false; }, currentFleet: 'example', document: {
-    documentElement: { style: { setProperty() {} } },
-    createElement() { const disclosure = {open:false}; return { dataset: {}, messages: [], buttons: [],
+const infoTechnical = {open:false};
+let infoSelection = null;
+const info = {
+  open:false, showModal() { this.open=true; },
+  close() { this.open=false; api.roomInfoClosed(); },
+};
+const infoBody = {
+  _html:'',
+  set innerHTML(value) { this._html=value; infoTechnical.open=false; },
+  get innerHTML() { return this._html; },
+  querySelector(selector) { return selector === "details" ? infoTechnical : null; },
+  contains() { return false; },
+  replaceChildren() { this._html=""; },
+};
+const infoClose = {focus() { roomDocument.activeElement=this; }};
+const roomDocument = {
+  activeElement:null, documentElement:{style:{setProperty(){}}},
+  getElementById(id) {return {"room-message-info":info,"room-message-info-body":infoBody,"room-message-info-close":infoClose}[id] || channel;},
+  getSelection() {return infoSelection;},
+
+    createElement() {
+      const disclosure = {open:false}, trigger = {focus() { roomDocument.activeElement=this; }};
+      return { dataset: {}, messages: [], buttons: [],
+      get nextElementSibling() { return channel.children[channel.children.indexOf(this)+1] || null; },
+      contains(node) { return node === this; },
+      remove() { const i=channel.children.indexOf(this); if(i>=0) channel.children.splice(i,1); },
       set innerHTML(value) {
         this.html = value;
         disclosure.open = value.includes('<details open>');
@@ -98,12 +127,18 @@ const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, renderC
         });
       },
       get innerHTML() { return this.html || ''; },
-      querySelector(selector) { return selector === 'details' ? disclosure : null; },
+      querySelector(selector) {
+        return selector === 'details' ? disclosure : selector === '[data-message-info]' ? trigger : null;
+      },
       querySelectorAll(selector) { return selector === '.msg[data-msg-id]' ? this.messages : selector === '[data-checkin-bot]' ? this.buttons : []; },
     }; },
-    getElementById() { return channel; },
     createDocumentFragment() { return { children: [], appendChild(node) { this.children.push(node); } }; },
-  },
+};
+const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
+  openRoomInfo, closeRoomInfo, roomInfoClosed,
+  focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
+  rosterIdentities: recipients, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
+  URL, ...panel, conversationTaskLink, renderState() { return false; }, currentFleet: 'example', document: roomDocument,
 });
 const wi = `wi_${'1'.repeat(32)}`, msg = `msg_${'2'.repeat(32)}`;
 const wire = value => JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -126,6 +161,9 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   const document={activeElement:null,documentElement:{style:{setProperty(){}}}};
   class Node {
     constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.hidden=false;this._html='';}
+    get firstElementChild(){return this.children[0]||null;}
+    get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+    insertBefore(node,next){node.remove();node.parent=this;this.children.splice(next===null?this.children.length:this.children.indexOf(next),0,node);}
     get isConnected(){return this===channel || !!this.parent?.isConnected;}
     contains(node){return node===this || this.children.some(c=>c.contains?.(node));}
     get innerHTML(){return this._html;}
@@ -239,14 +277,57 @@ test('only validated task owner metadata enables a main-channel opener, never th
     assert.doesNotMatch(html({...qualified,task_link:{...qualified.task_link,[field]:'foreign::'+t.task_link[field]}}),/data-task-open/);
 });
 
-test('a task-owner metadata change replaces a keyed main-channel card even without newer messages', () => {
-  const t=thread();api.renderChannel({data:{threads:[t]}});const original=channel.children[0];
-  assert.doesNotMatch(original.innerHTML,/data-task-open/);
+function infoEvent(row, {keyboard=false,otherControl=false}={}) {
+  return {target:{closest(selector) {
+    if (selector === '.room-message') return row;
+    if (selector === '[data-message-info]') return keyboard ? row.querySelector(selector) : null;
+    return otherControl ? {} : null;
+  }}};
+}
+test('shared message info supports the keyboard trigger, current receipts and validated task links', () => {
+  const t=thread(), envelope={state:'ok',data:{threads:[t]}};
+  api.focus({bot:'',other:''});
+  api.renderChannel(envelope);
+  const row=channel.children[0];
+  assert.match(row.innerHTML,/type="button" data-message-info/);
+  assert.match(row.innerHTML,/aria-label="Message info from reviewer to lead"/);
+  assert.doesNotMatch(row.innerHTML,/Message details|Technical details|data-task-open/);
+  api.openRoomInfo(infoEvent(row,{keyboard:true}));
+  assert.equal(info.open,true);
+  assert.equal(roomDocument.activeElement,infoClose);
+  assert.match(infoBody.innerHTML,/From[\s\S]*reviewer[\s\S]*To[\s\S]*lead/);
+  assert.doesNotMatch(infoBody.innerHTML,/data-task-open/);
+  assert.equal(infoTechnical.open,false);
+  infoTechnical.open=true;
   t.task_link={task_id:wi,fleet:'owner-team',fleet_uid:'fleet_'+'4'.repeat(32),host_uid:'host_'+'5'.repeat(32)};
-  api.renderChannel({data:{threads:[t]}});const linked=channel.children[0];
-  assert.notEqual(linked,original);assert.match(linked.innerHTML,/data-task-fleet="owner-team"/);
-  api.renderChannel({data:{threads:[t]}});assert.equal(channel.children[0],linked);
-  t.task_link=null;api.renderChannel({data:{threads:[t]}});assert.doesNotMatch(channel.children[0].innerHTML,/data-task-open/);
+  t.messages[0].delivery='delivered';
+  api.renderChannel(envelope);
+  assert.match(infoBody.innerHTML,/The lead received this update request/);
+  assert.match(infoBody.innerHTML,/data-task-fleet="owner-team"/);
+  assert.match(infoBody.innerHTML,/aria-label="View task: Review fixture"/);
+  assert.equal(infoTechnical.open,true);
+  api.closeRoomInfo();
+  assert.equal(info.open,false);
+  assert.equal(roomDocument.activeElement,channel.children[0].querySelector('[data-message-info]'));
+  api.openRoomInfo(infoEvent(channel.children[0]));
+  api.renderChannel({state:'ok',data:{threads:[]}});
+  assert.equal(info.open,false,'a row outside the current scope cannot remain on the page');
+  assert.equal(infoBody.innerHTML,'');
+});
+
+test('pointer message info does not intercept selected text or other controls', () => {
+  api.renderChannel({state:'ok',data:{threads:[thread()]}});
+  const row=channel.children[0];
+  infoSelection={isCollapsed:false,containsNode:node=>node===row};
+  api.openRoomInfo(infoEvent(row));
+  assert.equal(info.open,false);
+  infoSelection=null;
+  api.openRoomInfo(infoEvent(row,{otherControl:true}));
+  assert.equal(info.open,false,'Show more and links keep their own click');
+  api.openRoomInfo(infoEvent(row));
+  assert.equal(info.open,true);
+  info.close();
+  assert.equal(roomDocument.activeElement,row.querySelector('[data-message-info]'));
 });
 
 test('genuine paired nudge renders authored reason, accurate purpose and full raw machinery', () => {
@@ -309,37 +390,65 @@ test('failed transmission remains a visible failure and receiver proof takes pre
   }
 });
 
-test('receipt-only refresh updates the card, then reuses it when evidence is unchanged', () => {
-  const t = thread();
-  const otherMsg = `msg_${'3'.repeat(32)}`;
-  t.messages.push({ ...t.messages[0], msg_id: otherMsg });
+test('receipt-only refresh replaces only the affected message', () => {
+  const t = thread(), otherMsg = `msg_${'3'.repeat(32)}`;
+  t.messages[0].ingest_seq = 4;
+  t.messages.push({ ...t.messages[0], msg_id: otherMsg, ingest_seq: 5 });
   api.renderChannel({ data: { threads: [t] } });
-  const first = channel.children[0];
-  const disclosure = (article, id) => article.querySelectorAll('.msg[data-msg-id]')
-    .find(message => message.dataset.msgId === id).querySelector('details');
-  disclosure(first, msg).open = true;
+  const [first, next] = channel.children;
   assert.match(first.innerHTML, /Delivery to the lead is unconfirmed/);
   api.renderChannel({ data: { threads: [t] } });
   assert.equal(channel.children[0], first);
   t.messages[0].delivery = 'delivered';
   t.messages[0].delivery_state = 'confirmed by receiver';
-  t.messages.reverse(); // Open state follows message identity, not row position.
+  t.messages.reverse();
   api.renderChannel({ data: { threads: [t] } });
-  const confirmed = channel.children[0];
+  const [confirmed, retained] = channel.children;
   assert.notEqual(confirmed, first);
-  assert.equal(confirmed.dataset.seq, first.dataset.seq);
-  assert.equal(disclosure(confirmed, msg).open, true);
-  assert.equal(disclosure(confirmed, otherMsg).open, false);
+  assert.equal(retained, next);
   assert.match(confirmed.innerHTML, /The lead received this update request/);
   api.renderChannel({ data: { threads: [t] } });
   assert.equal(channel.children[0], confirmed);
-  disclosure(confirmed, msg).open = false;
-  const changed = t.messages.find(message => message.msg_id === msg);
-  changed.delivery = null; changed.delivery_state = null;
-  changed.tx[0].event = 'failed';
-  api.renderChannel({ data: { threads: [t] } });
-  assert.match(channel.children[0].innerHTML, /failed to reach the lead/);
-  assert.equal(disclosure(channel.children[0], msg).open, false);
+});
+
+test('Rooms interleaves messages and exact task records in source order without jumping a reader', () => {
+  const handoff = thread(), assignment = 'as_'+'a'.repeat(32);
+  handoff.task_link = {task_id:wi,fleet:'example',fleet_uid:'fleet_'+'4'.repeat(32),host_uid:'host_'+'5'.repeat(32)};
+  handoff.terminal = 'completed';
+  const first = {...handoff.messages[0], msg_id:'first', ingest_seq:1, message_class:'chat',
+    sender_alias:'human:sample', sender_short:'Sample', recipient_short:'Lead', body_words:'First question'};
+  const handoffMessage = {...first,msg_id:'handoff',ingest_seq:3,sender_alias:'bot:example/lead',
+    sender_short:'Lead',recipient_short:'Engineer',body_words:'Implement the change'};
+  const reply = {...first,msg_id:'reply',ingest_seq:5,sender_alias:'bot:example/engineer',
+    sender_short:'Engineer',recipient_short:'Reviewer',body_words:'Please review'};
+  handoff.messages = [handoffMessage,reply];
+  handoff.task_events = [
+    {event:'completed',work_item_id:wi,assignment_id:assignment,ingest_seq:6},
+    {event:'accepted',work_item_id:wi,assignment_id:assignment,ingest_seq:4},
+    {event:'accepted',work_item_id:wi,assignment_id:assignment,ingest_seq:7},
+    {event:'assigned',work_item_id:wi,assignment_id:assignment,ingest_seq:2},
+    {event:'completed',work_item_id:wi,assignment_id:assignment,ingest_seq:8},
+  ];
+  const conversation = {key:'only-chat',messages:[first]};
+  channel.children = [];
+  api.focus({bot:'',other:''});
+  api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
+  assert.deepEqual(channel.children.map(row=>row.dataset.key),['message:first','message:handoff','task::4','message:reply','task::6']);
+  assert.equal(channel.scrollTop,channel.scrollHeight,'initial view at the latest record');
+  assert.match(channel.children[0].innerHTML,/Sample.*[\s\S]*Human.*[\s\S]*→ Lead/);
+  assert.match(channel.children[1].innerHTML,/Lead.*[\s\S]*→ Engineer/);
+  assert.match(channel.children[2].innerHTML,/Task accepted/);
+  assert.match(channel.children[4].innerHTML,/Task completed/);
+  const original = channel.children[0];
+  channel.scrollTop = 55;
+  conversation.messages.push({...first,msg_id:'new',ingest_seq:9,recipient_short:null});
+  api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
+  assert.equal(channel.children[0],original);
+  assert.equal(channel.scrollTop,55);
+  assert.match(channel.children.at(-1).innerHTML,/Recipient not recorded/);
+  api.focus({bot:'bot:example/lead',other:''});
+  assert.ok(api.roomEntries([handoff]).every(entry=>!entry.event),'actor filter does not attribute task events');
+  api.focus({bot:'',other:''});
 });
 
 test('maximum bounded escaped reason stays readable, malformed string boundaries stay literal', () => {
@@ -912,9 +1021,15 @@ async function renderWorkingView(value) {
     set innerHTML(v) { this._html = String(v); this._text = ''; this.children = []; } get innerHTML() { return this._html; }
     set textContent(v) { this._text = String(v); this._html = ''; this.children = []; } get textContent() { return this._text; }
     querySelectorAll() { return []; } querySelector() { return null; } addEventListener() {} removeEventListener() {}
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() { return this.parent?.children[this.parent.children.indexOf(this)+1] || null; }
+    contains(node) { return node === this || this.children.some(child => child.contains(node)); }
+    remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this),1); this.parent=null; }
+    insertBefore(row,next) { row.remove(); row.parent=this; this.children.splice(next===null ? this.children.length : this.children.indexOf(next),0,row); }
     append(...nodes) { for (const n of nodes) this.children.push(...(n.tagName === '#FRAGMENT' ? n.children : [n])); }
     appendChild(n) { this.append(n); return n; } replaceChildren(...n) { this.children = []; this._html = ''; this.append(...n); }
-    remove() {} after() {} focus() {} scrollIntoView() {} contains() { return false; } closest() { return null; }
+    after() {} focus() {} scrollIntoView() {} closest() { return null; }
+    showModal() { this.open=true; } close() { this.open=false; }
     setAttribute(k, v) { this.attributes[k] = String(v); } getAttribute(k) { return this.attributes[k] ?? null; } removeAttribute(k) { delete this.attributes[k]; }
   }
   const document = {activeElement: null, documentElement: new El('html'), body: new El('body'), querySelectorAll: () => [], addEventListener() {},
@@ -927,7 +1042,7 @@ async function renderWorkingView(value) {
   const tail = source.slice(source.indexOf('function activeRoom()'), source.indexOf('const ownerSession'))
     + source.slice(source.indexOf('function roomBotPanel('));
   const view = runInNewContext(`${source.slice(0, source.indexOf('let trustTimer =')).replace(/^import .*;\n/gm, '')}\n${tail}\n`
-    + '({renderFleet,renderChannel,renderTasks,renderHeader,renderSummary,renderOverview,renderFleetTabs,renderAgentDirectory,openRoomBot,pushDebugRow,'
+    + '({renderFleet,renderChannel,renderTasks,renderHeader,renderSummary,renderOverview,renderFleetTabs,renderAgentDirectory,openRoomBot,pushDebugRow,openRoomInfo,roomInfoClosed,'
     + 'use(f,c){fleets=f;currentFleet=c;}})', {...panel, ...display, document, URL, Date, conversationTaskLink,
     jget: async () => presence, createEventSource() {}, interactionApi: {dispose() {}}, localStorage: {getItem: () => null, setItem() {}},
     workLoop: {canSelectMessageRecipient: () => false, selectMessageRecipient: () => false}, refreshEquipmentAction() {}, inspectBot() {},
@@ -940,7 +1055,7 @@ async function renderWorkingView(value) {
   view.renderFleet({state: 'ok', data: {identities: [lead]}});
   view.renderFleetTabs();
   view.renderChannel({state: 'ok', data: {sources: [{key: 'north', state: 'ok'}], checkins_state: 'ok', threads: [
-    {key: 't1', work_item_id: null, title: value('thread title'), latest_seq: 1, repo: null, task_events: [], messages: [message('4', {
+    {key: 't1', work_item_id: null, title: 'Chat', latest_seq: 1, repo: null, task_events: [], messages: [message('4', {
       sender_short: value('sender'), recipient_short: value('recipient'), body: value('raw body'), body_words: value('message body'),
       delivery_state: value('delivery'), ingest_seq: value('message seq')})]},
     {key: 't4', work_item_id: null, title: null, latest_seq: 4, task_events: [], messages: [message('6', {sender_short: 'lead', recipient_short: 'owner',
@@ -951,6 +1066,12 @@ async function renderWorkingView(value) {
     thread(value('nudge reason'))],
     checkins: [{actor_uid: lead.uid, actor_alias: lead.alias, actor_short: value('checkin bot'), fleet: team, action: 'ask',
       reason: value('checkin reason'), rationale: value('rationale'), occurred_at: at}]}});
+  for (const row of byId.get('channel').children.filter(row=>row.dataset.msgId)) {
+    view.openRoomInfo({target:{closest:selector=>selector==='.room-message' ? row : null}});
+    snapshot();
+    byId.get('room-message-info').close();
+    view.roomInfoClosed();
+  }
   view.renderTasks({state: 'ok', data: {issue_count: value('issue count'), truncated: true, limit: value('task limit'), tasks: [{task_id: 'north::wi_' + '3'.repeat(32), fleet: team, title: value('task title'),
     state: 'active', attention: true, attention_reason: ['escalated', 'nudged'], attention_question: value('question'), attention_by: value('asked by'),
     attention_since: at, attention_act_reason: value('act reason'), nudged_at: at, nudged_by: value('nudged by'),
@@ -987,7 +1108,7 @@ test('bot-written text in the connected view is drawn as plain text: rooms, chec
   assert.deepEqual(tagSequence(hostile), tagSequence(plain), 'the same elements, whatever the text');
   assert.doesNotMatch(hostile, /<(?:img|form|input)\b|<a href="https:\/\/example\.invalid"/i);
   const text = visibleText(hostile);
-  assert.deepEqual([fields.size, attributes.size], [60, 3]);
+  assert.deepEqual([fields.size, attributes.size], [59, 3]);
   for (const name of fields) assert.ok(text.includes(`${HOSTILE}·${name}`), `${name} is visible as its literal text`);
   for (const name of attributes) assert.ok(hostile.includes(`title="${panel.esc(`${HOSTILE}·${name}`)}"`), `${name} is an escaped title`);
 });
