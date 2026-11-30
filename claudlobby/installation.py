@@ -1433,7 +1433,7 @@ def setup_handoff_argv(installation, data):
 
 def _setup_recovery(installation, original):
     print("Original setup request: " + original[1] + "; configuration " + original[2] + "; source " + original[3] + ".", file=sys.stderr)
-    print("Inspect with the same installation CLI: host update status --json. Continue only that original operation locally if required; do not launch again.", file=sys.stderr)
+    print("Inspect with the same installation CLI: host update status --full --json. Continue only that original operation locally if required; do not launch again.", file=sys.stderr)
 
 
 def _setup_status(installation, environment, cancelled, *, seconds=10):
