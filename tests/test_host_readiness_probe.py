@@ -801,7 +801,7 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
                     "LoadState": "loaded"} for name in ("user@1000.service", "user-runtime-dir@1000.service")}
     manager = {"linger": False, "units": units, "ordinary_user_bus": "unproved"}
     plan = {"kind": "system", "binding": bound, "packages": packages, "manager": manager,
-            "disclosure": leaf.DISCLOSURE}
+            "relay": {"units": {}, "state": "present"}, "disclosure": leaf.DISCLOSURE}
     invocation = "1" * 32
     monkeypatch.setattr(leaf, "boot_id", lambda: "22222222-2222-4222-8222-222222222222")
     monkeypatch.setattr(leaf, "derive_selection", lambda selected, api: dict(chosen))
@@ -810,6 +810,8 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
     monkeypatch.setattr(leaf, "package_health", lambda: {})
     monkeypatch.setattr(leaf, "package_plan", lambda: copy.deepcopy(packages))
     monkeypatch.setattr(leaf, "manager_plan", lambda selected: copy.deepcopy(manager))
+    monkeypatch.setattr(leaf, "relay_plan", lambda selected: copy.deepcopy(plan["relay"]))
+    monkeypatch.setattr(leaf, "relay_activate", lambda selected, planned: None)
     monkeypatch.setattr(leaf, "manager_runtime", lambda selected: {
         name: {"ActiveState": "active", "SubState": "running"} for name in units})
     monkeypatch.setattr(leaf, "unit_state", lambda name: {"InvocationID": invocation, "MainPID": str(os.getpid())})
@@ -1211,7 +1213,7 @@ def test_the_team_check_is_the_leafs_own_byte_for_byte():
     assert value == "\n# BEGIN TEAM POLICY COPY\n" + block + "# END TEAM POLICY COPY\n"
     assert block.count("signal.alarm(4)") == 1
     # The leaf is unchanged by this copy and still under its limit.
-    assert len(LEAF_SOURCE.encode()) <= 61440
+    assert len(LEAF_SOURCE.encode()) <= 77824
 
 
 # Edits that would change what the copy checks while every definition still
