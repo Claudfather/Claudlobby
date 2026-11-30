@@ -7,6 +7,9 @@ operation=owner-guide-v1
 if [ "$#" -eq 1 ] && [ "$1" = status ]; then operation=owner-guide-status-v1; fi
 if [ "$#" -eq 1 ] && [ "$1" = api ]; then operation=owner-api-v1; fi
 if [ "$#" -eq 1 ] && [ "$1" = computer ]; then operation=owner-guide-computer-v1; fi
+if [ "$#" -eq 1 ]; then
+    case "$1" in connector-status|connector-revoke) operation="owner-guide-$1-v1";; esac
+fi
 refuse() {
     printf '{"code":"%s","operation":"%s","retry":false,"schema_version":1,"state":"refused"}\n' "$1" "$operation"
 }
@@ -629,8 +632,8 @@ def validate(value, deadline, action="setup"):
                 or not isinstance(state["lock_sha256"], str) or not re.fullmatch(DIGEST, state["lock_sha256"])
                 or not recorded_python(state, python)
                 or hashlib.sha256(json.dumps({key: state[key] for key in BINDING_FIELDS}, sort_keys=True).encode()).hexdigest() != value["binding_sha256"]
-                or value["finish_setup"] is None and action not in {"api", "computer"} and state["ref"] != value["source_revision"]):
-            # The api and computer modes carry no finish tuple: each is admitted at the
+                or value["finish_setup"] is None and action not in {"api", "computer", "connector-status", "connector-revoke"} and state["ref"] != value["source_revision"]):
+            # The API, computer and connector modes carry no finish tuple: each is admitted at the
             # exact current installed source (source_check below) while the original
             # preparation binding, ref and receipt above stay verified unchanged; a
             # computer run at a later revision is admitted by its record in Python.
@@ -662,7 +665,10 @@ def validate(value, deadline, action="setup"):
 
 
 def main(action, fd=0):
-    operation = {"status": "owner-guide-status-v1", "api": "owner-api-v1", "computer": "owner-guide-computer-v1"}.get(action, "owner-guide-v1")
+    operation = {"status": "owner-guide-status-v1", "api": "owner-api-v1",
+                 "computer": "owner-guide-computer-v1",
+                 "connector-status": "owner-guide-connector-status-v1",
+                 "connector-revoke": "owner-guide-connector-revoke-v1"}.get(action, "owner-guide-v1")
     deadline = time.monotonic() + 15
     def interrupted(_number, _frame):
         raise Refusal("inspection_unavailable")
@@ -676,6 +682,8 @@ def main(action, fd=0):
             # tuple; nothing here supplies, rewrites or defaults it.
             raise Refusal("ssh_source_missing")
         value = request(fd, deadline, action)
+        if action in {"connector-status", "connector-revoke"} and value["finish_setup"] is not None:
+            raise Refusal("invalid_request", 2)
         python, launcher, data, environment = validate(value, deadline, action)
         # Exec the canonical stable launcher normally: its existing reader
         # lock, maintenance fence, parser and operator-context checks all run.
@@ -802,6 +810,7 @@ operation=owner-guide-v1
 [ "$1" != status ] || operation=owner-guide-status-v1
 [ "$1" != api ] || operation=owner-api-v1
 [ "$1" != computer ] || operation=owner-guide-computer-v1
+case "$1" in connector-status|connector-revoke) operation="owner-guide-$1-v1";; esac
 if ! darwin_existing_python "$(/usr/bin/id -u)"; then
     printf '{"code":"runtime_not_admitted","operation":"%s","retry":false,"schema_version":1,"state":"refused"}\n' "$operation"
     exit 6

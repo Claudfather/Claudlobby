@@ -175,12 +175,14 @@ class OwnerStdio:
             self._closed = True
             raise
 
-    def start(self, *, computer=False):
+    def start(self, *, computer=False, connector=False):
         """``computer``: the computer run's start, which also carries ``update_record``:
         null, or the request id and target of the update record the client read; and,
         only with the link intent, ``link_claude``, which is only ever ``true``."""
         if computer:
             self._extra = {"start": {"update_record"}}
+        elif connector:
+            self._extra = {"start": {"workspace"}}
         value = self._read({"start"})
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
                 or not 0 < value["expected_uid"] < 2**32 - 1
@@ -189,6 +191,14 @@ class OwnerStdio:
                 or not isinstance(value["binding_sha256"], str)
                 or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None):
             raise StdioRefused()
+        if connector:
+            from ..plane.workspace_assertion import _canonical_uuid, _origin
+            workspace = value["workspace"]
+            if (value["finish_setup"] is not None or type(workspace) is not dict
+                    or set(workspace) != {"issuer", "subject", "workspace_id"}
+                    or not _origin(workspace["issuer"], False)
+                    or not all(_canonical_uuid(workspace[key]) for key in ("subject", "workspace_id"))):
+                raise StdioRefused()
         if value["finish_setup"] is not None:
             from ..installation import _setup_binding, InstallationError
             try:
@@ -373,19 +383,21 @@ def _status(paths, store, *, profile=None):
     return value
 
 
-def _workspace_connector(store, channel, operation):
+def _workspace_connector(store, channel, operation, workspace):
     from ..plane.owner_access import AccessDenied
 
     if operation not in {"status", "revoke"}:
         raise StdioRefused()
     connector = store.connected().connector
-    binding, grant = connector.current() if os.path.lexists(store.path) else (None, None)
+    binding, grant = connector.current(workspace) if os.path.lexists(store.path) else (None, None)
     scope = None if grant is None else {
         "node_id": grant.peer.node_id,
         "host_uid": binding.owner.host_uid,
         "binding_revision": binding.revision,
         "binding_generation": binding.generation,
         "grant_generation": grant.generation,
+        "workspace": {"issuer": binding.issuer, "subject": binding.subject,
+                      "workspace_id": binding.workspace_id},
     }
     if operation == "status":
         return {"state": "workspace_connector_status", "connector": scope}
@@ -414,11 +426,15 @@ def dispatch(args):
     try:
         channel.hello()
         _selectors(args)
-        request = channel.start(computer=True) if computer else channel.start()
-        if connector_operation is not None and request["finish_setup"] is not None:
-            raise StdioRefused()
+        if connector_operation is not None:
+            request = channel.start(connector=True)
+        else:
+            request = channel.start(computer=True) if computer else channel.start()
         paths = _admit(args, request)
-        profile = FixedOwnerProfile(paths, request, computer=True) if computer else FixedOwnerProfile(paths, request)
+        if connector_operation is not None:
+            profile = FixedOwnerProfile(paths, request, updated_source=True)
+        else:
+            profile = FixedOwnerProfile(paths, request, computer=True) if computer else FixedOwnerProfile(paths, request)
         # The managed Mac runtime has no admitted HTTPS ingress: its guide is
         # the explicit SSH-controlled lifecycle. Capture the server tuple here,
         # before the fixed profile replaces the environment; a missing or
@@ -433,7 +449,7 @@ def dispatch(args):
         with profile.environment(), interrupted():
             store = OwnerAccess(paths.root)
             if connector_operation is not None:
-                channel.emit("result", **_workspace_connector(store, channel, connector_operation))
+                channel.emit("result", **_workspace_connector(store, channel, connector_operation, request["workspace"]))
                 return 0
             if args.stdio_status:
                 channel.emit("result", **_status(paths, store, profile=profile))

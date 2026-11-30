@@ -93,7 +93,7 @@ class OwnerConnector:
         with self.access._connection() as conn:
             return self._grant(conn) if self._present(conn) else None
 
-    def current(self):
+    def current(self, expected_workspace):
         """Snapshot the connector and its current workspace in one read."""
         with self.access._connection() as conn:
             owner = self.access._grant(conn)
@@ -101,9 +101,12 @@ class OwnerConnector:
                 return None, None
             if not self._present(conn):
                 return None, None
-            self.workspace._schema(conn)
-            binding = self.workspace._binding(conn)
-            if binding is None or not binding.active or binding.owner != owner:
+            try:
+                binding = self.workspace._active_binding(conn, owner.principal)
+            except AccessDenied:
+                return None, None
+            if expected_workspace != {"issuer": binding.issuer, "subject": binding.subject,
+                                      "workspace_id": binding.workspace_id}:
                 return None, None
             grant = self._grant(conn)
             if grant is not None and (grant.binding_revision, grant.binding_generation) != (

@@ -1096,11 +1096,19 @@ def test_typed_connector_removal_obeys_exact_preview_and_consent(connected_http,
     peer = ConnectorPeer("nSyntheticConnector")
     connector.replace(None, peer=peer, expected_binding=binding)
     grant = connector.status()
-    status = _workspace_connector(access, None, "status")
+    workspace = {"issuer": binding.issuer, "subject": binding.subject, "workspace_id": binding.workspace_id}
+    for key, wrong_value in (("issuer", "https://wrong.example.test"),
+                             ("subject", "00000000-0000-4000-8000-000000000001"),
+                             ("workspace_id", "00000000-0000-4000-8000-000000000001")):
+        mismatch = {**workspace, key: wrong_value}
+        assert _workspace_connector(access, None, "status", mismatch) == {
+            "state": "workspace_connector_status", "connector": None}
+        assert _workspace_connector(access, None, "revoke", mismatch) == {"state": "workspace_connector_absent"}
+    status = _workspace_connector(access, None, "status", workspace)
     assert status == {"state": "workspace_connector_status", "connector": {
         "node_id": peer.node_id, "host_uid": binding.owner.host_uid,
         "binding_revision": binding.revision, "binding_generation": binding.generation,
-        "grant_generation": grant.generation,
+        "grant_generation": grant.generation, "workspace": workspace,
     }}
     direct = access.open_session(OWNER)
     if decision == "approve":
@@ -1118,7 +1126,7 @@ def test_typed_connector_removal_obeys_exact_preview_and_consent(connected_http,
 
         def revoke():
             try:
-                outcome.append(_workspace_connector(access, channel, "revoke"))
+                outcome.append(_workspace_connector(access, channel, "revoke", workspace))
             except StdioRefused as exc:
                 outcome.append(exc.code)
 
@@ -1146,7 +1154,7 @@ def test_typed_connector_removal_obeys_exact_preview_and_consent(connected_http,
         with pytest.raises(AccessDenied):
             access.connected().authorize_reader(connector_token, peer,
                 host_uid=binding.owner.host_uid, operational_origin=PLANE)
-        assert _workspace_connector(access, None, "revoke") == {"state": "workspace_connector_absent"}
+        assert _workspace_connector(access, None, "revoke", workspace) == {"state": "workspace_connector_absent"}
     elif decision == "decline":
         assert outcome == ["declined"] and connector.status() == grant
     elif decision == "replaced":
@@ -1154,3 +1162,5 @@ def test_typed_connector_removal_obeys_exact_preview_and_consent(connected_http,
         assert connector.status().peer.node_id == "nReplacement"
     else:
         assert outcome == ["workspace_connector_changed"] and connector.status() == grant
+        assert _workspace_connector(access, None, "status", workspace) == {
+            "state": "workspace_connector_status", "connector": None}
