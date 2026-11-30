@@ -157,17 +157,39 @@ System tools step, then reloads the system manager and enables the socket:
   account, with no new privileges, no network beyond Unix sockets and an empty
   capability set.
 
-The Serve step refuses (`relay_unavailable`) unless both unit files are exactly
-as written, the socket unit is active and the socket is root-owned with mode
-0600. A Serve route that still holds the previous target for the same home is
+The Serve step refuses (`relay_unavailable`) unless all of these hold:
+- both unit files are exactly as written;
+- the system manager loaded each unit from its own file, with no drop-ins and
+  no reload pending;
+- the manager reports the expected account, limits and target for the service,
+  and the expected socket settings;
+- the socket unit is enabled and active;
+- the socket is root-owned with mode 0600.
+
+A Serve route that still holds the previous target for the same home is
 replaced by that step; any other route on port 443 is refused as before. The
 owner service itself is unchanged.
 
+If System tools stopped after writing one unit file, the next System tools
+proposal reads the relay as `partial` and writes only the missing file. If the
+files were written but never loaded, the next run reloads the manager before it
+enables the socket. A unit file that is not exactly the one System tools writes
+is never completed or replaced (`relay_custom`).
+
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
-delete the two files in `/etc/systemd/system/`, then `systemctl
-daemon-reload`. Point Serve elsewhere (or reset it) first, or the route has no
-target.
+delete the two files in `/etc/systemd/system/` (and any `.claudlobby-*`
+temporary file an interrupted run left there), then `systemctl daemon-reload`.
+Point Serve elsewhere (or reset it) first, or the route has no target.
+
+An earlier Serve request whose reply was lost stays uncertain. Its request is
+never sent again. The first later request that observes the earlier request's
+exact route on the same account, node and profile records that observation in
+the earlier receipt (`reconciled`). The earlier request keeps its state and its
+unknown causality. Later requests are then not refused because of it, even
+after the route moves to the relay. A request whose route has never been
+observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
+daemon does not count as a change of context.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner

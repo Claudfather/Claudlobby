@@ -1763,7 +1763,7 @@ def test_relay_units_are_one_exact_text():
     assert "Group=" not in service.replace("SocketGroup=", "") and "ProtectHome" not in service
 
 
-@pytest.mark.parametrize("account, home", [("fixture", "/home/us er"), ("fixture", "/home/%h"), ("fixture", "/home/us$er"),
+@pytest.mark.parametrize("account, home", [("fixture", "/home/user name"), ("fixture", "/home/%h"), ("fixture", "/home/user$x"),
     ("fixture", "/home/user\n[Service]"), ("fix%ture", "/home/user"), ("fix ture", "/home/user"),
     ("fixture", "relative/home"), ("fixture", ""), ("", "/home/user"), ("fixture", '/home/"q"')])
 def test_relay_units_refuse_paths_that_systemd_would_expand_or_split(account, home):
@@ -1804,13 +1804,13 @@ def test_relay_state_install_present_and_custom(relay_root):
     assert module.relay_plan(selection())["state"] == "present"
 
 
-@pytest.mark.parametrize("case", ["one_file", "other_bytes", "mode", "symlink", "hardlink"])
+@pytest.mark.parametrize("case", ["other_bytes", "mode", "symlink", "hardlink", "one_ours_one_foreign"])
 def test_relay_state_refuses_anything_else_as_custom(relay_root, case):
     module = relay_root
     texts = relay_texts(module)
     first, second = list(texts)
-    if case == "one_file":
-        put(module, **{second: None})
+    if case == "one_ours_one_foreign":
+        put(module, **{second: b"[Service]\nExecStart=/bin/true\n"})
     elif case == "other_bytes":
         put(module, **{second: texts[second] + b"X-Extra=1\n"})
     else:
@@ -1846,11 +1846,42 @@ def sock_node(mode=0o600, uid=0, gid=0, kind=None):
     return SimpleNamespace(st_mode=(kind or stat.S_IFSOCK) | mode, st_uid=uid, st_gid=gid, st_nlink=1)
 
 
-def relay_units_fake(module, active, faults=()):
-    """systemctl show for the two relay units: conforming unless a fault names otherwise."""
-    def show(name):
+RELAY_FAULTS = {
+    # What systemctl show would report for a unit the manager loaded otherwise.
+    "reload_pending": (".service", "NeedDaemonReload", "yes"),
+    "wrong_user": (".service", "User", "root"),
+    "dynamic_user": (".service", "DynamicUser", "yes"),
+    "group": (".service", "Group", "adm"),
+    "network": (".service", "PrivateNetwork", "no"),
+    "families": (".service", "RestrictAddressFamilies", "AF_UNIX AF_INET"),
+    "capabilities": (".service", "CapabilityBoundingSet", "cap_net_admin"),
+    "privileges": (".service", "NoNewPrivileges", "no"),
+    "target": (".service", "ExecStart", "{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+               "systemd-socket-proxyd /run/snapd.socket ; ignore_errors=no ; start_time=[n/a] }"),
+    "listen": (".socket", "Listen", "/run/elsewhere.sock (Stream)"),
+    "socket_mode": (".socket", "SocketMode", "0666"),
+    "socket_reload_pending": (".socket", "NeedDaemonReload", "yes"),
+}
+
+
+def relay_units_fake(module, active, faults=(), loaded=None):
+    """systemctl show for the two relay units: conforming unless a fault names otherwise.
+
+    ``loaded`` (a set) lists the units the manager has read; a unit outside it
+    reports what systemd shows before a reload: not found."""
+    def show(name, properties=()):
+        expected = module.relay_expected(1001, "fixture", "/home/user")[name]
+        assert set(properties) == set(expected)
         unit = {"LoadState": "loaded", "FragmentPath": str(module.RELAY_DIR / name), "DropInPaths": "",
-                "UnitFileState": "enabled", "ActiveState": active.get(name, "inactive")}
+                "UnitFileState": "enabled", "ActiveState": active.get(name, "inactive"), "NeedDaemonReload": "no",
+                **expected}
+        if "ExecStart" in unit:  # systemctl show's form of one command
+            unit["ExecStart"] += " ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+        if loaded is not None and name not in loaded:
+            unit.update(LoadState="not-found", FragmentPath="", UnitFileState="")
+        for fault in faults:
+            if fault in RELAY_FAULTS and name.endswith(RELAY_FAULTS[fault][0]):
+                unit[RELAY_FAULTS[fault][1]] = RELAY_FAULTS[fault][2]
         if name.endswith(".socket") and "disabled" in faults:
             unit["UnitFileState"] = "disabled"
         if name.endswith(".service") and "drop_in" in faults:
@@ -1894,7 +1925,7 @@ def test_the_worker_writes_reloads_enables_and_proves_the_relay(relay_root, monk
 
 
 @pytest.mark.parametrize("fault", ["mode", "owner", "group", "not_a_socket", "inactive", "no_socket",
-                                   "disabled", "drop_in", "fragment"])
+                                   "disabled", "drop_in", "fragment", *RELAY_FAULTS])
 def test_the_worker_refuses_a_relay_it_cannot_prove(relay_root, monkeypatch, fault):
     import stat
     module = relay_root
@@ -1955,7 +1986,7 @@ def test_ingress_targets_the_relay_replaces_the_old_route_and_refuses_a_foreign_
     assert module.ingress_after(None, dns, home, 1001) == exact
     assert module.ingress_after(exact, dns, home, 1001) == exact
     assert module.ingress_after({"TCP": exact["TCP"], "Web": {dns + ":443": old}}, dns, home, 1001) == exact
-    for foreign in ({"Handlers": {"/": {"Proxy": "unix:/home/other/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}},
+    for foreign in ({"Handlers": {"/": {"Proxy": "unix:/home/example/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}},
                     {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1002.sock"}}},
                     {"Handlers": {"/": {"Text": "other"}}}):
         with pytest.raises(module.Refusal) as error:
@@ -1966,11 +1997,14 @@ def test_ingress_targets_the_relay_replaces_the_old_route_and_refuses_a_foreign_
         module.ingress_after({"Web": {dns + ":443": old}}, dns, "/home/alice", 1001)
 
 
-@pytest.mark.parametrize("fault", ["absent", "custom", "inactive", "wrong_mode", "wrong_owner", "disabled", "drop_in"])
+@pytest.mark.parametrize("fault", ["absent", "custom", "partial", "inactive", "wrong_mode", "wrong_owner", "disabled",
+                                   "drop_in", "reload_pending", "wrong_user", "target"])
 def test_ingress_inspect_refuses_without_a_conforming_relay(relay_root, monkeypatch, fault):
     module = relay_root
     owner = os.geteuid()
-    if fault != "absent":
+    if fault == "partial":
+        put(module, **{list(relay_texts(module))[1]: None})
+    elif fault != "absent":
         put(module, **({list(relay_texts(module))[0]: b"[Socket]\n"} if fault == "custom" else {}))
     node = {"wrong_mode": sock_node(0o666, owner), "wrong_owner": sock_node(0o600, owner + 1)}.get(fault, sock_node(0o600, owner))
     monkeypatch.setattr(module, "lstat", lambda path: node if str(path).startswith("/run/") else os.lstat(path))
@@ -2078,3 +2112,163 @@ def test_the_worker_refuses_a_relay_that_changed_since_approval(tmp_path, monkey
     final = module.load(value["request_id"])
     assert final["state"] == "failed_partial" and final["code"] == "proposal_changed"
     assert order == []
+
+
+def relay_manager(module, monkeypatch, loaded):
+    """A manager that reads unit files only on daemon-reload, as systemd does."""
+    nodes, active, ran = {}, {}, []
+    owner = os.geteuid()
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, active, loaded=loaded))
+
+    def native(argv, effect=False):
+        assert effect
+        ran.append(argv[1])
+        if argv[1] == "daemon-reload":
+            loaded.update(p.name for p in module.etc.iterdir() if not p.name.startswith("."))
+        if argv[1] == "enable":
+            assert "claudlobby-owner-relay-1001.socket" in loaded, "enabled before the manager read the files"
+            nodes["/run/claudlobby-owner-1001.sock"] = sock_node(uid=owner, gid=0)
+            active["claudlobby-owner-relay-1001.socket"] = "active"
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    return ran
+
+
+def test_an_install_stopped_after_one_file_recovers_and_writes_only_the_missing_one(relay_root, monkeypatch):
+    module = relay_root
+    texts = relay_texts(module)
+    socket_name, service_name = list(texts)
+    real_link = module.os.link
+
+    def stops_after_the_first(source, target):
+        if Path(target).name == service_name:
+            raise KeyboardInterrupt  # killed between the two files, before any reload
+        real_link(source, target)
+    monkeypatch.setattr(module.os, "link", stops_after_the_first)
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no reload after an interrupted write"))
+    with pytest.raises(KeyboardInterrupt):
+        module.relay_activate(selection(), "install")
+    assert sorted(p.name for p in module.etc.iterdir()) == [socket_name]
+    socket_inode = os.lstat(module.etc / socket_name).st_ino
+    # The next System tools proposal reads it as an owned partial install.
+    assert module.relay_plan(selection())["state"] == "partial"
+    monkeypatch.setattr(module.os, "link", real_link)
+    ran = relay_manager(module, monkeypatch, loaded=set())
+    module.relay_activate(selection(), "partial")
+    assert ran == ["daemon-reload", "enable"]
+    assert os.lstat(module.etc / socket_name).st_ino == socket_inode  # kept, not rewritten
+    assert {p.name: p.read_bytes() for p in module.etc.iterdir()} == texts
+    assert module.relay_plan(selection())["state"] == "present"
+
+
+def test_files_written_but_never_reloaded_are_reloaded_before_the_socket_is_enabled(relay_root, monkeypatch):
+    module = relay_root
+    put(module)  # both files exactly ours; the manager has not read them
+    assert module.relay_plan(selection())["state"] == "present"
+    with pytest.raises(module.Refusal) as error:
+        relay_manager(module, monkeypatch, loaded=set())
+        module.relay_ready(1001, "fixture", "/home/user")
+    assert error.value.code == "relay_unavailable"
+    ran = relay_manager(module, monkeypatch, loaded=set())
+    module.relay_activate(selection(), "present")
+    assert ran == ["daemon-reload", "enable"]
+    module.relay_ready(1001, "fixture", "/home/user")
+
+
+def test_a_foreign_file_beside_an_owned_one_is_never_completed(relay_root, monkeypatch):
+    module = relay_root
+    socket_name, service_name = list(relay_texts(module))
+    put(module, **{service_name: b"[Service]\nUser=root\nExecStart=/bin/sh\n"})
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no effect on a foreign relay"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_custom"
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "partial")
+    assert error.value.code == "relay_custom"
+    assert (module.etc / service_name).read_bytes() == b"[Service]\nUser=root\nExecStart=/bin/sh\n"
+
+
+def test_the_relay_is_checked_as_the_manager_loaded_it_not_only_as_files():
+    module = payload()
+    expected = module.relay_expected(1001, "fixture", "/home/user")
+    service = expected["claudlobby-owner-relay-1001.service"]
+    assert service["User"] == "fixture" and service["Group"] == "" and service["DynamicUser"] == "no"
+    assert service["ExecStart"] == ("{ path=/usr/lib/systemd/systemd-socket-proxyd ; argv[]=/usr/lib/systemd/"
+        "systemd-socket-proxyd /home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock ;")
+    assert expected["claudlobby-owner-relay-1001.socket"]["Listen"] == "/run/claudlobby-owner-1001.sock (Stream)"
+
+
+SERVE_OLD = {"TCP": {"443": {"HTTPS": True}}, "Web": {"fixture.example.ts.net:443": {"Handlers": {"/": {
+    "Proxy": "unix:/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}}}
+
+
+def serve_api(config):
+    """tailscaled's serve-config: one config, replaced by each accepted POST."""
+    calls = []
+
+    def api(method, endpoint, body=None, etag=None):
+        calls.append(method)
+        if method == "POST":
+            config["value"] = copy.deepcopy(body)
+            return 200, None, None
+        return 200, "etag-" + str(len(calls)), copy.deepcopy(config["value"])
+    api.calls = calls
+    return api
+
+
+def test_an_uncertain_route_receipt_reconciles_once_and_survives_the_move_to_the_relay(tmp_path, monkeypatch):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
+    relay = module.ingress_after(SERVE_OLD, "fixture.example.ts.net", "/home/user", 1001)
+    # An older request posted the account-socket route; its reply was lost.
+    plan.update(before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+    old = module.execute("inspect", value, source, None)
+    old.update(state="unknown", post_attempted=True); module.save(old)
+    original = copy.deepcopy(old)
+    config = {"value": copy.deepcopy(SERVE_OLD)}
+    api = serve_api(config)
+    # The move: a new request whose proposal replaces that route with the relay.
+    plan.update(before=copy.deepcopy(SERVE_OLD), etag="second", after=relay)
+    move = {**value, "request_id": "88888888-8888-4888-8888-888888888888"}
+    record = module.execute("inspect", move, source, api)
+    reconciled = module.load(value["request_id"])
+    assert reconciled["reconciled"]["causality"] == "not_proved_by_status"
+    assert reconciled["reconciled"]["postcondition_digest"] == module.digest(SERVE_OLD)
+    assert {k: v for k, v in reconciled.items() if k != "reconciled"} == original  # state and request unchanged
+    assert module.execute("apply", approval(move, record), source, api)["state"] == "completed"
+    assert config["value"] == relay
+    # A later inspection, after the route moved, is not refused by the old receipt.
+    plan.update(before=relay, after=relay, no_op=True)
+    later = {**value, "request_id": "99999999-9999-4999-8999-999999999999"}
+    assert module.execute("inspect", later, source, api)["state"] == "planned"
+    # The old request is never replayed.
+    posts = api.calls.count("POST")
+    result = module.execute("apply", approval(value, old), source, api)
+    assert result["record"]["state"] == "unknown" and result["observation"]["never_replay"] is True
+    assert api.calls.count("POST") == posts == 1 and config["value"] == relay
+
+
+@pytest.mark.parametrize("case", ["not_observed", "other_node", "daemon_restart"])
+def test_an_unresolved_route_receipt_still_refuses_and_is_left_as_it_was(tmp_path, monkeypatch, case):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
+    bound = {"selection": selection(), "dns": "fixture.example.ts.net", "daemon": {"pid": 10}}
+    plan.update(binding=bound, before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+    old = module.execute("inspect", value, source, None)
+    old["state"] = "unknown"; module.save(old)
+    raw = module.receipt_path(value["request_id"]).read_bytes()
+    now = {"not_observed": bound, "other_node": {**bound, "dns": "other.example.ts.net"},
+           "daemon_restart": {**bound, "daemon": {"pid": 11}}}[case]
+    monkeypatch.setattr(module, "binding", lambda selected, api: copy.deepcopy(now))
+    config = {"value": None if case == "not_observed" else copy.deepcopy(SERVE_OLD)}
+    new = {**value, "request_id": "88888888-8888-4888-8888-888888888888"}
+    if case == "daemon_restart":
+        # A restarted daemon on the same account, node and profile is the same context.
+        assert module.execute("inspect", new, source, serve_api(config))["state"] == "planned"
+        assert "reconciled" in module.load(value["request_id"])
+        return
+    with pytest.raises(module.Refusal) as error:
+        module.execute("inspect", new, source, serve_api(config))
+    assert error.value.code == "prior_operation_uncertain"
+    assert module.receipt_path(value["request_id"]).read_bytes() == raw
+    assert not module.receipt_path(new["request_id"]).exists()

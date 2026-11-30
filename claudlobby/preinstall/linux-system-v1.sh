@@ -417,8 +417,9 @@ def unit_state(name):
     return unit_show(name, "LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath")
 
 
-def relay_unit(name):
-    return unit_show(name, "LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths")
+def relay_unit(name, properties):
+    return unit_show(name, ",".join(("LoadState", "ActiveState", "UnitFileState", "FragmentPath", "DropInPaths",
+                                     "NeedDaemonReload") + tuple(properties)))
 
 
 def manager_plan(selection):
@@ -641,6 +642,17 @@ def relay_units(uid, account, home):
                   "RestrictAddressFamilies=AF_UNIX\nPrivateNetwork=yes\nCapabilityBoundingSet=\n"}
 
 
+def relay_expected(uid, account, home):
+    # What the manager must report for the loaded units, beyond their files:
+    # the account the relay runs as, its limits and target, and the socket.
+    stem = "claudlobby-owner-relay-" + str(uid)
+    return {stem + ".socket": {"Listen": relay_socket(uid) + " (Stream)", "SocketUser": "root", "SocketGroup": "root",
+                               "SocketMode": "0600", "DirectoryMode": "0755", "Accept": "no", "RemoveOnStop": "yes"},
+            stem + ".service": {"User": account, "Group": "", "DynamicUser": "no", "NoNewPrivileges": "yes",
+                                "RestrictAddressFamilies": "AF_UNIX", "PrivateNetwork": "yes", "CapabilityBoundingSet": "",
+                                "ExecStart": "{ path=" + RELAY_PROXY + " ; argv[]=" + RELAY_PROXY + " " + home + RELAY_TAIL + " ;"}}
+
+
 def relay_proxy():
     info = lstat(RELAY_PROXY)
     require(info is not None, "relay_proxy_missing")
@@ -650,7 +662,9 @@ def relay_proxy():
 
 
 def relay_state(uid, account, home):
-    # present: both files exactly ours; install: both absent; else relay_custom.
+    # present: both files exactly ours; install: both absent; partial: some
+    # exactly ours and the rest absent, as an install stopped before its reload
+    # leaves them. Anything else is relay_custom.
     found = []
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
@@ -663,8 +677,7 @@ def relay_state(uid, account, home):
             raise Refusal("relay_custom") from None
         require(raw == text.encode("ascii"), "relay_custom")
         found.append(True)
-    require(all(found) or not any(found), "relay_custom")
-    return "present" if all(found) else "install"
+    return "present" if all(found) else "partial" if any(found) else "install"
 
 
 def relay_plan(selection):
@@ -674,17 +687,24 @@ def relay_plan(selection):
             "state": relay_state(selection["uid"], selection["account"], selection["home"])}
 
 
-def relay_running(uid):
-    # Both units load from their own files with no drop-ins; the socket unit is
-    # enabled and active, and its socket is root-owned, mode 0600.
+def relay_running(uid, account, home):
+    # The manager runs what the files say: both units load from their own files
+    # with no drop-ins and no reload pending, and report the expected account,
+    # limits, target and socket. The socket unit is enabled and active, and its
+    # socket is root-owned, mode 0600.
     try:
-        name = "claudlobby-owner-relay-" + str(uid)
-        units = {suffix: relay_unit(name + suffix) for suffix in (".socket", ".service")}
-        if any(unit.get("LoadState") != "loaded" or unit.get("FragmentPath") != str(RELAY_DIR / (name + suffix))
-               or unit.get("DropInPaths", "") != "" for suffix, unit in units.items()):
-            return False
-        if units[".socket"].get("ActiveState") != "active" or units[".socket"].get("UnitFileState") != "enabled":
-            return False
+        for name, expected in relay_expected(uid, account, home).items():
+            unit = relay_unit(name, tuple(expected))
+            if (unit.get("LoadState") != "loaded" or unit.get("FragmentPath") != str(RELAY_DIR / name)
+                    or unit.get("DropInPaths", "") != "" or unit.get("NeedDaemonReload") != "no"):
+                return False
+            for key, value in expected.items():
+                seen = unit.get(key, "")
+                if not (seen.startswith(value) if key == "ExecStart" else seen == value):
+                    return False
+            if name.endswith(".socket") and (unit.get("ActiveState") != "active"
+                                             or unit.get("UnitFileState") != "enabled"):
+                return False
         path = relay_socket(uid)
         trusted_parents(Path(path))
         info = lstat(path)
@@ -696,13 +716,15 @@ def relay_running(uid):
 
 def relay_ready(uid, account, home):
     relay_proxy()
-    require(relay_state(uid, account, home) == "present" and relay_running(uid), "relay_unavailable")
+    require(relay_state(uid, account, home) == "present" and relay_running(uid, account, home), "relay_unavailable")
 
 
 def relay_install(uid, account, home):
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
+        if os.path.lexists(path):
+            continue  # exactly ours (relay_state checked it, and checks again after)
         fd, temporary = tempfile.mkstemp(prefix=".claudlobby-", dir=RELAY_DIR)
         try:
             os.fchmod(fd, 0o644)
@@ -726,13 +748,16 @@ def relay_activate(selection, planned):
     uid, account, home = selection["uid"], selection["account"], selection["home"]
     require(relay_state(uid, account, home) == planned, "relay_custom")
     socket_unit = "claudlobby-owner-relay-" + str(uid) + ".socket"
-    if planned == "install":
+    if planned != "present":
+        # install, or partial: write only the missing files.
         relay_install(uid, account, home)
-        require(native(["/usr/bin/systemctl", "daemon-reload"], effect=True) == 0, "relay_failed")
         require(relay_state(uid, account, home) == "present", "relay_custom")
-    if planned == "install" or not relay_running(uid):
+    if planned != "present" or not relay_running(uid, account, home):
+        # Reload before enabling, also for files an interrupted run wrote but
+        # the manager never read.
+        require(native(["/usr/bin/systemctl", "daemon-reload"], effect=True) == 0, "relay_failed")
         require(native(["/usr/bin/systemctl", "enable", "--now", socket_unit], effect=True) == 0, "relay_failed")
-    require(relay_running(uid), "relay_postcondition_unproved")
+    require(relay_running(uid, account, home), "relay_postcondition_unproved")
 
 
 def lookup(function, key):
@@ -1027,6 +1052,30 @@ def observe(record, api):
     return result
 
 
+def continuity(value):
+    # Account, node, profile, DNS name, version and machine: what a daemon
+    # restart leaves as it was.
+    return {key: item for key, item in value.items() if key != "daemon"} if type(value) is dict else value
+
+
+def reconcile(record, api):
+    # An uncertain ingress receipt can never take effect again once its exact
+    # postcondition is observed on the same account, node and profile: its one
+    # CAS either applied or its ETag is gone. Record that once, under the store
+    # lock, so a later route change (such as moving to the relay) cannot make
+    # every new request refuse. The request, its state and its unknown
+    # causality are kept, and nothing is replayed.
+    try:
+        same = continuity(binding(record["selection"], api)) == continuity(record["proposal"]["binding"])
+        _, current = api_get(api, "serve-config")
+    except Exception:
+        raise Refusal("prior_operation_uncertain") from None
+    require(same and current == record["proposal"]["after"], "prior_operation_uncertain")
+    record["reconciled"] = {"observed_at": int(time.time()), "postcondition_digest": digest(current),
+                            "causality": "not_proved_by_status"}
+    save(record)
+
+
 def no_pending(api=None):
     remnants = 0
     for path in STORE.iterdir():
@@ -1044,10 +1093,8 @@ def no_pending(api=None):
         if record["state"] == "planned":
             continue
         if record["proposal"]["kind"] == "ingress":
-            if record["state"] not in TERMINAL:
-                observed = observe(record, api)
-                require(observed.get("postcondition_observed") is True
-                        and observed.get("context_continuity_observed") is True, "prior_operation_uncertain")
+            if record["state"] not in TERMINAL and "reconciled" not in record:
+                reconcile(record, api)
             continue
         require("dispatch" in record, "prior_operation_uncertain")
         unit = unit_state(unit_name(record["request_id"]))
