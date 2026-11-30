@@ -756,7 +756,7 @@ def dispatch(args):
                     return CommandOutput({"state": "blocked", "code": code},
                                          lines=(f"Workspace read entry preflight blocked ({code}).",))
                 return CommandOutput({"state": "ready"},
-                                     lines=("Linux SYSTEM ingress is eligible for the workspace read entry trial.",))
+                                     lines=("This computer’s network settings allow workspace reads.",))
             state, binding = store.workspace().status()
             return CommandOutput({"state": state, "effective_active": state == "active",
                                   "binding": asdict(binding) if binding else None},
