@@ -150,9 +150,11 @@ class OwnerConnected:
                      "OR binding_revision!=? OR binding_generation!=? OR binding_snapshot!=?",
                      (now, now, owner.revision, binding.revision, binding.generation, OwnerConnected._snapshot(binding)))
 
-    def begin(self, principal):
+    def begin(self, principal, *, expected_binding=None):
         with self.access._connection(write=True) as conn:
             owner, binding = self._context(conn, principal)
+            if expected_binding is not None and binding != expected_binding:
+                raise AccessDenied("connected_session_denied")
             now = self._now()
             table = self._table("challenges", principal)
             self._cleanup(conn, table, now, owner, binding)
