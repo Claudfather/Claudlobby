@@ -745,6 +745,18 @@ def dispatch(args):
                 *(() if state.launch_id is None else (f"Original request: {state.launch_id}; configuration {state.launch_plan}.",)),
                 *(() if card is None else (card_line(card["messages"]),))))
         if args.owner_action == "workspace-status":
+            if getattr(args, "entry_preflight", False):
+                from ..plane.workspace_entry_preflight import PreflightRefused, inspect_workspace_entry
+                from .operator_context import require_operator_context
+                require_operator_context(paths.root)
+                try:
+                    inspect_workspace_entry(paths.root / "state/owner/owner.sock")
+                except PreflightRefused as exc:
+                    code = str(exc)
+                    return CommandOutput({"state": "blocked", "code": code},
+                                         lines=(f"Workspace read entry preflight blocked ({code}).",))
+                return CommandOutput({"state": "ready"},
+                                     lines=("Linux SYSTEM ingress is eligible for the workspace read entry trial.",))
             state, binding = store.workspace().status()
             return CommandOutput({"state": state, "effective_active": state == "active",
                                   "binding": asdict(binding) if binding else None},

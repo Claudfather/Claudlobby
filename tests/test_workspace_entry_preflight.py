@@ -1,0 +1,123 @@
+"""Installed owner status against a fixture Linux SYSTEM LocalAPI."""
+from copy import deepcopy
+import json
+
+import pytest
+
+from claudlobby.__main__ import main
+from claudlobby.commands import host_owner, operator_context
+from claudlobby.plane import workspace_entry_preflight as preflight
+
+DNS = "fixture.example.ts.net"
+GENERATION = (2, 34, 123, "700")
+FUNNEL_PORTS = "https://tailscale.com/cap/funnel-ports?ports="
+HTTPS_ROUTE = {"HTTPS": True}
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    for name in host_owner._GENERATED:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(preflight.sys, "platform", "linux")
+    socket = tmp_path / "state/owner/owner.sock"
+    config = {"TCP": {"443": HTTPS_ROUTE.copy()}, "Web": {DNS + ":443": {
+        "Handlers": {"/": {"Proxy": "unix:" + str(socket)}}}}}
+    caps = {"https": None, "funnel": None, FUNNEL_PORTS + "443,8440-8444,10000": None}
+    status = {"Version": preflight._NATIVE_VERSION, "BackendState": "Running", "TUN": True,
+              "Self": {"ID": "synthetic-host-id", "PublicKey": "nodekey:" + "a" * 64,
+                       "DNSName": DNS + ".", "CapMap": caps}, "CertDomains": [DNS]}
+    calls = []
+    checked = []
+    monkeypatch.setattr(operator_context, "require_operator_context", checked.append)
+
+    def get(endpoint, deadline):
+        assert deadline > preflight.time.monotonic()
+        calls.append(endpoint)
+        if endpoint == "status?peers=false":
+            return GENERATION, None, deepcopy(status)
+        assert endpoint == "serve-config"
+        return GENERATION, '"synthetic-etag"', deepcopy(config)
+
+    monkeypatch.setattr(preflight, "_get", get)
+    return status, config, calls, checked
+
+
+def inspect(tmp_path, capsys):
+    assert main(["--root", str(tmp_path), "host", "owner", "workspace-status",
+                 "--entry-preflight", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["command"] == "host.owner.workspace-status"
+    assert not list(tmp_path.iterdir())
+    return result["data"]
+
+
+def test_existing_status_reads_exact_ingress_without_staging(native, tmp_path, capsys):
+    _, config, calls, checked = native
+    config["Foreground"] = {"unrelated": {"TCP": {"8080": {"HTTPS": True}}}}
+    config["Services"] = {"svc:unrelated": {"TCP": {"8443": {"HTTPS": True}}}}
+    before = deepcopy(config)
+    assert inspect(tmp_path, capsys) == {"state": "ready"}
+    assert calls == ["status?peers=false", "serve-config"] * 2
+    assert config == before and checked == [tmp_path]
+
+
+@pytest.mark.parametrize("placement", ["background", "foreground"])
+@pytest.mark.parametrize("kind, key, value", [
+    ("TCP", "8443", HTTPS_ROUTE),
+    ("Web", "other.example.ts.net:8443", {"Handlers": {}}),
+    ("AllowFunnel", "other.example.ts.net:8443", True),
+])
+def test_reserved_port_conflicts_on_every_node_listener(native, tmp_path, capsys, placement, kind, key, value):
+    _, config, _, _ = native
+    listener = config if placement == "background" else config.setdefault("Foreground", {}).setdefault("fg", {})
+    listener.setdefault(kind, {})[key] = value
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "occupied_8443"}
+
+
+@pytest.mark.parametrize("change", [
+    {"TCP": {}},
+    {"TCP": {"443": {"HTTPS": 1}}},
+    {"Web": {DNS + ":443": {"Handlers": {"/": {"Proxy": "unix:/other.sock"}}}}},
+    {"AllowFunnel": {"other.example.ts.net:443": True}},
+    {"Foreground": {"shadow": {"Web": {DNS + ":443": {"Handlers": {}}}}}},
+])
+def test_existing_owner_route_must_be_exact_and_private(native, tmp_path, capsys, change):
+    _, config, _, _ = native
+    config.update(change)
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "private_owner_route_required"}
+
+
+@pytest.mark.parametrize("caps, code", [
+    ({"funnel": None}, "native_https_capability_required"),
+    ({"https": None}, "native_funnel_capability_required"),
+    ({"https": None, "funnel": None, FUNNEL_PORTS + "443,8444-9000": None}, "native_funnel_8443_capability_required"),
+    ({"https": None, "funnel": None, FUNNEL_PORTS + "8443&ports=": None}, "native_funnel_8443_capability_required"),
+])
+def test_effective_provider_caps_are_required(native, tmp_path, capsys, caps, code):
+    status, _, _, _ = native
+    status["Self"]["CapMap"] = caps
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": code}
+
+
+@pytest.mark.parametrize("drift", ["version", "daemon", "node", "etag", "routes"])
+def test_version_or_mid_read_drift_refuses(native, tmp_path, capsys, monkeypatch, drift):
+    get = preflight._get
+    calls = native[2]
+
+    def changed(endpoint, deadline):
+        daemon, etag, value = get(endpoint, deadline)
+        if drift == "version" and len(calls) == 1:
+            value["Version"] = "future-build"
+        elif drift == "daemon" and len(calls) == 3:
+            daemon = (*GENERATION[:3], "701")
+        elif drift == "node" and len(calls) == 3:
+            value["Self"]["ID"] = "different-node"
+        elif drift == "etag" and len(calls) == 4:
+            etag = '"different-etag"'
+        elif drift == "routes" and len(calls) == 4:
+            value["TCP"]["8443"] = HTTPS_ROUTE
+        return daemon, etag, value
+
+    monkeypatch.setattr(preflight, "_get", changed)
+    expected = "native_version_unqualified" if drift == "version" else "native_state_changed"
+    assert inspect(tmp_path, capsys) == {"state": "blocked", "code": expected}
