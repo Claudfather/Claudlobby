@@ -1,11 +1,13 @@
 """Foreground runner for the separate workspace read entry."""
 
 from contextlib import contextmanager
-from dataclasses import fields
+from dataclasses import asdict, fields
 import json
 import os
 import signal
 import stat
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..command_result import CommandFailure, CommandOutput
 from ..plane.owner_server import OwnerServerConfigurationError, private_listener
@@ -38,6 +40,82 @@ def load_config(path):
             raise ValueError
         private_fields.add("connector_socket")
     return WorkspaceReadEntryConfig(ticket, **{key: value[key] for key in private_fields})
+
+
+def _installed_origin(binding, native_origin):
+    """Use the same enrolled Linux owner listener checked by the normal guide."""
+    from ..config import load_host_jobs
+    from ..plane.owner_access import AccessDenied
+    from ..plane.workspace_assertion import _origin
+    from .host_owner_setup import _ready
+
+    job = load_host_jobs().get("plane-owner")
+    if type(job) is not dict:
+        raise AccessDenied("workspace_entry_listener_unavailable")
+    origin = job.get("origin")
+    socket = job.get("socket")
+    if (job.get("enroll") is not True or job.get("unit") != "service"
+            or job.get("script") != "$CLAUDLOBBY_CLI"
+            or not _origin(origin, False) or origin != native_origin
+            or urlsplit(origin).port is not None or not urlsplit(origin).hostname.endswith(".ts.net")
+            or job.get("workspace_issuer") != binding.issuer
+            or job.get("workspace_origin") != binding.operational_origin
+            or not isinstance(socket, str) or not Path(socket).is_absolute()
+            or not _ready(Path(socket), origin)):
+        raise AccessDenied("workspace_entry_listener_unavailable")
+    return origin
+
+
+def derive_config(access, profile, *, observed, expected_binding, expected_grant, reference_id, revision):
+    """Derive restart-safe settings once the approved connector and native listener exist.
+
+    The owner guide supplies a fresh authenticated connector observation and its
+    binding/grant snapshot. A prospective first grant must still be absent.
+    Reference and revision are routing filters. The public entry authenticates
+    the website's signed selection during the existing exchange.
+    """
+    from ..plane.owner_access import AccessDenied
+    from ..plane.owner_connector_observation import CONNECTOR_SOCKET, ConnectorObservation
+    from ..plane.owner_read_entry import ExpectedEntryTicket, WorkspaceReadEntryConfig
+    from ..plane.owner_setup import managed_setup
+
+    if type(observed) is not ConnectorObservation:
+        raise AccessDenied("workspace_entry_connector_changed")
+    managed_setup(access.root)
+    state, binding = access.workspace().status()
+    if state != "active" or binding is None or binding != expected_binding:
+        raise AccessDenied("workspace_entry_connector_changed")
+    workspace = {"issuer": binding.issuer, "subject": binding.subject,
+                 "workspace_id": binding.workspace_id}
+    connector = access.connected().connector
+    current, grant = connector.current(workspace, include_ungranted=True)
+    if current != binding or grant != expected_grant or (grant is not None and grant.peer != observed.peer):
+        raise AccessDenied("workspace_entry_connector_changed")
+
+    native_origin = profile.origin()
+    private_origin = _installed_origin(binding, native_origin)
+    # The website derives the public enrollment audience from this exact
+    # saved private hostname and its fixed Funnel port (8443).
+    ticket = ExpectedEntryTicket(**workspace, reference_id=reference_id,
+        revision=revision, operational_origin=binding.operational_origin,
+        entry_origin=private_origin + ":8443")
+    config = WorkspaceReadEntryConfig(ticket, private_origin, binding.owner.host_uid,
+        binding.generation, str(CONNECTOR_SOCKET))
+
+    # Native status and the socket check ran after the first snapshot.
+    # Refuse a binding or connector that changed during either read.
+    if connector.current(workspace, include_ungranted=True) != (binding, grant):
+        raise AccessDenied("workspace_entry_connector_changed")
+    return config
+
+
+def config_document(config):
+    """Flat restart configuration accepted by load_config; no proof material."""
+    values = asdict(config)
+    ticket = values.pop("ticket")
+    if values["connector_socket"] is None:
+        del values["connector_socket"]
+    return {**ticket, **values}
 
 
 def serve(config, socket_path):
