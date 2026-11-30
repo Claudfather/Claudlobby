@@ -32,6 +32,21 @@ A paired computer whose workspace is linked can also be started with no team. Th
 
 The hidden typed run `host owner setup --stdio-computer` (prelude mode `computer`) is the way a client adds a computer and starts it with no team. It asks the folders card, the access list and pairing, one storage card (`initialize_link_storage`) and the workspace link, each only when an earlier run has not, then the start card, dispatches the start, answers `computer_starting` and exits; its exit is what lets the updater proceed. After a declined card the next run asks the cards that remain. After the hand-off a run asks nothing: `computer_ready` once the computer is started and, on Linux, its lasting service answers; `computer_starting` while the start is under way; `start_failed` with core's line when it stopped. It never continues a start: a stopped start is continued by its request id with `host update continue`. A computer where today's guide retains a first-team approval or a Launch, or one in any other state, answers `use_full_guide`; a computer part-way through today's cards with nothing retained is taken over by this run. Today's guide is unchanged. A computer updated after its start is admitted at the later revision only when the run names the finished update record that moved it there; the preparation receipt keeps its first revision and is never rewritten. Only with its link intent (`link_claude: true`) does the run ask anything on a started Linux computer: Claude's install when it is missing, then one card allowing Claude sign-ins for a short time, and it answers `link_ready`. Its refusals are decided before the first card, except the sign-in scope's, which can only be read once Claude is installed, and the approval writer's own checks after the yes; an ending that leaves Claude newly installed and nothing approved is prefixed `installed_` ([the website boundary](architecture/website-boundary.md#the-computer-runs-link-intent)).
 
+## An interrupted preparation
+
+A `prepare` that is killed partway (a lost connection, a carrier timeout) leaves its own folder in `staging`. Before any child runs, `prepare` writes a record into that folder. The record names the account, the installation, the data root, the folder's device and inode, and the request's revision. Every child `prepare` runs while that folder exists keeps its temporary files inside it.
+
+The next `prepare` removes the folder, and the record last, only after these checks:
+- the folder is the only entry in `staging` and has a `mkdtemp` name;
+- it is a real directory of the account, mode 0700, on `staging`'s device;
+- its record has exactly the bytes `prepare` writes for it. Before any receipt exists, any full commit is accepted as the revision. Once a receipt exists, it must be that receipt's revision. A folder whose record is empty or gone must hold nothing else.
+
+It removes the folder only once nothing has been refused, then resumes the preparation from its receipt as before. An installation already published is kept as it was.
+
+`status` stays read-only and reads such a folder as the preparation the kill interrupted (`absent`, `incomplete` or `recorded_complete`), not as setup's use. `update-status` reads it the same way, so its `setup` stays `untouched`. Before this change, a kill after publication read as `recorded_in_use`.
+
+The website sends no further `prepare` once the preparation is complete. So a folder left by a kill after publication can stay in `staging`, where it is harmless. Anything else is still refused and left as it is: a folder without that evidence, anything beside it, or setup's own state.
+
 ## Updating a started computer
 
 The preparation script reads and moves a computer it prepared with three
