@@ -1595,3 +1595,31 @@ def test_link_signal_or_failure_on_the_wire(fixed_profile, monkeypatch, failure,
     assert frames[-1]["code"] == ("installed_" if installed else "") + word
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
+
+
+@pytest.mark.parametrize("operation", ["status", "revoke"])
+def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypatch, pipes, operation):
+    from claudlobby.commands import owner_stdio
+
+    paths, request, _, _ = moved_profile
+    workspace = {"issuer": "https://issuer.example.test", "subject": "11111111-1111-4111-8111-111111111111",
+                 "workspace_id": "22222222-2222-4222-8222-222222222222"}
+    incoming, outgoing, client, observer = pipes
+
+    class Channel(owner_stdio.OwnerStdio):
+        def __init__(self, _incoming, _outgoing):
+            super().__init__(incoming, outgoing)
+
+        def hello(self):
+            super().hello()
+            os.write(client, wire({**request, "session_id": self.session_id, "workspace": workspace}))
+
+    monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
+    monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
+    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
+    code = owner_stdio.dispatch(SimpleNamespace(stdio_status=False, stdio_connector=operation))
+    assert code == 0
+    assert read_frame(observer)["type"] == "hello"
+    result = read_frame(observer)
+    assert result["type"] == "result"
+    assert result["state"] == ("workspace_connector_status" if operation == "status" else "workspace_connector_absent")
