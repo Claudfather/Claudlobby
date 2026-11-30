@@ -114,7 +114,9 @@ Wire config: `library/mcp/github.json` (uses `${GITHUB_PAT}`).
 
 **Canonical full-file list:**
 
-    gh pr view <NN> --json files --jq '.files[].path'
+    gh api --paginate repos/OWNER/REPO/pulls/N/files --jq '.[].filename'
+
+`gh pr view N --json files` stops at 100 files, exits 0 and prints no warning.
 
 If you see exactly 30 files in the MCP response, assume truncation and re-fetch via `gh`.
 
