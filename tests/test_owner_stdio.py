@@ -1342,11 +1342,16 @@ def test_stdio_computer_is_one_more_hidden_mode_of_the_same_exclusive_group(monk
                 if "--stdio" in [flag for action in group._group_actions for flag in action.option_strings]]
     modes = {action.option_strings[0]: action.help for action in group._group_actions}
     assert modes == {"--stdio": argparse.SUPPRESS, "--stdio-status": argparse.SUPPRESS,
-                     "--stdio-computer": argparse.SUPPRESS}
+                     "--stdio-computer": argparse.SUPPRESS, "--stdio-connector": argparse.SUPPRESS}
     routed = []
     monkeypatch.setattr(parsers, "import_module", lambda name, package: SimpleNamespace(
         dispatch=lambda value: routed.append(name) or 0))
     assert parsers._dispatch(args) == 0 and routed == [".owner_stdio"]
+    for operation in ("status", "revoke"):
+        connector = parser.parse_args(["owner", "setup", "--stdio-connector", operation])
+        assert connector.stdio_connector == operation
+        assert parsers._dispatch(connector) == 0
+    assert routed == [".owner_stdio"] * 3
 
 
 def _team_card(pipes, *, marked, answer):

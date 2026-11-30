@@ -1079,3 +1079,78 @@ def test_connector_reissue_consumes_only_the_exact_predecessor(connected_http):
         assert post(client, "logout", token=successor).status_code == 200
         assert client.get(PREFIX + "read/summary", headers=headers(successor)).status_code == 403
         assert client.get(PREFIX + "read/summary", headers=headers(other_tab)).status_code == 200
+
+
+@pytest.mark.parametrize("decision", ["approve", "decline", "replaced", "binding_revoked"])
+def test_typed_connector_removal_obeys_exact_preview_and_consent(connected_http, decision):
+    from claudlobby.commands.owner_stdio import StdioRefused, _workspace_connector
+    from claudlobby.plane.owner_connector import ConnectorPeer
+    from tests.test_owner_stdio import admitted, read_frame, wire
+    from contextlib import ExitStack
+    import os
+    import select
+
+    app, access, identity, _, _ = connected_http
+    binding = access.workspace().active_binding(OWNER)
+    connector = access.connected().connector
+    peer = ConnectorPeer("nSyntheticConnector")
+    connector.replace(None, peer=peer, expected_binding=binding)
+    grant = connector.status()
+    status = _workspace_connector(access, None, "status")
+    assert status == {"state": "workspace_connector_status", "connector": {
+        "node_id": peer.node_id, "host_uid": binding.owner.host_uid,
+        "binding_revision": binding.revision, "binding_generation": binding.generation,
+        "grant_generation": grant.generation,
+    }}
+    direct = access.open_session(OWNER)
+    if decision == "approve":
+        app.connected_reads.verify_connected_peer = app.verify_principal
+        identity[0] = peer
+        with TestClient(app, base_url=HOST) as host:
+            connector_token = login(host, connected_http)["token"]
+    with ExitStack() as stack:
+        inbound, client = os.pipe()
+        observer, outbound = os.pipe()
+        for fd in (inbound, client, observer, outbound):
+            stack.callback(os.close, fd)
+        channel, session = admitted((inbound, outbound, client, observer))
+        outcome = []
+
+        def revoke():
+            try:
+                outcome.append(_workspace_connector(access, channel, "revoke"))
+            except StdioRefused as exc:
+                outcome.append(exc.code)
+
+        worker = threading.Thread(target=revoke, daemon=True)
+        worker.start()
+        assert select.select([observer], [], [], 2)[0], "connector consent proposal was not emitted"
+        proposal = read_frame(observer)
+        assert proposal["proposal"]["action"] == "revoke_workspace_connector"
+        assert proposal["proposal"]["scope"] == status["connector"]
+        assert connector.status() == grant
+        if decision == "replaced":
+            connector.replace(grant, peer=ConnectorPeer("nReplacement"), expected_binding=binding)
+        elif decision == "binding_revoked":
+            access.workspace().revoke(expected_binding=binding, expected_owner=binding.owner)
+        os.write(client, wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+            "proposal_id": proposal["proposal_id"], "digest": proposal["digest"], "approve": decision != "decline"}))
+        worker.join(2)
+        assert not worker.is_alive()
+    assert access.current_grant() == binding.owner
+    access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid)
+    if decision == "approve":
+        assert outcome == [{"state": "workspace_connector_revoked"}]
+        assert connector.status() is None
+        assert access.workspace().active_binding(OWNER) == binding
+        with pytest.raises(AccessDenied):
+            access.connected().authorize_reader(connector_token, peer,
+                host_uid=binding.owner.host_uid, operational_origin=PLANE)
+        assert _workspace_connector(access, None, "revoke") == {"state": "workspace_connector_absent"}
+    elif decision == "decline":
+        assert outcome == ["declined"] and connector.status() == grant
+    elif decision == "replaced":
+        assert outcome == ["workspace_connector_changed"]
+        assert connector.status().peer.node_id == "nReplacement"
+    else:
+        assert outcome == ["workspace_connector_changed"] and connector.status() == grant
