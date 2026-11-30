@@ -467,6 +467,7 @@ test(`app renewal restores worker selection and draft only with fresh matching a
   const elements = new Map(), values = new Map();
   const choices = {
     radios: [],
+    addEventListener(name, callback) { this[name] = callback; },
     set innerHTML(html) {
       this.radios = [...html.matchAll(/type="radio"[^>]* value="([^"]*)"/g)].map(([,value]) => ({
         value, type:'radio', checked:false, dataset:{recipientChoice:'true'},
@@ -501,7 +502,7 @@ test(`app renewal restores worker selection and draft only with fresh matching a
     const body = document.getElementById('work-body'); body.value = 'Keep this unsent draft'; body.input();
     const before = storage.getItem('plane.pending-actions.v1');
     assert.equal(document.getElementById('work-send').disabled, false);
-    const bindings = { activityRecovery:null, interactionApi:{}, currentView:'channel', workLoop, workRoom: 'synthetic', currentFleet: 'synthetic', fleets: [],
+    const bindings = { activityRecovery:null, interactionApi:{}, currentView:'channel', directConversation:null, workLoop, workRoom: 'synthetic', currentFleet: 'synthetic', fleets: [],
       sessionPaused: false, sessionEpoch: 1, generation: 1, trustGen: 1,
       refreshTimer: null, safetyTimer: null, searchTimer: null, invalidateOverview() {},
       clearTimeout() {}, $: id => document.getElementById(id), showLoading() {} };
@@ -1013,7 +1014,7 @@ function inspectionHarness({room = false} = {}) {
   box = detail();
   const roomButtons=new Map(),roomBox=detail(roomButtons);roomBox.id='room-bot-inspection';
   const state = { sessionPaused: false, sessionEpoch: 1, generation: 0, currentFleet: botIdentity.fleet, currentView: room?'channel':'fleet',
-    conversationSnapshot:null,conversationFocus:{bot:'',other:''},renderChannel(){},roomBotInspection:null,roomBotEpoch:0,interactionApi:room?{dispose(){}}:{},activeRoom:()=>state.currentFleet,
+    conversationSnapshot:null,conversationFocus:{bot:'',other:''},directConversation:null,directNotice:"",renderChannel(){},roomBotInspection:null,roomBotEpoch:0,interactionApi:room?{dispose(){}}:{},activeRoom:()=>state.currentFleet,
     inventoryGeneration: 1, rosterGeneration: 1, equipmentGeneration: 0, equipmentAlias: null, equipmentSelection: botIdentity, equipmentFocus: null,
     fleets: [{ alias: botIdentity.fleet, uid: botIdentity.fleet_uid }],
     inventoryAliases: new Set([botIdentity.alias]), rosterIdentities: new Map([[botIdentity.uid, botIdentity]]),
@@ -1098,7 +1099,7 @@ test(`inspector conversation shortcut uses exact admitted read identity and exit
   assert.equal(h.roomButtons.get('.rb-conversation').disabled,false);assert.equal(h.roomButtons.get('.ed-message').disabled,true);
   const search={value:'old query',addEventListener(type,handler){this[type]=handler;}},results={hidden:false},channel={hidden:true,scrollIntoView(){}};
   const originalDollar=h.state.$,timers=new Map();h.state.$=id=>id==='search'?search:id==='search-results'?results:id==='channel'?channel:originalDollar(id);
-  Object.assign(h.state,{searchTimer:null,setTimeout(callback){timers.set(1,callback);return 1;},clearTimeout(id){timers.delete(id);},renderSearch(){throw Error('stale search must not paint');}});
+  Object.assign(h.state,{directConversation:null,searchTimer:null,setTimeout(callback){timers.set(1,callback);return 1;},clearTimeout(id){timers.delete(id);},renderSearch(){throw Error('stale search must not paint');}});
   runInNewContext(inspectionApp.slice(inspectionApp.indexOf('$("search").addEventListener("input"'),inspectionApp.indexOf('function resumeOwnerReads()')),h.state);
   let searchPending;
   if(searchState!=='visible') {search.input();if(searchState==='pending')searchPending=timers.get(1)();}

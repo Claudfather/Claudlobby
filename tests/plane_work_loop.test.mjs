@@ -155,14 +155,25 @@ test('recipient pills emit exact explicit choices and keep separate drafts witho
   assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
 });
 
-test('large recipient lists retain one bounded native selector with the same admitted options', async () => {
+test('Enter on a recipient pill cannot implicitly submit a saved draft', async () => {
+  const h=harness();
+  h.loop.setRoom('web');await settle();
+  h.get('work-body').value='Leave this draft unsent';h.get('work-body').emit('input');
+  const event={key:'Enter',preventDefault(){this.defaultPrevented=true;}};
+  h.get('work-recipient-choices').emit('keydown',event);
+  assert.equal(event.defaultPrevented,true);
+  assert.equal(h.get('work-body').value,'Leave this draft unsent');
+  assert.equal(h.sends.length,0);
+});
+
+test('large recipient lists keep the same native one-choice group', async () => {
   const opened = [];
   const large = {...context, recipients:[...context.recipients, {id:'reviewer',label:'Reviewer'}, {id:'other',label:'Other'}]};
   const h = harness({interactionContext:() => large, onMessageRecipientActivate: value => opened.push(value)});
   h.loop.setRoom('web'); await settle();
-  assert.deepEqual(h.recipientControls().map(control => control.type), ['select-one']);
+  assert.deepEqual(h.recipientControls().map(control => control.type), ['radio','radio','radio','radio']);
   assert.equal(h.recipient(), 'lead');
-  assert.match(h.get('work-recipient-choices').innerHTML, /<option value="reviewer">Reviewer<\/option>/);
+  assert.match(h.get('work-recipient-choices').innerHTML, /value="reviewer">[\s\S]*Reviewer/);
   h.selectRecipient('other');
   assert.equal(h.recipient(), 'other');
   assert.deepEqual(opened, [{id:'other', scope:context.scope}]);
@@ -1344,7 +1355,9 @@ const inspectionContext = { ...context, simulation: false, room: inspectedWorker
 
 test('bot selection uses the exact admitted UID and room, keeps recipient drafts and never calls transport', async () => {
   let contextReads = 0;
-  const h = harness({ interactionContext: () => { contextReads++; return inspectionContext; } });
+  const opened = [];
+  const h = harness({ interactionContext: () => { contextReads++; return inspectionContext; },
+    onMessageRecipientActivate:value=>opened.push(value) });
   h.loop.setRoom(inspectedWorker.fleet); await settle();
   h.loop.setView('tasks');
   const lead = { ...inspectedWorker, uid: inspectionContext.recipients[0].id, alias: 'bot:web/subteam/lead' };
@@ -1360,6 +1373,8 @@ test('bot selection uses the exact admitted UID and room, keeps recipient drafts
   assert.equal(h.get('work-body').value, 'Draft for this worker');
   assert.equal(h.document.activeElement, h.get('work-body'));
   assert.equal(contextReads, 1); assert.deepEqual(h.sends, []); assert.deepEqual(h.lookups, []); assert.deepEqual(h.preparations, []);
+  assert.deepEqual(opened.map(p=>p.id), [inspectedWorker.uid,lead.uid,inspectedWorker.uid]);
+  for (const activation of opened) assert.deepEqual(activation.scope, inspectionContext.scope);
 });
 
 for (const patch of [{ uid: 'actor_' + '9'.repeat(32) }, { fleet: 'other/team' },
@@ -1559,7 +1574,7 @@ test('the real stream source callback clears an open conversation through the ch
   const listeners = new Map(), cleared = [];
   const bindings = { createEventSource: () => ({ addEventListener: (name, listener) => listeners.set(name, listener) }),
     workLoop: h.loop, $: id => h.get(id), renderSummary() {}, renderHeader: value => cleared.push(value),
-    renderHostFacts: value => cleared.push(value), invalidateOverview() {cleared.push(null,null);}, resetAgentPresence(){}, clearTaskHistory(){}, sessionPaused:false, renderState() {}, pushDebugRow() {}, scheduleRefresh() {}, generation: 0 };
+    renderHostFacts: value => cleared.push(value), invalidateOverview() {cleared.push(null,null);}, resetAgentPresence(){}, clearTaskHistory(){}, sessionPaused:false, renderChannel() {}, pushDebugRow() {}, scheduleRefresh() {}, generation: 0 };
   runInNewContext(appSlice('function openStream() {', '$("debug-toggle")'), bindings); bindings.openStream();
   listeners.get('source')({ data: JSON.stringify({state:'unreadable',remediation:'Source access unavailable'}) });
   assert.deepEqual(cleared, [null, null]);
@@ -1591,12 +1606,12 @@ test('a refresh started before stream source loss cannot restore the cleared con
     listeners.get('source')({ data: JSON.stringify({state:'unreadable',remediation:'Source access unavailable'}) });
     assert.equal(reports.children.length, 0); assert.match(reports.innerHTML, /Source access unavailable/);
     await answer(conversationRead(conversationThread('task-a', ['first', 'older']))); await stale;
-    assert.deepEqual(painted, []); assert.equal(reports.children.length, 0); assert.match(reports.innerHTML, /Source access unavailable/);
+    assert.deepEqual(painted.map(env=>env.state), ["unreadable"]); assert.equal(reports.children.length, 0); assert.match(reports.innerHTML, /Source access unavailable/);
     // The retired read is replaced through the existing coalesced refetch, which re-arms the safety timer.
     assert.equal(timers.filter(timer => timer.delay===400).length,1);
     timers.find(timer=>timer.delay===400).callback(); assert.equal(requests.length, 5);
     await answer(conversationRead(conversationThread('task-a', ['first', 'recovered'])));
-    assert.equal(painted.length, 1);
+    assert.deepEqual(painted.map(env=>env.state), ["unreadable", "ok"]);
     assert.deepEqual(messagesIn(reports.children[0]).map(message => message.dataset.msgId), ['first', 'recovered']);
     assert.ok(timers.some(timer => timer.delay===60000),'fast board safety timer is rearmed');
     assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
