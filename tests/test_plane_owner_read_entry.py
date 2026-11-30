@@ -267,3 +267,180 @@ def test_stream_relays_complete_frames_and_stops_at_an_oversize_frame(entry, con
         response = client.get(PREFIX + "read/stream", headers=headers(entry, connected_http, token="A" * 43))
         assert response.status_code == 200
         assert response.content == b": ping\n\n"
+
+
+def _clocked_gateway(entry, fixture, monkeypatch, relay):
+    from claudlobby.plane import owner_read_entry
+
+    _, config, _, _ = entry
+    clock = SimpleNamespace(wall=fixture[3][0], monotonic=100.0)
+    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: clock.wall))
+    monkeypatch.setattr(owner_read_entry, "monotonic", lambda: clock.monotonic)
+    gateway = WorkspaceReadEntry(config, upstream_transport=httpx.MockTransport(relay))
+
+    async def keys(_):
+        return json.dumps({"keys": [fixture[4][1]]}).encode()
+
+    gateway.keys.get = keys
+    return gateway, clock
+
+
+@pytest.mark.parametrize("suffix", ["read/summary", "status", "challenge", "issue"])
+def test_expiry_during_buffered_private_response_withholds_body(entry, connected_http, monkeypatch, suffix):
+    _, config, _, _ = entry
+    calls = []
+
+    class DelayedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"private":"'
+            clock.wall += 10
+            yield b'late response"}'
+
+    async def relay(request):
+        calls.append(request)
+        return httpx.Response(202 if suffix == "challenge" else 200,
+            headers={BINDING: config.binding, "Content-Type": "application/json"}, stream=DelayedBody())
+
+    gateway, clock = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    before_expiry = {"exp": int(clock.wall) + 10}
+    with TestClient(gateway, base_url=ENTRY) as client:
+        if suffix == "challenge":
+            response = post(client, suffix, headers(entry, connected_http, **before_expiry))
+        elif suffix == "issue":
+            response = post(client, suffix, headers(entry, connected_http, **before_expiry),
+                            {"nonce": "A" * 43, "assertion": "test"})
+        else:
+            response = client.get(PREFIX + suffix, headers=headers(entry, connected_http, token="A" * 43,
+                                                                   **before_expiry))
+        assert response.status_code == 403 and response.json() == {"state": "denied"}
+        assert len(calls) == 1, "discarded host responses never replay the original request"
+
+
+def test_stream_expiry_filters_late_frames_and_fresh_ticket_resumes(entry, connected_http, monkeypatch):
+    _, config, _, _ = entry
+    calls = []
+
+    class ExpiringStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"id: 4\ndata: first\n\n"
+            # A backwards wall-clock correction cannot extend the prior
+            # deadline through the monotonic cap.
+            clock.wall -= 1
+            clock.monotonic += 10
+            yield b"id: 5\ndata: late\n\n"
+
+    async def relay(request):
+        calls.append(request)
+        stream = ExpiringStream() if len(calls) == 1 else Chunks([b"id: 5\ndata: resumed\n\n"])
+        return httpx.Response(200, headers={BINDING: config.binding, "Content-Type": "text/event-stream"}, stream=stream)
+
+    gateway, clock = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    with TestClient(gateway, base_url=ENTRY) as client:
+        first = client.get(PREFIX + "read/stream", headers=headers(
+            entry, connected_http, token="A" * 43, exp=int(clock.wall) + 10))
+        assert first.status_code == 200 and first.content == b"id: 4\ndata: first\n\n"
+        clock.wall = connected_http[3][0] + 10
+        assert client.get(PREFIX + "read/stream", headers=headers(
+            entry, connected_http, token="A" * 43, exp=int(clock.wall))).status_code == 403
+        resumed = client.get(PREFIX + "read/stream", headers={
+            **headers(entry, connected_http, token="A" * 43), "Last-Event-ID": "4"})
+        assert resumed.status_code == 200 and resumed.content == b"id: 5\ndata: resumed\n\n"
+        assert len(calls) == 2 and calls[-1].headers["Last-Event-ID"] == "4"
+
+
+def test_ticket_deadline_cancels_stalled_upstream_before_private_response(entry, connected_http, monkeypatch):
+    import asyncio
+    from claudlobby.plane import owner_read_entry
+
+    calls = []
+    cancelled = []
+    wall = connected_http[3][0]
+
+    async def relay(request):
+        calls.append(request)
+        try:
+            await asyncio.sleep(2)
+        finally:
+            cancelled.append(True)
+        return httpx.Response(200, json={"state": "private"})
+
+    gateway, _ = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    from time import monotonic
+    start = monotonic()
+    monkeypatch.setattr(owner_read_entry, "monotonic", monotonic)
+    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: wall + .75 + (monotonic() - start)))
+    with TestClient(gateway, base_url=ENTRY) as client:
+        response = client.get(PREFIX + "read/summary", headers=headers(
+            entry, connected_http, token="A" * 43, exp=int(wall) + 1))
+        assert response.status_code == 403 and response.json() == {"state": "denied"}
+        assert len(calls) == len(cancelled) == 1
+
+
+def test_issue_uses_ticket_budget_and_rejects_duplicate_input(entry, connected_http, monkeypatch):
+    _, config, _, _ = entry
+    calls = []
+
+    async def relay(request):
+        calls.append(request)
+        return httpx.Response(403)
+
+    gateway, clock = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    proof = headers(entry, connected_http)
+    body = {"nonce": "A" * 43, "assertion": "test"}
+    with TestClient(gateway, base_url=ENTRY) as client:
+        duplicate_header = list(proof.items()) + [(AUTH, proof[AUTH]), ("X-Claudlobby-Owner", "1")]
+        assert client.post(PREFIX + "issue", json=body, headers=duplicate_header).status_code == 403
+        assert client.post(PREFIX + "issue", content=b'{"nonce":"a","nonce":"b","assertion":"test"}',
+                           headers={**proof, "X-Claudlobby-Owner": "1",
+                                    "Content-Type": "application/json"}).status_code == 400
+        assert not calls
+        assert post(client, "issue", proof, body).status_code == 403
+        assert len(calls) == 1 and calls[0].extensions["timeout"]["read"] == 30
+        clock.wall += 20
+        assert post(client, "issue", proof, body).status_code == 403
+        assert len(calls) == 2 and calls[1].extensions["timeout"]["read"] == 10
+
+
+def test_ticket_deadline_releases_a_blocked_client_send(entry, connected_http, monkeypatch):
+    import asyncio
+    from time import monotonic
+    from claudlobby.plane import owner_read_entry
+
+    _, config, _, _ = entry
+    sent = []
+    cancelled = []
+    wall = connected_http[3][0]
+
+    async def relay(request):
+        return httpx.Response(200, headers={BINDING: config.binding, "Content-Type": "application/json"},
+                              stream=Chunks([b'{"private":"data"}']))
+
+    gateway, _ = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    start = monotonic()
+    monkeypatch.setattr(owner_read_entry, "monotonic", monotonic)
+    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: wall + .75 + (monotonic() - start)))
+    request_headers = headers(entry, connected_http, token="A" * 43, exp=int(wall) + 1)
+    request_headers["Host"] = "entry.example.test"
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def blocked_send(message):
+        if message.get("body"):
+            try:
+                await asyncio.sleep(2)
+            finally:
+                cancelled.append(True)
+        sent.append(message)
+
+    async def run():
+        try:
+            await gateway({"type": "http", "method": "GET", "path": PREFIX + "read/summary",
+                           "headers": [(key.lower().encode(), value.encode())
+                                       for key, value in request_headers.items()]}, receive, blocked_send)
+        finally:
+            await gateway.client.aclose()
+
+    asyncio.run(run())
+    assert len(sent) == 1 and sent[0]["type"] == "http.response.start"
+    assert cancelled == [True] and gateway._active[False] == 0
