@@ -1,0 +1,1 @@
+- Rooms and Tasks keep reading through an approved workspace connection while it verifies fresh website sign-in proof. The connected view shows when it is read-only.

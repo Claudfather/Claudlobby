@@ -353,7 +353,7 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       },
       pause() { native?.close(); native = null; openedAt = null; },
       close() { closed = true; stream.pause(); streams.delete(stream); },
-      open() {
+      open(credentialRotation = false) {
         if (closed || disposed || mode !== 'ready' || native) return;
         const gen = generation;
         native = new EventSource(url, { withCredentials: true });
@@ -361,6 +361,9 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
         source.onopen = event => {
           if (source !== native || gen !== generation || mode !== 'ready') return;
           openedAt = monotonicNow();
+          // The connected carrier resumes this deliberate replacement at its
+          // last cursor. The view's open notification is a full resync signal.
+          if (credentialRotation && event.resumedFromCursor === true) return;
           stream.onopen?.(event);
           // Refresh after the new stream reaches HEAD, closing the gap
           // between the previous board snapshot and reconnection.
@@ -439,6 +442,12 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
   const sessionControls = Object.freeze({
     suspend(note) { pause('unavailable'); if (note) render(note); },
     renew: () => mutate('renew'), logout: () => mutate('logout'),
+    refresh(data) {
+      if (disposed || busy || mode !== 'ready' || !admitReady(data)) return false;
+      for (const stream of streams) { stream.pause(); stream.open(true); }
+      render();
+      return true;
+    },
   });
   return { jget, createEventSource, mountSessionControls, interactionContext, nudgeContext, feedbackContext, permissionContext, prepareAction, sendAction, actionReceipt, readHandle, sessionControls };
 }

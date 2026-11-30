@@ -1175,3 +1175,84 @@ test('the setup panel reaches the ready state from a realistic Context answer; o
   assert.equal(over.setup.snapshot().note, 'Could not get an answer from your computer about the preview. Choose Check preview to look again.');
   over.setup.dispose(); over.h.api.dispose();
 });
+
+
+const websiteReady = (token, expiresIn = 120) => ({ ...ready(token), expires_in: expiresIn, session_mode: 'website-read-only' });
+
+test('a failed short-session refresh is visible and gets no automatic retry', async () => {
+  const h = harness();
+  h.overrides.set('issue', () => reply(200, websiteReady(TOKEN, 60)));
+  assert.equal(await h.api.connect(), true);
+  const epoch = h.api.snapshot().epoch;
+  h.overrides.set('issue', () => { throw new Error('lost refresh response'); });
+  h.api.activity({visible:true,userInput:true});
+  h.time = 40000;
+  h.runTimer(40000);
+  await flush();
+  assert.equal(h.api.snapshot().state, 'ready');
+  assert.equal(h.api.snapshot().epoch, epoch);
+  assert.match(h.api.continuity().refreshFailure, /Could not confirm continued website access/);
+  assert.equal(h.signings.length, 2);
+  h.api.activity({visible:true,userInput:true});
+  await flush();
+  assert.equal(h.signings.length, 2);
+  h.time = 60000;
+  h.runTimer(60000);
+  assert.equal(h.api.continuity().reconnectRequired, true);
+  assert.equal(h.api.snapshot().state, 'unavailable');
+  assert.equal(h.calls.filter(c => c.url.endsWith('/renew')).length, 0);
+  h.api.dispose();
+});
+
+test('a host refusal of short-session refresh ends read admission', async () => {
+  const h = harness();
+  h.overrides.set('issue', () => reply(200, websiteReady(TOKEN)));
+  assert.equal(await h.api.connect(), true);
+  h.overrides.set('challenge', () => reply(403, {state:'denied'}));
+  assert.equal(await h.api.renew(), false);
+  assert.equal(h.api.connectionState(), 'denied');
+  assert.match(h.api.snapshot().remediation, /computer refused/);
+  assert.equal(await h.api.readHandle.jget('/api/summary'), null);
+  assert.equal(h.signings.length, 1);
+  h.api.dispose();
+});
+
+
+for (const withCursor of [true, false])
+  test(`retiring a bearer keeps the read handle and ${withCursor ? 'resumes its cursor' : 'resyncs without a cursor'}`, async () => {
+  const h = harness();
+  h.overrides.set('issue', () => reply(200, websiteReady(TOKEN)));
+  h.overrides.set('read/stream', init => {
+    let control;
+    const body = new ReadableStream({start(c) { control = c; }});
+    h.streams.push({control,init});
+    return new Response(body, {headers:{'Content-Type':'text/event-stream'}});
+  });
+  assert.equal(await h.api.connect(), true);
+  const epoch = h.api.snapshot().epoch;
+  const stream = h.api.readHandle.createEventSource('/api/stream');
+  let opens = 0; stream.onopen = () => opens++;
+  await flush();
+  if (withCursor) h.push('id: 5\ndata: {}\n\n');
+  await flush();
+
+  const response = deferred();
+  h.overrides.set('issue', () => response.promise);
+  const refreshing = h.api.renew();
+  await flush();
+  h.overrides.set('read/summary', () => reply(403, {state:'denied'}));
+  h.streams[0].control.close();
+  assert.equal(await h.api.readHandle.jget('/api/summary'), null);
+  await flush();
+  assert.equal(h.api.snapshot().epoch, epoch);
+  assert.equal(h.calls.filter(c => c.url.endsWith('/status')).length, 0);
+  response.resolve(reply(200, websiteReady(ROTATED)));
+  assert.equal(await refreshing, true);
+  await flush();
+  assert.equal(h.api.snapshot().epoch, epoch);
+  assert.equal(h.streams[1].init.headers.Authorization, 'Bearer ' + ROTATED);
+  assert.equal(h.streams[1].init.headers['Last-Event-ID'], withCursor ? '5' : undefined);
+  assert.equal(opens, withCursor ? 1 : 2);
+  stream.close();
+  h.api.dispose();
+});
