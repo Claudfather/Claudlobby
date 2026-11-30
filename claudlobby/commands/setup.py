@@ -274,49 +274,52 @@ def _fleet_setup(args) -> CommandOutput:
     if installation is None or installation.data_root != root:
         raise CommandFailure("release_mismatch", "fleet setup requires this data root's managed Git CLI")
     hint = "inspect the original operation with host update status; resume it with host update continue"
-    changed, prior, created = False, None, []
-    destination = None
     declaration = "unchanged"
     prepared_request = None
     try:
         # Serialize declaration authoring with update preparation. An original
         # pending operation must never be retargeted by reading new setup input.
         with UpdateStore(installation) as store:
+            record = store.load()
+            if record is not None:
+                raise CommandFailure("conflict", "fleet setup refuses an existing update operation", hint=hint)
+            if os.path.lexists(root / "state/config.json"):
+                raise CommandFailure("conflict", "fleet setup supports only the first installation")
+            template = getattr(args, "template", None)
+            if template is not None:
+                if args.config is not None:
+                    raise CommandFailure("invalid_argument", "invalid argument: --config and --template are mutually exclusive")
+                project = getattr(args, "project_directory", None)
+                if template == "local-project":
+                    _local_project(project, forbidden=(root, installation.directory, Path(args.install_directory).resolve()))
+                content = _template_config(template, args.fleet, getattr(args, "repository", None), getattr(args, "goal", None),
+                                           **({"project_directory": project} if project is not None else {}),
+                                           **({"account_directory": args.account_directory} if getattr(args, "account_directory", None) is not None else {}))
+            else:
+                if any(getattr(args, key, None) is not None for key in ("repository", "goal", "project_directory")):
+                    raise CommandFailure("invalid_argument", "invalid argument: --repository and --goal require --template")
+                source = Path(args.config).expanduser().resolve(strict=True)
+                content = _authored_config(source, args.fleet)
+            destination = _flat_destination(root, args.fleet)
+            if template is not None and os.path.lexists(destination.parent / "projects.yaml"):
+                raise CommandFailure("conflict", "template target has an existing project declaration; use authored --config")
+            changed, prior, created = _copy_config(content, destination, replace=args.replace_config)
+            declaration = "retained" if changed else "unchanged"
             try:
-                record = store.load()
-                if record is not None:
-                    raise CommandFailure("conflict", "fleet setup refuses an existing update operation", hint=hint)
-                if os.path.lexists(root / "state/config.json"):
-                    raise CommandFailure("conflict", "fleet setup supports only the first installation")
-                template = getattr(args, "template", None)
-                if template is not None:
-                    if args.config is not None:
-                        raise CommandFailure("invalid_argument", "invalid argument: --config and --template are mutually exclusive")
-                    project = getattr(args, "project_directory", None)
-                    if template == "local-project":
-                        _local_project(project, forbidden=(root, installation.directory, Path(args.install_directory).resolve()))
-                    content = _template_config(template, args.fleet, getattr(args, "repository", None), getattr(args, "goal", None),
-                                               **({"project_directory": project} if project is not None else {}),
-                                               **({"account_directory": args.account_directory} if getattr(args, "account_directory", None) is not None else {}))
-                else:
-                    if any(getattr(args, key, None) is not None for key in ("repository", "goal", "project_directory")):
-                        raise CommandFailure("invalid_argument", "invalid argument: --repository and --goal require --template")
-                    source = Path(args.config).expanduser().resolve(strict=True)
-                    content = _authored_config(source, args.fleet)
-                destination = _flat_destination(root, args.fleet)
-                if template is not None and os.path.lexists(destination.parent / "projects.yaml"):
-                    raise CommandFailure("conflict", "template target has an existing project declaration; use authored --config")
-                changed, prior, created = _copy_config(content, destination, replace=args.replace_config)
                 record = _prepare_update_locked(store, target=package.source_revision,
                     initialization={"directory": str(Path(args.install_directory).expanduser()),
                                     "manifests": [str(destination)]}, prepare_only=True)
-                prepared_request = record["request_id"]
-                result = {"update": record, "dispatch": "prepared"}
             except BaseException:
-                # Rollback belongs to this same lock, before any original record exists.
-                if changed and destination is not None and store.load() is None:
+                # This was a fresh operation. Recover its record, or roll back
+                # this run's write, before releasing the original lock.
+                retained = store.load()
+                if retained is not None:
+                    prepared_request = retained["request_id"]
+                elif changed:
                     declaration = _restore_config(destination, content, prior, created)
                 raise
+            prepared_request = record["request_id"]
+            result = {"update": record, "dispatch": "prepared"}
         if not getattr(args, "plan_only", False):
             result = apply_or_continue(installation, expected_request_id=prepared_request)
     except BaseException as exc:

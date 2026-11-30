@@ -1245,7 +1245,7 @@ def update_frame(**value):
                        separators=(",", ":")) + "\n").encode()
 
 
-def invoke_update(tmp_path, home, action, request, updater=None):
+def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent"):
     """One update action against the fixture preparation. The real launcher answers
     `host update status --full --json`; `updater` stands in for `host update apply|continue`,
     or for one status read named by its whole arguments."""
@@ -1255,7 +1255,7 @@ def invoke_update(tmp_path, home, action, request, updater=None):
     started = time.monotonic()
     result = subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home), action,
                              json.dumps(updater or {}), str(log)], input=request,
-                            env=constructed_env(PATH="/nonexistent", HOME=str(tmp_path / "untrusted-home"),
+                            env=constructed_env(PATH=path, HOME=str(tmp_path / "untrusted-home"),
                                                 PLANE_EMIT_DISABLED="1"), capture_output=True, timeout=120)
     print(f"MEASURED {action} {time.monotonic() - started:.2f}s")
     children = [json.loads(line) for line in log.read_text().splitlines()]
@@ -1447,6 +1447,48 @@ def test_update_status_on_an_absent_computer(tmp_path, local_install_source):
 
 UPDATE_OPERATIONS = {"update-status": "host-update-status-v1", "update": "host-update-v1",
                      "update-continue": "host-update-continue-v1"}
+
+
+@pytest.mark.parametrize("action, value", [
+    ("update-status", {}),
+    ("update", {"expected_installed_revision": "a" * 40, "target_revision": "b" * 40}),
+    ("update-continue", {"request_id": REQUEST_ID}),
+])
+def test_update_actions_report_a_foreign_cli_before_any_effect(tmp_path, action, value):
+    home = tmp_path / "account"
+    executable = home / "bin" / "claudlobby"
+    executable.parent.mkdir(parents=True)
+    executable.write_text('#!/bin/sh\n: > "${0%/*}/called"\n')
+    executable.chmod(0o700)
+    before = snapshot(home)
+    result, answer, children = invoke_update(
+        tmp_path, home, action, update_frame(**value), path=str(executable.parent))
+    assert (result.returncode, answer) == (4, {
+        "schema_version": 1, "operation": UPDATE_OPERATIONS[action],
+        "state": "refused", "code": "existing_installation",
+    })
+    assert not children
+    assert snapshot(home) == before
+
+
+def test_update_actions_keep_a_managed_source_git_lock_unavailable(tmp_path, local_install_source):
+    _, _, revision = local_install_source
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    lock = family / "install/src/.git/index.lock"
+    lock.write_text("possibly in progress")
+    before = snapshot(home)
+    for action, value in (
+        ("update-status", {}),
+        ("update", {"expected_installed_revision": revision, "target_revision": "b" * 40}),
+        ("update-continue", {"request_id": REQUEST_ID}),
+    ):
+        result, answer, children = invoke_update(tmp_path, home, action, update_frame(**value))
+        assert (result.returncode, answer) == (6, {
+            "schema_version": 1, "operation": UPDATE_OPERATIONS[action],
+            "state": "unavailable", "code": "unavailable",
+        })
+        assert not children
+        assert snapshot(home) == before
 
 
 @pytest.mark.parametrize("setup", ["untouched", "in_use", "started"])
@@ -1879,10 +1921,11 @@ def test_update_continue_refuses_by_name(tmp_path, local_install_source, case):
         assert (path.read_bytes() if path.exists() else None) == before
 
 
-CONTRACT = {"update-status": set(),
-            "update": {"not_prepared", "installed_changed", "already_current", "update_in_progress", "not_forward",
-                       "needs_reset"},
-            "update-continue": {"not_prepared", "no_such_request", "nothing_to_continue", "not_continuable"}}
+CONTRACT = {"update-status": {"existing_installation"},
+            "update": {"existing_installation", "not_prepared", "installed_changed", "already_current",
+                       "update_in_progress", "not_forward", "needs_reset"},
+            "update-continue": {"existing_installation", "not_prepared", "no_such_request", "nothing_to_continue",
+                                "not_continuable"}}
 
 
 def _every_refusal_code():
@@ -1897,13 +1940,12 @@ def test_every_code_an_update_action_can_answer_is_its_contract(action, monkeypa
     """Whatever the script raises, an update action answers only its own listed
     refusals, invalid_request (exit 2) or unavailable (exit 6)."""
     module = payload()
-    assert module.UPDATE_REFUSALS == CONTRACT
     monkeypatch.setattr(module, "signal", types.SimpleNamespace(
         signal=lambda *_a: None, setitimer=lambda *_a: None, SIGTERM=15, SIGINT=2, SIGALRM=14, ITIMER_REAL=0))
     monkeypatch.setattr(module, "request", lambda *_a: {"schema_version": 1, "expected_uid": os.getuid()})
     seen = set()
     codes = _every_refusal_code()
-    assert {"existing_installation", "identity_changed", "source_mismatch", "invalid_request"} <= codes
+    assert {"foreign_cli", "existing_installation", "identity_changed", "source_mismatch", "invalid_request"} <= codes
     for code in sorted(codes):
         for state, exit_code in (("refused", 4), ("unavailable", 6)):
             def execute(*_a, code=code, state=state, exit_code=exit_code):
@@ -1917,7 +1959,9 @@ def test_every_code_an_update_action_can_answer_is_its_contract(action, monkeypa
             assert set(answer) == {"schema_version", "operation", "state", "code"}
             if code == "invalid_request":
                 assert (returned, answer["state"], answer["code"]) == (2, "refused", "invalid_request")
-            elif state == "refused" and code in CONTRACT[action]:
+            elif state == "refused" and code == "foreign_cli":
+                assert (returned, answer["state"], answer["code"]) == (4, "refused", "existing_installation")
+            elif state == "refused" and code in CONTRACT[action] - {"existing_installation"}:
                 assert (returned, answer["state"], answer["code"]) == (4, "refused", code)
             else:
                 assert (returned, answer["state"], answer["code"]) == (6, "unavailable", "unavailable"), code

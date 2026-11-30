@@ -72,7 +72,7 @@ def test_distinct_ssh_verifier_ignores_forged_http_identity_and_checks_server_de
         calls.append(args)
         if args == ("debug", "prefs"):
             return {"ControlURL": "https://controlplane.tailscale.com"}
-        if args == ("status", "--json"):
+        if args == ("status", "--json", "--peers=false"):
             return {
                 "BackendState": "Running",
                 "Self": {
@@ -2399,7 +2399,7 @@ def test_server_destination_and_realm_drift_refuse(monkeypatch):
     async def command(*args):
         if args == ("debug", "prefs"):
             return {"ControlURL": state["ControlURL"]}
-        if args == ("status", "--json"):
+        if args == ("status", "--json", "--peers=false"):
             return {
                 "BackendState": "Running",
                 "Self": {

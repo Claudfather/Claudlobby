@@ -314,7 +314,7 @@ class TokenScreen:
         elif final == "C": self._col = min(4095, self._col + n)
         elif final == "D": self._col = max(0, self._col - n)
         elif final == "G": self._col = min(4095, n - 1)
-        elif final in {"H", "f"}: self._row, self._col = min(63, n-1), min(4095, (numbers[1] if len(numbers)>1 else 1)-1)
+        elif final in {"H", "f"}: self._row, self._col = min(63, n-1), min(4095, max(1, numbers[1] if len(numbers)>1 else 1)-1)
         elif final == "K":
             if numbers[0] == 2: self._rows[self._row] = []
             elif numbers[0] == 0: self._rows[self._row] = self._rows[self._row][:self._col]

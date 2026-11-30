@@ -131,6 +131,7 @@ def team_setup(tmp_path, monkeypatch):
         def _assert_locked(self):
             assert args.retained["locked"]
         def load(self):
+            self._assert_locked()
             return deepcopy(args.retained["record"])
     def prepare(store, *, target, initialization, prepare_only):
         store._assert_locked()
@@ -184,7 +185,7 @@ def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypa
     monkeypatch.setattr(git_update, "apply_or_continue", replaced)
     with pytest.raises(CommandFailure) as refused:
         setup.dispatch(args)
-    assert refused.value.data["request_id"] == original
+    assert refused.value.data == {"request_id": original, "config_declaration": "retained"}
     assert args.retained["record"] == replacement and not args.dispatches
     assert (root / "local/shop/fleet.yaml").is_file() and len(effects) == 1
 
@@ -345,25 +346,44 @@ def test_fleet_setup_refuses_invalid_authored_config_before_any_record(team_setu
 
 
 @pytest.mark.parametrize("recorded", [False, True])
-def test_fleet_setup_rolls_back_only_before_operation_record(team_setup, monkeypatch, recorded):
+@pytest.mark.parametrize("existing", ["absent", "different", "identical"])
+def test_fleet_setup_rolls_back_only_before_operation_record(team_setup, monkeypatch, recorded, existing):
     from claudlobby import git_update
     args, root, effects = team_setup
+    monkeypatch.setenv("HOME", str(root.parent))
+    project = root.parent / "project"
+    project.mkdir()
+    args.template, args.repository, args.project_directory = "local-project", None, str(project)
     args.replace_config = True
     destination = root / "local/shop/fleet.yaml"
-    destination.parent.mkdir(parents=True)
-    prior = b"fleet:\n  name: shop\n  prior: true\n"
-    destination.write_bytes(prior)
+    expected = setup._template_config(args.template, args.fleet, None, args.goal,
+                                      project_directory=args.project_directory)
+    prior = (expected if existing == "identical" else
+             b"fleet:\n  name: shop\n  prior: true\n" if existing == "different" else None)
+    if prior is not None:
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(prior)
+    request = "00000000-0000-4000-8000-000000000001"
+
     def refused(store, **_kwargs):
         store._assert_locked()
+        assert destination.read_bytes() == expected
         if recorded:
-            args.retained["record"] = {"target": "a" * 40, "phase": "prepare"}
+            args.retained["record"] = {"target": "a" * 40, "phase": "prepare", "request_id": request}
         raise git_update.UpdateError("unknown retained preparation" if recorded else "preparation refused")
+
     monkeypatch.setattr(git_update, "_prepare_update_locked", refused)
     with pytest.raises(CommandFailure) as failure:
         setup.dispatch(args)
-    assert failure.value.data["config_declaration"] == ("unchanged" if recorded else "restored")
-    assert (destination.read_bytes() != prior) is recorded
-    assert not effects
+    declaration = "unchanged" if existing == "identical" else (
+        "retained" if recorded else "removed" if prior is None else "restored")
+    assert failure.value.data == {"config_declaration": declaration,
+                                  **({"request_id": request} if recorded else {})}
+    if recorded or prior is not None:
+        assert destination.read_bytes() == (expected if recorded else prior)
+    else:
+        assert not destination.exists() and not destination.parent.exists()
+    assert not effects and not args.dispatches
 
 
 @pytest.mark.parametrize("kind", ["nested", "system-container"])

@@ -107,6 +107,19 @@ def test_provider_signin_same_version_label_does_not_admit_unreviewed_bytes(tmp_
         approved_scope(program, root, str(profile))
 
 
+@pytest.mark.parametrize("home", [b"\x1b[;H", b"\x1b[1;0H"])
+def test_provider_signin_parser_reads_an_empty_or_zero_column_as_the_first(home):
+    """A cursor position with an empty or zero column means column 1, as an empty row
+    does. Read as -1, the next character on an empty row raised IndexError."""
+    from claudlobby.plane.provider_signin import TokenScreen
+    screen = TokenScreen()
+    token = 'sk-ant-oat01-' + 't'*80
+    screen.feed(b"\x1b[2J" + home + ('✓ Long-lived authentication token created successfully!\n'
+                'Your OAuth token (valid for 1 year):\n' + token + '\n'
+                "Store this token securely. You won't be able to see it again.\n").encode())
+    assert screen.token() == token
+
+
 def test_provider_signin_parser_private_redraw_chunks_and_wrapped_token():
     from claudlobby.plane.provider_signin import TokenScreen
     screen = TokenScreen()
@@ -3355,7 +3368,8 @@ def test_a_revoke_between_the_first_check_and_the_registration_registers_nothing
     assert not card.registered and not card.sent and message_grants(access) == []
 
 
-def test_an_uncertain_send_is_reported_from_its_receipt_and_never_resent(setup_authority, monkeypatch):
+@pytest.mark.parametrize("receipt_retained", [True, False])
+def test_an_uncertain_send_is_never_resent(setup_authority, monkeypatch, receipt_retained):
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     card = FakeCard(access)
@@ -3368,9 +3382,11 @@ def test_an_uncertain_send_is_reported_from_its_receipt_and_never_resent(setup_a
     card.send = uncertain
     first = finish(setup_authority, request, card, monkeypatch)["messages"]
     assert first["goal"] == {"state": "unknown", "reason": "send_uncertain"} and len(card.sent) == 1
+    if not receipt_retained:
+        card.receipts.clear()
     again = finish(setup_authority, request, card, monkeypatch)["messages"]
     assert again["goal"] == {"state": "unknown", "reason": "send_uncertain"}
-    assert len(card.sent) == 1, "the receipt answers the rerun; nothing is resent"
+    assert len(card.sent) == 1
 
 
 @pytest.mark.parametrize("when", ["before_the_send", "after_the_send"])

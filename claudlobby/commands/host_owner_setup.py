@@ -636,6 +636,9 @@ def _goal(paths, store, grant, record, value, effects):
         return {**goal, "reason": "receipt_unavailable"}
     if view is not None:
         return {"request_id": request_id, **_sent(view, value, text)}
+    if goal["state"] == "unknown":
+        # A missing receipt cannot undo an earlier, possibly submitted send.
+        return goal
 
     def check(ctx, route):
         """Immediately before the send, inside runtime admission."""
