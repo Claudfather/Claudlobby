@@ -1457,7 +1457,7 @@ def test_a_done_record_with_health_errors_is_continued(tmp_path, monkeypatch):
                for key, line in finished["health_errors"].items() if key != LASTING)
     later, _ = _recorded_source(case, tmp_path)
     script = _script()
-    code, status = _as_the_script_runs(case, monkeypatch, "status", "--json")
+    code, status = _as_the_script_runs(case, monkeypatch, "status", "--full", "--json")
     shown = case.installation.preflight()
     update = script.summary(status["update"])
     assert (update["kind"], update["phase"], update["failed"]) == ("start", "done", True)
@@ -1470,7 +1470,7 @@ def test_a_done_record_with_health_errors_is_continued(tmp_path, monkeypatch):
     assert code == 0 and continued["update"]["request_id"] == request
     again = case.run_job()
     assert (again["request_id"], again["phase"], again["health_errors"]) == (request, "done", {})
-    _code, status = _as_the_script_runs(case, monkeypatch, "status", "--json")
+    _code, status = _as_the_script_runs(case, monkeypatch, "status", "--full", "--json")
     assert script.continue_refusal(script.summary(status["update"]), request) == "nothing_to_continue"
 
 
