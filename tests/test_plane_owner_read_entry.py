@@ -643,3 +643,109 @@ def test_enrollment_never_follows_a_private_redirect(entry, connected_http):
         response = client.post(ENROLLMENT_PATH, headers={"Origin": config.ticket.issuer, AUTH: proof})
         assert response.status_code == 503 and "location" not in response.headers
         assert len(calls) == 1 and calls[0].url.path == PREFIX + "enrollment"
+
+
+@pytest.fixture
+def configured_enrollment(entry, connected_http, monkeypatch, tmp_path):
+    from socketserver import BaseRequestHandler, UnixStreamServer
+    from threading import Thread
+
+    from claudlobby import config
+    from claudlobby.commands import owner_read_entry
+    from claudlobby.plane import owner_setup, owner_workspace_jwks
+
+    binding = entry[3]
+    seen = []
+    class OwnerListener(BaseRequestHandler):
+        def handle(self):
+            with self.request.makefile("rb") as request:
+                path = request.readline().decode("ascii").split()[1]
+                headers = {}
+                while (line := request.readline()) != b"\r\n":
+                    key, value = line.decode("ascii").strip().split(":", 1)
+                    headers[key.lower()] = value.strip()
+            seen.append((path, headers["host"]))
+            self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    path = tmp_path / "owner.sock"
+    with UnixStreamServer(str(path), OwnerListener) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        job = {"enroll": True, "unit": "service", "script": "$CLAUDLOBBY_CLI",
+               "origin": PRIVATE, "socket": str(path), "workspace_issuer": binding.issuer,
+               "workspace_origin": binding.operational_origin}
+        monkeypatch.setattr(config, "load_host_jobs", lambda: {"plane-owner": job})
+        monkeypatch.setattr(owner_setup, "managed_setup", lambda root: None)
+        monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: connected_http[3][0]))
+        keys = json.dumps({"keys": [connected_http[4][1]]}).encode()
+        async def public_keys(self, assertion):
+            assert self.url == binding.issuer + "/api/auth/jwks"
+            return keys
+        monkeypatch.setattr(owner_workspace_jwks.WorkspaceKeyset, "get", public_keys)
+        try:
+            yield owner_read_entry, SimpleNamespace(origin=lambda: PRIVATE), job, seen
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_derive_entry_config_from_live_binding_and_signed_saved_selection(
+        entry, connected_http, configured_enrollment, tmp_path):
+    from claudlobby.plane.owner_connector_observation import CONNECTOR_SOCKET
+    caller, native, _, seen = configured_enrollment
+    access = connected_http[1]
+    binding = entry[3]
+    ticket = enrollment_ticket(entry, connected_http, aud=PRIVATE + ":8443" + ENROLLMENT_PATH)
+    actual = caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
+                                  revision=1, selection_ticket=ticket)
+    assert actual.binding == f"{binding.owner.host_uid}:{binding.generation}:{binding.subject}:{binding.workspace_id}"
+    assert actual.private_origin == PRIVATE and actual.ticket.entry_origin == PRIVATE + ":8443"
+    assert actual.connector_socket == str(CONNECTOR_SOCKET)
+    assert actual.ticket.reference_id == REF and actual.ticket.revision == 1
+    assert seen == [("/owner", "host.example.ts.net")] * 2
+    document = tmp_path / "entry.json"
+    document.write_text(json.dumps(caller.config_document(actual)))
+    document.chmod(0o600)
+    assert caller.load_config(document) == actual
+    assert ticket not in document.read_text()
+
+
+def test_derive_entry_config_refuses_another_reference_host_or_connector(
+        entry, connected_http, configured_enrollment):
+    from claudlobby.plane.owner_access import AccessDenied
+    from claudlobby.plane.workspace_assertion import AssertionRefused
+    caller, native, installed, _ = configured_enrollment
+    access = connected_http[1]
+    ticket = enrollment_ticket(entry, connected_http, aud=PRIVATE + ":8443" + ENROLLMENT_PATH)
+    with pytest.raises(AssertionRefused):
+        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
+                             revision=2, selection_ticket=ticket)
+    with pytest.raises(AssertionRefused):
+        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
+                             revision=1, selection_ticket=enrollment_ticket(entry, connected_http))
+    with pytest.raises(AccessDenied):
+        caller.derive_config(access, native, peer=ConnectorPeer("nUnrelated"), reference_id=REF,
+                             revision=1, selection_ticket=ticket)
+    installed["origin"] = "https://other.example.ts.net"
+    with pytest.raises(AccessDenied):
+        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
+                             revision=1, selection_ticket=ticket)
+
+
+def test_derive_entry_config_refuses_binding_drift_while_retrieving_website_keys(
+        entry, connected_http, configured_enrollment, monkeypatch):
+    from claudlobby.plane.owner_access import AccessDenied
+    from claudlobby.plane.owner_workspace_jwks import WorkspaceKeyset
+    caller, native, _, _ = configured_enrollment
+    access = connected_http[1]
+    binding = entry[3]
+    ticket = enrollment_ticket(entry, connected_http, aud=PRIVATE + ":8443" + ENROLLMENT_PATH)
+    retrieve = WorkspaceKeyset.get
+    async def drift(keys, assertion):
+        public_keys = await retrieve(keys, assertion)
+        access.workspace().revoke(expected_binding=binding, expected_owner=binding.owner)
+        return public_keys
+    monkeypatch.setattr(WorkspaceKeyset, "get", drift)
+    with pytest.raises(AccessDenied):
+        caller.derive_config(access, native, peer=ConnectorPeer(SERVICE), reference_id=REF,
+                             revision=1, selection_ticket=ticket)
