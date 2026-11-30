@@ -53,9 +53,20 @@ runs a headless render through its render profile:
     and the job's largest PSS (``job_pss_mib_high``). A figure none of whose
     readings succeeded is left out, never 0.
 
-``run --profile render -- ARGV``
-    A headless browser render, which plain ``run`` refuses: a render is a
-    script (#2039). It starts only inside the host's render start line, read
+``run --profile render [--allow-host HOST] -- ARGV``
+    A headless browser render, held to its page's own host. The profile starts
+    the browser itself: ARGV runs a Chromium-family browser (behind timeout,
+    env, nice and the like) with one page among its arguments. The profile adds
+    the switches that turn the browser's background networking off, whatever the
+    caller passed, and maps every host but the page's own to nothing;
+    ``--allow-host HOST`` allows one more host, for that run only. A file, data:
+    or about:blank page reaches no host, and so does a browser run with no page
+    (a version read). A run whose page it cannot tell is refused at exit 2 with
+    nothing started. A script starts a browser of its own, so it is not yet held
+    to a page: it runs as before, says so on stderr, and its record and
+    ``heavy_slot_acquired`` row carry ``reach: open``. A browser that plain
+    ``run`` runs, as the hook sends a browser command there, is held to its page
+    the same way. The render starts only inside the host's render start line, read
     in this process before the slot is asked for (MemAvailable at or above
     4820 MiB, the 1-minute load under 16, no stop line crossed); a closed one
     refuses at exit 75 with nothing started and no ticket taken. With the slot
@@ -121,6 +132,7 @@ from __future__ import annotations
 import calendar
 import errno
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -132,6 +144,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -1833,6 +1846,240 @@ def run_lines(d: Path) -> Tuple[dict, str]:
     return lines, source
 
 
+# --- what a render reaches ------------------------------------------------------
+# A render checks one page, and it reaches only that page's own host. The profile
+# starts the browser itself, so it composes the browser's command line: it reads the
+# page from the browser's arguments, adds RENDER_QUIET and RENDER_DISABLED_FEATURES
+# whatever the caller passed, and maps every host but the page's own to nothing,
+# with one explicit allow per run for a host the page needs (`--allow-host HOST`). A
+# file, data: or about:blank page reaches no host, and so does a browser run that
+# opens no page (a version read). A run whose page it cannot tell (two pages, a word
+# that is not a full URL, a host in a form it cannot name exactly) is refused, never
+# run open. A script starts a browser of its own, which the profile cannot compose:
+# it is not yet held to a page, so it runs as before, says so on stderr and is
+# recorded as reach "open". The map names hosts, not ports: another port on the
+# page's own host stays reachable.
+#
+# A switch the profile sets with a value is the profile's: a caller's copy is
+# dropped, never merely outranked. Chromium keeps the last copy of a repeated switch
+# (base/command_line.cc, AppendSwitchNative), but a launcher script may reorder the
+# command line (Debian's chromium wrapper moves every switch before the page to the
+# end), so the last copy is not always the profile's. The caller's own disabled
+# features are kept, merged into the profile's one --disable-features, and a feature
+# the caller enables stays off where the profile disables it: Chromium applies the
+# disables first (base/feature_list.cc, InitFromCommandLine).
+#
+# Sources: Chromium's own switch definitions at its 147.0.7727.101 tag, and the list
+# of Chrome switches kept for tools (chrome-launcher, docs/chrome-flags-for-tools.md,
+# "the tools list" below). A build that lacks one of these switches or features
+# ignores it, as Chromium ignores any switch or feature name it does not know.
+RENDER_QUIET = (
+    # several subsystems that make requests in the background
+    # (chrome/common/chrome_switches.cc): among them extension updates, Safe
+    # Browsing, the upgrade detector, Translate and UMA (the tools list)
+    "--disable-background-networking",
+    # updates to the components listed at chrome://components after startup
+    "--disable-component-update",
+    # sync to a Google account
+    "--disable-sync",
+    # metrics are recorded and the report dropped, never sent
+    # (components/metrics/metrics_switches.cc)
+    "--metrics-recording-only",
+    # Domain Reliability Monitoring, which uploads its reports to Google
+    "--disable-domain-reliability",
+    # client-side phishing detection
+    "--disable-client-side-phishing-detection",
+    # every extension, with its updates and its own requests, and the built-in
+    # ones with background pages, which --disable-extensions does not reach
+    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",
+    # default apps installed on first run, the first-run tasks and the
+    # default-browser check (chrome_switches.cc)
+    "--disable-default-apps",
+    "--no-first-run",
+    "--no-default-browser-check",
+    # crash dump collection
+    "--disable-breakpad",
+    # the field trials of the testing config (components/variations)
+    "--disable-field-trial-config",
+    # hyperlink auditing pings (chrome_switches.cc)
+    "--no-pings",
+    # direct connections only, whatever proxy switch or environment the caller
+    # set: it overrides every other proxy switch (chrome_switches.cc). Through a
+    # proxy the browser does not resolve the host itself, so the map would not hold.
+    "--no-proxy-server",
+    # WebRTC sends no UDP but through a proxy, and there is none: an ICE server
+    # named by its address never meets the map. A browser reads the first
+    # (chrome/common/chrome_switches.cc), a shell built on content alone the
+    # second (content/public/common/content_switches.cc).
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+# Features that reach a server or the local network on their own (the tools list):
+# the autofill server, the certificate transparency component, Cast discovery over
+# DIAL and the media router, the feed on the new tab page, the optimization guide
+# and Translate.
+RENDER_DISABLED_FEATURES = (
+    "AutofillServerCommunication", "CertificateTransparencyComponentUpdater",
+    "DialMediaRouteProvider", "InterestFeedContentSuggestions", "MediaRouter",
+    "OptimizationHints", "Translate",
+)
+# What a host is mapped to so that it reaches nothing: Chromium 147 fails a host
+# mapped to it as not resolved, before any lookup (net/dns/mapped_host_resolver.cc).
+RENDER_NO_HOST = "^NOTFOUND"
+# The switches the profile sets with a value. host-rules is the deprecated alias of
+# host-resolver-rules and does the same (services/network/public/cpp/network_switches.cc).
+_RENDER_OWNED = ("host-resolver-rules", "host-rules", "disable-features",
+                 "webrtc-ip-handling-policy", "force-webrtc-ip-handling-policy")
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+# The only map the profile hands the browser. Chromium drops a rule it cannot parse
+# and logs it (net/base/host_mapping_rules.cc), so a map that does not match this
+# would let the render run open: it is refused instead.
+_RENDER_MAP = re.compile(r"MAP \* \^NOTFOUND(?:, EXCLUDE [0-9a-z.:-]+)*\Z")
+
+
+class RenderRefused(Exception):
+    """A render the profile cannot hold to its page: it is refused, never run open.
+    `why` names the kind for the plane (runner, pages, page, host, allow), which
+    never carries an argument."""
+
+    def __init__(self, why: str, message: str):
+        super().__init__(message)
+        self.why = why
+
+
+def _render_host(text: str, what: str) -> str:
+    """text as the browser compares a host: a lowercase DNS name, or an IP address
+    (IPv4 dotted, IPv6 bare and compressed). Any other form is refused, since a
+    host the map cannot name exactly leaves a guess to decide what is reached."""
+    host = text.lower()
+    ip = None
+    if "%" not in host:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+    if ip is not None:
+        if ip.version == 4 or ip.ipv4_mapped is None:
+            return ip.compressed
+    else:
+        labels = host.split(".")
+        if (len(host) <= 253 and all(_HOST_LABEL.match(label) for label in labels)
+                and not labels[-1].isdigit()):
+            return host
+    raise RenderRefused("host", f"{what} {text!r} is not a host the profile can name "
+                        "exactly: a name of lowercase letters, digits, hyphens and dots, or an "
+                        "IPv4 or IPv6 address")
+
+
+def _render_page(word: str) -> Optional[str]:
+    """The host a page reaches, or None for a page that reaches none: a file (a
+    file: URL, or an absolute path, which the browser opens as one), a data: page
+    or about:blank. Any other word is refused: the browser would guess what a bare
+    name or a relative path means, and another scheme names no host to hold to."""
+    if word.startswith("/"):
+        return None
+    scheme, colon, _ = word.partition(":")
+    scheme = scheme.lower()
+    if scheme == "data" and colon or word.lower() == "about:blank":
+        return None
+    if not colon or scheme not in ("http", "https", "file"):
+        raise RenderRefused("page", f"{word!r} is not a page the profile can hold to a host: "
+                            "give it as an https://, http:// or file:// URL, a data: URL, "
+                            "about:blank, or a file by its absolute path")
+    try:
+        parts = urllib.parse.urlsplit(word)
+        host, _port = parts.hostname, parts.port
+    except ValueError as e:
+        raise RenderRefused("page", f"the page's URL has a host or a port the profile cannot "
+                            f"read: {e}")
+    if scheme == "file":
+        if parts.netloc not in ("", "localhost"):
+            raise RenderRefused("page", "a file: URL that names another host is not a file "
+                                "page on this host")
+        return None
+    if any(c.isspace() or ord(c) < 0x20 or c == "\\" for c in word):
+        raise RenderRefused("page", "the page's URL holds a space, a control character or a "
+                            "backslash, which the browser and the profile could read apart")
+    if "@" in parts.netloc:
+        raise RenderRefused("page", "the page's URL carries a user name or a password; give "
+                            "it without")
+    if not host:
+        raise RenderRefused("page", "the page's URL names no host")
+    return _render_host(host, "the page's host")
+
+
+def _switch_name(word: str) -> str:
+    """A Chromium switch's name: past its prefix, -- or - (base/command_line.cc reads
+    the longer first), up to its =."""
+    return (word[2:] if word.startswith("--") else word[1:]).split("=", 1)[0]
+
+
+def _is_switch(word: str) -> bool:
+    return word.startswith("-") and word != "-"
+
+
+def compose_render(argv: List[str], allow: Optional[str] = None) -> Tuple[List[str], str,
+                                                                          List[str]]:
+    """(the argv the render runs, what it reaches, the names of the caller's switches
+    it dropped). A Chromium-family browser, behind any runner the classifier strips
+    (timeout, env, nice, ...), with at most one page among its arguments, is held to
+    that page: "page-host", "page-host+allow", or "no-host" for a page that reaches
+    none or no page at all. Anything else is a script, which starts a browser of its
+    own: it runs as given, "open". RenderRefused when a browser's page cannot be
+    told, or for an allow the run cannot use."""
+    toks = _toks(argv)
+    run = _strip_runners(toks)
+    at = len(toks) - len(run)
+    if not run or _base(run[0]) not in _CHROMIUM:
+        if allow is not None:
+            raise RenderRefused("allow", "a script starts a browser of its own, which the "
+                                "profile does not yet hold to a page, so it takes no "
+                                "--allow-host")
+        return list(argv), "open", []
+    if any(_base(t) == "xargs" for t in toks[:at]):
+        raise RenderRefused("runner", "under xargs the browser takes words from its input, so "
+                            "the profile cannot read the page")
+    head, words = argv[:at + 1], argv[at + 1:]
+    end = words.index("--") if "--" in words else len(words)
+    pages = [w for w in words[:end] if not _is_switch(w)] + words[end + 1:]
+    if len(pages) > 1:
+        raise RenderRefused("pages", f"the browser is given {len(pages)} pages, and a render "
+                            "checks one. A switch takes its value after = (--user-data-dir=DIR): "
+                            "a word of its own is a page")
+    host = _render_page(pages[0]) if pages else None
+    hosts = [] if host is None else [host]
+    if allow is not None:
+        if host is None:
+            raise RenderRefused("allow", "a file, data: or about:blank page, or no page at all, "
+                                "reaches no host, so it takes no --allow-host")
+        extra = _render_host(allow, "--allow-host")
+        if extra not in hosts:
+            hosts.append(extra)
+    rules = ", ".join([f"MAP * {RENDER_NO_HOST}"] + [f"EXCLUDE {h}" for h in hosts])
+    if not _RENDER_MAP.match(rules):
+        raise RenderRefused("host", "the host map would not parse, and the browser drops a rule "
+                            "it cannot parse")
+    kept: List[str] = []
+    dropped: List[str] = []
+    features: List[str] = []
+    for w in words[:end]:
+        name = _switch_name(w) if _is_switch(w) else None
+        if name == "disable-features":
+            features += [f for f in w.partition("=")[2].split(",") if f and f not in features]
+        elif name in _RENDER_OWNED:
+            dropped.append(name)
+        else:
+            kept.append(w)
+    given = {_switch_name(w) for w in kept if _is_switch(w)}
+    quiet = [f for f in RENDER_QUIET if "=" in f or _switch_name(f) not in given]
+    features += [f for f in RENDER_DISABLED_FEATURES if f not in features]
+    reach = "no-host" if not hosts else ("page-host+allow" if len(hosts) > 1 else "page-host")
+    return (head + kept + quiet + [f"--disable-features={','.join(features)}",
+                                   f"--host-resolver-rules={rules}"] + words[end:],
+            reach, sorted(set(dropped)))
+
+
 # The retry rule (the host's render rule; its owner ruled 2026-10-19 that the
 # runner enforces it). After a render is killed, whatever killed it (a stop line,
 # the time limit, a signal, or its keeper when the runner died), no render starts
@@ -2692,7 +2939,7 @@ def _render_admission(shape: str):
 
 
 def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, tool: str,
-                argv: List[str], lines: dict, start: dict) -> int:
+                argv: List[str], lines: dict, start: dict, reach: Optional[str] = None) -> int:
     """A render, from its slot taken to its release: the record, the scope and
     its watch, and the end, recorded in the slot's file and on the plane."""
     signals: List[int] = []
@@ -2714,10 +2961,10 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
     started = time.time()
     record = _held_record(slot, n, shape, tool, boot, started, _waited_s(mine, read, started))
     record.update(profile="render", unit=_scope_unit(record["fleet"], record["bot"], started),
-                  cgroup=None, lines=lines, start=start)
+                  cgroup=None, lines=lines, start=start, reach=reach)
     _write(fd, record)
     acquired = _acquired(slot, n, shape, record, mine, why, started)
-    acquired.update(profile="render", unit=record["unit"], readings=start)
+    acquired.update(profile="render", unit=record["unit"], readings=start, reach=reach)
     _emit("heavy_slot_acquired", acquired)
     render = _Render(record, fd, lines, start)
     if signals:
@@ -3036,20 +3283,58 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict):
 
 def cmd_run(args: List[str]) -> int:
     profile = None
-    if args[:1] == ["--profile"]:
-        profile, args = (args[1] if len(args) > 1 else ""), args[2:]
-    elif args[:1] and args[0].startswith("--profile="):
-        profile, args = args[0].split("=", 1)[1], args[1:]
+    allows: List[str] = []
+    while args and args[0] != "--":
+        word = args[0]
+        if word in ("--profile", "--allow-host"):
+            value, args = (args[1] if len(args) > 1 else ""), args[2:]
+        elif word.startswith(("--profile=", "--allow-host=")):
+            word, value = word.split("=", 1)
+            args = args[1:]
+        else:
+            break
+        if word == "--profile":
+            profile = value
+        else:
+            allows.append(value)
     argv = args[1:] if args[:1] == ["--"] else args
     if not argv:
-        print("usage: heavy-slot.py run [--profile render] -- COMMAND [ARGS...]", file=sys.stderr)
+        print("usage: heavy-slot.py run [--profile render] [--allow-host HOST] -- COMMAND "
+              "[ARGS...]", file=sys.stderr)
         return 2
     if profile not in (None, "render"):
         print(f"heavy-slot: unknown profile {profile!r}: the one profile is `render` (#2221)",
               file=sys.stderr)
         return 2
     shape = _shape_argv(argv)
-    lines = start = None
+    lines = start = reach = None
+    if profile == "render" or _classify(_toks(argv), lenient=True) == "chromium":
+        # A render, or a browser the hook sent through plain run: held to its page.
+        try:
+            if len(allows) > 1:
+                raise RenderRefused("allow", "a render takes one --allow-host, for the one host "
+                                    "its page needs besides its own")
+            argv, reach, dropped = compose_render(argv, allows[0] if allows else None)
+        except RenderRefused as e:
+            refused = {"where": "page", "shape": shape, "why": e.why}
+            if profile:
+                refused["profile"] = profile
+            _emit("heavy_slot_refused", refused)
+            print(f"heavy-slot: NOT RUN: {e}. A render reaches only its page's own host, so a "
+                  "run that cannot be held to its page is refused, never run open.",
+                  file=sys.stderr)
+            return 2
+        if dropped:
+            print(f"heavy-slot: the render sets --{', --'.join(dropped)} itself, so the copy "
+                  "given was dropped", file=sys.stderr)
+        if reach == "open":
+            print("heavy-slot: a script starts a browser of its own, which the render profile "
+                  "does not yet hold to its page: this render reaches any host its page asks "
+                  "for (reach: open)", file=sys.stderr)
+    elif allows:
+        print("heavy-slot: --allow-host is for a render: `heavy-slot.py run --profile render "
+              "--allow-host HOST -- chromium ... URL`", file=sys.stderr)
+        return 2
     if profile == "render":
         admitted = _render_admission(shape)
         if isinstance(admitted, int):
@@ -3077,7 +3362,7 @@ def cmd_run(args: List[str]) -> int:
         return EX_TEMPFAIL
     slot, fd = got
     if profile == "render":
-        return _render_run(slot, fd, n, mine, why, read, shape, tool, argv, lines, start)
+        return _render_run(slot, fd, n, mine, why, read, shape, tool, argv, lines, start, reach)
     # From here the wrapper holds the slot, so a signal must reach the job and
     # the release must still be written. The handler goes in NOW: installed
     # after the job started, it left a window in which a TERM killed the
@@ -3109,8 +3394,12 @@ def cmd_run(args: List[str]) -> int:
     started = time.time()
     record = _held_record(slot, n, shape, tool, boot, started, _waited_s(mine, read, started))
     record.update(lines=stop_lines, lines_from=lines_from)
+    if reach:
+        record["reach"] = reach
     _write(fd, record)
     acquired = _acquired(slot, n, shape, record, mine, why, started)
+    if reach:
+        acquired["reach"] = reach
     off = stop_lines["stop"] == "off"
     if off:  # said on every run: nothing stops this one, which is still read (#1645)
         acquired["stop"] = "off"
@@ -3345,8 +3634,9 @@ def cmd_status(args: List[str]) -> int:
 
 def main(argv: List[str]) -> int:
     if not argv:
-        print("usage: heavy-slot.py hook | run [--profile render] -- COMMAND... | status [--json] "
-              "| lift-hold --by NAME [--reason TEXT]", file=sys.stderr)
+        print("usage: heavy-slot.py hook | run [--profile render] [--allow-host HOST] -- "
+              "COMMAND... | status [--json] | lift-hold --by NAME [--reason TEXT]",
+              file=sys.stderr)
         return 2
     verb, rest = argv[0], argv[1:]
     try:
