@@ -1620,8 +1620,10 @@ def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypat
     monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
     monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
     code = owner_stdio.dispatch(SimpleNamespace(stdio_status=False, stdio_connector=operation))
-    assert code == 0
     assert read_frame(observer)["type"] == "hello"
     result = read_frame(observer)
-    assert result["type"] == "result"
+    if operation == "enroll":
+        assert code == 4 and result["type"] == "error" and result["code"] == "workspace_connector_changed"
+        return
+    assert code == 0 and result["type"] == "result"
     assert result["state"] == ("workspace_connector_status" if operation == "status" else "workspace_connector_absent")

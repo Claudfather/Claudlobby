@@ -111,9 +111,16 @@ class OwnerConnector:
             raise AccessDenied("connected_connector_denied")
         return binding, grant
 
-    def stage_enrollment(self, expected_grant, expected_binding, *, ticket_sha256, response, expires_at):
-        """Stage only the explicitly approved current binding and grant."""
+    def stage_enrollment(self, expected_grant, expected_binding, *, ticket_sha256, response, expires_at, first_peer=None):
+        """Stage the receipt and, when approved, create the first grant atomically."""
         with self.access._connection(write=True) as conn:
+            if first_peer is not None:
+                if expected_grant is not None or type(first_peer) is not ConnectorPeer:
+                    raise AccessDenied("connector_enrollment_denied")
+                self._replace(conn, None, peer=first_peer, expected_binding=expected_binding)
+                expected_grant = self._grant(conn)
+            if expected_grant is None:
+                raise AccessDenied("connector_enrollment_denied")
             binding, grant = self._active_context(conn, expected_grant.peer)
             now = self.access._now()
             if (grant != expected_grant or binding != expected_binding
@@ -157,14 +164,16 @@ class OwnerConnector:
         with self.access._connection() as conn:
             return self._grant(conn) if self._present(conn) else None
 
-    def current(self, expected_workspace):
+    def current(self, expected_workspace, *, include_ungranted=False):
         """Snapshot the connector and its current workspace in one read."""
         with self.access._connection() as conn:
             owner = self.access._grant(conn)
             if owner is None or not owner.active:
                 return None, None
-            if not self._present(conn):
+            present = self._present(conn)
+            if not present and not include_ungranted:
                 return None, None
+            grant = self._grant(conn) if present else None
             try:
                 binding = self.workspace._active_binding(conn, owner.principal)
             except AccessDenied:
@@ -172,48 +181,52 @@ class OwnerConnector:
             if expected_workspace != {"issuer": binding.issuer, "subject": binding.subject,
                                       "workspace_id": binding.workspace_id}:
                 return None, None
-            grant = self._grant(conn)
             if grant is not None and (grant.binding_revision, grant.binding_generation) != (
                     binding.revision, binding.generation):
+                if include_ungranted:
+                    raise AccessDenied("connected_connector_denied")
                 grant = None
             return binding, grant
 
     def replace(self, expected_grant, *, peer=None, expected_binding=None):
         """Replace/revoke atomically and retire all credentials for the old grant."""
         with self.access._connection(write=True) as conn:
-            self.connected._schema(conn)
-            present = self._present(conn)
-            if (self._grant(conn) if present else None) != expected_grant:
+            return self._replace(conn, expected_grant, peer=peer, expected_binding=expected_binding)
+
+    def _replace(self, conn, expected_grant, *, peer, expected_binding):
+        self.connected._schema(conn)
+        present = self._present(conn)
+        if (self._grant(conn) if present else None) != expected_grant:
+            raise AccessDenied("connected_connector_denied")
+        if expected_binding is not None:
+            binding = self.workspace._active_binding(conn, expected_binding.owner.principal)
+            if binding != expected_binding:
                 raise AccessDenied("connected_connector_denied")
-            if expected_binding is not None:
-                binding = self.workspace._active_binding(conn, expected_binding.owner.principal)
-                if binding != expected_binding:
-                    raise AccessDenied("connected_connector_denied")
-                if peer is None and (expected_grant is None or
-                        (expected_grant.binding_revision, expected_grant.binding_generation) !=
-                        (binding.revision, binding.generation)):
-                    raise AccessDenied("connected_connector_denied")
-            if peer is not None:
-                if type(peer) is not ConnectorPeer or expected_binding is None:
-                    raise AccessDenied("connected_connector_denied")
-                if (expected_grant is not None and
-                        (expected_grant.peer, expected_grant.binding_revision, expected_grant.binding_generation)
-                        == (peer, binding.revision, binding.generation)):
-                    return False
-                if not present:
-                    conn.execute("""CREATE TABLE workspace_connector_grant(
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id TEXT NOT NULL,
-                        binding_revision INTEGER NOT NULL,binding_generation TEXT NOT NULL,
-                        generation TEXT NOT NULL)""")
-                    self.connected._initialize_connector_credentials(conn)
-                    self._schema(conn)
-            elif expected_grant is None:
+            if peer is None and (expected_grant is None or
+                    (expected_grant.binding_revision, expected_grant.binding_generation) !=
+                    (binding.revision, binding.generation)):
                 raise AccessDenied("connected_connector_denied")
-            clear_enrollment(conn)
-            conn.execute("DELETE FROM workspace_connector_grant")
-            conn.execute("DELETE FROM connector_challenges")
-            conn.execute("DELETE FROM connector_sessions")
-            if peer is not None:
-                conn.execute("INSERT INTO workspace_connector_grant VALUES(1,?,?,?,?)",
-                             (peer.node_id, binding.revision, binding.generation, str(uuid4())))
-            return True
+        if peer is not None:
+            if type(peer) is not ConnectorPeer or expected_binding is None:
+                raise AccessDenied("connected_connector_denied")
+            if (expected_grant is not None and
+                    (expected_grant.peer, expected_grant.binding_revision, expected_grant.binding_generation)
+                    == (peer, binding.revision, binding.generation)):
+                return False
+            if not present:
+                conn.execute("""CREATE TABLE workspace_connector_grant(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),node_id TEXT NOT NULL,
+                    binding_revision INTEGER NOT NULL,binding_generation TEXT NOT NULL,
+                    generation TEXT NOT NULL)""")
+                self.connected._initialize_connector_credentials(conn)
+                self._schema(conn)
+        elif expected_grant is None:
+            raise AccessDenied("connected_connector_denied")
+        clear_enrollment(conn)
+        conn.execute("DELETE FROM workspace_connector_grant")
+        conn.execute("DELETE FROM connector_challenges")
+        conn.execute("DELETE FROM connector_sessions")
+        if peer is not None:
+            conn.execute("INSERT INTO workspace_connector_grant VALUES(1,?,?,?,?)",
+                         (peer.node_id, binding.revision, binding.generation, str(uuid4())))
+        return True
