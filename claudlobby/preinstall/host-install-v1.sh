@@ -1542,7 +1542,7 @@ def ingress(node_key, home, uid, deadline):
     exact says only that the card could not change Serve, not that it would succeed:
     the card also checks what this read does not or cannot (the daemon's executable,
     the current profile, the configuration's ETag, operations pending in its store,
-    the account's shell and the shape of its home)."""
+    the account's shell, the shape of its home, and whether the owner relay is in place)."""
     end = min(time.monotonic() + INGRESS_SECONDS, deadline - 5)
     try:
         if platform.system() != "Linux":

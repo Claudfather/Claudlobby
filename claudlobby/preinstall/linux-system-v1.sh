@@ -6,6 +6,7 @@
 # full retained {account,uid,gid,home,node_key,profile_id} only for a new inspect.
 # apply: exact original full selection, digest and decision=approve; no edited plan.
 # status: original minimal selection, UUID and artifact pin; never derives context.
+# system also installs the owner relay units for the selected uid; ingress publishes their root socket.
 # A UUID past planned is permanently one-shot, unknowns included. A planned
 # record past expiry may be removed: its id then answers original_receipt_absent
 # and a new inspect proposes afresh, so an old approval binds only an identical
@@ -407,9 +408,17 @@ def unit_name(request_id):
     return "claudlobby-preinstall-" + request_id + ".service"
 
 
-def unit_state(name):
-    raw = native(["/usr/bin/systemctl", "show", name, "--property=LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath"])
+def unit_show(name, properties):
+    raw = native(["/usr/bin/systemctl", "show", name, "--property=" + properties])
     return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+
+
+def unit_state(name):
+    return unit_show(name, "LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath")
+
+
+def relay_unit(name):
+    return unit_show(name, "LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths")
 
 
 def manager_plan(selection):
@@ -666,9 +675,15 @@ def relay_plan(selection):
 
 
 def relay_running(uid):
-    # The socket unit is active and its socket is root-owned, mode 0600.
+    # Both units load from their own files with no drop-ins; the socket unit is
+    # enabled and active, and its socket is root-owned, mode 0600.
     try:
-        if unit_state("claudlobby-owner-relay-" + str(uid) + ".socket").get("ActiveState") != "active":
+        name = "claudlobby-owner-relay-" + str(uid)
+        units = {suffix: relay_unit(name + suffix) for suffix in (".socket", ".service")}
+        if any(unit.get("LoadState") != "loaded" or unit.get("FragmentPath") != str(RELAY_DIR / (name + suffix))
+               or unit.get("DropInPaths", "") != "" for suffix, unit in units.items()):
+            return False
+        if units[".socket"].get("ActiveState") != "active" or units[".socket"].get("UnitFileState") != "enabled":
             return False
         path = relay_socket(uid)
         trusted_parents(Path(path))

@@ -1846,8 +1846,19 @@ def sock_node(mode=0o600, uid=0, gid=0, kind=None):
     return SimpleNamespace(st_mode=(kind or stat.S_IFSOCK) | mode, st_uid=uid, st_gid=gid, st_nlink=1)
 
 
-
-
+def relay_units_fake(module, active, faults=()):
+    """systemctl show for the two relay units: conforming unless a fault names otherwise."""
+    def show(name):
+        unit = {"LoadState": "loaded", "FragmentPath": str(module.RELAY_DIR / name), "DropInPaths": "",
+                "UnitFileState": "enabled", "ActiveState": active.get(name, "inactive")}
+        if name.endswith(".socket") and "disabled" in faults:
+            unit["UnitFileState"] = "disabled"
+        if name.endswith(".service") and "drop_in" in faults:
+            unit["DropInPaths"] = "/etc/systemd/system/" + name + ".d/override.conf"
+        if name.endswith(".service") and "fragment" in faults:
+            unit["FragmentPath"] = "/usr/lib/systemd/system/" + name
+        return unit
+    return show
 
 
 def test_the_worker_writes_reloads_enables_and_proves_the_relay(relay_root, monkeypatch):
@@ -1855,7 +1866,7 @@ def test_the_worker_writes_reloads_enables_and_proves_the_relay(relay_root, monk
     nodes, active = {}, {}
     owner = os.geteuid()
     monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
-    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": active.get(name, "inactive")})
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, active))
     ran = []
 
     def native(argv, effect=False):
@@ -1882,7 +1893,8 @@ def test_the_worker_writes_reloads_enables_and_proves_the_relay(relay_root, monk
     assert ran == []
 
 
-@pytest.mark.parametrize("fault", ["mode", "owner", "group", "not_a_socket", "inactive", "no_socket"])
+@pytest.mark.parametrize("fault", ["mode", "owner", "group", "not_a_socket", "inactive", "no_socket",
+                                   "disabled", "drop_in", "fragment"])
 def test_the_worker_refuses_a_relay_it_cannot_prove(relay_root, monkeypatch, fault):
     import stat
     module = relay_root
@@ -1891,7 +1903,7 @@ def test_the_worker_refuses_a_relay_it_cannot_prove(relay_root, monkeypatch, fau
            "not_a_socket": sock_node(0o600, owner, kind=stat.S_IFREG)}
     nodes, active = {}, {}
     monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
-    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": active.get(name, "inactive")})
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, active, (fault,)))
 
     def native(argv, effect=False):
         if argv[1] == "enable":
@@ -1954,7 +1966,7 @@ def test_ingress_targets_the_relay_replaces_the_old_route_and_refuses_a_foreign_
         module.ingress_after({"Web": {dns + ":443": old}}, dns, "/home/alice", 1001)
 
 
-@pytest.mark.parametrize("fault", ["absent", "custom", "inactive", "wrong_mode", "wrong_owner"])
+@pytest.mark.parametrize("fault", ["absent", "custom", "inactive", "wrong_mode", "wrong_owner", "disabled", "drop_in"])
 def test_ingress_inspect_refuses_without_a_conforming_relay(relay_root, monkeypatch, fault):
     module = relay_root
     owner = os.geteuid()
@@ -1962,7 +1974,9 @@ def test_ingress_inspect_refuses_without_a_conforming_relay(relay_root, monkeypa
         put(module, **({list(relay_texts(module))[0]: b"[Socket]\n"} if fault == "custom" else {}))
     node = {"wrong_mode": sock_node(0o666, owner), "wrong_owner": sock_node(0o600, owner + 1)}.get(fault, sock_node(0o600, owner))
     monkeypatch.setattr(module, "lstat", lambda path: node if str(path).startswith("/run/") else os.lstat(path))
-    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": "inactive" if fault == "inactive" else "active"})
+    state = "inactive" if fault == "inactive" else "active"
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, {
+        "claudlobby-owner-relay-1001.socket": state}, (fault,)))
     with pytest.raises(module.Refusal) as error:
         module.relay_ready(1001, "fixture", "/home/user")
     assert error.value.code in (("relay_custom",) if fault == "custom" else ("relay_unavailable",))
@@ -1976,7 +1990,7 @@ def test_a_conforming_relay_is_ready(relay_root, monkeypatch):
     owner = os.geteuid()
     real = os.lstat
     monkeypatch.setattr(module, "lstat", lambda path: sock_node(0o600, owner) if str(path).startswith("/run/") else real(path))
-    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": "active"})
+    monkeypatch.setattr(module, "relay_unit", relay_units_fake(module, {"claudlobby-owner-relay-1001.socket": "active"}))
     module.relay_ready(1001, "fixture", "/home/user")
 
 
@@ -2041,3 +2055,26 @@ def test_the_installers_serve_predicate_copy_is_the_leafs_own():
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             assert ast.get_source_segment(copied, node) == original[node.name], node.name
     assert "def ingress_after(old, dns, home, uid):" in copied
+
+
+
+def test_the_worker_refuses_a_relay_that_changed_since_approval(tmp_path, monkeypatch):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch)
+    plan["relay"] = {"units": {}, "state": "install"}
+    record = module.execute("inspect", value, source, None)
+    record["state"] = "dispatched"; record["dispatch"] = {"boot_id": module.boot_id()}; module.save(record)
+    plan["relay"] = {"units": {}, "state": "present"}  # what the worker now finds differs from the approval
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "package_plan", lambda: plan["packages"])
+    manager = copy.deepcopy(plan["manager"])
+    monkeypatch.setattr(module, "manager_plan", lambda selected: copy.deepcopy(manager))
+    order = []
+    monkeypatch.setattr(module, "relay_activate", lambda selected, planned: order.append(("relay", planned)))
+    monkeypatch.setattr(module, "native", lambda argv, effect=False: order.append(argv[1]) or 0)
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    final = module.load(value["request_id"])
+    assert final["state"] == "failed_partial" and final["code"] == "proposal_changed"
+    assert order == []

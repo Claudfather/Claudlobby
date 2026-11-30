@@ -140,8 +140,8 @@ fresh-host admission; use the existing recovery path instead.
 For this pre-activation state the owner server defaults to the private
 `state/owner/owner.sock`, outside recorder storage. An explicit socket must also
 be outside `state/plane`; existing hosts retain their original socket default.
-After first activation, continue using the explicit original socket if Serve is
-configured for that path; no socket is moved automatically.
+After first activation, keep the original socket; no socket is moved
+automatically. The owner relay reaches only the default path.
 
 ### Serve target: the owner relay
 
