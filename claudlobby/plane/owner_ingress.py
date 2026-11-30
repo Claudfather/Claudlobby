@@ -264,6 +264,15 @@ class NativePrincipalResolver:
             raise AccessDenied("owner_identity_source_refused")
         return await self._bounded(lambda: self._admit(source))
 
+    async def tagged_peer(self, source, expected_tag):
+        def classify(whois, address):
+            peer = _connected_peer(whois, address)
+            if not isinstance(peer, ConnectorPeer) or whois["Node"]["Tags"] != [expected_tag]:
+                raise AccessDenied("owner_identity_not_connector")
+            return peer
+
+        return await self._bounded(lambda: self._admit(source, classify))
+
     async def server_status(self):
         async def inspect():
             await self._realm()

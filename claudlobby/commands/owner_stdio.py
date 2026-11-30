@@ -26,7 +26,7 @@ ADMISSION_SECONDS = 1800
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
+    "start_workspace", "initialize_link_storage", "link_provider", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -396,7 +396,32 @@ def _workspace_connector(store, channel, operation, workspace, *, enrollment=Non
     if operation not in {"status", "revoke", "enroll"}:
         raise StdioRefused()
     connector = store.connected().connector
-    binding, grant = connector.current(workspace) if os.path.lexists(store.path) else (None, None)
+    def snapshot():
+        try:
+            return connector.current(workspace, include_ungranted=operation == "enroll") if os.path.lexists(store.path) else (None, None)
+        except AccessDenied:
+            raise StdioRefused("workspace_connector_changed") from None
+
+    binding, grant = snapshot()
+    if operation == "enroll" and binding is not None and grant is None:
+        from ..plane.owner_connector_observation import CONNECTOR_TAG, observe_connector
+
+        observed = observe_connector()
+        if snapshot() != (binding, None):
+            raise StdioRefused("workspace_connector_changed")
+        channel.approve("enable_workspace_connector_enrollment", {
+            "node_id": observed.peer.node_id, "tag": CONNECTOR_TAG, "host_uid": binding.owner.host_uid,
+            "owner_revision": binding.owner.revision, "binding_revision": binding.revision,
+            "binding_generation": binding.generation, "workspace": workspace,
+        }, expires_at=enrollment["expires_at"])
+        if observe_connector() != observed:
+            raise StdioRefused("workspace_connector_changed")
+        channel.check_cancel()
+        try:
+            connector.stage_enrollment(None, binding, first_peer=observed.peer, **enrollment)
+        except AccessDenied:
+            raise StdioRefused("workspace_connector_changed") from None
+        return {"state": "workspace_connector_enrollment_staged"}
     scope = None if grant is None else {
         "node_id": grant.peer.node_id,
         "host_uid": binding.owner.host_uid,
@@ -409,6 +434,8 @@ def _workspace_connector(store, channel, operation, workspace, *, enrollment=Non
     if operation == "status":
         return {"state": "workspace_connector_status", "connector": scope}
     if scope is None:
+        if operation == "enroll":
+            raise StdioRefused("workspace_connector_changed")
         return {"state": "workspace_connector_absent"}
     if operation == "enroll":
         channel.approve("stage_workspace_connector_enrollment", scope, expires_at=enrollment["expires_at"])
