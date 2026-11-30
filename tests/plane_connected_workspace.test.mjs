@@ -74,7 +74,7 @@ const stubLocalStorage=()=>{const store=new Map();return stubGlobal('localStorag
 const visible=node=>{for(let n=node;n;n=n.parentNode)if(n.hidden)return false;return true;};
 function harness(options={}) {
   const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count)},calls=[],timers=[],streams=[],overrides=new Map();
-  let metadata=context(doc.references),metadataStatus=200,time=0;
+  let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0;
   const tokens=new Map(),receipts=new Map(), grants=new Set(['message','nudge','feedback']);
   const fetch=async(url,init)=>{
     calls.push({url,init});const u=new URL(url),path=u.pathname;
@@ -86,11 +86,11 @@ function harness(options={}) {
       throw new Error('Unexpected website route');
     }
     const n=u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
-    const ready=token=>({version:1,state:'ready',expires_in:900,read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
+    const ready=token=>({version:1,state:'ready',expires_in:options.connector?120:900,...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
     if(path==='/api/owner/workspace/challenge')return reply(202,{version:1,state:'awaiting_assertion',issuer:doc.shell_origin,host_uid:host,nonce:'A'.repeat(43),operational_origin:doc.operational_origin,expires_at:1800000300});
     if(path==='/api/owner/workspace/stage')return reply(202,{version:1,state:'awaiting_local_approval',expires_at:1800000120});
     if(path.endsWith('/challenge'))return reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),issuer:doc.shell_origin,host_uid:host,operational_origin:doc.operational_origin,...binding,expires_at:1800000120});
-    if(path.endsWith('/issue')){const token=n.toUpperCase().repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
+    if(path.endsWith('/issue')){const token=(options.connector&&issueCount++ ? 'R' : n.toUpperCase()).repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
     if(init.headers.Authorization!=='Bearer '+tokens.get(n))return reply(403,{state:'denied'});
     if(path.endsWith('/status'))return reply(200,ready());
     if(path.endsWith('/renew')){const token='R'.repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
@@ -2817,9 +2817,9 @@ function framedPage(ui) {
 }
 // One localStorage per test, restored once after every landing in it closes (t.after runs first-in, first-out).
 const landingStorage=new WeakMap();
-function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry}={}) {
+function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry,connector}={}) {
   if(!landingStorage.has(t)){const restore=stubLocalStorage();landingStorage.set(t,[]);t.after(()=>{for(const close of landingStorage.get(t))close();restore();});}
-  const h=harness({references}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
+  const h=harness({references,connector}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
   if(metadata)h.metadata=metadata;
   if(browser)h.api.dispose();
   const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,savedEntry}):h.api;
@@ -5531,4 +5531,55 @@ test('an older parts read draws as today',async t=>{
     const bad=await partsWorkspace(t,{answer:partsAnswer({provider})});
     assert.equal(bad.parts(),undefined,JSON.stringify(provider));
   }
+});
+
+test('the read-only browser workspace keeps the board through fresh website proof and exposes expiry', async t => {
+  const l = landing(t, { connector: true });
+  await l.workspace.checkAccount(); await flush();
+  assert.equal(await l.workspace.act(0,'connect'), true);
+  await flush();
+  assert.deepEqual(l.shownCards(), ['a.example.test · Connected · Read-only']);
+  assert.equal(l.frame.page.attributes['data-workspace-view'], undefined);
+  assert.equal(l.panel(), undefined);
+  const fleets = await l.workspace.jget('/api/fleets');
+  assert.equal(fleets.data.fleets.length, 1);
+  const room = fleets.data.fleets[0].alias;
+  assert.equal(await l.workspace.interactionContext(room), null);
+  const stream = l.workspace.createEventSource('/api/stream'), invalidations = [];
+  stream.onmessage = event => {
+    if (JSON.parse(event.data).stream_changed) invalidations.push('resync');
+  };
+  await flush();
+  assert.deepEqual(invalidations, ['resync'], 'true startup still asks the board to resync');
+  const previousStream = l.h.streams[0];
+  previousStream.control.enqueue(new TextEncoder().encode('id: 5\ndata: {"rows":[]}\n\n'));
+  await flush();
+
+  l.h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});
+  l.h.time = 100000;
+  l.h.timer(100000);
+  await flush();
+  assert.equal(l.h.calls.filter(c => c.url.endsWith('/session-assertion')).length, 2);
+  assert.equal(l.h.calls.filter(c => c.url.endsWith('/renew')).length, 0);
+  assert.equal(l.h.streams.at(-1).init.headers['Last-Event-ID'], '5');
+  assert.deepEqual(invalidations, ['resync'], 'verified rotation leaves loaded Tasks history and position alone');
+  const [initial, refresh] = l.h.calls.filter(c => c.url.endsWith('/issue'));
+  assert.equal(JSON.parse(initial.init.body).replace_token, undefined);
+  assert.equal(JSON.parse(refresh.init.body).replace_token, 'A'.repeat(43));
+  assert.equal(l.h.calls.filter(c => /\/connected\/(setup|actions)\//.test(c.url)).length, 0);
+  assert.equal(l.frame.page.attributes['data-workspace-view'], undefined);
+  assert.deepEqual((await l.workspace.jget('/api/fleets')).data.fleets, fleets.data.fleets);
+  assert.equal(l.h.calls.findLast(c => c.url.endsWith('/read/fleets')).init.headers.Authorization,
+    'Bearer ' + 'R'.repeat(42) + 'A');
+
+  l.h.ui.document.visibilityState = 'hidden';
+  l.h.ui.listeners.get('visibilitychange')();
+  l.h.time = 220000;
+  l.h.timer(120000);
+  assert.deepEqual(l.shownCards(), ['a.example.test · Session expired']);
+  assert.equal(l.h.calls.filter(c => c.url.endsWith('/session-assertion')).length, 2);
+  const before = l.h.calls.length;
+  assert.notEqual((await l.workspace.jget('/api/summary')).state, 'ok');
+  assert.equal(l.h.calls.length, before, 'expiration closes the read gate before network dispatch');
+  stream.close();
 });

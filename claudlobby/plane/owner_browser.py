@@ -176,7 +176,8 @@ async def _action_json(receive: Receive) -> dict:
 
 class _OwnerBrowser:
     def __init__(self, root: Path, verify_principal: PrincipalVerifier, expected_origin: str,
-                 *, sampler=None, package=None, workspace_bootstrap=None, pairing_origin=None):
+                 *, sampler=None, package=None, workspace_bootstrap=None, pairing_origin=None,
+                 verify_connected_peer=None):
         if pairing_origin is not None and workspace_bootstrap is not None:
             raise ValueError("pairing mode cannot include workspace bootstrap")
         self.origin, self.authority = _origin(expected_origin)
@@ -213,7 +214,8 @@ class _OwnerBrowser:
                 verify_principal=self.verify_principal)
             from .owner_connected_http import ConnectedReadHTTP
             self.connected_reads = ConnectedReadHTTP(self.access, config=workspace_bootstrap,
-                authority=self.authority, verify_principal=self.verify_principal, read_app=self.read_app)
+                authority=self.authority, verify_principal=self.verify_principal, read_app=self.read_app,
+                verify_connected_peer=verify_connected_peer)
             self.connected_reads.keys = self.workspace_bootstrap.keys
             from .owner_connected_actions_http import ConnectedActionsHTTP
             self.connected_actions = ConnectedActionsHTTP(self.access, config=workspace_bootstrap,
@@ -536,7 +538,7 @@ class _OwnerBrowser:
 
 def create_owner_browser_app(root: Path, *, verify_principal: PrincipalVerifier,
                              expected_origin: str, sampler=None, package=None, workspace_bootstrap=None,
-                             pairing_origin=None):
+                             pairing_origin=None, verify_connected_peer=None):
     """Internal same-origin lifecycle plus protected canonical reads.
 
     Never initializes authority or exposes local pairing confirmation, grants,
@@ -546,4 +548,5 @@ def create_owner_browser_app(root: Path, *, verify_principal: PrincipalVerifier,
     HTTPS origin is explicit even when the trusted proxy forwards local HTTP.
     """
     return _OwnerBrowser(root, verify_principal, expected_origin, sampler=sampler,
-                         package=package, workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)
+                         package=package, workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin,
+                         verify_connected_peer=verify_connected_peer)

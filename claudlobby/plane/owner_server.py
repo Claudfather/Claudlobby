@@ -242,10 +242,11 @@ def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path 
         if workspace_issuer is not None or workspace_origin is not None:
             from .owner_workspace_http import WorkspaceBootstrapConfig
             workspace_bootstrap = WorkspaceBootstrapConfig(workspace_issuer, workspace_origin)
-        app = create_owner_browser_app(root, expected_origin=origin,
-            verify_principal=ServePrincipalVerifier(tailscale_binary=Path(tailscale_binary),
-                tailscale_socket=tailscale_socket),
-            package=package, workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)
+        verifier = ServePrincipalVerifier(tailscale_binary=Path(tailscale_binary),
+                                          tailscale_socket=tailscale_socket)
+        app = create_owner_browser_app(root, expected_origin=origin, verify_principal=verifier,
+            verify_connected_peer=verifier.connected_peer, package=package,
+            workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)
     except AccessUnavailable:
         if workspace_bootstrap is not None:
             raise OwnerServerConfigurationError(

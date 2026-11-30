@@ -16,11 +16,13 @@ import asyncio
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import stat
 
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef
+from .owner_connector import ConnectorPeer
 
 _CONTROL_URL = "https://controlplane.tailscale.com"
 _NAMESPACE = "tailscale:controlplane.tailscale.com"
@@ -83,6 +85,11 @@ def _human(whois: dict, source) -> PrincipalRef:
     # list / false expiry is equivalent; malformed values never become human.
     if node.get("Tags", []) != [] or node.get("Expired", False) is not False:
         raise AccessDenied("owner_identity_not_human")
+    _require_source(node, source)
+    return PrincipalRef(_NAMESPACE, str(uid))
+
+
+def _require_source(node, source):
     addresses = node.get("Addresses")
     if not isinstance(addresses, list) or not 1 <= len(addresses) <= 32:
         raise AccessDenied("owner_identity_source_mismatch")
@@ -99,7 +106,23 @@ def _human(whois: dict, source) -> PrincipalRef:
             raise ValueError
     except ValueError:
         raise AccessDenied("owner_identity_source_mismatch") from None
-    return PrincipalRef(_NAMESPACE, str(uid))
+
+
+def _connected_peer(whois: dict, source) -> PrincipalRef | ConnectorPeer:
+    node = whois.get("Node")
+    if isinstance(node, dict) and "Tags" in node and node["Tags"] != []:
+        tags = node["Tags"]
+        if (type(tags) is not list or not 1 <= len(tags) <= 32
+                or any(type(tag) is not str or not re.fullmatch(r"tag:[A-Za-z0-9-]{1,64}", tag)
+                       for tag in tags)
+                or node.get("Expired", False) is not False):
+            raise AccessDenied("owner_identity_not_connector")
+        _require_source(node, source)
+        try:
+            return ConnectorPeer(node.get("StableID"))
+        except ValueError:
+            raise AccessDenied("owner_identity_not_connector") from None
+    return _human(whois, source)
 
 
 async def _bounded_read(stream, limit: int) -> bytes:
@@ -212,9 +235,9 @@ class NativePrincipalResolver:
         if prefs.get("ControlURL") != _CONTROL_URL:
             raise AccessDenied("owner_identity_control_refused")
 
-    async def _admit(self, source) -> PrincipalRef:
+    async def _admit(self, source, classify=_human):
         await self._realm()
-        identity = _human(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
+        identity = classify(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
         await self._realm()
         return identity
 
@@ -256,3 +279,7 @@ class ServePrincipalVerifier(NativePrincipalResolver):
     """The unchanged private-UDS/XFF transport boundary; never an SSH adapter."""
     async def __call__(self, scope) -> PrincipalRef:
         return await self.resolve(_source_ip(scope))
+
+    async def connected_peer(self, scope) -> PrincipalRef | ConnectorPeer:
+        source = _source_ip(scope)
+        return await self._bounded(lambda: self._admit(source, _connected_peer))
