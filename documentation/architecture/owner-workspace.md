@@ -143,6 +143,32 @@ be outside `state/plane`; existing hosts retain their original socket default.
 After first activation, continue using the explicit original socket if Serve is
 configured for that path; no socket is moved automatically.
 
+### Serve target: the owner relay
+
+Tailscale Serve does not point at the owner socket. Its target is the
+root-owned relay socket `/run/claudlobby-owner-<uid>.sock` (owner and group
+root, mode 0600). A relay reaches the account's own listener
+(`state/owner/owner.sock` under its home) as that account. The root preparation
+bundle (`linux-system-v1.sh`) installs two system units per account uid in its
+System tools step, then reloads the system manager and enables the socket:
+
+- `claudlobby-owner-relay-<uid>.socket` listens on the relay socket.
+- `claudlobby-owner-relay-<uid>.service` runs `systemd-socket-proxyd` as the
+  account, with no new privileges, no network beyond Unix sockets and an empty
+  capability set.
+
+The Serve step refuses (`relay_unavailable`) unless both unit files are exactly
+as written, the socket unit is active and the socket is root-owned with mode
+0600. A Serve route that still holds the previous target for the same home is
+replaced by that step; any other route on port 443 is refused as before. The
+owner service itself is unchanged.
+
+To remove the relay by hand: `systemctl disable --now
+claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
+delete the two files in `/etc/systemd/system/`, then `systemctl
+daemon-reload`. Point Serve elsewhere (or reset it) first, or the route has no
+target.
+
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner
 before ingest or bots start, then permanently retires the preparation marker.

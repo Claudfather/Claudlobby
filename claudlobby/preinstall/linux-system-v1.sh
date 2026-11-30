@@ -64,6 +64,14 @@ DISCLOSURE = ("Native apt resolves, downloads, verifies and installs the exact l
     "or restart services. Earlier hooks may execute even if our verifier refuses. Local "
     "conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may "
     "start that accounts enabled user services. No automatic repair, rollback or replay.")
+# Serve target is a root-owned socket; a relay reaches the account listener as that account.
+RELAY_PROXY = "/usr/lib/systemd/systemd-socket-proxyd"
+RELAY_DIR = Path("/etc/systemd/system")
+RELAY_RUN = "/run"
+RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
+RELAY_SAFE = re.compile(r"[A-Za-z0-9._/-]+")
+RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs as the selected account, then "
+    "reloads the system manager (systemctl daemon-reload) and enables the socket.")
 TEAM = "claudlobby"
 TEAM_HOME = "/home/claudlobby"
 TEAM_DISCLOSURE = ("Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby "
@@ -589,18 +597,127 @@ def serve_schema(value, service=False):
         require(type(value["Tun"]) is bool, "unknown_serve_schema")
 
 
-def ingress_after(old, dns, home):
+def ingress_after(old, dns, home, uid):
     value = {} if old is None else decode(canonical(old)); serve_schema(value)
     target = dns + ":443"
+    require(type(uid) is int and uid > 0, "invalid_request")
     require(not (value.get("AllowFunnel") or {}).get(target), "target_funnel_refused")
     desired_tcp = {"HTTPS": True}
-    desired_web = {"Handlers": {"/": {"Proxy": "unix:" + home + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}
+    desired_web = {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-" + str(uid) + ".sock"}}}
+    prior_web = {"Handlers": {"/": {"Proxy": "unix:" + home + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}
     tcp = value.get("TCP") or {}; web = value.get("Web") or {}
     require("443" not in tcp or tcp["443"] == desired_tcp, "occupied_443")
-    require(all(not key.endswith(":443") or key == target and entry == desired_web for key, entry in web.items()), "occupied_443")
+    require(all(not key.endswith(":443") or key == target and entry in (desired_web, prior_web) for key, entry in web.items()), "occupied_443")
     value["TCP"] = dict(tcp); value["TCP"]["443"] = desired_tcp
     value["Web"] = dict(web); value["Web"][target] = desired_web
     return value
+
+
+def relay_socket(uid):
+    return RELAY_RUN + "/claudlobby-owner-" + str(uid) + ".sock"
+
+
+def relay_units(uid, account, home):
+    # One pure source for both unit files: name to exact text.
+    require(type(uid) is int and uid > 0 and type(account) is str and type(home) is str
+            and home.startswith("/") and RELAY_SAFE.fullmatch(account) and RELAY_SAFE.fullmatch(home),
+            "relay_path_unsupported")
+    stem = "claudlobby-owner-relay-" + str(uid)
+    sock = stem + ".socket"
+    return {sock: "[Socket]\nListenStream=" + relay_socket(uid) + "\nSocketUser=root\nSocketGroup=root\n"
+                  "SocketMode=0600\nDirectoryMode=0755\nAccept=no\nRemoveOnStop=yes\n\n"
+                  "[Install]\nWantedBy=sockets.target\n",
+            stem + ".service": "[Unit]\nRequires=" + sock + "\nAfter=" + sock + "\n\n[Service]\nUser=" + account
+                  + "\nExecStart=" + RELAY_PROXY + " " + home + RELAY_TAIL + "\nNoNewPrivileges=yes\n"
+                  "RestrictAddressFamilies=AF_UNIX\nPrivateNetwork=yes\nCapabilityBoundingSet=\n"}
+
+
+def relay_proxy():
+    info = lstat(RELAY_PROXY)
+    require(info is not None, "relay_proxy_missing")
+    trusted_parents(Path(RELAY_PROXY))
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_mode & 0o111
+            and not info.st_mode & 0o022, "relay_proxy_missing")
+
+
+def relay_state(uid, account, home):
+    # present: both files exactly ours; install: both absent; else relay_custom.
+    found = []
+    for name, text in relay_units(uid, account, home).items():
+        path = RELAY_DIR / name
+        trusted_parents(path)
+        try:
+            raw = read_file(path, mode=0o644)
+        except FileNotFoundError:
+            found.append(False); continue
+        except (OSError, Refusal):
+            raise Refusal("relay_custom") from None
+        require(raw == text.encode("ascii"), "relay_custom")
+        found.append(True)
+    require(all(found) or not any(found), "relay_custom")
+    return "present" if all(found) else "install"
+
+
+def relay_plan(selection):
+    relay_proxy()
+    units = relay_units(selection["uid"], selection["account"], selection["home"])
+    return {"units": {name: hashlib.sha256(text.encode("ascii")).hexdigest() for name, text in units.items()},
+            "state": relay_state(selection["uid"], selection["account"], selection["home"])}
+
+
+def relay_running(uid):
+    # The socket unit is active and its socket is root-owned, mode 0600.
+    try:
+        if unit_state("claudlobby-owner-relay-" + str(uid) + ".socket").get("ActiveState") != "active":
+            return False
+        path = relay_socket(uid)
+        trusted_parents(Path(path))
+        info = lstat(path)
+        return (info is not None and stat.S_ISSOCK(info.st_mode) and info.st_uid == OWNER and info.st_gid == 0
+                and stat.S_IMODE(info.st_mode) == 0o600)
+    except (OSError, Refusal):
+        return False
+
+
+def relay_ready(uid, account, home):
+    relay_proxy()
+    require(relay_state(uid, account, home) == "present" and relay_running(uid), "relay_unavailable")
+
+
+def relay_install(uid, account, home):
+    for name, text in relay_units(uid, account, home).items():
+        path = RELAY_DIR / name
+        trusted_parents(path)
+        fd, temporary = tempfile.mkstemp(prefix=".claudlobby-", dir=RELAY_DIR)
+        try:
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(text.encode("ascii")); stream.flush(); os.fsync(stream.fileno())
+            try:
+                os.link(temporary, path)  # refuses a target that appeared meanwhile
+            except FileExistsError:
+                raise Refusal("relay_custom") from None
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+
+
+def relay_activate(selection, planned):
+    uid, account, home = selection["uid"], selection["account"], selection["home"]
+    require(relay_state(uid, account, home) == planned, "relay_custom")
+    socket_unit = "claudlobby-owner-relay-" + str(uid) + ".socket"
+    if planned == "install":
+        relay_install(uid, account, home)
+        require(native(["/usr/bin/systemctl", "daemon-reload"], effect=True) == 0, "relay_failed")
+        require(relay_state(uid, account, home) == "present", "relay_custom")
+    if planned == "install" or not relay_running(uid):
+        require(native(["/usr/bin/systemctl", "enable", "--now", socket_unit], effect=True) == 0, "relay_failed")
+    require(relay_running(uid), "relay_postcondition_unproved")
 
 
 def lookup(function, key):
@@ -838,18 +955,21 @@ def inspect_plan(kind, selection, api):
     if kind == "ingress":
         etag, before = api_get(api, "serve-config")
         require(type(etag) is str and 0 < len(etag) <= 256 and "\r" not in etag and "\n" not in etag, "missing_etag")
-        after = ingress_after(before, bound["dns"], selection["home"])
+        relay_ready(selection["uid"], selection["account"], selection["home"])
+        after = ingress_after(before, bound["dns"], selection["home"], selection["uid"])
         return {"kind": kind, "binding": bound, "before": before, "etag": etag,
                 "after": after, "no_op": before == after,
-                "disclosure": "One native Serve CAS publishes the fixed selected-user Unix target. That user controls its listener. Config ETag CAS is atomic; native profile selection is checked before/after, not jointly atomic. The selected administrator must keep the native profile stable during setup. Browser reachability and native principal are unproved."}
+                "disclosure": "One native Serve CAS publishes the root-owned relay socket. The relay reaches the listener of the selected user as that user. Config ETag CAS is atomic; native profile selection is checked before/after, not jointly atomic. The selected administrator must keep the native profile stable during setup. Browser reachability and native principal are unproved."}
     manager = manager_plan(selection)
     if kind == "index-refresh":
         package_health()
         return {"kind": kind, "binding": bound, "manager": manager, "apt": apt_configuration(),
                 "disclosure": "Explicit apt-get update changes package indices and executes configured apt update hooks. It does not install packages."}
-    plan = {"kind": kind, "binding": bound, "packages": package_plan(), "manager": manager, "disclosure": DISCLOSURE}
+    plan = {"kind": kind, "binding": bound, "packages": package_plan(), "manager": manager,
+            "relay": relay_plan(selection), "disclosure": DISCLOSURE}
     if team:
         plan.update(login=login, disclosure=DISCLOSURE + " " + TEAM_DISCLOSURE)
+    plan["disclosure"] += " " + RELAY_DISCLOSURE
     return plan
 
 
@@ -1079,7 +1199,8 @@ def private_worker(request_id, source, api):
             rc = native(apt_base() + ["update"], effect=True)
         else:
             packages = record["proposal"]["packages"]
-            require(package_plan() == packages and manager_plan(record["selection"]) == record["proposal"]["manager"], "proposal_changed")
+            require(package_plan() == packages and manager_plan(record["selection"]) == record["proposal"]["manager"]
+                    and relay_plan(record["selection"]) == record["proposal"]["relay"], "proposal_changed")
             if team:
                 login = team_block(record["selection"], "system", api)
                 require(login == record["proposal"].get("login"), "proposal_changed")
@@ -1117,6 +1238,7 @@ def private_worker(request_id, source, api):
             if not manager["linger"] or any(v.get("ActiveState") != "active" for v in manager_runtime(record["selection"]).values()):
                 require(native(["/usr/bin/loginctl", "enable-linger", record["selection"]["account"]], effect=True) == 0, "linger_failed")
             record["manager_observation"] = wait_manager(record["selection"], manager)
+            relay_activate(record["selection"], record["proposal"]["relay"]["state"])
         require(rc == 0, "native_effect_failed"); package_health()
         record["state"] = "completed"
     except Exception as exc:

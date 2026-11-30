@@ -236,7 +236,8 @@ def test_fixed_root_exception_does_not_grow_into_bot_supervision():
     current = {name: source.count(f'"/usr/bin/{name}"') for name in ("systemctl", "systemd-run", "loginctl", "launchctl")}
     # The team account (16-02 C2): one fixed useradd, and no other account tool.
     current["/usr/sbin/useradd"] = source.count('"/usr/sbin/useradd"')
-    assert current == {"systemctl": 2, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
+    # Two more systemctl calls: the owner relay's daemon-reload and enable --now.
+    assert current == {"systemctl": 4, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
     tools = ("useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chage", "passwd",
              "chpasswd", "adduser", "deluser", "newusers")
     assert re.findall(r'"/usr/s?bin/(' + "|".join(tools) + r')"', source) == ["useradd"]

@@ -353,7 +353,8 @@ is not checked, because an ordinary account cannot read it. The answer is
 `exact` when the daemon is `Running` with `TUN`, at the `Version` the root card
 admits, its own `PublicKey` is the named key, its DNS name is a `ts.net` name
 listed in `CertDomains`, and Serve already holds exactly what the card would set
-for this account: the card's own predicate (`ingress_after`), copied byte for
+for this account and uid (the root-owned relay socket for that uid, see
+`owner-workspace.md`): the card's own predicate (`ingress_after`), copied byte for
 byte and held to the original by a test. Routes on other ports do not matter, as
 they do not to the card. `exact` means only that the card could not change
 Serve, not that the card would succeed or that a root ingress receipt exists,

@@ -108,13 +108,13 @@ def test_apt3_hook_checks_exact_package_version_architecture_and_actions():
 def test_null_serve_and_other_routes_are_preserved_with_fixed_owner_socket():
     module = payload()
     expected = {"TCP": {"443": {"HTTPS": True}}, "Web": {"fixture.example.ts.net:443": {
-        "Handlers": {"/": {"Proxy": "unix:/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}}}
-    assert module.ingress_after(None, "fixture.example.ts.net", "/home/user") == expected
+        "Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1001.sock"}}}}}
+    assert module.ingress_after(None, "fixture.example.ts.net", "/home/user", 1001) == expected
     old = {"TCP": {"8443": {"HTTPS": True}}, "Web": {"other.example.ts.net:8443": {
         "Handlers": {"/": {"Text": "other"}}}}, "AllowFunnel": {"other.example.ts.net:8443": True},
         "Services": {"svc:other": {"Tun": True}}}
     before = copy.deepcopy(old)
-    after = module.ingress_after(old, "fixture.example.ts.net", "/home/user")
+    after = module.ingress_after(old, "fixture.example.ts.net", "/home/user", 1001)
     assert old == before
     assert after["AllowFunnel"] == old["AllowFunnel"] and after["Services"] == old["Services"]
     assert after["TCP"]["8443"] == old["TCP"]["8443"]
@@ -129,7 +129,7 @@ def test_null_serve_and_other_routes_are_preserved_with_fixed_owner_socket():
 def test_serve_refuses_unknown_schema_foreground_funnel_and_443_conflicts(old):
     module = payload()
     with pytest.raises(module.Refusal):
-        module.ingress_after(old, "fixture.example.ts.net", "/home/user")
+        module.ingress_after(old, "fixture.example.ts.net", "/home/user", 1001)
 
 
 def root_fixture(module, tmp_path, monkeypatch, kind="system"):
@@ -147,7 +147,10 @@ def root_fixture(module, tmp_path, monkeypatch, kind="system"):
     monkeypatch.setattr(module, "binding", lambda selected, api: {"selection": selected, "dns": "fixture.example.ts.net"})
     plan = {"kind": kind, "binding": {"selection": selection(), "dns": "fixture.example.ts.net"}}
     if kind == "system":
-        plan.update(packages={"actions": [], "seeds": []}, manager={"linger": False, "units": {}, "ordinary_user_bus": "unproved"})
+        plan.update(packages={"actions": [], "seeds": []}, manager={"linger": False, "units": {}, "ordinary_user_bus": "unproved"},
+                    relay={"units": {}, "state": "present"})
+        monkeypatch.setattr(module, "relay_plan", lambda selected: copy.deepcopy(plan["relay"]))
+        monkeypatch.setattr(module, "relay_activate", lambda selected, planned: None)
     monkeypatch.setattr(module, "inspect_plan", lambda selected_kind, selected, api: copy.deepcopy(plan))
     monkeypatch.setattr(module, "package_health", lambda: {})
     monkeypatch.setattr(module, "derive_selection", lambda selected, api: selection())
@@ -226,7 +229,7 @@ def test_private_receipt_files_refuse_redirected_or_foreign_storage(tmp_path, mo
 
 def test_ingress_one_original_etag_post_with_whole_after_compare_and_no_socket_probe(tmp_path, monkeypatch):
     module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
-    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"])
+    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"], 1001)
     plan.update(before=None, etag="original-etag", after=after)
     calls = []
     def api(method, endpoint, body=None, etag=None):
@@ -243,7 +246,7 @@ def test_ingress_one_original_etag_post_with_whole_after_compare_and_no_socket_p
 @pytest.mark.parametrize("outcome", ["412", "lost", "changed"])
 def test_ingress_conflict_unknown_and_whole_state_drift_are_never_retried(tmp_path, monkeypatch, outcome):
     module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
-    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"])
+    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"], 1001)
     plan.update(before=None, etag="approved-original", after=after)
     posts = []
     def api(method, endpoint, body=None, etag=None):
@@ -352,7 +355,7 @@ def test_private_worker_refuses_artifact_substitution_before_native_effect(tmp_p
 
 def test_ingress_existing_exact_route_is_observed_without_another_post(tmp_path, monkeypatch):
     module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
-    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"])
+    after = module.ingress_after(None, "fixture.example.ts.net", selection()["home"], 1001)
     plan.update(before=after, after=after, etag="unchanged", no_op=True)
     def api(method, endpoint, body=None, etag=None):
         assert method == "GET", "an exact existing route must never be rewritten"
@@ -960,6 +963,11 @@ def native_root(module, monkeypatch, accounts=None, units=None, effects=None):
     monkeypatch.setattr(module.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(module.pwd, "getpwnam", entry)
     monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    # The relay's own files, units and socket have their tests below; here it is as installed.
+    monkeypatch.setattr(module, "relay_proxy", lambda: None)
+    monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "install")
+    monkeypatch.setattr(module, "relay_ready", lambda uid, account, home: None)
+    monkeypatch.setattr(module, "relay_activate", lambda selection, planned: None)
     monkeypatch.setattr(module.Path, "read_text", lambda path: 'ID=ubuntu\nVERSION_ID="24.04"\n'
                         if str(path) == "/etc/os-release" else pytest.fail(f"unexpected read {path}"))
     monkeypatch.setattr(module.Path, "read_bytes", lambda path: b"synthetic-machine"
@@ -1215,11 +1223,11 @@ def test_an_absent_team_account_gets_a_create_proposal(computer):
     team = {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME, "node_key": NODE_KEY, "profile_id": "p001"}
     assert record["selection"] == team and record["proposal"]["binding"]["selection"] == team
     proposal = record["proposal"]
-    assert set(proposal) == {"kind", "binding", "packages", "manager", "disclosure", "login"}
+    assert set(proposal) == {"kind", "binding", "packages", "manager", "relay", "disclosure", "login"}
     assert list(proposal["login"]) == ["account", "uid", "gid", "home", "shell", "state"]
     assert proposal["login"] == {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME,
                                  "shell": "/bin/bash", "state": "create"}
-    assert proposal["disclosure"] == module.DISCLOSURE + " " + module.TEAM_DISCLOSURE
+    assert proposal["disclosure"] == module.DISCLOSURE + " " + module.TEAM_DISCLOSURE + " " + module.RELAY_DISCLOSURE
     assert "Setup never removes this account." in proposal["disclosure"]
     assert "serve-config" in computer.daemon.reads and computer.effects == []
     # Only the team's system proposal carries the block.
@@ -1655,7 +1663,7 @@ def test_the_team_route_needs_a_conforming_account(computer):
     computer.add_team(1500)
     proposal = computer.inspect(kind="ingress", uid=1500)["proposal"]
     assert "login" not in proposal and proposal["after"]["Web"][DNS + ":443"]["Handlers"]["/"]["Proxy"] == (
-        "unix:" + TEAM_HOME + "/.local/share/claudlobby-browser/data/state/owner/owner.sock")
+        "unix:/run/claudlobby-owner-1500.sock")
     computer.users["claudlobby"]["pw_shell"] = "/bin/sh"
     computer.write()
     with pytest.raises(computer.module.Refusal) as error:
@@ -1722,10 +1730,314 @@ def test_the_leaf_and_its_root_command_stay_within_their_bounds():
     import base64
     leaf = SCRIPT.read_bytes()
     entry = (ROOT / "claudlobby/preinstall/linux-system-entry-v1.sh").read_text()
-    assert len(leaf) <= 61440
+    assert len(leaf) <= 77824
     # The website's carrier sends one command, a single argument to the
     # login shell: sh -c '<entry>' linux-system <verb> <base64 leaf>.
     for verb in ("inspect", "apply", "status"):
         command = ("sh -c '" + entry.replace("'", "'\\''") + "' linux-system " + verb + " "
                    + base64.b64encode(leaf).decode("ascii"))
         assert len(command.encode()) < 131072
+
+
+# The owner relay: two root-owned system units per account uid. Serve targets
+# the root-owned relay socket; the relay reaches the account listener as that account.
+
+def relay_texts(module, uid=1001, account="fixture", home="/home/user"):
+    return {name: text.encode() for name, text in module.relay_units(uid, account, home).items()}
+
+
+def test_relay_units_are_one_exact_text():
+    module = payload()
+    units = module.relay_units(1001, "fixture", "/home/user")
+    assert module.RELAY_PROXY == "/usr/lib/systemd/systemd-socket-proxyd"
+    assert list(units) == ["claudlobby-owner-relay-1001.socket", "claudlobby-owner-relay-1001.service"]
+    assert units["claudlobby-owner-relay-1001.socket"] == (
+        "[Socket]\nListenStream=/run/claudlobby-owner-1001.sock\nSocketUser=root\nSocketGroup=root\n"
+        "SocketMode=0600\nDirectoryMode=0755\nAccept=no\nRemoveOnStop=yes\n\n[Install]\nWantedBy=sockets.target\n")
+    service = units["claudlobby-owner-relay-1001.service"]
+    assert service == (
+        "[Unit]\nRequires=claudlobby-owner-relay-1001.socket\nAfter=claudlobby-owner-relay-1001.socket\n\n"
+        "[Service]\nUser=fixture\nExecStart=/usr/lib/systemd/systemd-socket-proxyd "
+        "/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock\nNoNewPrivileges=yes\n"
+        "RestrictAddressFamilies=AF_UNIX\nPrivateNetwork=yes\nCapabilityBoundingSet=\n")
+    assert "Group=" not in service.replace("SocketGroup=", "") and "ProtectHome" not in service
+
+
+@pytest.mark.parametrize("account, home", [("fixture", "/home/us er"), ("fixture", "/home/%h"), ("fixture", "/home/us$er"),
+    ("fixture", "/home/user\n[Service]"), ("fix%ture", "/home/user"), ("fix ture", "/home/user"),
+    ("fixture", "relative/home"), ("fixture", ""), ("", "/home/user"), ("fixture", '/home/"q"')])
+def test_relay_units_refuse_paths_that_systemd_would_expand_or_split(account, home):
+    module = payload()
+    with pytest.raises(module.Refusal) as error:
+        module.relay_units(1001, account, home)
+    assert error.value.code == "relay_path_unsupported"
+
+
+@pytest.fixture
+def relay_root(tmp_path, monkeypatch):
+    """The real relay checks over a directory the test account owns."""
+    module = payload()
+    etc = tmp_path / "etc"; etc.mkdir(mode=0o755)
+    monkeypatch.setattr(module, "RELAY_DIR", etc)
+    monkeypatch.setattr(module, "OWNER", os.geteuid())
+    monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    proxy = tmp_path / "proxyd"; proxy.write_bytes(b"#!/bin/sh\n"); proxy.chmod(0o755)
+    monkeypatch.setattr(module, "RELAY_PROXY", str(proxy))
+    module.etc = etc
+    return module
+
+
+def put(module, **changes):
+    for name, raw in {**relay_texts(module), **changes}.items():
+        if raw is None:
+            continue
+        path = module.etc / name; path.write_bytes(raw); path.chmod(0o644)
+
+
+def test_relay_state_install_present_and_custom(relay_root):
+    module = relay_root
+    plan = module.relay_plan(selection())
+    assert plan["state"] == "install" and set(plan["units"]) == set(relay_texts(module))
+    import hashlib
+    assert plan["units"] == {name: hashlib.sha256(raw).hexdigest() for name, raw in relay_texts(module).items()}
+    put(module)
+    assert module.relay_plan(selection())["state"] == "present"
+
+
+@pytest.mark.parametrize("case", ["one_file", "other_bytes", "mode", "symlink", "hardlink"])
+def test_relay_state_refuses_anything_else_as_custom(relay_root, case):
+    module = relay_root
+    texts = relay_texts(module)
+    first, second = list(texts)
+    if case == "one_file":
+        put(module, **{second: None})
+    elif case == "other_bytes":
+        put(module, **{second: texts[second] + b"X-Extra=1\n"})
+    else:
+        put(module)
+        path = module.etc / second
+        if case == "mode":
+            path.chmod(0o664)
+        elif case == "symlink":
+            other = module.etc / "elsewhere"; path.rename(other); path.symlink_to(other)
+        else:
+            os.link(path, module.etc / "second-name")
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_custom"
+
+
+def test_relay_proxy_must_be_a_root_owned_executable(relay_root, tmp_path, monkeypatch):
+    module = relay_root
+    module.relay_proxy()
+    (tmp_path / "proxyd").chmod(0o644)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_proxy_missing"
+    monkeypatch.setattr(module, "RELAY_PROXY", str(tmp_path / "absent"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_plan(selection())
+    assert error.value.code == "relay_proxy_missing"
+
+
+def sock_node(mode=0o600, uid=0, gid=0, kind=None):
+    import stat
+    from types import SimpleNamespace
+    return SimpleNamespace(st_mode=(kind or stat.S_IFSOCK) | mode, st_uid=uid, st_gid=gid, st_nlink=1)
+
+
+
+
+
+
+def test_the_worker_writes_reloads_enables_and_proves_the_relay(relay_root, monkeypatch):
+    module = relay_root
+    nodes, active = {}, {}
+    owner = os.geteuid()
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": active.get(name, "inactive")})
+    ran = []
+
+    def native(argv, effect=False):
+        assert effect
+        # The files are on disk before the manager is told to read them.
+        ran.append((argv, sorted(p.name for p in module.etc.iterdir())))
+        if argv[1] == "enable":
+            nodes["/run/claudlobby-owner-1001.sock"] = sock_node(uid=owner, gid=0)
+            active["claudlobby-owner-relay-1001.socket"] = "active"
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    module.relay_activate(selection(), "install")
+    names = sorted(relay_texts(module))
+    assert [argv for argv, _ in ran] == [["/usr/bin/systemctl", "daemon-reload"],
+        ["/usr/bin/systemctl", "enable", "--now", "claudlobby-owner-relay-1001.socket"]]
+    assert all(files == names for _, files in ran)
+    for name, raw in relay_texts(module).items():
+        info = os.lstat(module.etc / name)
+        assert (module.etc / name).read_bytes() == raw and info.st_mode & 0o7777 == 0o644 and info.st_nlink == 1
+    assert sorted(p.name for p in module.etc.iterdir()) == names  # no temporary left behind
+    # Present and running: nothing written, nothing run.
+    ran.clear()
+    module.relay_activate(selection(), "present")
+    assert ran == []
+
+
+@pytest.mark.parametrize("fault", ["mode", "owner", "group", "not_a_socket", "inactive", "no_socket"])
+def test_the_worker_refuses_a_relay_it_cannot_prove(relay_root, monkeypatch, fault):
+    import stat
+    module = relay_root
+    owner = os.geteuid()
+    bad = {"mode": sock_node(0o666, owner), "owner": sock_node(0o600, owner + 1), "group": sock_node(0o600, owner, 5),
+           "not_a_socket": sock_node(0o600, owner, kind=stat.S_IFREG)}
+    nodes, active = {}, {}
+    monkeypatch.setattr(module, "lstat", lambda path: nodes.get(str(path)))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": active.get(name, "inactive")})
+
+    def native(argv, effect=False):
+        if argv[1] == "enable":
+            if fault != "no_socket":
+                nodes["/run/claudlobby-owner-1001.sock"] = bad.get(fault, sock_node(uid=owner))
+            if fault != "inactive":
+                active["claudlobby-owner-relay-1001.socket"] = "active"
+        return 0
+    monkeypatch.setattr(module, "native", native)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_postcondition_unproved"
+
+
+def test_the_worker_refuses_a_target_that_appeared_meanwhile(relay_root, monkeypatch):
+    module = relay_root
+    first = list(relay_texts(module))[1]
+    real = module.tempfile.mkstemp
+
+    def appears(*args, **kwargs):
+        (module.etc / first).write_bytes(b"other\n")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(module.tempfile, "mkstemp", appears)
+    monkeypatch.setattr(module, "native", lambda *a, **k: pytest.fail("no effect after a refused write"))
+    with pytest.raises(module.Refusal) as error:
+        module.relay_install(1001, "fixture", "/home/user")
+    assert error.value.code in ("relay_custom",)
+    assert (module.etc / first).read_bytes() == b"other\n"
+
+
+def test_a_failed_reload_or_enable_is_a_refusal_and_the_proposal_is_rechecked(relay_root, monkeypatch):
+    module = relay_root
+    monkeypatch.setattr(module, "native", lambda argv, effect=False: 1)
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_failed"
+    put(module)  # now present, but the approved state was install
+    with pytest.raises(module.Refusal) as error:
+        module.relay_activate(selection(), "install")
+    assert error.value.code == "relay_custom"
+
+
+def test_ingress_targets_the_relay_replaces_the_old_route_and_refuses_a_foreign_one():
+    module = payload()
+    dns, home = "fixture.example.ts.net", "/home/user"
+    relay = {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1001.sock"}}}
+    old = {"Handlers": {"/": {"Proxy": "unix:/home/user/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}
+    exact = {"TCP": {"443": {"HTTPS": True}}, "Web": {dns + ":443": relay}}
+    assert module.ingress_after(None, dns, home, 1001) == exact
+    assert module.ingress_after(exact, dns, home, 1001) == exact
+    assert module.ingress_after({"TCP": exact["TCP"], "Web": {dns + ":443": old}}, dns, home, 1001) == exact
+    for foreign in ({"Handlers": {"/": {"Proxy": "unix:/home/other/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}},
+                    {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-1002.sock"}}},
+                    {"Handlers": {"/": {"Text": "other"}}}):
+        with pytest.raises(module.Refusal) as error:
+            module.ingress_after({"Web": {dns + ":443": foreign}}, dns, home, 1001)
+        assert error.value.code == "occupied_443"
+    # The old route of another host is not this one's either.
+    with pytest.raises(module.Refusal):
+        module.ingress_after({"Web": {dns + ":443": old}}, dns, "/home/alice", 1001)
+
+
+@pytest.mark.parametrize("fault", ["absent", "custom", "inactive", "wrong_mode", "wrong_owner"])
+def test_ingress_inspect_refuses_without_a_conforming_relay(relay_root, monkeypatch, fault):
+    module = relay_root
+    owner = os.geteuid()
+    if fault != "absent":
+        put(module, **({list(relay_texts(module))[0]: b"[Socket]\n"} if fault == "custom" else {}))
+    node = {"wrong_mode": sock_node(0o666, owner), "wrong_owner": sock_node(0o600, owner + 1)}.get(fault, sock_node(0o600, owner))
+    monkeypatch.setattr(module, "lstat", lambda path: node if str(path).startswith("/run/") else os.lstat(path))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": "inactive" if fault == "inactive" else "active"})
+    with pytest.raises(module.Refusal) as error:
+        module.relay_ready(1001, "fixture", "/home/user")
+    assert error.value.code in (("relay_custom",) if fault == "custom" else ("relay_unavailable",))
+    if fault == "absent":
+        assert error.value.code == "relay_unavailable"
+
+
+def test_a_conforming_relay_is_ready(relay_root, monkeypatch):
+    module = relay_root
+    put(module)
+    owner = os.geteuid()
+    real = os.lstat
+    monkeypatch.setattr(module, "lstat", lambda path: sock_node(0o600, owner) if str(path).startswith("/run/") else real(path))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": "active"})
+    module.relay_ready(1001, "fixture", "/home/user")
+
+
+def test_ingress_inspect_asks_for_the_relay_before_proposing(monkeypatch):
+    module = payload(); native_root(module, monkeypatch)
+    def unavailable(uid, account, home):
+        raise module.Refusal("relay_unavailable")
+    monkeypatch.setattr(module, "relay_ready", unavailable)
+    derived = module.derive_selection(minimal_selection(), Daemon(module.NATIVE_VERSION))
+    with pytest.raises(module.Refusal) as error:
+        module.inspect_plan("ingress", derived, Daemon(module.NATIVE_VERSION))
+    assert error.value.code == "relay_unavailable"
+
+
+def test_the_system_proposal_carries_the_relay_block_and_its_disclosure(monkeypatch):
+    module = payload(); native_root(module, monkeypatch)
+    derived = module.derive_selection(minimal_selection(), Daemon(module.NATIVE_VERSION))
+    proposal = module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))
+    assert proposal["relay"]["state"] == "install" and len(proposal["relay"]["units"]) == 2
+    assert proposal["disclosure"].endswith(module.RELAY_DISCLOSURE)
+    assert "systemctl daemon-reload" in module.RELAY_DISCLOSURE
+    monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "present")
+    assert module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))["relay"]["state"] == "present"
+    def custom(uid, account, home):
+        raise module.Refusal("relay_custom")
+    monkeypatch.setattr(module, "relay_state", custom)
+    with pytest.raises(module.Refusal) as error:
+        module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))
+    assert error.value.code == "relay_custom"
+
+
+def test_the_worker_runs_the_relay_after_linger_and_a_plan_that_changed_refuses(tmp_path, monkeypatch):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch)
+    plan["relay"] = {"units": {}, "state": "install"}
+    record = module.execute("inspect", value, source, None)
+    record["state"] = "dispatched"; record["dispatch"] = {"boot_id": module.boot_id()}; module.save(record)
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda name: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "package_plan", lambda: plan["packages"])
+    manager = copy.deepcopy(plan["manager"])
+    monkeypatch.setattr(module, "manager_plan", lambda selected: copy.deepcopy(manager))
+    order = []
+    monkeypatch.setattr(module, "relay_activate", lambda selected, planned: order.append(("relay", planned)))
+    def native(argv, effect=False):
+        order.append(argv[1]); manager["linger"] = True; return 0
+    monkeypatch.setattr(module, "native", native)
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    assert module.load(value["request_id"])["state"] == "completed"
+    assert order == ["enable-linger", ("relay", "install")]
+
+
+def test_the_installers_serve_predicate_copy_is_the_leafs_own():
+    import ast
+    leaf = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1]
+    host = (ROOT / "claudlobby/preinstall/host-install-v1.sh").read_text()
+    copied = host.split("# BEGIN LINUX SYSTEM SERVE PREDICATE\n", 1)[1].split("# END LINUX SYSTEM SERVE PREDICATE", 1)[0]
+    original = {node.name: ast.get_source_segment(leaf, node) for node in ast.parse(leaf.split("# END EMBEDDED PYTHON", 1)[0]).body
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    for node in ast.parse(copied).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            assert ast.get_source_segment(copied, node) == original[node.name], node.name
+    assert "def ingress_after(old, dns, home, uid):" in copied
