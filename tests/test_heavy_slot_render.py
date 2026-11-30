@@ -699,3 +699,287 @@ def test_a_render_record_it_cannot_read_refuses(rs, text):
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
     assert r.returncode == 2 and not (rs.tmp / "ran").exists(), r.stderr
     assert "render-record" in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
+
+
+# --- what a render reaches ------------------------------------------------------
+# A render reaches only its page's own host: the profile composes the browser's
+# command line with its background networking off and every other host mapped to
+# nothing, whatever the caller passed, and refuses a browser run whose page it cannot
+# tell. A script starts a browser of its own and is not yet held: it runs as given,
+# reach "open". None of these starts a scope: a composition is a function, a refusal
+# comes before the slot, and a systemd-run that cannot make a scope still shows the
+# command the keeper would have started.
+
+hs_page = load_lib_module("heavy-slot")
+PAGE_MAP = "--host-resolver-rules=MAP * ^NOTFOUND"
+# a systemd-run that records what it was asked to start and makes no scope
+FAKE_SCOPE = """#!/bin/sh
+printf '%s\\n' "$@" > "$STUB_DIR/systemd-run-argv"
+echo 'Failed to connect to bus: No medium found' >&2
+exit 1
+"""
+# a browser that records the command line it was given
+STUB_BROWSER = """#!/bin/sh
+printf '%s\\n' "$@" > "$STUB_DIR/browser-argv"
+"""
+
+
+def _composed(*argv: str, allow: str = None):
+    return hs_page.compose_render(list(argv), allow)
+
+
+def _switches(out: list, name: str) -> list:
+    return [w for w in out if w.split("=", 1)[0] == name]
+
+
+def _stub(rs, name: str, text: str) -> None:
+    path = rs.tmp / "bin" / name
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+def _launcher_order(argv: list) -> list:
+    """The command line as Debian's chromium wrapper passes it on: each switch before
+    the first other word moves to the end, in order, and its own `--` is dropped
+    (the wrapper's option loop)."""
+    head, words, moved = argv[:1], list(argv[1:]), []
+    while words and words[0].startswith("--") and words[0] != "--":
+        moved.append(words.pop(0))
+    if words[:1] == ["--"]:
+        words.pop(0)
+    return head + words + moved
+
+
+def _wrapper(rs, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([str(WRAPPER), *args], env=rs.env, capture_output=True, text=True,
+                          timeout=60)
+
+
+def test_a_page_on_a_host_reaches_that_host_and_nothing_else():
+    out, reach, dropped = _composed("chromium", "--headless", "--dump-dom",
+                                    "http://127.0.0.1:8000/p")
+    assert reach == "page-host" and dropped == []
+    assert out[:4] == ["chromium", "--headless", "--dump-dom", "http://127.0.0.1:8000/p"]
+    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE 127.0.0.1"]
+    for flag in hs_page.RENDER_QUIET:
+        assert out.count(flag) == 1, flag
+    (features,) = _switches(out, "--disable-features")
+    assert set(features.split("=", 1)[1].split(",")) == set(hs_page.RENDER_DISABLED_FEATURES)
+
+
+def test_the_profile_s_switches_hold_whatever_the_caller_passes():
+    """A caller's copy of a switch the profile sets is dropped, never merely
+    outranked: a launcher may reorder the command line, so the last copy need not
+    be the profile's. The caller's own disabled features are kept in the one list."""
+    out, reach, dropped = _composed(
+        "chromium", "--host-resolver-rules=MAP * 192.0.2.1", "-host-rules=MAP * 192.0.2.1",
+        "--force-webrtc-ip-handling-policy=default", "--webrtc-ip-handling-policy=default",
+        "--disable-features=Foo,Translate",
+        "--disable-background-networking", "--enable-features=MediaRouter",
+        "https://example.com/")
+    assert reach == "page-host"
+    assert dropped == ["force-webrtc-ip-handling-policy", "host-resolver-rules", "host-rules",
+                       "webrtc-ip-handling-policy"]
+    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+    assert not [w for w in out if w.split("=", 1)[0] in ("-host-rules", "--host-rules")]
+    for policy in ("--webrtc-ip-handling-policy", "--force-webrtc-ip-handling-policy"):
+        assert _switches(out, policy) == [policy + "=disable_non_proxied_udp"]
+    (features,) = _switches(out, "--disable-features")
+    names = features.split("=", 1)[1].split(",")
+    assert names[:2] == ["Foo", "Translate"] and len(names) == len(set(names))
+    assert set(hs_page.RENDER_DISABLED_FEATURES) <= set(names)
+    assert out.count("--disable-background-networking") == 1
+    # kept as given: Chromium applies the disables first, so MediaRouter stays off
+    assert "--enable-features=MediaRouter" in out
+
+
+def test_the_profile_s_switches_go_before_a_switch_terminator():
+    out, _, _ = _composed("chromium", "--headless", "--", "https://example.com/")
+    assert out[-2:] == ["--", "https://example.com/"]
+    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+
+
+@pytest.mark.parametrize("head", [["timeout", "-k", "10", "90"], ["env", "LANG=C"],
+                                  ["nice", "-n", "5"]])
+def test_a_runner_in_front_of_the_browser_stays_in_front(head):
+    out, reach, _ = _composed(*head, "/opt/browser/chromium", "--headless",
+                              "https://example.com/")
+    assert out[:len(head) + 3] == [*head, "/opt/browser/chromium", "--headless",
+                                   "https://example.com/"]
+    assert reach == "page-host"
+
+
+@pytest.mark.parametrize("page, rules, reach", [
+    ("https://Example.COM:8443/x", ", EXCLUDE example.com", "page-host"),
+    ("http://[::1]:9/", ", EXCLUDE ::1", "page-host"),
+    ("http://localhost:3000/", ", EXCLUDE localhost", "page-host"),
+    ("file:///srv/page.html", "", "no-host"),
+    ("file://localhost/srv/page.html", "", "no-host"),
+    ("/srv/a page.html", "", "no-host"),
+    ("data:text/html,<p>a page</p>", "", "no-host"),
+    ("about:blank", "", "no-host"),
+])
+def test_the_page_names_what_the_render_reaches(page, rules, reach):
+    out, got, _ = _composed("chromium", "--headless", page)
+    assert got == reach and _switches(out, "--host-resolver-rules") == [PAGE_MAP + rules]
+    assert page in out
+
+
+@pytest.mark.parametrize("argv, why", [
+    (["xargs", "chromium", "--headless"], "runner"),
+    (["chromium", "--user-data-dir", "/srv/profile", "https://example.com/"], "pages"),
+    (["chromium", "https://example.com/", "https://example.org/"], "pages"),
+    (["chromium", "localhost:8000"], "page"),
+    (["chromium", "page.html"], "page"),
+    (["chromium", "example.com"], "page"),
+    (["chromium", "ftp://example.com/"], "page"),
+    (["chromium", "javascript:void(0)"], "page"),
+    (["chromium", "https://user:pw@example.com/"], "page"),
+    (["chromium", "https://example.com\\@example.org/"], "page"),
+    (["chromium", "https://example.com:99999/"], "page"),
+    (["chromium", "file://example.org/srv/page.html"], "page"),
+    (["chromium", "https://127.1/"], "host"),
+    (["chromium", "https://bücher.example/"], "host"),
+    (["chromium", "https://[::ffff:127.0.0.1]/"], "host"),
+    (["chromium", "https://under_score.example/"], "host"),
+])
+def test_a_render_it_cannot_hold_to_its_page_is_refused(argv, why):
+    with pytest.raises(hs_page.RenderRefused) as refused:
+        hs_page.compose_render(argv)
+    assert refused.value.why == why, str(refused.value)
+
+
+def test_one_more_host_is_allowed_for_the_run():
+    out, reach, _ = _composed("chromium", "https://example.com/", allow="CDN.example.net")
+    assert reach == "page-host+allow"
+    assert _switches(out, "--host-resolver-rules") == [
+        PAGE_MAP + ", EXCLUDE example.com, EXCLUDE cdn.example.net"]
+    out, reach, _ = _composed("chromium", "https://example.com/", allow="example.com")
+    assert reach == "page-host"
+    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+
+
+@pytest.mark.parametrize("page, allow, why", [
+    ("file:///srv/page.html", "example.com", "allow"),
+    ("about:blank", "example.com", "allow"),
+    ("https://example.com/", "*.example.net", "host"),
+    ("https://example.com/", "https://example.net", "host"),
+    ("https://example.com/", "example.net:443", "host"),
+    ("https://example.com/", "", "host"),
+])
+def test_an_allow_names_one_host_for_a_page_that_reaches_one(page, allow, why):
+    with pytest.raises(hs_page.RenderRefused) as refused:
+        hs_page.compose_render(["chromium", page], allow)
+    assert refused.value.why == why, str(refused.value)
+
+
+def test_a_browser_that_opens_no_page_reaches_no_host():
+    """A version read opens no page: it is held to no host, and takes no allow."""
+    out, reach, _ = _composed("chromium", "--version")
+    assert reach == "no-host" and _switches(out, "--host-resolver-rules") == [PAGE_MAP]
+    with pytest.raises(hs_page.RenderRefused) as refused:
+        hs_page.compose_render(["chromium", "--version"], "example.com")
+    assert refused.value.why == "allow"
+
+
+@pytest.mark.parametrize("argv", [["node", "render.mjs", "https://example.com/"],
+                                  ["sh", "-c", "chromium --headless https://example.com/"],
+                                  ["python3", "-I", "render.py"]])
+def test_a_script_is_not_yet_held_to_its_page(argv):
+    """A script starts a browser of its own, which the profile cannot compose: it runs
+    as given and is recorded as open, and an allow, which it could not use, is refused."""
+    assert hs_page.compose_render(argv) == (argv, "open", [])
+    with pytest.raises(hs_page.RenderRefused) as refused:
+        hs_page.compose_render(argv, "example.com")
+    assert refused.value.why == "allow"
+
+
+def test_a_caller_s_own_host_map_never_outlasts_the_profile_s():
+    """The shape a check render passes today: its own --host-resolver-rules before the
+    page. The profile drops that copy, so after a launcher that moves every switch
+    before the page to the end, the one map left is still the profile's."""
+    argv = ["chromium", "--headless", "--user-data-dir=/srv/profile", "--virtual-time-budget=5000",
+            "--host-resolver-rules=MAP * 127.0.0.1", "--window-size=1280,800",
+            "--screenshot=/srv/out.png", "https://example.com/"]
+    out, reach, dropped = _composed(*argv)
+    assert reach == "page-host" and dropped == ["host-resolver-rules"]
+    passed_on = _launcher_order(out)
+    assert _switches(passed_on, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+    # without the drop, the caller's copy would be the last one, and the one kept
+    naive = _launcher_order(argv + ["--host-resolver-rules=" + PAGE_MAP[22:]])
+    assert _switches(naive, "--host-resolver-rules")[-1] == "--host-resolver-rules=MAP * 127.0.0.1"
+
+
+@needs_linux
+def test_a_render_refused_for_its_page_starts_nothing_and_takes_no_ticket(rs):
+    r = _render(rs, "chromium", "https://example.com/", "https://example.org/")
+    assert r.returncode == 2 and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
+    assert "a render checks one" in r.stderr
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+    # the plane row names the kind of refusal, never an argument
+    assert _of(rs, "heavy_slot_refused") == [
+        {"where": "page", "profile": "render", "shape": "chromium", "why": "pages"}]
+
+
+@needs_linux
+def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
+    _stub(rs, "systemd-run", FAKE_SCOPE)
+    argv = ["node", "render.mjs", "https://example.com/"]
+    r = _render(rs, *argv)
+    assert r.returncode == 2, r.stderr  # the stub makes no scope
+    assert "does not yet hold to its page" in r.stderr and "reach: open" in r.stderr, r.stderr
+    given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
+    assert given[given.index("_keep") + 6:] == argv
+    (acquired,) = _of(rs, "heavy_slot_acquired")
+    assert acquired["reach"] == "open" and _record(rs)["reach"] == "open"
+
+
+@needs_linux
+def test_allow_host_is_for_a_render(rs):
+    r = _wrapper(rs, "run", "--allow-host", "example.net", "--", "pytest", "-q")
+    assert r.returncode == 2 and "--allow-host is for a render" in r.stderr, r.stderr
+    assert not (rs.state / "slot-0.lock").exists()
+
+
+@needs_linux
+def test_a_render_takes_one_allow(rs):
+    r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "example.net",
+                 "--allow-host=example.org", "--", "chromium", "https://example.com/")
+    assert r.returncode == 2 and "one --allow-host" in r.stderr, r.stderr
+    assert [e["why"] for e in _of(rs, "heavy_slot_refused")] == ["allow"]
+
+
+@needs_linux
+def test_the_scope_is_asked_to_start_the_composed_command(rs):
+    _stub(rs, "systemd-run", FAKE_SCOPE)
+    argv = ["chromium", "--headless", "--host-resolver-rules=MAP * 192.0.2.1", "--dump-dom",
+            "http://127.0.0.1:8000/p"]
+    r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "cdn.example.net", "--", *argv)
+    assert r.returncode == 2, r.stderr
+    assert "sets --host-resolver-rules itself" in r.stderr, r.stderr
+    given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
+    keep = given.index("_keep")
+    assert given[keep + 5] == "--"
+    assert given[keep + 6:] == hs_page.compose_render(argv, "cdn.example.net")[0]
+    (acquired,) = _of(rs, "heavy_slot_acquired")
+    assert acquired["reach"] == "page-host+allow" and _record(rs)["reach"] == "page-host+allow"
+
+
+@needs_linux
+def test_a_browser_through_plain_run_is_held_to_its_page(rs):
+    """The hook sends a browser command typed in Bash through plain run, and it is
+    held to its page there as a render is."""
+    _stub(rs, "chromium", STUB_BROWSER)
+    argv = ["chromium", "--headless", "--screenshot=out.png", "https://example.com/"]
+    r = _wrapper(rs, "run", "--", *argv)
+    assert r.returncode == 0, r.stderr
+    given = (rs.tmp / "browser-argv").read_text().splitlines()
+    assert ["chromium", *given] == hs_page.compose_render(argv)[0]
+    (acquired,) = _of(rs, "heavy_slot_acquired")
+    assert acquired["reach"] == "page-host"
+    # a version read opens no page: it runs, held to no host
+    r = _wrapper(rs, "run", "--", "chromium", "--version")
+    assert r.returncode == 0, r.stderr
+    given = (rs.tmp / "browser-argv").read_text().splitlines()
+    assert given[0] == "--version" and _switches(given, "--host-resolver-rules") == [PAGE_MAP]
+    assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-host", "no-host"]
