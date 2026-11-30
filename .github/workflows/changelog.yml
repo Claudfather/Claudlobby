@@ -11,7 +11,12 @@ name: Changelog
 # runs its own copy; once the workflow is on the default branch, a missing checker
 # there fails the job. The description is read live through the API: a re-run
 # replays the original event, whose copy of it can be stale. A failed read fails
-# the job. The job name, "Changelog fragment", is the check name the merger reads.
+# the job. The base is read live too: GitHub does not update an open PR's base.sha
+# when its base branch moves, so the checker diffs from origin/<base ref>, which
+# fetch-depth 0 fetches, as the PR's Files changed does. A stacked PR may carry the
+# fragments of sub-PRs merged into it with GitHub's merge commit, each named after
+# its own head branch. The job name, "Changelog fragment", is the check name the
+# merger reads.
 
 on:
   pull_request:
