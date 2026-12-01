@@ -1118,7 +1118,7 @@ def execute(verb, value, source, api):
             save(record); return record
         try:
             native(["/usr/bin/systemd-run", "--unit=" + unit_name(record["request_id"]), "--service-type=exec",
-                "--property=Restart=no", "--property=TimeoutStartSec=infinity", ("--property=RuntimeMaxSec=630" if record["proposal"]["kind"] == "workspace-entry-publish" else "--property=RuntimeMaxSec=infinity"),
+                "--property=Restart=no", "--property=TimeoutStartSec=infinity", (f"--property=RuntimeMaxSec={PUBLICATION_MAX_SECONDS + 30}" if record["proposal"]["kind"] == "workspace-entry-publish" else "--property=RuntimeMaxSec=infinity"),
                 "--property=RemainAfterExit=no", "--property=StandardOutput=null", "--property=StandardError=null",
                 "/bin/sh", str(artifact_path(record["artifact_sha256"])), "_worker", record["request_id"]])
             record["submission"] = "exec_acknowledged"

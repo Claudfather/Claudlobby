@@ -17,6 +17,7 @@ from uuid import UUID
 
 _TRIAL_ENTRY = Path("/run/claudlobby-workspace-read-entry/entry.sock")
 _TRIAL_PIN_DIR = Path("/run/claudlobby-workspace-publication")
+PUBLICATION_MAX_SECONDS = 24 * 60 * 60
 
 
 
@@ -126,7 +127,7 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
     """
     now = time.monotonic()
     pin = _receipt_pin(request_id)
-    if not now < until <= now + 3600:
+    if not now < until <= now + PUBLICATION_MAX_SECONDS:
         raise PublicationRefused("publication_deadline_refused")
     if preflight.inspect_workspace_entry(owner_socket) != approved or not profile_matches():
         raise PublicationRefused("native_state_changed")
@@ -274,7 +275,8 @@ def publication_plan(kind, selection, bound):
             raise PublicationRefused("entry_unit_unavailable")
         generation, pid = _entry_generation(unit_state)
         plan.update(snapshot_digest=_snapshot_digest(observation), native_identity=digest([observation.daemon, observation.node]), entry_generation=[generation, pid],
-                    disclosure="Publish only this computer's authenticated read listener on HTTPS port 8443 for up to ten minutes.")
+                    max_seconds=PUBLICATION_MAX_SECONDS,
+                    disclosure="Publish only this computer's authenticated read listener on HTTPS port 8443 until removed after the phone test, for up to 24 hours.")
     return plan
 
 
@@ -340,9 +342,12 @@ def publication_worker(record, api):
         if load(record["request_id"]).get("publication_stop"):
             raise PublicationRefused("publication_stopped")
         return stable()
+    require(proposal["max_seconds"] == PUBLICATION_MAX_SECONDS, "publication_deadline_refused")
+    remaining = min(PUBLICATION_MAX_SECONDS, record["dispatch"]["submitted_at"] + PUBLICATION_MAX_SECONDS - time.time())
+    require(remaining > 0, "publication_deadline_refused")
     try:
         run_publication(publication_preflight, _owner_sock(selection), approved, selection["uid"], unit, held,
-                        lambda *args: _publication_mark(record, *args), time.monotonic() + 600, record["request_id"])
+                        lambda *args: _publication_mark(record, *args), time.monotonic() + remaining, record["request_id"])
     except PublicationRefused as exc:
         if str(exc) != "publication_stopped":
             raise

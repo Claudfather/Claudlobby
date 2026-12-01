@@ -147,7 +147,8 @@ def test_sealed_system_receipt_starts_and_closes_its_own_watcher(monkeypatch):
     selection = {"uid": 123, "home": "/home/fixture", "profile_id": "fixture", "node_key": "key"}
     record = {"selection": selection, "request_id": str(uuid4()),
               "proposal": {"kind": "workspace-entry-publish", "binding": {"profile_digest": "profile"},
-                           "snapshot_digest": "snapshot", "entry_generation": ["invocation", 321]}}
+                           "snapshot_digest": "snapshot", "entry_generation": ["invocation", 321], "max_seconds": pub.PUBLICATION_MAX_SECONDS}}
+    record["dispatch"] = {"submitted_at": int(pub.time.time()) - 60}
     approved = SimpleNamespace(daemon=(1, 2, 3, "4"))
     observed = []
     def require(ok, reason):
@@ -165,6 +166,7 @@ def test_sealed_system_receipt_starts_and_closes_its_own_watcher(monkeypatch):
     monkeypatch.setattr(pub, "_snapshot_digest", lambda _: "snapshot")
     monkeypatch.setattr(pub, "_publication_mark", lambda actual, *args: observed.append((actual, args)))
     def run(pf, owner, actual, uid, unit, held, save, until, req):
+        assert pub.PUBLICATION_MAX_SECONDS - 63 < until - pub.time.monotonic() < pub.PUBLICATION_MAX_SECONDS - 59
         assert req == record["request_id"] and actual is approved and uid == selection["uid"]
         assert unit("fixture")["MainPID"] == "321" and held()
         save("published", "fixture-session", (1, 2))
