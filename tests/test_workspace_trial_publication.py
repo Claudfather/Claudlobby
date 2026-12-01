@@ -13,12 +13,14 @@ from claudlobby.plane import workspace_entry_preflight as pf
 
 
 @pytest.mark.parametrize("scenario", ["expires", "conflict", "daemon", "entry_changed", "unknown_post",
-                                       "profile_changed", "occupied_during_apply", "foreign_change"])
-def test_once_only_foreground_lease(monkeypatch, scenario):
+                                       "profile_changed", "occupied_during_apply", "foreign_change", "owner_route_changed"])
+@pytest.mark.parametrize("relay", [False, True])
+def test_once_only_foreground_lease(monkeypatch, scenario, relay):
     dns = "owner.fixture.ts.net"
     owner = Path("/run/fixture/owner.sock")
+    target = "/run/claudlobby-owner-1234.sock" if relay else str(owner)
     previous = {"TCP": {"443": {"HTTPS": True}}, "Web": {dns + ":443": {
-        "Handlers": {"/": {"Proxy": "unix:" + str(owner)}}}}, "Foreground": {"foreign": {"TCP": {"8080": {"HTTP": True}}}}}
+        "Handlers": {"/": {"Proxy": "unix:" + target}}}}, "Foreground": {"foreign": {"TCP": {"8080": {"HTTP": True}}}}}
     current = deepcopy(previous)
     generation = (1, 2, 3, "4")
     approved = pf.Observation(("nFixture", "synthetic-key", dns), generation, '"original"', previous)
@@ -85,6 +87,10 @@ def test_once_only_foreground_lease(monkeypatch, scenario):
         if state == "published" and scenario == "foreign_change":
             current["Foreground"]["foreign"]["TCP"]["8443"] = {"HTTPS": True}
 
+        if state == "published" and scenario == "owner_route_changed":
+            alternate = str(owner) if relay else "/run/claudlobby-owner-1234.sock"
+            current["Web"][dns + ":443"]["Handlers"]["/"]["Proxy"] = "unix:" + alternate
+
     monkeypatch.setattr(pub, "time", SimpleNamespace(monotonic=lambda: now[0],
                                                      sleep=lambda delay: now.__setitem__(0, now[0] + delay)))
     monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_dev=1, st_ino=2))
@@ -105,7 +111,9 @@ def test_once_only_foreground_lease(monkeypatch, scenario):
         pub.run_publication(pf, owner, approved, 1234, None, profile, record, 4.1, request_id)
     assert len(writes) <= 1
     assert "foreign" in current["Foreground"] and session not in current["Foreground"]
-    assert current["Web"] == previous["Web"] and current["TCP"]["443"] == previous["TCP"]["443"]
+    if scenario != "owner_route_changed":
+        assert current["Web"] == previous["Web"]
+    assert current["TCP"]["443"] == previous["TCP"]["443"]
     if not rejection:
         assert records == ["publishing", "published"] and current == previous
     if scenario in {"entry_changed", "profile_changed", "occupied_during_apply"}:

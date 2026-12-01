@@ -2328,10 +2328,10 @@ def test_the_worker_runs_the_relay_after_linger_and_a_plan_that_changed_refuses(
 
 def test_the_installers_serve_predicate_copy_is_the_leafs_own():
     import ast
-    leaf = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1]
+    leaf = SOURCE.read_text()  # the release artifact test verifies these exact sealed bytes
     host = (ROOT / "claudlobby/preinstall/host-install-v1.sh").read_text()
     copied = host.split("# BEGIN LINUX SYSTEM SERVE PREDICATE\n", 1)[1].split("# END LINUX SYSTEM SERVE PREDICATE", 1)[0]
-    original = {node.name: ast.get_source_segment(leaf, node) for node in ast.parse(leaf.split("# END EMBEDDED PYTHON", 1)[0]).body
+    original = {node.name: ast.get_source_segment(leaf, node) for node in ast.parse(leaf).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
     for node in ast.parse(copied).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
