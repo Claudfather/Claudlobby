@@ -694,7 +694,7 @@ def test_first_grant_uses_the_existing_entry_config_and_redeems_a_signed_selecti
     binding = entry[3]
     workspace = {name: getattr(binding, name) for name in ("issuer", "subject", "workspace_id")}
     peer = ConnectorPeer(SERVICE)
-    selected = observation.ConnectorObservation(peer, "100.64.0.24")
+    selected = observation.ConnectorObservation(peer, "192.0.2.24")
     connector = access.connected().connector
     assert connector.replace(connector.status())
     monkeypatch.setattr(observation, "observe_connector", lambda: selected)
@@ -771,12 +771,12 @@ def test_derive_entry_config_refuses_another_installed_host_or_connector(
     caller, native, installed, _ = configured_enrollment
     access, binding = connected_http[1], entry[3]
     grant = access.connected().connector.status()
-    selected = ConnectorObservation(grant.peer, "100.64.0.24")
+    selected = ConnectorObservation(grant.peer, "192.0.2.24")
     with pytest.raises(AccessDenied):
         caller.derive_config(access, native, observed=selected, expected_binding=binding,
                              expected_grant=None, reference_id=REF, revision=1)
     with pytest.raises(AccessDenied):
-        caller.derive_config(access, native, observed=ConnectorObservation(ConnectorPeer("nUnrelated"), "100.64.0.25"),
+        caller.derive_config(access, native, observed=ConnectorObservation(ConnectorPeer("nUnrelated"), "192.0.2.25"),
                              expected_binding=binding, expected_grant=grant, reference_id=REF, revision=1)
     installed.update(enroll=False, origin=None)
     with pytest.raises(AccessDenied, match="workspace_entry_listener_absent"):
@@ -795,7 +795,7 @@ def test_derive_entry_config_refuses_binding_drift_during_native_status(
     caller, _, _, _ = configured_enrollment
     access, binding = connected_http[1], entry[3]
     grant = access.connected().connector.status()
-    selected = ConnectorObservation(grant.peer, "100.64.0.24")
+    selected = ConnectorObservation(grant.peer, "192.0.2.24")
     def drift():
         access.workspace().revoke(expected_binding=binding, expected_owner=binding.owner)
         return PRIVATE

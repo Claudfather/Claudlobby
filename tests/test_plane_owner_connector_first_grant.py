@@ -18,7 +18,7 @@ from tests.test_plane_owner_connected_http import connected_http, http
 from tests.test_plane_owner_workspace_http import OWNER
 from tests.test_plane_workspace_assertion import profile
 
-SOURCE = "100.64.0.24"
+SOURCE = "192.0.2.24"
 NODE = "nSyntheticConnector"
 TAG = observation.CONNECTOR_TAG
 SAVED_REFERENCE = str(UUID(int=1, version=4))
@@ -39,7 +39,7 @@ def test_observation_requires_both_official_daemons_and_exact_tagged_source(chan
             assert not dedicated and args == ("whois", "--json", "--proto=tcp", SOURCE)
             return {"Node": {"StableID": "nOther" if change == "id" else NODE,
                     "Tags": ["tag:other"] if change == "owner_tag" else [TAG],
-                    "Addresses": ["100.64.0.99/32" if change == "source" else SOURCE + "/32"],
+                    "Addresses": ["192.0.2.99/32" if change == "source" else SOURCE + "/32"],
                     "Expired": change == "expired"}}
         resolver._command = command
         return resolver
@@ -66,7 +66,7 @@ def test_first_grant_requires_consent_and_rechecks_authority(connected_http, mon
         reads.append(True)
         if len(reads) == 2 and change in {"peer_changed", "source_changed"}:
             return observation.ConnectorObservation(replacement if change == "peer_changed" else selected.peer,
-                                                    "100.64.0.25")
+                                                    "192.0.2.25")
         return selected
     monkeypatch.setattr(observation, "observe_connector", observe)
     from claudlobby.commands import owner_read_entry
