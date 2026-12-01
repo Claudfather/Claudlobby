@@ -3701,13 +3701,13 @@ class _Tripwire:
 
     def judge(self, args: List[str]) -> Optional[str]:
         """The stop's reading for a browser's command line, or None when it runs as
-        composed. A rewritten title is read word by word: a switch of the off list by
-        its word, each of the render's own by its whole text."""
+        composed. A rewritten title is read word by word, past a -- too: a switch of
+        the off list by its word, each of the render's own by its whole text."""
         title = _spaced(args)
         seen: dict = {}
         for word in (title.split(" ") if title is not None else args)[1:]:
-            if word == "--":
-                break
+            if word == "--" and title is None:
+                break  # in a title a -- may belong to a value: the words after it are read
             if not _is_switch(word):
                 continue
             name = _switch_name(word)

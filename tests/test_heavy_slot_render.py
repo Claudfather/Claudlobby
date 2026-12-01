@@ -1608,3 +1608,15 @@ def test_a_browser_named_with_an_empty_word_is_judged_from_its_first_switch():
     raw = b"\0".join(w.encode() for w in ["", "--no-proxy-server", *composed]) + b"\0"
     assert trip.judge(hs_page._cmdline_words(raw)) == (
         "the browser runs with --no-proxy-server, which the render does not set")
+
+
+def test_a_rewritten_title_is_read_past_a_double_dash():
+    """A -- in a title may belong to a value, so the words after it are judged too; a
+    command line given word by word ends its switches at its --."""
+    composed = [*PROXY, PROXY_MAP]
+    trip = hs_page._Tripwire(["chromium", *composed, "http://127.0.0.1:8000/p"], 0.1)
+    title = " ".join(["/usr/lib/chromium/chromium", *composed, "--user-agent=a", "--", "b",
+                      "--no-proxy-server"])
+    assert trip.judge([title]) == (
+        "the browser runs with --no-proxy-server, which the render does not set")
+    assert trip.judge(["chromium", *composed, "--user-agent=a -- b", "--", "--no-proxy-server"]) is None
