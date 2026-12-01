@@ -132,6 +132,7 @@ def test_publish_and_remove_via_original_receipts(tmp_path, monkeypatch):
                 )
 
         client = Client()
+        client.sock = SimpleNamespace(dup=lambda: nullcontext(None))
         try:
             yield client, daemon
         finally:
@@ -141,6 +142,7 @@ def test_publish_and_remove_via_original_receipts(tmp_path, monkeypatch):
                     native.pop("Foreground", None)
 
     monkeypatch.setattr(pf, "native_connection", connect)
+    monkeypatch.setattr(m, "_wait_for_watch", lambda *_: time.sleep(0.05))
     entry_unit = "claudlobby-workspace-read-entry.service"
     units = {
         entry_unit: {

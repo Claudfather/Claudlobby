@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import socket
 import stat
@@ -117,6 +118,18 @@ def _stop_publication_on_signal():
         signal.signal(signal.SIGTERM, previous)
 
 
+def _wait_for_watch(notifications, until):
+    # Only the initial notification carries the session used here. Drain the
+    # remaining HTTP stream as opaque bytes to keep the provider watcher alive.
+    deadline = min(until, time.monotonic() + 1)
+    for _ in range(16):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([notifications], [], [], remaining)[0]:
+            return
+        if not notifications.recv(65536):
+            raise PublicationRefused("native_watch_closed")
+
+
 def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profile_matches, record, until, request_id):
     """Called only inside the one-shot root receipt worker.
 
@@ -134,7 +147,7 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
     authority = approved.node[2] + ":8443"
     end = lambda: min(until, time.monotonic() + 4)
     with _stop_publication_on_signal(), _pinned_listener(pin, uid, authority, inspect_unit) as check:
-        with preflight.native_connection(end(), approved.daemon) as (watch, _):
+        with preflight.native_connection(end(), approved.daemon) as (watch, _), watch.sock.dup() as notifications:
             watch.request("GET", "/localapi/v0/watch-ipn-bus?mask=2")
             with watch.getresponse() as stream:
                 if stream.status != 200:
@@ -182,7 +195,7 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
                             raise PublicationRefused("native_publication_unconfirmed")
                         record("published", session, pin_identity)
                         confirmed = True
-                    time.sleep(min(1, max(0, until - time.monotonic())))
+                    _wait_for_watch(notifications, until)
                 # Closing the watcher removes only this session's foreground config.
 
 

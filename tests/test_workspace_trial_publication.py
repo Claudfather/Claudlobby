@@ -71,7 +71,7 @@ def test_once_only_foreground_lease(monkeypatch, scenario):
                 reply.status = 412
             return nullcontext(reply)
         try:
-            yield SimpleNamespace(request=request, getresponse=response), generation
+            yield SimpleNamespace(request=request, getresponse=response, sock=SimpleNamespace(dup=lambda: nullcontext(None))), generation
         finally:
             if method == ["GET"]:
                 current["Foreground"].pop(session, None)
@@ -88,6 +88,7 @@ def test_once_only_foreground_lease(monkeypatch, scenario):
     monkeypatch.setattr(pub, "time", SimpleNamespace(monotonic=lambda: now[0],
                                                      sleep=lambda delay: now.__setitem__(0, now[0] + delay)))
     monkeypatch.setattr(Path, "lstat", lambda path: SimpleNamespace(st_dev=1, st_ino=2))
+    monkeypatch.setattr(pub, "_wait_for_watch", lambda _, end: pub.time.sleep(min(1, end - now[0])))
     monkeypatch.setattr(pub, "_pinned_listener", pinned)
     monkeypatch.setattr(pf, "inspect_workspace_entry", inspect)
     monkeypatch.setattr(pf, "native_connection", connection)
@@ -211,3 +212,18 @@ def test_existing_stop_can_only_be_observed_after_prior_worker_ends(monkeypatch,
     monkeypatch.setattr(pub.time, "sleep", lambda _: original.update(state="completed"))
     with pytest.raises(pub.PublicationRefused, match="publisher_changed") if previous_state == "running" else nullcontext():
         pub.publication_worker(record, None)
+
+
+
+def test_idle_wait_drains_notifications_and_detects_closed_watcher():
+    import socket
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(b"fixture notification")
+        pub._wait_for_watch(reader, pub.time.monotonic() + 0.05)
+        reader.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            reader.recv(1)
+        writer.shutdown(socket.SHUT_WR)
+        with pytest.raises(pub.PublicationRefused, match="native_watch_closed"):
+            pub._wait_for_watch(reader, pub.time.monotonic() + 1)
