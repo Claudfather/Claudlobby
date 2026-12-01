@@ -1,199 +1,124 @@
 # claudlobby
 
-A **compositor** for agent-CLI fleets (Claude Code today; Codex through #2149). One repo, one `fleet.yaml`, N bots — composed at runtime from a library of personas, skills, MCP fragments, guardrails, and protocols.
+Claudlobby runs a team of specialist agents on a computer you control. Give the team a responsibility and a project scope, then use its task records to follow assignments, results and recovery across sessions. See the [project mission and roadmap](PROJECT_MISSION.md).
 
-```
-library/  ← composable building blocks, voices included (sources of truth, in git)
-fleet.yaml ← the recipe (which bots, which pieces, which Telegram groups)
-runtime/  ← what gets generated (gitignored)
-```
-
-Runs anywhere the composed CLI does: Mac mini, Linux box, Raspberry Pi 5.
+The managed runtime runs Claude Code. Codex adapter work is tracked in [#2149](https://github.com/Claudfather/Claudlobby/issues/2149), and current fleet validation rejects Codex execution.
 
 ## Why a compositor
 
-The early "one directory per bot" pattern duplicated the same persona scaffolding, MCP boilerplate, lifecycle protocol, and guardrail rules across every bot. Adding a 9th bot meant copy-pasting a CLAUDE.md and editing it. Updating a guardrail meant editing 8 files.
-
-claudlobby flips that: every cross-cutting concern (a guardrail, a protocol, an MCP server config, a skill, a persona) lives **once** in `library/`. `fleet.yaml` declares which bot uses which pieces. The Git updater composes self-contained bot directories under the data root, commits their configuration and enrolls approved native units.
-
-Add a 9th bot? Add its stanza to `fleet.yaml`. Update a guardrail? Edit its source in `library/guardrails/`. Prepare and review the update, then continue its original request.
+Reusable role definitions, fleet skills, tool wiring and policy live in `library/`. The operator's `fleet.yaml` selects them, and optional `projects.yaml` declares the team's work and project scope. The managed Git updater composes and publishes each bot's runtime directory under the private data root.
 
 ## What it changes on your machine
 
-The [setup walkthrough](documentation/getting-started.md) prepares one managed Git checkout and final Python environment, then stages the first fleet through the common updater. Preparation starts no agents. **Continuing the approved operation can install native units and start supervised processes.** Setup installs no system packages, invokes no `sudo`, enables no Linux lingering and installs no Claude Code.
+The [setup walkthrough](documentation/getting-started.md) prepares one managed Git checkout and final Python environment, then stages the first fleet through the common updater. Manual preparation starts no agents. **Continuing the approved operation can install native units and start supervised processes.** The manual setup commands leave system packages, Linux lingering and Claude Code installation to the operator. Separate guided preinstall components have their own approval and platform requirements. The Ubuntu system preinstall can provision system tools, a team account and user lingering with root authority. Its native and cold qualification remain open. [Preinstall components](documentation/architecture/module-map.md)
 
 | Change | Where | Made by |
 |---|---|---|
 | Managed source, environment and stable CLI/updater entries | The explicit installation directory: `src/`, `env/`, `bin/` | stdlib bootstrap / the same `host setup` preparation owner |
 | Authored manifests, committed configuration, update receipts and Plane state | The separate data root, including `local/` and `state/` | `fleet setup --plan-only`, `host update continue`, and runtime owners |
-| Units running under your account: bots, fleet timers and host jobs | The observed user-unit directory | The updater through the native supervisor adapter |
-| Claude Code plugins at user level | `~/.claude/plugins/` | `plugin_ensure` in `claudlobby/_runtime_scripts/lib-common.sh`, used by bot startup; this can affect your own Claude sessions too |
+| Bot services, fleet timers and host jobs running as the installation user | The observed user-unit directory | The updater through the native supervisor adapter |
+| Claude Code plugins at user level | The installation user’s Claude plugin configuration and cache (default `~/.claude/plugins/`) | `plugin_ensure` in `claudlobby/_runtime_scripts/lib-common.sh`, used by bot startup under the default plugin policy. Other sessions sharing that configuration can also be affected |
 | Your Claude Code consent settings | `~/.claude/settings.json`, or the selected Claude config directory | The headless consent block in `claudlobby/_runtime_scripts/start-bot.sh` sets `skipAutoPermissionPrompt` and `skipDangerousModePermissionPrompt`; malformed JSON is replaced with those keys |
-| Each bot's Telegram access list | `~/.claude/channels/telegram-<handle>/access.json` | The activation composition owner in `claudlobby/composer.py`; writes are atomic and mode 0600, and failures are disclosed per bot |
+| Configured Telegram channel access list | `~/.claude/channels/telegram-<handle>/access.json` under the installation user’s home | The staged configuration reconciles existing entries and publishes a mode 0600 file |
 | Optional managed channel approvals | `/etc/claude-code/managed-settings.json`, or `/Library/Application Support/ClaudeCode/managed-settings.json` | Explicit operator `host channels approve`; preserves existing keys, requires pre-existing administrative write access and never invokes `sudo` |
 | Optional MCP package downloads | Host cache directories | Explicit `host cache warm`; the first MCP launch may otherwise download packages |
 
-**After startup, enrolled jobs keep running.** `claudlobby/system.yaml` declares the defaults and `claudlobby host doctor --switches` exposes their state. Claude updates can update the user's shared CLI; plugin refreshes can affect shared plugin installs. The browser reaper targets verified automation leftovers. Sibling repository updates remain opt-in. The retired `pull-root` job is not installed by this release; an already-installed old puller must be held and retired through the [existing-host conversion runbook](documentation/existing-host-release-conversion.md).
+**After startup, enrolled jobs keep running.** `claudlobby/system.yaml` declares the defaults and `claudlobby host doctor --switches` exposes their state. Claude updates can update the user's shared CLI; plugin refreshes can affect shared plugin installs. The browser reaper targets verified automation leftovers. Sibling repository updates remain opt-in. The retired `pull-root` job is not installed by this release; an already-installed old puller must be held and retired through the reviewed conversion procedure. [Existing-host conversion runbook](documentation/existing-host-release-conversion.md).
 
-The Plane serves a read-only view on `127.0.0.1:8899` and receives events through `<data-root>/state/plane/ingest.sock`. Installation preparation and configuration preparation are distinct from native startup; a prepared update does not prove a bot is running or receiving messages.
+The local Plane monitor serves a read-only view on `127.0.0.1:8899`, and the recorder accepts events through `<data-root>/state/plane/ingest.sock`. The optional website provides account and workspace navigation to the host-owned operational UI. Sending messages in Rooms, nudging tasks and submitting feedback through that UI require a valid host session and the corresponding local action grant. [Website and host boundary](documentation/architecture/website-boundary.md)
 
 **Where secrets live**
 
 - `.env` files resolve in host, root, fleet, then bot order, with the most specific assignment winning (`claudlobby/_runtime_scripts/env-tiers.sh`). Keep fleet tokens in the data overlay. `claudlobby config explain KEY` reports provenance without printing secret values.
-- Claude Code's login lives in its config directory. Bots using the default account share the operator's login; the same OS user may also access the operator's `gh` login.
+- Claude Code's login lives in its config directory. Bots using the default Claude account share the installation user's Claude configuration. Alternate accounts select a different Claude configuration directory. Bot processes still run as the OS user that owns the installation.
 - A GitHub App identity uses its explicitly configured credentials and private key; see [GitHub App setup](documentation/runbooks/github-app-setup.md).
 
 ## Safety model
 
-**A bot is a Claude Code session that can run shell commands as you.** Trust it as you would a person with a shell on your account.
+**A bot is a Claude Code session that can run shell commands as the installation's OS user.** The selected Claude account controls provider configuration and credentials. Operating-system access follows the user running the native services.
 
 **What a bot can do**
 
 - **Run shell commands without asking.** The default permission mode is `acceptEdits` (`claudlobby/composer.py`), but an allowed tool runs without a prompt. `allow_all: true` in `library/expertise/software-engineering.md` allows every tool, bare `Bash` included (`ALL_TOOLS` in `claudlobby/composer.py`), and the seed bot's `library/expertise/setup-assistant.md` allows `Bash` as well. `fleet.yaml` can also set `permission_mode: auto` or `dangerously_skip_permissions: true` (`fleet.yaml.example`).
-- **Act as your user.** Every bot's unit runs under your account (see the units above), so the operating system lets a bot read and change anything you can, other bots' files included. That includes your shell's startup files, so a password you type in your own terminal later is no boundary between you and a bot.
-- **Use every right your account has, `sudo` or not.** A bot inherits your account's `sudo` rules, its groups, and what polkit grants your desktop session:
-  - **`sudo` that asks for no password.** On a host where `sudo -n true` succeeds for your account, every bot has root. Raspberry Pi OS sets this up for its first user, and lets one password typed for `sudo` count for every process of that user until it times out. The [Pi setup guide](documentation/runbooks/pi-setup-guide.md#the-sudo-defaults-every-bot-inherits) names the file behind each.
-  - **Groups that are root by another name.** Every bot is in each group that `id -nG` lists for you, and `docker`, `lxd` and `disk` each reach root without `sudo`. A member of `docker`, for one, can start a container that mounts `/` and act as root inside it, whatever the `sudo` rules say. The [Docker integration](documentation/integrations.md#docker) has you join that group.
-  - **What polkit lets your desktop session do.** On a host where you are logged in at the desktop, polkit can answer for a bot as it does for that session. On a Raspberry Pi OS desktop, that lets any bot reboot or power off the host and change its network connections with no password. The Pi setup guide shows [how to ask polkit what a bot may do](documentation/runbooks/pi-setup-guide.md#ask-polkit-what-a-bot-may-do).
-- **Use every credential on the host.** Each bot's session exports the `.env` files above (`claudlobby/_runtime_scripts/start-bot.sh`), and it has your Claude Code and `gh` logins.
-- **Take instructions over Telegram.** Direct messages are accepted only from `human_telegram_id`. In a fleet's group, composition leaves `allowFrom` empty (`claudlobby/composer.py`), which the Telegram plugin reads as every member of the group (the plugin's `server.ts`). A `fleet.yaml` field for that list is #1669.
-- **Follow your own Claude Code settings.** Bots on the `default` account read your `~/.claude/settings.json`, so an allow rule you add there, such as a bare `Bash`, applies to every bot.
+- **Act as the installation user.** Its OS permissions may let a bot read and change sibling files and the account's shell startup files.
+- **Inherit the installation user’s privileges.** The account’s `sudo` rules, groups and desktop polkit grants all matter.
+  - **`sudo` that asks for no password.** On a host where `sudo -n true` succeeds for the installation account, every bot has root. Raspberry Pi OS sets this up for its first user, and lets one password typed for `sudo` count for every process of that user until it times out. The [Pi setup guide](documentation/runbooks/pi-setup-guide.md#the-sudo-defaults-every-bot-inherits) names the file behind each.
+  - **Groups that are root by another name.** Membership in groups such as `docker`, `lxd` and `disk` can confer root-equivalent rights. The [Docker integration](documentation/integrations.md#docker) has you join that group.
+  - **What polkit lets your desktop session do.** When the installation account is logged in at the desktop, polkit can grant its bots the same privileges. On a Raspberry Pi OS desktop, that lets any bot reboot or power off the host and change its network connections with no password. The Pi setup guide shows [how to ask polkit what a bot may do](documentation/runbooks/pi-setup-guide.md#ask-polkit-what-a-bot-may-do).
+- **Use credentials available to the installation user.** Each bot's session receives its applicable `.env` tiers and uses the selected Claude account. The bot can also access files and CLI logins reachable by the same OS user.
+- **Take instructions over Telegram when configured.** A new channel access file uses a DM allowlist and adds `human_telegram_id` when configured. A newly added group starts with an empty sender list, which the plugin treats as allowing any group member, subject to the mention setting. Reconciliation sets the DM policy and the configured group's mention rule, adds the configured human ID, and preserves existing DM and group allowlists, extra groups and pending entries. Changing the human ID therefore leaves earlier entries in place.
+- **Follow your own Claude Code settings.** Bots using the default Claude account read that OS user's `~/.claude/settings.json`. Any allow rule added there can affect those bots.
 
 **What bounds them**
 
-- **Deny rules**, in each bot's `.claude/settings.local.json`. Every bot is denied Read and Edit of its fleet siblings' directories (`claudlobby/composer.py`), plus any `tools.deny` in `fleet.yaml`, and `isolation.shared_config: true` adds transcripts, credentials and the `.env` files (`claudlobby/isolation.py`). **A deny rule is a guard rail, not a wall** (`library/guardrails/permissions-are-not-a-control.md`). It gates Claude Code's own tool calls: the Read tool, and a shell command given a literal path. It does not stop an interpreter that opens a file itself, a path written through a variable, or any script, hook, timer or MCP server (`claudlobby/isolation.py`).
-- **A `sudo` deny for workers** (#2464). Each worker's composed permissions deny `sudo`, `sudoedit`, `su`, `pkexec`, `doas` and `run0`, and the fleet manager's do not. A worker's `CLAUDE.md` tells it to stop and report when the deny refuses one, so its root steps go to its manager or to you. It is a guard rail like the rest: where `sudo` asks your account for no password, a call the matcher cannot see (`bash -c 'sudo …'`, a script, a link to `sudo`) still reaches root, and so does every group above. The [permissions model](documentation/decisions/permissions-model.md#workers-privilege-denies-role-keyed) lists what it catches and what it misses.
-- **Hooks on every bot** (`defaults.hooks` in `claudlobby/system.yaml`). `claudlobby/_runtime_scripts/gh-mention-guard.sh` rewrites `@` mentions out of GitHub-bound text, and `claudlobby/_runtime_scripts/vault-git-guard.sh` refuses git state rewrites (checkout, rebase, reset and the like) inside a Claudron vault. The rest record activity.
-- **Guardrails are instructions, not enforcement.** The seed's `no-push-main`, `no-destructive-git`, `pii-protection` and `no-fabrication` (`fleet.yaml.seed`) are text in each bot's `CLAUDE.md`, and none carries a deny rule (`library/guardrails/`). Only branch protection on your repository actually blocks a push to `main`.
+- **Deny rules**, in each bot's `.claude/settings.local.json`. Every bot is denied Read and Edit of its fleet siblings' directories (`claudlobby/composer.py`), plus any `tools.deny` in `fleet.yaml`, and `isolation.shared_config: true` adds transcripts, credentials and the `.env` files (`claudlobby/isolation.py`). These rules gate Claude Code's own tool calls, including the Read tool and shell commands with literal paths (`library/guardrails/permissions-are-not-a-control.md`). Interpreters, scripts, hooks, timers and MCP servers still have the installation user's OS access (`claudlobby/isolation.py`).
+- **A `sudo` deny for workers** (#2464). Each worker's composed permissions deny `sudo`, `sudoedit`, `su`, `pkexec`, `doas` and `run0`, and the fleet manager's do not. A worker's `CLAUDE.md` tells it to stop and report when the deny refuses one, so its root steps go to its manager or to you. The guard relies on tool matching. The installation user's underlying privileges still apply. The [permissions model](documentation/decisions/permissions-model.md#workers-privilege-denies-role-keyed) lists what it catches and what it misses.
+- **System hooks are enabled by default.** Set `fleet.system_defaults.hooks: false` to omit the system hooks while keeping explicitly configured fleet and bot hooks. `claudlobby/_runtime_scripts/gh-mention-guard.sh` rewrites `@` mentions out of GitHub-bound text, and `claudlobby/_runtime_scripts/vault-git-guard.sh` refuses git state rewrites (checkout, rebase, reset and the like) inside a Claudron vault. Other default hooks guard against credential printing and signals to unrelated processes, or record activity.
+- **Policy guidance.** The seed's `no-push-main`, `no-destructive-git`, `pii-protection` and `no-fabrication` are instructions in the generated `CLAUDE.md`. Use repository branch protection to enforce the push policy.
 - **The sandbox is off in the seed** (`sandbox: enabled: false` in `fleet.yaml.seed`). The `sandbox:` block turns Claude Code's sandbox on (`documentation/fleet-yaml-schema.md`).
 - **Your tokens' scope.** A bot can do on GitHub, Telegram or any other service what the token it holds allows.
 
-**The wall is a separate OS user.** The deny rules, hooks and guardrails above all run inside your account, so none of them can keep a bot from what your account can do. Only an account of its own keeps a bot out of your files, your shell and your rights: run the fleet under a dedicated account that has no `sudo` rules, is in none of the groups above and is not the one logged in at the desktop. Moving bots off your account is tracked in #1606.
-
-To tighten it further: keep each fleet's Telegram group to people you would give a shell, give bots fine-grained tokens scoped to the fleet's repositories, and turn the sandbox on.
+Run the fleet under a dedicated OS account to limit access to your files and credentials. Account privileges still apply, including `sudo`, privileged groups and desktop policies. Give the fleet scoped tokens and limit Telegram groups to people trusted to direct the agents.
 
 ## Quick start
 
-Follow [Getting started](documentation/getting-started.md) to prove host prerequisites, provide an explicit trusted source/remote/ref, and prepare separate installation and data directories. The stable CLI's `host setup` checks the native prerequisites using the same preparation helper. No editable package install is required.
+Follow [Getting started](documentation/getting-started.md) for host prerequisites, the trusted source and ref, and separate installation and data directories. The guide uses the stable CLI's `host setup` to check native prerequisites after installation preparation.
 
-Stop at the credential gate. After provider and repository access are verified, use `fleet setup --config FILE --install-directory PATH --plan-only`, review the retained configuration and native scope, then explicitly run `host update continue`. Keep the original request after interruption and inspect `host update status` before continuing it.
+Verify provider sign-in and project access before `fleet setup --plan-only`. Review the retained request, candidate configuration and native consumer scope before approving startup and running `host update continue`. Inspect `host update status` after an interruption and continue the original request.
 
-[First-team setup](documentation/first-team-setup.md) shows the optional lead/engineer/reviewer template. No Telegram is required for teams without channels; `fleet.yaml.seed` is only an explicit operator Telegram choice. Managed Git newcomer browser setup has not completed cold-host acceptance. Preparation grants no owner/browser access and proves neither runtime health nor useful work.
+The [first-team guide](documentation/first-team-setup.md) includes a lead, engineer and reviewer template for an approved repository or local project. Teams without Telegram channels need no Telegram credentials. The host has support for a marked browser approval and one recorded setup goal. The managed Git browser first-team journey still awaits cold-host acceptance. [Website and host boundary](documentation/architecture/website-boundary.md)
 
-Existing hosts need a reviewed migration that preserves activation history, receipts and old timers. Fresh setup does not convert an existing host or retire its source-pulling jobs.
+A prepared update records a candidate configuration. Verify native startup and message delivery separately, then review the first result against the team's assigned work before treating it as useful. For an existing sealed host, use the [reviewed conversion procedure](documentation/existing-host-release-conversion.md).
 
 ## Architecture
 
-```
-┌────────────────────────────────────────────────────────────┐
-│  library/                  ← single source of truth (git)   │
-│  ├── expertise/            ← orchestration, engineering, …   │
-│  ├── skills/               ← dispatch, lifecycle, prs, …    │
-│  ├── mcp/                  ← github.json, notion.json, …    │
-│  ├── guardrails/           ← no-push-main, pii-protection,…│
-│  └── protocols/            ← report-back, dispatch, …      │
-└────────────────────────┬───────────────────────────────────┘
-                         │
-                         ▼
-                    fleet.yaml ← which bots, which pieces
-                         │
-                         ▼ prepare update → continue
-                         │
-┌────────────────────────────────────────────────────────────┐
-│  runtime/bots/<name>/     ← gitignored, regeneratable       │
-│  ├── CLAUDE.md            ← persona + voice + roster +      │
-│  │                          protocols + guardrails          │
-│  ├── .mcp.json            ← merged from library/mcp/        │
-│  ├── bot.conf             ← env exports for claudlobby/_runtime_scripts/start-bot.sh│
-│  ├── .claude/skills/      ← symlinks → library/skills/      │
-│  ├── <bot>.service        ← systemd (Linux)                 │
-│  └── <bot>.plist          ← launchd (macOS)                 │
-└────────────────────────┬───────────────────────────────────┘
-                         │
-                         ▼
-                ┌────────────────┐
-                │ Claude Code    │ ← started by claudlobby/_runtime_scripts/start-bot.sh
-                │ + tmux session │   inside the runtime dir
-                │ + Telegram     │
-                │ + MCP servers  │
-                └────────────────┘
+```text
+Managed Git source and library + private fleet and project declarations
+  → managed updater → committed configuration and copied runtime files
+  → native user services → one Claude Code session per bot on private tmux
+  → host Plane → task, conversation and result records
 ```
 
-The composition order inside `CLAUDE.md` is: persona base → voice overlay (after H1) → team roster (managers only) → protocols → guardrails. You can read the generated file top-to-bottom and it's obvious where each piece came from.
-
-See [`documentation/architecture/overview.md`](documentation/architecture/overview.md) for the deeper dive.
+Each generated runtime contains the bot's instructions, environment, tool wiring, permission settings and installed skill copies. Native user services supervise the sessions. The optional website connects the operator to the host's operational UI. [Architecture overview](documentation/architecture/overview.md)
 
 ## CLI
 
-```
-claudlobby --fleet <name> config validate  # check authored fleet.yaml
-claudlobby host setup --installation PATH --remote REMOTE --ref REF --interpreter PYTHON
-claudlobby --fleet NAME fleet setup --config FILE --install-directory PATH --plan-only
-claudlobby host update status              # inspect the original operation
-claudlobby host update continue            # continue the reviewed operation
-claudlobby host update apply FULL_COMMIT   # prepare a later source/config update
-claudlobby library list          # show available personas / skills / mcp / etc.
-claudlobby config diff [--bot <name>]  # show current rendered drift without values
-claudlobby fleet status             # fleet health dashboard
-claudlobby bot status <name>        # one bot, including native and Plane observations
-claudlobby host doctor                # pre-flight fleet health diagnostic
-claudlobby --json fleet reports list  # paginated worker reports (--bot, --status, --since RFC3339)
-claudlobby fleet uptime [--bot <name>] # per-bot uptime, MTBR, restart-rate metrics
-claudlobby event list                # fleet events from the plane (--bot, --type, --critical)
-claudlobby bot create --interactive               # author a bot; this does not start it
-claudlobby library create --kind skill             # scaffold a new skill directory
-claudlobby library create --kind guardrail         # scaffold a new guardrail file
-claudlobby host cache warm            # pre-download npx + uvx packages for MCP servers
+Use the installation's stable CLI and the explicit data root. These examples use `CLI` and `DATA` from [Getting started](documentation/getting-started.md), along with the authored fleet and bot names.
+
+```bash
+"$CLI" --root "$DATA" --fleet "$FLEET" config validate
+"$CLI" --root "$DATA" --fleet "$FLEET" config diff --bot "$BOT"
+"$CLI" --root "$DATA" --fleet "$FLEET" fleet status
+"$CLI" --root "$DATA" --fleet "$FLEET" bot status "$BOT"
+"$CLI" --root "$DATA" host update status --json
 ```
 
-## What this repo gives you — and doesn't
+For a later reviewed change, `"$CLI" --root "$DATA" host update apply FULL_COMMIT --json` prepares and dispatches the update. Review the inputs before running it. [Managed Git delivery](documentation/fleet-update-lifecycle.md#managed-git-delivery)
 
-**Gives you:**
+## What this repo gives you
 
-- `library/` — 20 expertise profiles (manager, engineer, reviewer, designer, business, data-engineering, …), 56 skills (dispatch, lifecycle, prs, sweep, fleet-status, briefing, status, triage, …), 17 MCP fragments (github, github-app, gws, google-analytics, google-search-console, meta-ads, meta-business, posthog, notion, linear, slack, shopify, printify, homeassistant, docker, spotify, granola), 29 guardrails, 41 protocols
-- `claudlobby/_runtime_scripts/` — native runtime scripts and companions; `harness/` holds the development and measurement instruments. Operators and agents use the public CLI
-- `claudlobby` — the installed Python CLI and compositor
-- `fleet.yaml.example` — a full fleet manifest template you can copy and adapt
+- `library/` includes 20 expertise profiles, 56 skills, 17 MCP fragments, 29 guardrails and 41 protocols.
+- `claudlobby` is the installed CLI and compositor. `claudlobby/_runtime_scripts/` provides the supervised runtime, and `harness/` holds development and measurement instruments.
+- `fleet.yaml.example` shows how to declare roles, capabilities and optional integrations.
 
-**You install separately** (the things people miss on a fresh clone):
+Install Claude Code and verify sign-in for the account the team will use. The bundled fleet skills operate the fleet. The clauDNA plugin supplies engineering workflows and is selected by default. Set `fleet.plugins.include_defaults: false` to omit the built-in plugin defaults. A separate user-level `~/.claude/skills/` install is optional and managed by the operator. [Plugin configuration](documentation/fleet-yaml-schema.md#fleetplugins)
 
-- **[Claude Code](https://docs.anthropic.com/en/docs/claude-code)** — the CLI + OAuth login (or `ANTHROPIC_API_KEY`)
-- **[Telegram channel plugin](https://github.com/anthropics/claude-plugins-official)** — `claude plugin install telegram@claude-plugins-official`
-- **A clauDNA-style global skills install** — the `~/.claude/skills/` library (`/simplify`, `/review-pr`, `/tech-debt`, `/session-handoff`, …) is what makes the bots feel competent. Without it, the project skills in `library/skills/` work, but the global toolbox is sparse.
-- **Your secrets** — `GITHUB_PAT`, `NOTION_TOKEN`, BotFather tokens (one per bot), MCP server credentials. Keep them in the private host/data-root/fleet environment tiers described in the bootstrap guide.
+Configure Telegram only for bots using it. Supply the bot handle, token environment variable and chat configuration through the fleet and private environment. Complete the Telegram plugin and channel prerequisites for the selected Claude account. [Telegram setup](documentation/fleet-yaml-schema.md#botsnametelegram)
 
-See [`documentation/getting-started.md`](documentation/getting-started.md) for the full bootstrap sequence.
+GitHub is optional. The ordinary CLI route uses the installation user's authenticated `gh`; the separate GitHub MCP fragment uses `GITHUB_PAT` when selected. A fleet can opt in to GitHub App identity with short-lived installation tokens. [GitHub App setup](documentation/runbooks/github-app-setup.md)
 
-## Sync-back: bots that learn
+## Updating instructions and skills
 
-Put intended skill and policy changes in authored fleet-overlay source. Generated
-skill links may point into the managed Git checkout; do not edit through them.
-`claudlobby config diff --bot <bot>` identifies rendered drift without printing
-values. Review the change, edit its authored source, and use the common Git
-updater. Bot-owned `memory/` and `data/` remain mutable and are preserved during
-composition. Moving or removing bots is not yet supported by the Git updater;
-those commands refuse without changing the fleet.
+Put reusable fleet behavior in the authored library and fleet-specific behavior in the private overlay. Capture durable lessons in Claudron when configured. Use `config diff --bot` to identify drift in committed generated files and carry intended changes into their authored source before the next reviewed update. The updater replaces owned generated files, including installed skill copies, and preserves bot-owned `memory/` and `data/`. [Skill publication](documentation/fleet-update-lifecycle.md#refreshing-a-skills-installed-copies)
 
 ## Hosts
 
-| Host | Notes |
-|------|-------|
-| macOS (Mac mini) | launchd via `<bot>.plist`. `claudlobby/_runtime_scripts/creds-check.sh` ships with a launchd install pattern. |
-| Linux (Raspberry Pi 5, Debian, Ubuntu) | systemd user services via `<bot>.service`. Set `CLAUDLOBBY_ROOT=$HOME/claudlobby` in the unit's Environment. |
-| Linux (root systemd) | Not supported by this setup path; use the observed systemd user manager. |
-
-**GitHub identity.** By default bots use a shared `GITHUB_PAT`. To give a fleet its own
-**GitHub App identity** (short-lived installation tokens, branch protection that binds the
-bot, commits as `<slug>[bot]`), see
-[`documentation/runbooks/github-app-setup.md`](documentation/runbooks/github-app-setup.md).
-Opt-in and dormant — a fleet that declares no `github_app:` is unaffected.
+Provision Git, CPython 3.10 or newer with working `venv` and `ssl`, `tmux`, `jq`, and Claude Code. Native conversation continuation requires Claude Code 2.1.257 or newer. Use launchd user services on macOS or a working systemd user manager on Linux. For unattended Linux operation, have the administrator configure user lingering. Use the native installation directory reported by `host setup`. On macOS, retain the observed launchd domain as well. [Host prerequisites](documentation/getting-started.md#prerequisites)
 
 ## Status
 
-This repo is in active migration from the older "one-dir-per-bot" template model to the compositor. The current layout is: `library/` (sources, personality overlays in `library/voices/`), `claudlobby/_runtime_scripts/` (lifecycle scripts), `runtime/` (output).
-
-PRs welcome.
+Managed Git installation and updates own fleet composition, publication and supervision. Existing sealed installations have a separate conversion path. Git roster moves and bot removal remain unsupported. See the [roadmap](PROJECT_MISSION.md) for work toward reviewed results, recovery and recurring responsibilities.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for the notices that travel with it: the copyright notice, and the MIT License notice for three outside contributions made while the project declared MIT.
+Licensed under the [Apache License, Version 2.0](LICENSE). The copyright and MIT License notices for earlier contributions are in [NOTICE](NOTICE).

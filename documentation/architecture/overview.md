@@ -1,18 +1,16 @@
 # Architecture
 
-claudlobby is a **compositor**: a thin Python program that reads `fleet.yaml`, assembles bot directories from `library/` building blocks, and writes them to `runtime/bots/<name>/`. Claude Code then runs the assembled bots like normal.
+Claudlobby composes and supervises a team of Claude Code agents on one host. It reads a private fleet declaration and the managed Git library, then publishes the selected instructions, tools, identities and permission grants into each bot's runtime directory. Codex execution is tracked in [#2149](https://github.com/Claudfather/Claudlobby/issues/2149) and current fleet validation refuses it.
 
-Claudlobby is the stack's **composition system**: it turns `fleet.yaml` into wired bots — identities, plugins, env, permission grants, supervision — and owns fleet *policy* (what each bot may do, including vault writer topology). Engineering-workflow behavior is clauDNA's; the durable knowledge corpus is Claudron's. `library/skills/` operate the fleet itself (dispatch, restart, pulse) — runtime content that happens to use the skill format. `library/` composes context into bots; it is not the corpus.
-
-The rules that follow from this are in the root `CLAUDE.md`, under "Ecosystem boundary".
+Claudlobby owns fleet configuration, policy and supervision. Fleet skills cover operations such as dispatch, status and restart. clauDNA provides engineering workflows, Claudron holds durable knowledge, and Claudosseum owns evaluation. Claudlobby can configure a Claudosseum tenant for a bot. The Plane keeps its operational records on the host. The optional website supplies account and workspace navigation. The host retains its own authority, records and operational UI. [Website and host boundary](website-boundary.md)
 
 ## The four layers
 
 ```
-1. library/      — composable building blocks (in git, single source of truth)
-2. fleet.yaml    — the recipe (which bots, which pieces)
-3. runtime/      — what the compositor produces (gitignored)
-4. host         — systemd / launchd start the bots from runtime/
+1. library/                  — composable building blocks in managed Git
+2. fleet.yaml, projects.yaml  — private team declaration and optional project scope
+3. runtime/                  — published bot configuration under the data root
+4. host                      — systemd or launchd supervises published bots
 ```
 
 ```
@@ -20,7 +18,7 @@ fleet.yaml          →  managed Git host update  →  runtime/bots/<name>/
 library/                                         ├── CLAUDE.md      (composed instructions)
   expertise/                                     ├── bot.conf       (env vars, sourced at startup)
   skills/                                        ├── .mcp.json      (MCP server config)
-  mcp/                                           ├── .claude/       (settings.local.json, skills/ symlinks)
+  mcp/                                           ├── .claude/       (settings.local.json, installed skill copies)
   guardrails/                                    ├── *.service      (systemd unit, Linux)
   protocols/                                     ├── *.plist        (launchd unit, macOS)
   integrations/                                  ├── memory/        (bot-owned persistent state)
@@ -38,7 +36,7 @@ The compositor reads `fleet.yaml` (which declares bots, their expertise, skills,
 
 ### 1. `library/` — building blocks
 
-Twelve subdirectories, each a flat collection of small files:
+The library contains role definitions, skill packages and tool wiring.
 
 ```
 library/
@@ -53,12 +51,13 @@ library/
 ├── principles/         consolidate-dont-fork.md, … (design principles)
 ├── permissions/        access.json.template (permission templates)
 ├── post_actions/       (post-task lifecycle hooks — e.g. pre-stop handoff, daily wrap-up)
-└── tools/               tool.yaml + Jinja template per tool, rendered into <bot_dir>/tools/
+├── tools/              tool.yaml + Jinja template per tool, rendered into <bot_dir>/tools/
+└── voices/             optional personality overlays
 ```
 
-**Expertise** files are role scaffolding — what a manager *does*, not what it sounds like. (Voice goes elsewhere — see below.)
+**Expertise** files describe the work expected of a role. Optional voice files shape how the bot communicates.
 
-**Skills** are slash-command-style packages. Each skill is a directory with a `SKILL.md` (and optional helpers). The compositor symlinks them into the bot's `.claude/skills/` so edits in `library/skills/` propagate live to all bots that load the skill.
+**Skills** are slash-command-style packages. Each skill is a directory with a `SKILL.md` (and optional helpers). The updater publishes a copy under each selected bot’s `.claude/skills/`. Update the authored source and publish through the managed Git updater. [Skill publication](../fleet-update-lifecycle.md#refreshing-a-skills-installed-copies)
 
 **MCP fragments** are small JSON files containing one (or a few) MCP server definitions, with `${ENV_VAR}` placeholders. The compositor merges them into a single `.mcp.json` per bot.
 
@@ -72,7 +71,7 @@ library/
 - **Skills** — Composable slash-command packages in `library/skills/<name>/SKILL.md`. What the bot can do.
 - **Guardrails** — Safety rules composed per-bot (e.g. `no-push-main`, `snowflake-read-only`).
 - **Protocols** — Reusable workflow patterns (dispatch, review-flow, context-management).
-- **Plugins** — Claude Code plugins installed fleet-wide. `claudna@Claudfather` is a built-in default; extras via `fleet.plugins.additional`. Auto-installed on bot start.
+- **Plugins** — Claude Code plugins selected for the fleet. `claudna@Claudfather` is selected by default. The operator can omit the defaults, add plugins or require already installed artifacts. [Plugin configuration](../fleet-yaml-schema.md#fleetplugins)
 - **Voices** — Optional personality overlays in `library/voices/`.
 
 ### 2. `fleet.yaml` — the recipe
@@ -123,11 +122,11 @@ See [`fleet-yaml-schema.md`](../fleet-yaml-schema.md) for every field.
 `fleet.yaml` is the middle of **three config tiers**: package-owned
 [`system.yaml`](../system-yaml-schema.md) governs HOW the platform runs (host
 jobs, per-fleet defaults), `fleet.yaml` governs WHO the bots are, and optional
-[`projects.yaml`](../projects-yaml-schema.md) governs WHAT the work is.
+[`projects.yaml`](../projects-yaml-schema.md) declares the work and project scope. Review-tier projects derive their working directory from an authorized repository or an explicit local project. See the [first-team examples](../first-team-setup.md).
 
-### 3. `runtime/bots/<name>/` — generated output
+### 3. Generated bot directories
 
-For each bot in `fleet.yaml`, the Git updater writes:
+The managed Git checkout and Python environment live under the installation directory. Bot runtimes live under the separate data root, either at `runtime/bots/<name>/` in root mode or at `local/<fleet>/runtime/bots/<name>/` in a fleet overlay. A bot directory contains the following files and directories.
 
 ```
 runtime/bots/<name>/
@@ -136,7 +135,7 @@ runtime/bots/<name>/
 ├── bot.conf                 ← env exports for claudlobby/_runtime_scripts/start-bot.sh
 ├── .claude/
 │   ├── settings.local.json  ← memory dir, permissions, sandbox, hooks
-│   └── skills/              ← symlinks → library/skills/<skill>
+│   └── skills/              ← installed copies of selected skills
 ├── memory/                  ← bot-owned persistent state
 ├── data/                    ← bot-owned data + scripts
 ├── tools/                   ← composited scripts (0755, generated — never hand-edited)
@@ -170,7 +169,7 @@ runtime/bots/<name>/
 19. Post-actions               library/post_actions/<each>.md
 ```
 
-Reading the generated file top-to-bottom, you can see exactly which library file each section came from. This matters for trust: bots are configured with composable text, not opaque code.
+Inspect the generated file to see the instructions the bot receives, then make any intended changes in the matching authored source.
 
 #### Templating
 
@@ -178,80 +177,23 @@ Expertise / protocol / guardrail files may use `{{BOT_NAME}}`, `{{SERVICE_PREFIX
 
 ### 4. The host — systemd / launchd
 
-Bots run as supervised processes: systemd user units on Linux, launchd LaunchAgents on macOS. Each bot lives in its own tmux session on its **own** tmux server (a private `-L <socket>` == `BOT_SERVICE`), so one server's death drops only that bot, never the whole fleet.
+Bots run as systemd user units on Linux or launchd LaunchAgents on macOS under the installation's OS account. The selected Claude account controls provider configuration. Each bot has its own tmux server and session, so a lost server affects that bot's session. The startup owner reads the bot's `bot.conf` and applicable environment tiers before starting the selected Claude Code session. Telegram and other tool connections depend on the bot's configuration.
 
-The bot is started by `claudlobby/_runtime_scripts/start-bot.sh`:
+The managed updater publishes the unit definitions and enrolls approved consumers. Follow [Getting started](../getting-started.md) to prepare the first fleet, review the retained request and approve startup. Use the stable CLI and explicit data root for later updates and lifecycle operations. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
-```bash
-# Reads runtime/bots/<bot>/bot.conf
-# Sources $CLAUDLOBBY_ROOT/.env
-# Launches `claude --channels plugin:telegram` (with `--remote-control` for the
-# fleet manager, or a bot that sets remote_control: true) inside a tmux
-# session on the bot's OWN tmux server (private `-L <socket>` == BOT_SERVICE),
-# so one server's death drops only that bot, never the whole fleet
-```
+## Updating authored configuration
 
-The OS-specific service unit (`<service_prefix>.<bot>.service` on Linux, `<service_prefix>.<bot>.plist` on macOS) wraps that. The Git updater writes both. The easiest way to enroll and start a bot is `claudlobby/_runtime_scripts/spin-up-bot.sh`:
+Change role instructions, skills and policy in the library or private fleet overlay. Capture durable lessons in Claudron when configured. If an installed file has drifted, use `config diff --bot` to identify the changed output without exposing its contents, then carry any intended change back into the authored source. The next approved publication replaces owned artifacts and preserves mutable bot-owned state.
 
-```bash
-claudlobby/_runtime_scripts/spin-up-bot.sh runtime/bots/<bot>     # idempotent: enroll + start
-```
-
-This detects the OS, links the service unit, enables it, and starts the bot. For manual control:
-
-```bash
-# Linux
-ln -sf $PWD/runtime/bots/<bot>/<service_prefix>.<bot>.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now <service_prefix>.<bot>.service
-
-# macOS
-ln -sf $PWD/runtime/bots/<bot>/<service_prefix>.<bot>.plist ~/Library/LaunchAgents/<service_prefix>.<bot>.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<service_prefix>.<bot>.plist
-```
-
-## The sync-back loop
-
-Bots can edit themselves in `runtime/bots/<name>/` during a session. `runtime/bots/` is gitignored, so the host filesystem is the workspace.
-
-- **Skills auto-sync** because they're symlinks: editing `runtime/bots/X/.claude/skills/foo/SKILL.md` is actually editing `library/skills/foo/SKILL.md`. The change propagates to every bot using `foo`.
-- **Composed CLAUDE.md doesn't auto-sync** — the next host update would overwrite it. The flow is:
-
-  1. Bot edits its CLAUDE.md mid-session (e.g., learns a new pattern, codifies a rule)
-  2. `claudlobby config diff --bot <bot>` identifies drifted rendered files without exposing their contents. Review the runtime file and its authored source when deciding what to retain.
-  3. Hand-edit the relevant authored source: `library/expertise/<role>.md`, `library/voices/<voice>.md`, `library/guardrails/<name>.md`, `library/protocols/<name>.md`, or the bot declaration in `fleet.yaml`.
-  4. Commit the change through review; the operator applies the reviewed commit with `claudlobby host update apply FULL_COMMIT` and inspects `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)).
-
-This is the foundation for the future ML / self-learning layer: drift becomes training data. When the same drift shows up across multiple bots, that's a signal a guardrail or protocol should exist.
+An ordinary `host update apply` prepares and dispatches an update of a reviewed source and configuration. Inspect the operation with `host update status` and continue the original request after an interruption. [Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)
 
 ## The observable plane
 
-The four layers above answer "how does a bot get *composed*." A fifth concern sits orthogonal to
-all of them: how does anyone find out what a *running* fleet actually did — which dispatch went
-where, whether it was acknowledged, what a bot is doing right now, what the operator said and what
-came back — after the fact, across restarts, without grepping tmux panes. That is the **observable
-plane** (`claudlobby/plane/`, a subpackage of the compositor): one append-only, typed SQLite
-database per host that the existing `claudlobby/_runtime_scripts/` doors and hooks write into from the side, and that the
-read side — `brief`, the operator plane (`claudlobby plane view`), the fleet-pulse watchdog's
-reader, the dispatch resolver — answers from.
+The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. The local Plane monitor reads those records, and the host-owned operational UI can also accept actions from operators with an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
 
-The canonical `claudlobby task admit` / `task assign` commands record work; `assignment deliver` sends the committed assignment, and `assignment progress|block|return|complete|fail` records a linked worker report. `message send` and `fleet reports submit` handle ordinary and unlinked communication.
+The canonical `claudlobby task admit` and `task assign` commands record work. `assignment deliver` sends the committed assignment, and `assignment progress|block|return|complete|fail` records a linked worker report. `message send` and `fleet reports submit` handle ordinary and unlinked communication.
 
-Full reference: [`observable-plane.md`](observable-plane.md) — the ten families and the common
-envelope, identity (aliases vs minted uids), the write spine and its ladder (daemon socket → cold
-CLI → spool), every door and the flag that arms it, the read side (and which doors are NOT
-read-only), the F18 cutover as history (the closure deleted its machinery), migrations and retention.
-
-Two properties matter at this altitude. **The plane ships ON** (chunk N — it was dormant by
-default until then, and a behavior nobody can see is a behavior nobody has): every runtime door
-records, the Git update scans the registry, and the ingest daemon, the view daemon and the sweeps are
-enrolled host jobs. Nothing it does reaches the four categories the defaults rule reserves for
-opt-in. Turning any of it off is one line, named where the operator looks — `claudlobby host doctor
---switches` (`system.yaml`, see
-[`system-yaml-schema.md`](../system-yaml-schema.md#defaults-the-rule)). And
-**nothing in `fleet.yaml` or `runtime/bots/` changes shape because of it** — the plane records what
-the doors already do. The legacy JSONL ledgers are gone: the F18 closure (#1467) removed every
-writer, moved every reader onto the plane, and deleted the transition machinery.
+The recorder, local monitor and related sweeps are host jobs enrolled by default. Inspect their switches with `claudlobby host doctor --switches`. Records for preparation, startup, delivery and completion describe different stages. An operator evaluates the result against the team's assigned work. [System defaults](../system-yaml-schema.md#defaults-the-rule)
 
 ## Validation
 
@@ -266,20 +208,6 @@ writer, moved every reader onto the plane, and deleted the transition machinery.
 
 Pass `--strict` to make warnings into errors (CI use).
 
-## Why Python (not Bash, not Node, not Bun)
+## Implementation
 
-The compositor logic has grown to ~24,000 lines of Python (`claudlobby/`, including the newer `plane/` observable-plane event kernel) — but the *future* of the system is larger still:
-
-- A self-learning layer behind `library/` (embeddings, similarity search for "I need a bot that…", suggested skills based on observed drift)
-- A knowledge graph linking guardrails ↔ incidents that motivated them
-- Versioned skill evolution with compatibility tracking
-
-Python's data/ML ecosystem (sentence-transformers, chroma, scikit-learn) is the dominant story for those. Bash can't get there; Node could but the SDKs lag; bun is great but adds a runtime dep on every host. Python ships with macOS, Debian, Pi OS — zero install friction.
-
-The bash lifecycle scripts (`start-bot.sh`, `keepalive.sh`, `tg-post.sh`) stay bash. They're tightly coupled to tmux, launchd, systemd, and `gh` — bash is the right tool there.
-
-## Why YAML (not TOML, not JSON)
-
-`fleet.yaml` is hand-edited. YAML's lists and nested maps make a 17-bot fleet readable. TOML's flat-table model gets awkward fast (every bot needs its own `[bots.X]` table; lists nested in tables are painful). JSON has no comments, which makes commenting a fleet manifest harder.
-
-The compositor consumes the parsed structure; if you'd rather generate `fleet.yaml` from a UI/API later, that's straightforward.
+Python parses the fleet declarations, composes runtime files and owns the Plane event model. Shell runtime scripts handle the host-facing lifecycle around tmux, launchd, systemd and tool calls. See [the module map](module-map.md) and [runtime script reference](../runtime-script-reference.md).

@@ -1,44 +1,37 @@
 # Project Mission — Claudlobby
 
-## What this project is
-
-Claudlobby is a framework for running a fleet of always-on agent-CLI bots — Claude Code today, Codex through its execution adapter (#2149) — on a single Linux or macOS host. Each bot has its own persona, its own Telegram bot for communication, its own MCP servers, isolated state, and a distinct identity. A manager bot orchestrates workers via tmux dispatch; workers report back through the `claudlobby` CLI, which records each report in the plane, the host's local record of the fleet's work.
-
-The name is the metaphor: a COD lobby. Bots gather in a shared room (Telegram group chat), the manager assigns missions, workers execute and report back. It's a coordination layer for a squad.
-
-## What it's becoming
-
-The reference runtime for operating agent-CLI bots in production. Bots install clauDNA via marketplace plugin, get distinct GitHub App identities, query Claudron before tasks and write findings after, and optionally emit telemetry to Claudosseum. The framework stays local-first: a fleet runs on a Pi in a closet with zero required hosted dependencies. The hosted Claudosseum arena exists for those who want it.
-
 ## North star
 
-Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and to point that fleet at a goal. A fleet doesn't just *run*; it runs *toward something*: it knows the mission it serves, picks work that advances it, and closes that work at the rigor each project declares.
+Give a small organization a specialist team that can own a recurring business responsibility on hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and shows in plain language what changed, how it was checked, and whether it helped.
 
-*(The "run → run toward something" extension was ratified by the fleet owner on 2026-07-06 with the goal-aware-fleet plan — `documentation/plans/2026-07-06-goal-aware-fleet-portfolio.md`, decision forks F1–F6 locked. Those locks also satisfy this document's approval gate for the associated dispatch and lifecycle changes.)*
+Make that team easy to run on cheap hardware, such as a Pi 5 or Mac mini. The team knows the goal it serves, chooses work that advances it, and closes that work at each project's declared rigor.
 
-*(The agent-CLI scope — "Claudlobby composes and supervises agent CLIs — Claude Code today, Codex through #2149; a further CLI enters by its own ratified fork" — was ratified by the fleet owner on 2026-10-05 as fork F18 (a) of the runtime-neutral observability epic (#2145; [FORK-LOCK F18](https://github.com/Claudfather/Claudlobby/pull/2144#issuecomment-6000050806)), recorded in `documentation/decisions/2026-10-05-f18-agent-cli-runtimes.md`. It amends this document's Claude-Code-only lines ("What this project is", "What it's becoming" and the LLM-provider non-goal): Codex is admitted by name, the model stays each CLI's concern, and there is no LLM-provider abstraction beneath the CLI.)*
+The fleet owner ratified the extension from running a fleet to pursuing a goal on 2026-07-06. The locked decision forks F1–F6 satisfy this document's approval gate for the associated dispatch and lifecycle changes. [Goal-aware fleet portfolio](documentation/plans/2026-07-06-goal-aware-fleet-portfolio.md)
+
+On 2026-10-05 the fleet owner ratified the agent CLI scope in fork F18 (a) of the runtime-neutral observability epic (#2145). Claude Code and Codex are admitted by name. Each CLI owns its model selection, and a further CLI requires its own ratified fork. [Fork lock F18](https://github.com/Claudfather/Claudlobby/pull/2144#issuecomment-6000050806) · [Decision record](documentation/decisions/2026-10-05-f18-agent-cli-runtimes.md)
+
+## What Claudlobby runs today
+
+Claudlobby composes and supervises a fleet on one Linux or macOS host. Bots have distinct identities, configurations and state. The manager coordinates workers through tmux dispatch and the `claudlobby` CLI, and the host's Plane records tasks, assignments, reports and receipts. Claude Code is the supported execution runtime. The configuration validator refuses Codex execution until its adapter ships (#2149). The Plane records runtime-tagged activity locally. Broader runtime-neutral observability is tracked in #2145. [Architecture overview](documentation/architecture/overview.md)
+
+The host owns fleet configuration, operational records, permissions and actions. Claudlobby ships the operational Plane UI, including its direct private view. The optional Claudfather.ai website provides the public site, account and workspace navigation, and a separate publisher for the same core UI. Connected access requires the host's local approval. Actions require their own host grants. A standalone installation can use the CLI and direct Plane without a website account. Provider sign-in and integrations have their own requirements. [Website boundary](documentation/architecture/website-boundary.md)
+
+The owner approved planning for workspace-first setup on 2026-11-21. [First-team setup record](documentation/first-team-setup.md#starting-a-computer-with-no-team)
 
 ## Guiding principles
 
-- **Local-first, no required hosted dependencies.** A Claudlobby fleet works offline. Anything that connects to a hosted service is opt-in.
-- **Distinct identities.** Each bot has its own Telegram bot, GitHub App, persona, isolated state. Bots are entities, not threads of a single account.
-- **Reliable orchestration over flashy orchestration.** tmux dispatch is unsexy and works. Telegram-based dispatch drops messages. Use the reliable channel for control, the visible channel for reporting.
-- **Manager-worker pattern as the default.** One bot listens, others activate on demand. Scales naturally from 2 bots to a dozen without architectural changes.
-- **Ecosystem-aware.** Claudlobby bots know clauDNA, Claudron, and Claudosseum exist. They install clauDNA, query and write to Claudron, optionally emit to Claudosseum. They aren't generic Claude Code processes — they're citizens of the ecosystem.
-- **Bootstrap as a first-class operation.** Adding a new bot should be one command that handles every layer: directory scaffold, systemd unit, Telegram pairing, GitHub App provisioning, clauDNA install, Claudron vault wiring.
-- **Resource-conscious.** Targets cheap hardware (Pi 5, Mac mini). RAM and CPU budgets are real constraints, not afterthoughts.
+- **Keep authority and records on the host.** Use the operator's approved scope and grants. Preserve the original record through interruptions, including outcomes with an uncertain receipt.
+- **Give each bot a distinct identity.** Keep its role and state identifiable. Configure scoped credentials and separate service identities where the integration supports them.
+- **Use the manager-worker pattern by default.** Managers coordinate assignments and review. Workers carry out their assigned work. Use the operational record to distinguish dispatch, delivery, completion and review.
+- **Make setup and recovery first-class operations.** Give the operator a review step before first publication and preserve in-flight work through managed changes and restarts.
+- **Keep operating costs practical.** Treat RAM, CPU and the operator's time as constraints.
+- **Keep status plain and checks rigorous.** State what changed, how it was checked, and what still needs a decision or evidence.
 
 ## Position in the ecosystem
 
-**Consumes:** clauDNA (installed as marketplace plugin on each bot, providing skills/hooks/agents); Claudron (queried for context before tasks, written to with findings after); optionally Claudosseum (receives telemetry signal from bots).
+Claudlobby owns composition, grants, supervision and fleet operations. clauDNA owns engineering workflows, including portable skills, and can be installed as a plugin. Claudron owns durable knowledge. Vault-wired bots use the `claudron` CLI through clauDNA workflows to recall context and capture findings. [Claudron consumption decision](documentation/decisions/2026-07-18-claudron-consumption-door.md)
 
-**Produces:** real-world telemetry that Claudosseum uses to score skills; knowledge content written into Claudron vaults; the actual work — PRs, code reviews, deployments, customer responses, whatever the operator's domain demands.
-
-**Sibling boundaries:**
-- Claudlobby does not define engineering-workflow skills — clauDNA does; Claudlobby's `library/skills/` are fleet-operations commands, coupled to the runtime.
-- Claudlobby does not store the long-lived knowledge corpus. Claudron does.
-- Claudlobby does not evaluate skill quality. Claudosseum does.
-- Claudlobby is not a hosted service. It's a framework users run on their own hardware.
+Claudosseum owns skill evaluation. Runtime telemetry is recorded locally. A future evaluator could consume those records through an explicit integration. The composed tenant field is present for Claudosseum and the core has no telemetry exporter for it. Portable workflow skills and legacy lessons still present in the library are candidates for cleanup under the existing ecosystem boundaries.
 
 ## In bounds for autonomous work
 
@@ -51,40 +44,11 @@ Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and t
 - Improvements to bootstrap tooling that don't change its public interface
 - Telegram formatting helpers and channel reliability improvements
 
-**Current sprint focus:**
+### Current sprint focus
 
-> **Freshness is mechanically checkable, and each item must carry its tracking
-> issue for that to work.** `claudlobby checkin selection focus-refs
-> PROJECT_MISSION.md` lists the refs in this section, and the selection record's
-> verify step flags any that are CLOSED. This matters because the autonomous
-> sprint sources its goal from here: a picker scoring *mission alignment* against
-> completed work is confidently wrong, and **no selection metric can detect it** —
-> the error is in the yardstick, so alignment is measured against the same stale
-> document that caused it (#974 W6). An item with no ref cannot be checked; add
-> one when you add an item.
->
-> **Recently shipped, removed from the list below:** per-bot GitHub App auth
-> replacing the shared PAT, including the env-var pattern in bot config
-> (#1271, #1272, #1273, #1274 — all closed 2026-08). They were still listed here
-> as current focus after landing, which is the staleness this note exists to
-> prevent.
->
-> **Also removed (2026-08-28 documentation audit) — both untracked, and both
-> exactly the blind spot the paragraph above warns about, since neither carried
-> a ref for the mechanical check to flag:** "Integrate clauDNA marketplace
-> plugin install into the bootstrap workflow" (`claudna@Claudfather` has been a
-> default fleet plugin, auto-installed on bot start via the generic
-> marketplace-register/install/update lifecycle in `claudlobby/_runtime_scripts/start-bot.sh`, since
-> #162, 2026-05-11) and "Extend `bot.conf` with ecosystem-aware fields (clauDNA
-> version pin, Claudron vault path, Claudosseum tenant ID)" (`CLAUDNA_VERSION` /
-> `CLAUDRON_VAULT_PATH` / `CLAUDOSSEUM_TENANT_ID` have been composer-emitted
-> `bot.conf` fields, parsed from `fleet.yaml`, since #273, 2026-05-17). Both
-> predate this document's most recent prior edit (2026-08-21) by over three
-> months.
+Keep each numbered item tied to an active issue. The selection freshness check reads issue references from these rows using `claudlobby checkin selection focus-refs PROJECT_MISSION.md`.
 
-1. ~~Add Claudron MCP server config to bot bootstrap~~ and document the query-before / write-after pattern — **superseded by decision C** (2026-07-18, `documentation/decisions/2026-07-18-claudron-consumption-door.md`; boundary spec §10.5.6). There is no Claudron MCP server to add to the bootstrap — it is parked as a demand-gated option. Fleet consumption goes through the **CLI door** (clauDNA's `/claudron` · `/recall` · `/capture` skills wrapping the `claudron` CLI), wired per bot by the L2 session loop: set `claudron_vault_path`, and the compositor emits `CLAUDRON_VAULT_PATH` plus the session-loop hooks. The query-before / write-after pattern is documented in a vault-wired bot's door-stamped §Shared Documentation.
-2. Optional telemetry emitter: bots write structured signal to Claudosseum if configured — `CLAUDOSSEUM_TENANT_ID` is composed into `bot.conf` (see note above), but no `claudlobby/_runtime_scripts/` script or compositor module reads it to actually emit telemetry — **deferred (#2145):** #2145 keeps telemetry local; a Claudosseum consumer would read the local files.
-3. Runtime-neutral observability — the agent runtimes' own telemetry normalized into the local plane, clauDNA-owned session summaries, and the runtime vocabulary Codex needs as a second composed CLI (#2145).
+1. Correct current documentation that still directs operators to retired activation or planning commands (#2751).
 
 ## Requires approval
 
@@ -97,19 +61,19 @@ Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and t
 - New MCP servers added to the default bot template
 - A new agent CLI runtime — Claude Code and Codex are admitted by name (#2145 F18); a further CLI enters by its own ratified fork
 
-## Success metrics
+## Proposed roadmap
 
-- Fleets in production (humans actually running Claudlobby on their own hardware)
-- Bot uptime and mean time between restarts trending up
-- Time from fleet scaffold to a running, paired bot trending down
-- Resource efficiency holding on the Pi 5 baseline as features are added
-- Number of distinct bot personas in active fleets (system supports diversity, not just one-bot deployments)
-- Reduction in tribal-knowledge issues filed (docs and bootstrap maturity)
+These milestones grant no authority. Work enters through the existing intake and approval process.
 
-## What we choose not to build
+1. **First reviewed result after reconnecting.** Make useful work part of first-team cold acceptance. Follow one approved goal through confirmed delivery, a recorded assignment and independent review of the exact artifact. Verify that the owner can reopen the result after reconnecting. [First-team acceptance #2002](https://github.com/Claudfather/Claudlobby/issues/2002)
+2. **Recover the work already underway.** Interrupt an in-flight assignment with a reboot and a managed update. Verify that the original task, assignment, progress and pending decisions survive and that the team resumes the same work. Keep an uncertain external receipt visible and investigate it before any retry. [Recovery #986](https://github.com/Claudfather/Claudlobby/issues/986)
+3. **Show the owner what needs a decision and what happened.** Show decisions awaiting the owner, supporting evidence, the team's result, and its review and acceptance status. After first-team cold acceptance, the proposed first team-settings edit changes an engineer's mission. Preview which bots the edit would affect and let the owner choose Recompose through the core operation. Inspect that original operation and confirm the saved value. The host-owned configuration and existing action grants govern the change. [Team settings #3188](https://github.com/Claudfather/Claudlobby/issues/3188)
+4. **Run one recurring responsibility for 30 days.** Have the owner choose a real responsibility, its scope, cadence and acceptance threshold. Record accepted cycles out of all eligible cycles, missed cycles, and cycles with unknown outcomes. Record interruptions and recovery of in-flight work. Compare total operator minutes against a measured manual baseline for the same responsibility. [Goal-aware fleet foundations](documentation/plans/2026-07-06-goal-aware-fleet-portfolio.md#outcome-recorded-2026-08-28-re-audit-against-the-live-repo)
 
-- **A hosted version.** Claudlobby is software users run themselves. We are not becoming "Claude Code Bots as a Service."
-- **Web UI for fleet management.** Telegram, tmux and the `claudlobby` CLI are the management surface. Adding a web UI would double the surface area for marginal benefit. The one exception is the workspace view of a started computer's parts (this computer, Claude, bots and the helper), part of the setup flow the owner approved for planning on 2026-11-21.
-- **Cross-host fleet coordination.** A Claudlobby fleet runs on one host. Multi-host coordination is interesting and explicitly out of scope for v1 — the architecture would change too much.
-- **Skill or knowledge management.** That's clauDNA and Claudron. Claudlobby orchestrates bots that consume those; it does not become them.
-- **Per-bot LLM provider abstraction.** Claudlobby composes and supervises agent CLIs — Claude Code today, OpenAI Codex through its execution adapter (#2145 F18/F11, #2149) — and the model stays each CLI's concern. It does not abstract LLM providers beneath the CLI, and a bot that is not an agent CLI belongs in a different framework.
+## Operational measures
+
+Track fleets in real use, uptime and time between restarts, time from scaffold to a running paired bot, resource use on the Pi 5 baseline, distinct bot roles in active fleets, and issues attributable to undocumented procedures. The proposed trial adds measures of whether the team reliably delivers the business result and what it costs the operator.
+
+## Product boundaries
+
+A fleet runs on one host under the operator's control. The core focuses on supervised agent CLIs and their host-owned operations. Cross-host fleet coordination and running fleets as a hosted service are outside this scope. The Plane and optional website connection follow the host authority contract. A provider abstraction beneath the agent CLI is outside this scope.
