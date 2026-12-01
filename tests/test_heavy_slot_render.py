@@ -1098,8 +1098,12 @@ def test_a_keeper_that_cannot_set_the_flag_starts_nothing(tmp_path):
 def test_a_sandboxed_chromium_the_keeper_starts_still_renders(tmp_path):
     """A render's browser keeps its sandbox under the flag: a Chromium that renders
     a page with its sandbox on (no --no-sandbox) as a plain child renders it too
-    when the keeper starts it. With no Chromium here, or none that renders with its
-    sandbox on even without the keeper, it skips and says why."""
+    when the keeper starts it. It starts a browser outside a render scope, so it
+    runs only on a CI runner (GITHUB_ACTIONS set). With no Chromium there, or none
+    that renders with its sandbox on even without the keeper, it skips and says why."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        pytest.skip("starts a browser outside a render scope, so it runs only on a CI "
+                    "runner (GITHUB_ACTIONS set)")
     if _flag_already_set():
         pytest.skip("this test already runs with no_new_privs set, so a browser run "
                     "without the keeper has the flag too")
