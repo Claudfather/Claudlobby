@@ -104,7 +104,7 @@ def _get(endpoint, end):
 
 
 
-def _node(status):
+def _node(status, *, require_funnel=True):
     if (type(status) is not dict or status.get("BackendState") != "Running"
             or status.get("TUN") is not True or type(status.get("Self")) is not dict):
         raise PreflightRefused("native_not_running")
@@ -121,6 +121,8 @@ def _node(status):
             or type(domains) is not list or dns not in domains
             or type(caps) is not dict or "https" not in caps):
         raise PreflightRefused("native_https_capability_required")
+    if not require_funnel:
+        return ident, key, dns
     if "funnel" not in caps:
         raise PreflightRefused("native_funnel_capability_required")
     _check_port_capability(caps)
@@ -158,9 +160,11 @@ def _map(config, field, key_pattern=None):
     return value
 
 
-def _routes(config, dns, owner_socket):
+def _routes(config, dns, owner_socket, *, require_private_owner=True):
     # Named Services use their own addresses; they do not occupy this node's port.
     keys = {"TCP", "Web", "AllowFunnel", "Services", "Foreground"}
+    if config is None and not require_private_owner:
+        return
     if config is None:
         raise PreflightRefused("private_owner_route_required")
     if type(config) is not dict or config.keys() - keys:
@@ -178,6 +182,8 @@ def _routes(config, dns, owner_socket):
         if ("8443" in tcp or any(key.endswith(":8443") for key in web)
                 or any(enabled and key.endswith(":8443") for key, enabled in funnel.items())):
             raise PreflightRefused("occupied_8443")
+        if not require_private_owner:
+            continue
         web_443 = {key: item for key, item in web.items() if key.endswith(":443")}
         if any(enabled and key.endswith(":443") for key, enabled in funnel.items()):
             raise PreflightRefused("private_owner_route_required")
@@ -190,21 +196,21 @@ def _routes(config, dns, owner_socket):
             raise PreflightRefused("private_owner_route_required")
 
 
-def inspect_workspace_entry(owner_socket: Path) -> Observation:
+def inspect_workspace_entry(owner_socket: Path, *, absence_only=False) -> Observation:
     """Check live eligibility. Enable must recheck and use the ETag for native CAS."""
     if not sys.platform.startswith("linux"):
         raise PreflightRefused("linux_required")
     end = time.monotonic() + 4
     try:
         daemon, _, status = _get("status?peers=false", end)
-        node = _node(status)
+        node = _node(status, require_funnel=not absence_only)
         first = _get("serve-config", end)
         _, etag, config = first
         if not isinstance(etag, str) or not re.fullmatch(r"[!-~]{1,256}", etag):
             raise PreflightRefused("native_api_unavailable")
-        _routes(config, node[2], owner_socket)
+        _routes(config, node[2], owner_socket, require_private_owner=not absence_only)
         current, _, status = _get("status?peers=false", end)
-        if current != daemon or _node(status) != node or first[0] != daemon or _get("serve-config", end) != first:
+        if current != daemon or _node(status, require_funnel=not absence_only) != node or first[0] != daemon or _get("serve-config", end) != first:
             raise PreflightRefused("native_state_changed")
         return Observation(node, daemon, etag, config)
     except (OSError, ValueError, IndexError, http.client.HTTPException, RecursionError):

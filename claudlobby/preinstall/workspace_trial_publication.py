@@ -191,7 +191,7 @@ def confirm_unpublication(preflight, owner_socket, approved, profile_matches):
     require_unpublished()
     if not profile_matches():
         raise PublicationRefused("native_state_changed")
-    current = preflight.inspect_workspace_entry(owner_socket)
+    current = preflight.inspect_workspace_entry(owner_socket, absence_only=True)
     if current.daemon != approved.daemon or current.node != approved.node:
         raise PublicationRefused("native_state_changed")
 
@@ -202,7 +202,7 @@ def retire_orphaned_publication_pin(preflight, owner_socket, approved, profile_m
     pin = _receipt_pin(request_id)
     if not instance_is_gone() or not profile_matches():
         raise PublicationRefused("publication_receipt_requires_inspection")
-    current = preflight.inspect_workspace_entry(owner_socket)
+    current = preflight.inspect_workspace_entry(owner_socket, absence_only=True)
     if current.node != approved.node or current.daemon != approved.daemon:
         raise PublicationRefused("native_state_changed")
     if not os.path.lexists(_TRIAL_PIN_DIR):
@@ -224,6 +224,10 @@ def _owner_sock(selection):
 
 def _approved_observation(selection):
     return publication_preflight.inspect_workspace_entry(_owner_sock(selection))
+
+
+def _absence_observation(selection):
+    return publication_preflight.inspect_workspace_entry(_owner_sock(selection), absence_only=True)
 
 
 def _snapshot_digest(obs):
@@ -256,7 +260,7 @@ def _current_publisher(selection, *, allow_absent=False):
             found.append({"request_id": path.stem, "invocation_id": generation, "state": "orphan"})
     if not found and allow_absent:
         require_unpublished()
-        observed = _approved_observation(selection)
+        observed = _absence_observation(selection)
         identity = digest([observed.daemon, observed.node])
         for path in STORE.glob("*.json"):
             if not valid_uuid(path.stem):
@@ -282,7 +286,7 @@ def publication_plan(kind, selection, bound):
     if kind == "workspace-entry-unpublish":
         target = _current_publisher(selection, allow_absent=True)
         if target["state"] == "absent":
-            observed = _approved_observation(selection)
+            observed = _absence_observation(selection)
             require(observed.node[1:] == (selection["node_key"], bound["dns"]), "native_state_changed")
             plan.update(target=target, no_op=True, native_identity=digest([observed.daemon, observed.node]),
                         disclosure="Workspace publication is already absent.")
@@ -328,7 +332,7 @@ def publication_worker(record, api):
             require(_current_publisher(selection) == target, "publisher_changed")
             original = load(target["request_id"])
             if target["state"] == "orphan":
-                verified = _approved_observation(selection)
+                verified = _absence_observation(selection)
                 require(digest([verified.daemon, verified.node]) == original["proposal"]["native_identity"], "native_state_changed")
                 retire_orphaned_publication_pin(publication_preflight, _owner_sock(selection), verified,
                     lambda: binding(selection, api) == proposal["binding"],
@@ -345,7 +349,7 @@ def publication_worker(record, api):
             original = load(target["request_id"])
             if original["state"] in ("completed", "failed_partial") and original.get("publication_stop") == record["request_id"]:
                 require_unpublished()
-                obs = _approved_observation(selection)
+                obs = _absence_observation(selection)
                 require(digest([obs.daemon, obs.node]) == original["proposal"]["native_identity"], "native_state_changed")
                 return
             time.sleep(.5)
@@ -428,7 +432,7 @@ def observe_publication(record, api):
                     and source["dispatch"]["boot_id"] == boot_id()):
                 return result
             require_unpublished()
-            observed = _approved_observation(selection)
+            observed = _absence_observation(selection)
             require(digest([observed.daemon, observed.node]) == plan["native_identity"], "native_state_changed")
             result["publication_state"] = "absent"
             return result
