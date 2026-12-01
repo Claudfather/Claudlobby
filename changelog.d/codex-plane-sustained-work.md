@@ -1,3 +1,11 @@
-- Add explicit return to the last Task in a connected workspace after fresh account and host reads. Tasks can show loaded results and decisions by recorded project or workstream.
-- Show retained task reports beside the recorded result and disclose gaps in exact-version review evidence.
-- Bind a native HTTPS computer card to its exact selected reference in a compatible Plane release. Keep SSH references in the verified workspace context and use their own connection path.
+### Added — Return to recorded work and review evidence in Plane (#3233)
+
+Reopen the last task in a connected workspace after fresh account and host reads.
+Tasks can show results and decisions by recorded project or workstream. Retained
+reports appear beside the result, including a disclosure when the records do
+not establish an independent review of the exact version.
+
+### Fixed — Keep native computer entry scoped to the selected HTTPS reference (#3233)
+
+Compatible Plane releases use the signed computer selection while checking the
+full workspace context. Mac SSH continues to use its own connection path.
