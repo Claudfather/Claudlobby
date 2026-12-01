@@ -234,14 +234,14 @@ def _worker_gone(unit):
             and unit.get("ActiveState") in ("inactive", "failed") and unit.get("MainPID") == "0")
 
 
-def _current_publisher(selection):
+def _current_publisher(selection, *, allow_absent=False):
     found = []
     for path in STORE.glob("*.json"):
         if not valid_uuid(path.stem):
             continue
         candidate = load(path.stem)
         if (candidate["proposal"]["kind"] != "workspace-entry-publish" or
-                candidate["selection"] != selection or candidate["state"] != "running"):
+                candidate["selection"] != selection):
             continue
         generation = candidate.get("invocation_id")
         unit = unit_state(unit_name(path.stem))
@@ -253,6 +253,24 @@ def _current_publisher(selection):
                 and candidate["dispatch"]["boot_id"] == boot_id()
                 and _receipt_pin(path.stem).is_socket() and _worker_gone(unit)):
             found.append({"request_id": path.stem, "invocation_id": generation, "state": "orphan"})
+    if not found and allow_absent:
+        require_unpublished()
+        observed = _approved_observation(selection)
+        identity = digest([observed.daemon, observed.node])
+        for path in STORE.glob("*.json"):
+            if not valid_uuid(path.stem):
+                continue
+            prior = load(path.stem)
+            if (prior["proposal"]["kind"] != "workspace-entry-publish" or prior["selection"] != selection
+                    or prior["state"] == "planned"):
+                continue
+            if prior["state"] != "completed" and prior["proposal"]["native_identity"] != identity:
+                raise PublicationRefused("native_state_changed")
+            if not _worker_gone(unit_state(unit_name(path.stem))) or (
+                    prior["state"] not in TERMINAL and not prior.get("invocation_id")
+                    and prior["dispatch"]["boot_id"] == boot_id()):
+                raise PublicationRefused("publication_receipt_requires_inspection")
+        return {"state": "absent"}
     if len(found) != 1:
         raise PublicationRefused("publication_receipt_requires_inspection")
     return found[0]
@@ -261,7 +279,14 @@ def _current_publisher(selection):
 def publication_plan(kind, selection, bound):
     plan = {"kind": kind, "binding": bound}
     if kind == "workspace-entry-unpublish":
-        plan.update(target=_current_publisher(selection), disclosure="Stop this exact foreground workspace publication.")
+        target = _current_publisher(selection, allow_absent=True)
+        if target["state"] == "absent":
+            observed = _approved_observation(selection)
+            require(observed.node[1:] == (selection["node_key"], bound["dns"]), "native_state_changed")
+            plan.update(target=target, no_op=True, native_identity=digest([observed.daemon, observed.node]),
+                        disclosure="Workspace publication is already absent.")
+        else:
+            plan.update(target=target, disclosure="Stop this exact foreground workspace publication.")
     else:
         require_unpublished()
         observation = _approved_observation(selection)
@@ -361,3 +386,82 @@ def publication_worker(record, api):
                 raise
             time.sleep(.2)
     raise PublicationRefused("publication_teardown_unconfirmed")
+
+def _same_dispatcher(record, unit):
+    return (record["state"] == "running" and record["dispatch"]["boot_id"] == boot_id()
+            and unit.get("ActiveState") == "active" and unit.get("SubState") == "running"
+            and re.fullmatch(r"[0-9a-f]{32}", record.get("invocation_id", "")) is not None
+            and unit.get("InvocationID") == record["invocation_id"]
+            and re.fullmatch(r"[1-9][0-9]*", unit.get("MainPID", "")) is not None)
+
+
+def observe_publication(record, api):
+    kind = record["proposal"]["kind"]
+    result = {"receipt_state": record["state"], "never_replay": record["state"] != "planned",
+              "state": record["state"] if record["state"] in TERMINAL else "unknown",
+              "publication_state": "unknown"}
+    try:
+        if record["state"] == "planned":
+            result.update(state="planned", publication_state="pending")
+            return result
+        if kind == "workspace-entry-unpublish" and record["proposal"].get("no_op"):
+            if record["state"] == "completed":
+                bound = binding(record["selection"], api)
+                if publication_plan(kind, record["selection"], bound) == record["proposal"]:
+                    result["publication_state"] = "absent"
+            return result
+        worker = unit_state(unit_name(record["request_id"]))
+        if _same_dispatcher(record, worker):
+            result["state"] = "running"
+        source = record
+        if kind == "workspace-entry-unpublish":
+            target = record["proposal"]["target"]
+            source = load(target["request_id"])
+            require(source["selection"] == record["selection"] and source.get("invocation_id") == target["invocation_id"]
+                    and source["proposal"]["kind"] == "workspace-entry-publish", "publisher_changed")
+            worker = unit_state(unit_name(source["request_id"]))
+        selection, plan = source["selection"], source["proposal"]
+        require(binding(selection, api) == plan["binding"], "native_state_changed")
+        if _worker_gone(worker):
+            if (source["state"] not in TERMINAL and not source.get("invocation_id")
+                    and source["dispatch"]["boot_id"] == boot_id()):
+                return result
+            require_unpublished()
+            observed = _approved_observation(selection)
+            require(digest([observed.daemon, observed.node]) == plan["native_identity"], "native_state_changed")
+            result["publication_state"] = "absent"
+            return result
+        if not _same_dispatcher(source, worker) or source.get("publication_stop"):
+            return result
+        marker = source.get("publication", {})
+        if marker.get("state") != "published":
+            result["publication_state"] = "pending"
+            return result
+        now = time.time()
+        if not source["dispatch"]["submitted_at"] <= now < source["dispatch"]["submitted_at"] + plan["max_seconds"]:
+            return result
+        end = time.monotonic() + 4
+        status_daemon, _, status = publication_preflight._get("status?peers=false", end)
+        node = publication_preflight._node(status)
+        daemon, _, live = publication_preflight._get("serve-config", end)
+        require(status_daemon == daemon and digest([daemon, node]) == plan["native_identity"], "native_state_changed")
+        pin = _receipt_pin(source["request_id"])
+        session = marker["session"]
+        authority = node[2] + ":8443"
+        require(live["Foreground"][session] == _public_mapping(authority, pin), "native_state_changed")
+        remainder = deepcopy(live)
+        del remainder["Foreground"][session]
+        publication_preflight._routes(remainder, node[2], _owner_sock(selection))
+        inode = pin.lstat()
+        require(stat.S_ISSOCK(inode.st_mode) and [inode.st_dev, inode.st_ino] == marker["inode"]
+                and os.path.samestat(inode, _TRIAL_ENTRY.lstat()), "entry_listener_changed")
+        generation = _entry_generation(unit_state)
+        require(list(generation) == plan["entry_generation"], "entry_unit_changed")
+        _check_listener(pin, selection["uid"], generation[1], authority)
+        profile_daemon, _, profile = publication_preflight._get("profiles/current", end)
+        require(profile_daemon == daemon and digest(profile) == plan["binding"]["profile_digest"]
+                and _same_dispatcher(source, unit_state(unit_name(source["request_id"]))), "publisher_changed")
+        result["publication_state"] = "published"
+    except Exception:
+        pass  # Status is read-only. An incomplete native observation remains unknown.
+    return result

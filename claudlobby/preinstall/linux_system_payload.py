@@ -942,6 +942,8 @@ def inspect_plan(kind, selection, api):
 
 
 def observe(record, api):
+    if record["proposal"]["kind"] in PUBLICATION_KINDS:
+        return observe_publication(record, api)
     result = {"receipt_state": record["state"], "never_replay": record["state"] != "planned"}
     if record["state"] == "planned":
         return result
@@ -1006,6 +1008,9 @@ def no_pending(api=None, *, stop_selection=None):
         record = load(name[:-5])
         if record["state"] == "planned":
             continue
+        if (record["proposal"]["kind"] == "workspace-entry-unpublish" and record["proposal"].get("no_op") is True
+                and record["state"] == "completed" and record.get("effect") == "none_workspace_publication_absent"):
+            continue
         if (stop_selection and record["proposal"]["kind"] == "workspace-entry-publish"
                 and all(record["selection"].get(k) == v for k, v in stop_selection.items())):
             continue
@@ -1038,6 +1043,12 @@ def prune():
                 os.unlink(path)
 
 
+def public_receipt(record):
+    if record["proposal"]["kind"] in PUBLICATION_KINDS:
+        return {key: value for key, value in record.items() if key not in ("publication", "publication_stop")}
+    return record
+
+
 def execute(verb, value, source, api):
     validate_request(verb, value)
     require(source.is_absolute(), "absolute_artifact_required")
@@ -1055,9 +1066,9 @@ def execute(verb, value, source, api):
             require(matches and record["artifact_sha256"] == value["artifact_sha256"], "request_identity_conflict")
             if verb == "inspect":
                 require(record["proposal"]["kind"] == value["kind"], "request_identity_conflict")
-                return record
+                return public_receipt(record)
             if verb == "status":
-                return {"record": record, "observation": observe(record, api)}
+                return {"record": public_receipt(record), "observation": observe(record, api)}
         else:
             require(verb == "inspect", "original_receipt_absent")
             no_pending(api, stop_selection=value["selection"]) if value["kind"] == "workspace-entry-unpublish" else no_pending(api)
@@ -1076,7 +1087,7 @@ def execute(verb, value, source, api):
             prune(); save(record); return record
         require(record["digest"] == value["digest"] and value["decision"] == "approve", "proposal_conflict")
         if record["state"] != "planned":
-            return {"record": record, "observation": observe(record, api)}
+            return {"record": public_receipt(record), "observation": observe(record, api)}
         require(time.time() <= record["expires_at"], "proposal_expired")
         no_pending(api, stop_selection=record["selection"]) if record["proposal"]["kind"] == "workspace-entry-unpublish" else no_pending(api)
         verify_artifact(artifact_path(record["artifact_sha256"]), record["artifact_sha256"])
@@ -1089,7 +1100,9 @@ def execute(verb, value, source, api):
             raise
         require(current == record["proposal"], "proposal_changed")
         if record["proposal"].get("no_op"):
-            record["state"] = "completed"; record["effect"] = "none_existing_exact_route"
+            record["state"] = "completed"
+            record["effect"] = ("none_workspace_publication_absent" if record["proposal"]["kind"] == "workspace-entry-unpublish"
+                                else "none_existing_exact_route")
             save(record); return record
         record["state"] = "dispatched"
         record["dispatch"] = {"boot_id": boot_id(), "submitted_at": int(time.time())}
