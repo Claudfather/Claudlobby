@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { ActionState } from '../claudlobby/plane/ui/action-state.js';
@@ -22,7 +23,10 @@ const context = { version: 1, room: 'web', simulation: true,
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const receipt = (request, status = 'delivered') => { const {body,...metadata}=request; return request.version === 2 ? {...metadata,status} : {...request,version:1,status}; };
-function store() { const values = new Map(); return { getItem: k => values.get(k) || null, setItem: (k, v) => values.set(k, v) }; }
+function store() {
+  const values = new Map();
+  return { getItem: k => values.get(k) || null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) };
+}
 function dom() {
   const elements = new Map();
   const document = { activeElement: null, selection: null, getSelection() { return this.selection; }, getElementById: id => elements.get(id) };
@@ -2440,21 +2444,31 @@ test('bot-written text in the task detail, recipients and saved requests is draw
 });
 
 
+const lastTaskKey = 'claudlobby:last-task:v2', legacyLastTaskKey = 'claudlobby:last-task:v1';
+const referenceId = '55555555-5555-4555-8555-555555555555';
+const returnKey = 'c-' + BigInt('0x' + referenceId.replaceAll('-', '')).toString(36);
 const returnFixture = {
-  fleet: 'c-test / web', key: 'c-test',
-  task_id: `c-test::wi_${'1'.repeat(32)}`,
-  fleet_uid: `c-test::fleet_${'2'.repeat(32)}`,
-  host_uid: `c-test::host_${'3'.repeat(32)}`,
+  fleet: `${returnKey} / web`, key: returnKey,
+  task_id: `${returnKey}::wi_${'1'.repeat(32)}`,
+  fleet_uid: `${returnKey}::fleet_${'2'.repeat(32)}`,
+  host_uid: `${returnKey}::host_${'3'.repeat(32)}`,
 };
-function taskReturnHarness(returnStorage, {read, scope, board = null} = {}) {
+const returnIdentity = ['https://shell.example.test', '77777777-7777-4777-8777-777777777777',
+  '88888888-8888-4888-8888-888888888888', '99999999-9999-4999-8999-999999999999', referenceId,
+  1, 'https://private-computer.example.test', null, returnFixture.host_uid, returnFixture.fleet_uid];
+const immediateDigest = {subtle:{async digest(algorithm, bytes) {
+  assert.equal(algorithm, 'SHA-256');
+  return Uint8Array.from(createHash('sha256').update(bytes).digest()).buffer;
+}}};
+function taskReturnHarness(returnStorage, {read, scope, crypto = immediateDigest, board = null} = {}) {
   const fixture = returnFixture;
   const task = {...fixture, title:'Continue the brief', body:'Sensitive brief text', state:'completed', history:[]};
-  const scopeFor = () => ({key:fixture.key, identity:'same opaque binding', epoch:1,
+  const scopeFor = () => ({key:fixture.key, identity:JSON.stringify(returnIdentity), epoch:1,
     fleetUid:fixture.fleet_uid, hostUid:fixture.host_uid, ...scope?.()});
   const tasks = board || {state:'ok',data:{tasks:[task],sources:[{key:fixture.key,state:'ok'}]}};
   const detail = {state:'ok', data:{task}};
   const reads = [], accountChecks = [];
-  const h = harness({returnStorage, protected:true, transport:{
+  const h = harness({returnStorage, crypto, protected:true, transport:{
     taskReturnScope: fleet => fleet === fixture.fleet ? scopeFor() : null,
     checkTaskReturnScope:async fleet => {accountChecks.push(fleet); return scopeFor();},
   }, jget: url => {reads.push(url); return read ? read(url, tasks, detail) : url.startsWith('/api/tasks?') ? tasks : detail;}});
@@ -2470,11 +2484,15 @@ test('explicit task return starts with fresh account and board checks before exa
   assert.equal(initial.get('task-return').hidden, true);
   initial.open(initial.task.task_id, initial.task.fleet);
   await settle();
-  const bookmark = JSON.parse(saved.getItem('claudlobby:last-task:v1'));
-  assert.deepEqual(bookmark, {scope:'same opaque binding', id:initial.task.task_id});
+  const bookmark = JSON.parse(saved.getItem(lastTaskKey));
+  assert.deepEqual(bookmark, {
+    scope:createHash('sha256').update(lastTaskKey + '\0' + JSON.stringify(returnIdentity)).digest('hex'),
+    id:`wi_${'1'.repeat(32)}`,
+  });
   assert.equal(initial.get('task-return').hidden, false);
 
   const reopened = taskReturnHarness(saved);
+  await settle();
   assert.equal(reopened.get('task-return').hidden, false);
   assert.equal(reopened.get('task-detail').open, false);
   assert.deepEqual(reopened.reads, []);
@@ -2493,6 +2511,7 @@ test('task return hides other bindings and ignores a delayed detail after source
   initial.open(initial.task.task_id, initial.task.fleet);
   await settle();
   const other = taskReturnHarness(saved, {scope:() => ({identity:'different account, reference or host'})});
+  await settle();
   assert.equal(other.get('task-return').hidden, true);
   await other.get('task-return').onclick();
   assert.deepEqual(other.reads, []);
@@ -2504,6 +2523,7 @@ test('task return hides other bindings and ignores a delayed detail after source
     requested.resolve();
     return waiting.promise;
   }});
+  await settle();
   const opening = reopened.get('task-return').onclick();
   await requested.promise;
   ++sourceEpoch;
@@ -2521,17 +2541,83 @@ test('task return ignores saved browser state outside an admitted connected sour
   const initial = taskReturnHarness(saved);
   initial.open(initial.task.task_id, initial.task.fleet);
   await settle();
-  const noScope = harness({returnStorage:{getItem:() => assert.fail('synthetic Plane must not read a real bookmark')}});
+  const storageCalls = [];
+  const noScope = harness({returnStorage:{getItem: key => storageCalls.push(key), removeItem: key => storageCalls.push(key)}});
   noScope.loop.setRoom(initial.task.fleet);
   noScope.loop.setView('tasks');
   noScope.loop.updateTaskReturn(initial.tasks);
   assert.equal(noScope.get('task-return').hidden, true);
+  assert.deepEqual(storageCalls, []);
 
   const wrongHost = taskReturnHarness(saved, {board:{state:'ok',data:{tasks:[initial.task], sources:[
     {key:initial.task.key, state:'ok', host_uid:`${initial.task.key}::host_${'f'.repeat(32)}`},
   ]}}});
+  await settle();
   assert.equal(wrongHost.get('task-return').hidden, true);
   assert.deepEqual(wrongHost.reads, []);
+});
+
+test('task return purges the old cleartext bookmark and fails closed without Web Crypto', async () => {
+  const saved = store(), reads = [];
+  saved.setItem(legacyLastTaskKey, JSON.stringify({scope:JSON.stringify(returnIdentity), id:returnFixture.task_id}));
+  const h = taskReturnHarness({...saved, getItem(key) { reads.push(key); return saved.getItem(key); }}, {crypto:{}});
+  assert.equal(saved.getItem(legacyLastTaskKey), null);
+  h.open(h.task.task_id, h.task.fleet);
+  await settle();
+  assert.equal(h.get('task-detail').open, true);
+  assert.equal(h.get('task-return').hidden, true);
+  assert.equal(saved.getItem(lastTaskKey), null);
+  assert.deepEqual(reads, []);
+});
+
+test('task return never persists private scope identifiers, even across a deferred digest and a scope switch', async () => {
+  for (const switchField of ['account', 'source']) {
+    const storage = store(), writes = [];
+    const saved = {...storage, setItem(key, value) { writes.push(value); storage.setItem(key, value); }};
+    const pending = deferred();
+    const alternate = [...returnIdentity];
+    if (switchField === 'account') alternate[1] = '66666666-6666-4666-8666-666666666666';
+    else alternate[6] = 'https://replacement-computer.example.test';
+    let current = returnIdentity, firstDigest;
+    const crypto = {subtle:{digest(algorithm, bytes) {
+      if (!firstDigest) {
+        firstDigest = () => webcrypto.subtle.digest(algorithm, bytes);
+        return pending.promise;
+      }
+      return immediateDigest.subtle.digest(algorithm, bytes);
+    }}};
+    const h = taskReturnHarness(saved, {crypto, scope:() => ({identity:JSON.stringify(current),
+      epoch:switchField === 'source' && current === alternate ? 2 : 1})});
+    h.open(h.task.task_id, h.task.fleet);
+    await settle();
+    assert.equal(h.get('task-detail').open, true);
+    assert.deepEqual(writes, []);
+    current = alternate;
+    h.loop.taskReturnChanged();
+    h.loop.updateTaskReturn(h.tasks);
+    await settle();
+    assert.equal(h.get('task-return').hidden, true);
+    if (switchField === 'account') {
+      pending.resolve(await firstDigest());
+      await settle();
+      assert.deepEqual(writes, [], 'account switch rejects the old pending bookmark');
+    }
+
+    h.open(h.task.task_id, h.task.fleet);
+    await settle();
+    assert.equal(writes.length, 1);
+    assert.equal(h.get('task-return').hidden, false);
+    if (switchField === 'source') {
+      pending.resolve(await firstDigest());
+      await settle();
+      assert.equal(writes.length, 1, 'source switch prevents the late digest replacing the new bookmark');
+      assert.equal(saved.getItem(lastTaskKey), writes[0]);
+    }
+    for (const privateValue of [...returnIdentity, ...alternate, returnKey, 'fleet_' + '2'.repeat(32),
+      'host_' + '3'.repeat(32), h.task.title, h.task.body].filter(value => typeof value === 'string')) {
+      assert.ok(!writes[0].includes(privateValue), 'stored value excludes private identity and task content');
+    }
+  }
 });
 
 test('task return reopens admitted older work with a fresh exact read and no automatic paging', async () => {
@@ -2546,6 +2632,7 @@ test('task return reopens admitted older work with a fresh exact read and no aut
   const reopened = taskReturnHarness(saved, {board:newest});
   assert.equal(reopened.get('task-return').hidden, true);
   reopened.loop.updateTaskReturn(loaded);
+  await settle();
   assert.equal(reopened.get('task-return').hidden, false);
   assert.deepEqual(reopened.reads, []);
   await reopened.get('task-return').onclick();
@@ -2559,6 +2646,7 @@ test('task return reopens admitted older work with a fresh exact read and no aut
     return url.startsWith('/api/tasks?') ? board : {state:'denied'};
   }});
   refused.loop.updateTaskReturn(loaded);
+  await settle();
   await refused.get('task-return').onclick();
   assert.equal(refused.get('task-detail').open, false);
   assert.match(refused.get('task-return-status').textContent, /Couldn’t reopen/);

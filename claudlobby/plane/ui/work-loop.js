@@ -11,8 +11,17 @@ import { esc, ago, graphemePrefix, stateBlock } from "./panel-state.js";
 const LINK_TASK = /^(?:([a-z][a-z0-9-]*)::)?wi_[0-9a-f]{32}$/;
 const LINK_FLEET = /^(?:([a-z][a-z0-9-]*)::)?fleet_[0-9a-f]{32}$/;
 const LINK_HOST = /^(?:([a-z][a-z0-9-]*)::)?host_[0-9a-f]{32}$/;
-const TASK_RETURN_KEY = "claudlobby:last-task:v1";
+const LEGACY_TASK_RETURN_KEY = "claudlobby:last-task:v1";
+const TASK_RETURN_KEY = "claudlobby:last-task:v2";
+const BARE_TASK_ID = /^wi_[0-9a-f]{32}$/;
 const taskDetailURL = (id, fleet) => `/api/tasks/${encodeURIComponent(id)}?fleet=${encodeURIComponent(fleet)}`;
+async function taskReturnDigest(identity) {
+  try {
+    const input = new TextEncoder().encode(TASK_RETURN_KEY + "\0" + identity);
+    const bytes = await globalThis.crypto.subtle.digest("SHA-256", input);
+    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  } catch { return null; }
+}
 export function conversationTaskLink(thread) {
   const link = thread?.task_link;
   if (!link || typeof thread.key !== "string" || !thread.key || thread.key.length > 240
@@ -87,6 +96,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     <button id="work-clear-saved" class="pill ghost" type="button" hidden>Clear unreadable saved requests</button></div></details></div></div>`;
   const $ = id => document.getElementById(id);
   const returnButton = $("task-return"), returnStatus = $("task-return-status");
+  let bookmarkStorage = null;
+  if (returnButton && typeof api.taskReturnScope === "function") {
+    try {
+      const stored = globalThis.localStorage;
+      // The first format contained readable scope identifiers. Discard it without reading it.
+      stored.removeItem(LEGACY_TASK_RETURN_KEY);
+      bookmarkStorage = stored;
+    } catch { /* Browser storage is optional. */ }
+  }
   const returnScope = () => !readsPaused && room && room !== "all" && api.taskReturnScope?.(room) || null;
   const sameReturnScope = (scope, current) => scope && current
     && scope.identity === current.identity && scope.epoch === current.epoch;
@@ -106,10 +124,13 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       && tasks.filter(task => matchesReturnTask(task, id, scope, fleet)).length === 1;
   }
   function returnCandidate(scope) {
-    if (!scope || returnBoard?.identity !== scope.identity || returnBoard.epoch !== scope.epoch) return null;
+    if (!returnBoard?.digest || !sameReturnScope(returnBoard, scope)) return null;
     try {
-      const value = JSON.parse(globalThis.localStorage.getItem(TASK_RETURN_KEY));
-      return value?.scope === scope.identity && boardProvesTask(returnBoard.envelope, value.id, scope, room) ? value.id : null;
+      const value = JSON.parse(bookmarkStorage.getItem(TASK_RETURN_KEY));
+      if (value?.scope !== returnBoard.digest || Object.keys(value).length !== 2
+          || typeof value.id !== "string" || !BARE_TASK_ID.test(value.id)) return null;
+      const id = `${scope.key}::${value.id}`;
+      return boardProvesTask(returnBoard.envelope, id, scope, room) ? id : null;
     } catch { return null; }
   }
   function paintTaskReturn() {
@@ -130,18 +151,32 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   }
   function updateTaskReturn(envelope) {
     const scope = returnScope();
-    if (envelope?.state !== "ok" || !scope) { clearTaskReturn(); return; }
-    returnBoard = { identity:scope.identity, epoch:scope.epoch, envelope };
+    if (!bookmarkStorage || envelope?.state !== "ok" || !scope) { clearTaskReturn(); return; }
+    if (sameReturnScope(returnBoard, scope)) returnBoard.envelope = envelope;
+    else {
+      const binding = { identity:scope.identity, epoch:scope.epoch, envelope, digest:null };
+      returnBoard = binding;
+      binding.pendingDigest = taskReturnDigest(scope.identity).then(digest => {
+        if (returnBoard !== binding || !sameReturnScope(binding, returnScope())) return null;
+        binding.digest = digest;
+        paintTaskReturn();
+        return digest;
+      });
+    }
     paintTaskReturn();
   }
-  function rememberTaskReturn(task, selection, scope) {
-    if (!scope || !sameReturnScope(scope, returnScope()) || selection.fleet !== room
-        || selection.hostUid && selection.hostUid !== scope.hostUid
-        || !matchesReturnTask(task, selection.id, scope, room)
-        || !boardProvesTask(returnBoard?.envelope, selection.id, scope, room)
-        || !sameReturnScope(returnBoard, scope)) return;
-    // This is navigation only. Persist the opaque binding and task ID without a grant or any task content.
-    try { globalThis.localStorage.setItem(TASK_RETURN_KEY, JSON.stringify({ scope:scope.identity, id:selection.id })); }
+  async function rememberTaskReturn(task, selection, scope) {
+    const binding = returnBoard, detailVersion = detailEpoch;
+    const stillCurrent = () => returnBoard === binding && detailVersion === detailEpoch && selected === selection
+      && selection.fleet === room && sameReturnScope(scope, returnScope())
+      && boardProvesTask(binding.envelope, selection.id, scope, room);
+    if (!sameReturnScope(binding, scope) || (selection.hostUid && selection.hostUid !== scope.hostUid)
+        || !matchesReturnTask(task, selection.id, scope, room) || !stillCurrent()) return;
+    const digest = binding.digest ?? await binding.pendingDigest;
+    if (!digest || !stillCurrent()) return;
+    // The route qualifier encodes the reference ID. Recover it from the live source on return.
+    const id = selection.id.slice(scope.key.length + 2);
+    try { bookmarkStorage.setItem(TASK_RETURN_KEY, JSON.stringify({ scope:digest, id })); }
     catch { return; }
     paintTaskReturn();
   }
@@ -604,7 +639,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         return;
       }
       renderDetail(task, false);
-      rememberTaskReturn(task, selection, scope);
+      void rememberTaskReturn(task, selection, scope);
     }).catch(() => {
       if (token !== detailEpoch || selected !== selection) return;
       pendingDetail = null;
