@@ -28,7 +28,7 @@ from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
 from .update_services import (
-    freeze_service_intent, consumer_scope, validate_candidate_consumers,
+    freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
 )
 
@@ -280,6 +280,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         except UnitDriftError as exc:
             # Each drifted unit, and whether this candidate keeps it (#2945).
             raise exc.against(candidate, platform.system()) from exc
+        frozen_scope = None
+        if existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True):
+            frozen_scope = existing["scope"]
+        rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         scope = consumer_scope(rows)
         record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
                                scope=scope, request_id=request_id)
@@ -353,6 +357,7 @@ def check_conversion_before_retirement(store, adapter):
             row["restore_native"] = original["restore_native"]
             row["properties"] = [(key, dict(original["properties"])[key] if key == "ActiveState" else value)
                                  for key, value in row["properties"]]
+    rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
     if consumer_scope(rows) != record["scope"]:
         raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
 
