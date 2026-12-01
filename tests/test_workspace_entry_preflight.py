@@ -91,6 +91,20 @@ def test_existing_status_checks_the_exact_selected_owner_relay(native, tmp_path,
     assert inspect(tmp_path, capsys) == expected
 
 
+@pytest.mark.parametrize("relay", [False, True])
+def test_custom_owner_socket_requires_the_direct_route(native, tmp_path, capsys, monkeypatch, relay):
+    path = tmp_path / "custom" / "private.sock"
+    jobs = host_config.load_host_jobs()
+    jobs["plane-owner"]["socket"] = str(path)
+    monkeypatch.setattr(host_config, "load_host_jobs", lambda: jobs)
+    monkeypatch.setattr(host_owner_setup, "_ready", lambda socket, origin: socket == path and origin == "https://" + DNS)
+    monkeypatch.setattr(host_owner_setup.os, "geteuid", lambda: 1001)
+    target = "/run/claudlobby-owner-1001.sock" if relay else str(path)
+    native[1]["Web"][DNS + ":443"]["Handlers"]["/"]["Proxy"] = "unix:" + target
+    expected = {"state": "blocked", "code": "private_owner_route_required"} if relay else {"state": "ready"}
+    assert inspect(tmp_path, capsys) == expected
+
+
 def test_disabled_public_route_does_not_occupy_port(native, tmp_path, capsys):
     native[1]["AllowFunnel"] = {DNS + ":8443": False}
     assert inspect(tmp_path, capsys) == {"state": "ready"}

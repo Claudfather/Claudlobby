@@ -20,7 +20,11 @@ An expiring entry ticket resumes live updates from the last delivered cursor. Th
 
 A workspace can verify a host-approved setup receipt through its dedicated read entry. Verification uses a short-lived website ticket scoped to the selected computer and workspace.
 
+### Added — Enable and enroll the first workspace reader
+
 The Linux owner guide can enable the first workspace reader and stage its enrollment with one approval after both local Tailscale daemons confirm the reader’s tagged identity.
+
+### Added — Sign in the dedicated connector from the owner guide
 
 Let the installed owner guide request the first login for the dedicated workspace connector and return its approval link only to the current setup session.
 
@@ -36,13 +40,23 @@ The host owner can approve a tagged Tailscale node for one bound workspace or re
 
 An operator can approve a short-lived website activation receipt for the current paired workspace and its approved connector. The guide keeps the receipt private and discards it when the underlying authority is removed or replaced.
 
+### Added — Connect through the dedicated tagged Tailscale daemon
+
 A workspace read entry can use a dedicated tagged Tailscale daemon on the same Linux computer to reach the private host.
+
+### Added — Prepare the private entry configuration with owner approval
 
 Enabling a workspace reader now prepares the saved computer’s private entry configuration under the same owner approval.
 
+### Added — Start and verify the installed workspace reader
+
 Start the workspace reader through its installed launcher and confirm the service answers on its private socket before reporting a successful start. Show pending connector approval without starting another sign-in.
 
+### Added — Publish the approved Linux workspace read socket temporarily
+
 The Linux workspace trial can hold a temporary foreground publication on its approved read socket and close it when the listener changes.
+
+### Added — Prepare the isolated Linux workspace trial services
 
 Prepare a fixed pair of unprivileged Linux workspace trial services with isolated state and sockets, and a lifecycle that leaves the existing team and native owner service running.
 
