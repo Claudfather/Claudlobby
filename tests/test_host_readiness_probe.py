@@ -1682,3 +1682,48 @@ def test_doubt_reads_null_unless_an_operation_is_uncertain(host, tmp_path, name)
 ], ids=["no-store", "empty-store", "only-planned", "only-finished", "a-state-never-written", "ingress-unknown"])
 def test_uncertain_over_the_whole_store(host, receipts, expected):
     assert host(passwd=[user("demo", 1000)], receipts=receipts)["uncertain"] is expected
+
+
+@pytest.mark.parametrize("kind", [
+    "workspace-connector-start", "workspace-entry-start", "workspace-trial-remove",
+    "workspace-entry-publish", "workspace-entry-unpublish",
+])
+def test_trial_receipts_do_not_leave_completed_work_uncertain(host, kind):
+    completed = receipt(kind=kind)
+    running = receipt(kind=kind, state="running")
+    planned = receipt(kind=kind, state="planned")
+    without_dispatch = json.loads(completed)
+    without_dispatch.pop("dispatch")
+    for data, expected in ((completed, False), (running, True), (planned, False),
+                           (canonical(without_dispatch), True)):
+        result = host(passwd=[user("demo", 1000)], receipts=[data])
+        assert result["uncertain"] is expected
+        assert result["prepared"] == []
+
+
+def test_exact_completed_absence_is_the_only_undispatched_withdrawal_settled_by_the_probe(
+    host, tmp_path, monkeypatch,
+):
+    from tests.test_linux_system_preinstall import approval, root_fixture
+
+    leaf = leaf_module()
+    source, request, proposal = root_fixture(leaf, tmp_path, monkeypatch, "workspace-entry-unpublish")
+    proposal.update(no_op=True, native_identity="a" * 64, target={"state": "absent"},
+                    disclosure="Workspace publication is already absent.")
+    planned = leaf.execute("inspect", request, source, None)
+    record = leaf.execute("apply", approval(request, planned), source, None)
+    assert record["effect"] == "none_workspace_publication_absent" and "dispatch" not in record
+    assert host(receipts=[canonical(record)])["uncertain"] is False
+    for invalid in (
+        {**record, "effect": "unspecified"},
+        {**record, "proposal": {**proposal, "no_op": False}},
+        {**record, "proposal": {**proposal, "target": {"state": "unknown"}}},
+        {**record, "dispatch": {"boot_id": BOOT, "submitted_at": 1700000001}},
+    ):
+        assert host(receipts=[canonical(invalid)])["uncertain"] in (None, True)
+    for forged in (
+        {**record, "unrelated": {"effect": record["effect"]}, "effect": "unspecified"},
+        {**record, "proposal": {**proposal, "shadow": {"kind": "workspace-entry-unpublish"}}},
+        {**record, "proposal": {**proposal, "shadow": {"kind": "unknown"}}},
+    ):
+        assert host(receipts=[canonical(forged)])["uncertain"] in (None, True)
