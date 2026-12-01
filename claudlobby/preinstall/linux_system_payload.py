@@ -1255,6 +1255,8 @@ def private_worker(request_id, source, api):
             require((binding(record["selection"], api, True) if team else binding(record["selection"], api))
                     == record["proposal"]["binding"], "binding_changed")
         if kind in TRIAL_PHASES:
+            if team and TRIAL_PHASES[kind] in ("connector", "entry"):
+                team_policy()
             require(inspect_trial(kind, record["selection"], api) == record["proposal"], "proposal_changed")
             try:
                 apply_units(record["selection"], TRIAL_PHASES[kind], trusted_parents=trusted_parents,

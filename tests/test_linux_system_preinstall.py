@@ -1937,3 +1937,33 @@ def test_private_worker_probes_only_entry_start(tmp_path, monkeypatch, kind, res
         assert result["state"] == "completed" and result["native_returncode"] == 0
     else:
         assert result["state"] == "failed_partial" and result["code"] == "trial_entry_not_ready"
+
+
+@pytest.mark.parametrize("kind", ["workspace-connector-start", "workspace-entry-start", "workspace-trial-remove"])
+def test_worker_rechecks_team_policy_before_trial_start(tmp_path, monkeypatch, kind):
+    module = payload()
+    source, value, plan = root_fixture(module, tmp_path, monkeypatch, kind)
+    selected = {**selection(), "account": module.TEAM, "home": module.TEAM_HOME}
+    value["selection"]["account"] = module.TEAM
+    plan["binding"]["selection"] = selected
+    monkeypatch.setattr(module, "derive_selection", lambda *_: selected)
+    monkeypatch.setattr(module, "native", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(module, "unit_state", lambda _: {"InvocationID": "1" * 32, "MainPID": str(os.getpid())})
+    monkeypatch.setenv("INVOCATION_ID", "1" * 32)
+    monkeypatch.setattr(module, "private_record", lambda rid, _: module.load(rid))
+    inspected = module.execute("inspect", value, source, None)
+    assert module.execute("apply", approval(value, inspected), source, None)["state"] == "dispatched"
+    events = []
+    def changed_policy():
+        events.append("policy")
+        raise module.Refusal("team_account_group")
+    monkeypatch.setattr(module, "team_policy", changed_policy)
+    monkeypatch.setattr(module, "inspect_trial", lambda *_: plan)
+    monkeypatch.setattr(module, "apply_units", lambda *_args, **_kwargs: events.append("units"))
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    receipt = module.load(value["request_id"])
+    if kind == "workspace-trial-remove":
+        assert receipt["state"] == "completed" and events == ["units"]
+    else:
+        assert receipt["state"] == "failed_partial" and receipt["code"] == "team_account_group"
+        assert events == ["policy"]
