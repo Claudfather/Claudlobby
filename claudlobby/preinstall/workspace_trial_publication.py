@@ -339,15 +339,25 @@ def publication_worker(record, api):
                     lambda: _worker_gone(unit_state(unit_name(target["request_id"]))),
                     target["request_id"], original["publication"]["inode"])
                 return
-            require(not original.get("publication_stop"), "publisher_changed")
-            original["publication_stop"] = record["request_id"]
-            save(original)
+            stop_id = original.get("publication_stop")
+            if stop_id:
+                # The original signal is durable. A later approved observer may
+                # verify its outcome only once that exact stopper is terminal.
+                previous = load(stop_id)
+                require(previous["state"] in TERMINAL and previous["selection"] == selection
+                        and previous["proposal"]["kind"] == "workspace-entry-unpublish"
+                        and previous["proposal"]["target"] == target
+                        and _worker_gone(unit_state(unit_name(stop_id))), "publisher_changed")
+            else:
+                stop_id = record["request_id"]
+                original["publication_stop"] = stop_id
+                save(original)
         finally:
             os.close(lock)
         # The receipt-bound worker closes its own watch. Never select a PID to kill.
         for _ in range(24):
             original = load(target["request_id"])
-            if original["state"] in ("completed", "failed_partial") and original.get("publication_stop") == record["request_id"]:
+            if original["state"] in ("completed", "failed_partial") and original.get("publication_stop") == stop_id:
                 require_unpublished()
                 obs = _absence_observation(selection)
                 require(digest([obs.daemon, obs.node]) == original["proposal"]["native_identity"], "native_state_changed")
