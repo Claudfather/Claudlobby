@@ -3678,14 +3678,17 @@ class _Tripwire:
                 continue
             title = _spaced(args)
             words = title.split(" ") if title is not None else args
-            exe, first = _exe(pid), os.path.basename(words[0])
-            if first in _SHELLS or exe in _SHELLS:
+            first, exe = os.path.basename(words[0]), _exe(pid)
+            # a program is told by its executable, by its first word only when the
+            # executable cannot be read
+            prog = exe if exe is not None else first
+            if prog in _SHELLS:
                 continue
             if any(a.startswith("--type=") for a in words):
                 continue
             ours = self.ours.get("proxy-server")
             carried = _in_title(title, ours) if title is not None else ours in args
-            if exe not in _BROWSER_BINARIES and first not in _BROWSER_BINARIES and not carried:
+            if prog not in _BROWSER_BINARIES and first not in _BROWSER_BINARIES and not carried:
                 continue
             found = True
             said = self.judge(args)

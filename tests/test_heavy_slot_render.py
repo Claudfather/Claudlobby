@@ -1620,3 +1620,16 @@ def test_a_rewritten_title_is_read_past_a_double_dash():
     assert trip.judge([title]) == (
         "the browser runs with --no-proxy-server, which the render does not set")
     assert trip.judge(["chromium", *composed, "--user-agent=a -- b", "--", "--no-proxy-server"]) is None
+
+
+@needs_linux
+def test_a_browser_that_calls_itself_sh_is_judged_by_its_executable(rs, pages):
+    """A shell is told by its executable, so a browser started under the name sh is read
+    at once, not taken for a wrapper script until the window ends."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+                          'exec -a sh "$STUB_DIR/real/chromium" < <(sleep 30)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {"line": "reach",
+                                   "reading": "the browser runs without the render's --proxy-server"}
