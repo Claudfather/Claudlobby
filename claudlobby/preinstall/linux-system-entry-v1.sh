@@ -32,7 +32,7 @@ import uuid
 
 # Separate leaf pin only: leaf -> digest -> entry -> core revision -> carrier.
 # Provisional candidate; refresh after the concurrent leaf correction freezes.
-LEAF_SHA256 = "37211836fbe4ae56b3238f5482fbe6a7dabcc501e601dfc29ae14dfa61f931fe"
+LEAF_SHA256 = "8b031ed88de8c37b7c1f24a3299635e280da0992b82e74969acb1990bd502016"
 STORE = Path("/var/lib/claudlobby-browser-system/v1")
 OWNER = 0
 PAYLOAD_LIMIT = 65536
