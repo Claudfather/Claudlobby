@@ -921,7 +921,10 @@ def inspect_plan(kind, selection, api):
     team = selection["account"] == TEAM
     bound = binding(selection, api, True) if team else binding(selection, api)
     if kind in PUBLICATION_KINDS:
-        return publication_plan(kind, selection, bound)
+        try:
+            return publication_plan(kind, selection, bound)
+        except (PublicationRefused, publication_preflight.PreflightRefused) as exc:
+            raise Refusal(str(exc)) from None
     login = team_block(selection, kind, api) if team else None
     if kind == "ingress":
         etag, before = api_get(api, "serve-config")
@@ -1200,7 +1203,10 @@ def private_worker(request_id, source, api):
                 raise Refusal(str(exc)) from None
             rc = 0
         elif kind in PUBLICATION_KINDS:
-            publication_worker(record, api)
+            try:
+                publication_worker(record, api)
+            except (PublicationRefused, publication_preflight.PreflightRefused) as exc:
+                raise Refusal(str(exc)) from None
             rc = 0
         elif kind == "index-refresh":
             require(inspect_plan("index-refresh", record["selection"], api) == record["proposal"], "proposal_changed")

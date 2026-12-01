@@ -165,10 +165,11 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
                             raise PublicationRefused("native_publication_unconfirmed")
                 confirmed = False
                 while time.monotonic() < until:
-                    native, _, status = preflight._get("status?peers=false", end())
+                    read_deadline = time.monotonic() + 4
+                    native, _, status = preflight._get("status?peers=false", read_deadline)
                     if native != approved.daemon or preflight._node(status) != approved.node:
                         raise PublicationRefused("native_state_changed")
-                    daemon, _, current = preflight._get("serve-config", end())
+                    daemon, _, current = preflight._get("serve-config", read_deadline)
                     if (daemon != approved.daemon or not profile_matches()
                             or current.get("Foreground", {}).get(session) != mapping):
                         raise PublicationRefused("native_state_changed")
