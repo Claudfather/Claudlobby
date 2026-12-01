@@ -41,11 +41,13 @@ The next `prepare` removes the folder, and the record last, only after these che
 - it is a real directory of the account, mode 0700, on `staging`'s device;
 - its record has exactly the bytes `prepare` writes for it. Before any receipt exists, any full commit is accepted as the revision. Once a receipt exists, it must be that receipt's revision. A folder whose record is empty or gone must hold nothing else.
 
-It removes the folder only once nothing has been refused, then resumes the preparation from its receipt as before. An installation already published is kept as it was.
+It removes the folder only after the receipt and contents checks pass and a second look at `staging` finds it unchanged, then resumes the preparation from its receipt as before. A refusal after that point (a prerequisite, the source, or an incomplete preparation) leaves the folder removed, which is harmless because it was proven to be the preparation's own. An installation already published is kept as it was.
+
+A child that outlives the killed `prepare` holds the preparation lock it was passed, so the next `prepare` reads `busy` until that child exits. A descendant that closed the lock is not held back this way. It can write only inside the folder, and if removal then fails, `prepare` refuses and keeps the record.
 
 `status` stays read-only and reads such a folder as the preparation the kill interrupted (`absent`, `incomplete` or `recorded_complete`), not as setup's use. `update-status` reads it the same way, so its `setup` stays `untouched`. Before this change, a kill after publication read as `recorded_in_use`.
 
-The website sends no further `prepare` once the preparation is complete. So a folder left by a kill after publication can stay in `staging`, where it is harmless. Anything else is still refused and left as it is: a folder without that evidence, anything beside it, or setup's own state.
+The website sends no further `prepare` once the preparation is complete. So a folder left by a kill after publication can stay in `staging`, where it is harmless. `prepare` still refuses anything else and leaves it as it is: a folder without that evidence, anything beside it, or setup's own state. `status` and `update-status` read those as they did before.
 
 ## Updating a started computer
 

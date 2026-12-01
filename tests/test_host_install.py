@@ -338,7 +338,9 @@ def die(): os.kill(os.getpid(),9)
 if crash=="created":
  made=m.tempfile.mkdtemp
  m.tempfile.mkdtemp=lambda **k:(made(**k),die())
-if crash=="recording": m.staging_record=lambda *a:die()
+if crash=="recording":
+ write=m.os.write
+ m.os.write=lambda fd,data:die() if bytes(data).startswith(b'{"data_root":') else write(fd,data)
 if crash in ("published","discarding","emptied"):
  def discard(folder):
   if crash!="published":

@@ -44,6 +44,8 @@ def test_a_prepare_killed_at_any_point_is_finished_by_the_next_one(tmp_path, loc
     staging = family / "staging"
     (folder,) = staging.iterdir()  # its children's temporary files stayed inside it
     assert payload().PREPARING.fullmatch(folder.name)
+    if crash == "recording":  # killed after the record was created, before its bytes were written
+        assert (folder / "request.json").read_bytes() == b""
     if (folder / "request.json").exists() and crash not in ("recording", "emptied"):
         info, record = folder.lstat(), json.loads((folder / "request.json").read_text())
         assert (record["device"], record["inode"], record["uid"]) == (info.st_dev, info.st_ino, os.geteuid())

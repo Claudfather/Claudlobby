@@ -4,4 +4,4 @@ A killed `prepare` left its working folder in the account's `staging`. Killed be
 
 Now `prepare` writes a record into that folder before any child runs, and those children keep their temporary files inside it. The next `prepare` removes the folder only when the folder and its record prove it is that preparation's own, then resumes from the receipt. An installation already published is kept as it was. `status` still writes nothing. It reads the computer as the preparation the kill interrupted: `absent`, `incomplete` or `recorded_complete`, where a kill after publication used to read `recorded_in_use`.
 
-A folder without that evidence, anything beside it, or setup's own state is refused as before and kept. A computer interrupted before this change has no such record, so it is still refused, unless nothing had yet been written into its folder.
+`prepare` still refuses a folder without that evidence, anything beside it, or setup's own state, and keeps it. `status` and `update-status` read those as they did before. A computer interrupted before this change has no such record, so it is still refused, unless nothing had yet been written into its folder.
