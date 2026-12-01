@@ -32,7 +32,7 @@ import uuid
 
 # Separate leaf pin only: leaf -> digest -> entry -> core revision -> carrier.
 # Provisional candidate; refresh after the concurrent leaf correction freezes.
-LEAF_SHA256 = "188fdbaea2307c0ba546f6fdab9f5d29033dbc6eaf78197601d4d6d3e7bcc20d"
+LEAF_SHA256 = "80cb21df0a370ccde020f80d2eadfaa17b8fc4d91cf8c94e94efec225cbfea7e"
 STORE = Path("/var/lib/claudlobby-browser-system/v1")
 OWNER = 0
 PAYLOAD_LIMIT = 81920
@@ -95,7 +95,9 @@ def validate_request(verb, raw):
     require(type(s["uid"]) is int and 0 < s["uid"] < 2**32 - 1, "invalid_selection")
     require(type(s["node_key"]) is str and re.fullmatch(r"nodekey:[0-9a-f]{64}", s["node_key"]), "invalid_selection")
     if verb == "inspect":
-        require(type(value["kind"]) is str and value["kind"] in ("system", "index-refresh", "ingress"), "invalid_request")
+        require(type(value["kind"]) is str and value["kind"] in ("system", "index-refresh", "ingress",
+                "workspace-connector-start", "workspace-entry-start", "workspace-trial-remove",
+                "workspace-entry-publish", "workspace-entry-unpublish"), "invalid_request")
     if verb == "apply":
         # Framing only: the pinned leaf owns account/HOME/profile policy and
         # compares these original retained fields. Never derive them here.

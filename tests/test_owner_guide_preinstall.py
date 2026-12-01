@@ -712,3 +712,37 @@ def test_computer_with_the_link_key_takes_the_same_route_and_revision_check(inst
     result = run_mode(module, tmp_path, home, python, "computer", stale, "-")
     assert (result.returncode, result.stdout) == (4, refusal(module, "revision_differs"))
     assert snapshot(home) == before
+
+
+@pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
+def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path, monkeypatch):
+    module = payload()
+    captured = []
+
+    def execute(python, argv, env):
+        captured.append(argv)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(module.os, "isatty", lambda _: False)
+    monkeypatch.setattr(module.os, "execve", execute)
+    monkeypatch.setattr(module, "request", lambda *_: {"finish_setup": None})
+    monkeypatch.setattr(module, "validate", lambda *_: (tmp_path / "python", tmp_path / "launcher", tmp_path / "data", {}))
+    with pytest.raises(SystemExit, match="0"):
+        module.main(action)
+    assert captured[0][-5:] == ["host", "owner", "setup", "--stdio-connector", action.removeprefix("connector-")]
+
+
+@pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
+def test_connector_prelude_admits_current_source_after_update(installed, tmp_path, action):
+    module, home, install, value, python = installed
+    current = advance_source(module, install, python, home)
+    assert current != value["source_revision"]
+    mode = "setup --stdio-connector " + action.removeprefix("connector-")
+    updated = dict(value, source_revision=current, finish_setup=None)
+    result = run_mode(module, tmp_path, home, python, action, updated, mode)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    for invalid in (dict(updated, finish_setup=FINISH), dict(updated, source_revision=value["source_revision"])):
+        result = run_mode(module, tmp_path, home, python, action, invalid, mode)
+        assert result.returncode != 0
+        assert json.loads(result.stdout)["operation"] == f"owner-guide-{action}-v1"

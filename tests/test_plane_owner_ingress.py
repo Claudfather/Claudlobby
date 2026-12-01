@@ -468,3 +468,26 @@ time.sleep(60)
                 os.kill(int(child_file.read_text()), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def test_tagged_node_classified_only_by_connected_serve_lookup(monkeypatch):
+    from claudlobby.plane.owner_connector import ConnectorPeer
+
+    tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"], "StableID": "nSyntheticConnector"}}
+    verify, calls = verifier(monkeypatch, [PREFS, tagged, PREFS, PREFS, tagged])
+    assert asyncio.run(verify.connected_peer(scope())) == ConnectorPeer("nSyntheticConnector")
+    with pytest.raises(AccessDenied, match="owner_identity_not_human"):
+        asyncio.run(verify(scope()))
+    assert calls[:3] == [('debug', 'prefs'), ('whois', '--json', '--proto=tcp', SOURCE), ('debug', 'prefs')]
+
+
+@pytest.mark.parametrize("mutation", [
+    {"StableID": ""}, {"StableID": 123}, {"Tags": "tag:service"}, {"Tags": [None]},
+    {"Expired": True}, {"Addresses": [SOURCE.rsplit(".", 1)[0] + ".0/32"]},
+])
+def test_connected_serve_rejects_unverified_connector_node(monkeypatch, mutation):
+    tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"],
+                              "StableID": "nSyntheticConnector", **mutation}}
+    verify, _ = verifier(monkeypatch, [PREFS, tagged])
+    with pytest.raises(AccessDenied):
+        asyncio.run(verify.connected_peer(scope()))
