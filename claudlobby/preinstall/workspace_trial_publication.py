@@ -47,7 +47,15 @@ def _entry_generation(inspect_unit):
 
 
 def _check_listener(pin, uid, pid, authority):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    deadline = time.monotonic() + 1
+    class HealthSocket(socket.socket):
+        def recv_into(self, *args):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            self.settimeout(remaining)
+            return super().recv_into(*args)
+    with HealthSocket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(1)
         sock.connect(str(pin))
         peer_pid, peer_uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -206,3 +214,145 @@ def retire_orphaned_publication_pin(preflight, owner_socket, approved, profile_m
         raise PublicationRefused("publication_receipt_requires_inspection")
     pin.unlink()
     _TRIAL_PIN_DIR.rmdir()
+
+
+def _owner_sock(selection):
+    return Path(selection["home"]) / ".local/share/claudlobby-browser/data/state/owner/owner.sock"
+
+
+def _approved_observation(selection):
+    return publication_preflight.inspect_workspace_entry(_owner_sock(selection))
+
+
+def _snapshot_digest(obs):
+    return digest([obs.node, obs.daemon, obs.etag, obs.config])
+
+
+def _worker_gone(unit):
+    return (unit.get("LoadState") in ("loaded", "not-found")
+            and unit.get("ActiveState") in ("inactive", "failed") and unit.get("MainPID") == "0")
+
+
+def _current_publisher(selection):
+    found = []
+    for path in STORE.glob("*.json"):
+        if not valid_uuid(path.stem):
+            continue
+        candidate = load(path.stem)
+        if (candidate["proposal"]["kind"] != "workspace-entry-publish" or
+                candidate["selection"] != selection or candidate["state"] != "running"):
+            continue
+        generation = candidate.get("invocation_id")
+        unit = unit_state(unit_name(path.stem))
+        if (candidate["state"] == "running" and candidate.get("publication", {}).get("state") in ("publishing", "published")
+                and candidate["dispatch"]["boot_id"] == boot_id()
+                and generation and generation == unit.get("InvocationID") and unit.get("ActiveState") == "active"):
+            found.append({"request_id": path.stem, "invocation_id": generation, "state": "active"})
+        elif (candidate.get("publication", {}).get("state") in ("publishing", "published")
+                and candidate["dispatch"]["boot_id"] == boot_id()
+                and _receipt_pin(path.stem).is_socket() and _worker_gone(unit)):
+            found.append({"request_id": path.stem, "invocation_id": generation, "state": "orphan"})
+    if len(found) != 1:
+        raise PublicationRefused("publication_receipt_requires_inspection")
+    return found[0]
+
+
+def publication_plan(kind, selection, bound):
+    plan = {"kind": kind, "binding": bound}
+    if kind == "workspace-entry-unpublish":
+        plan.update(target=_current_publisher(selection), disclosure="Stop this exact foreground workspace publication.")
+    else:
+        require_unpublished()
+        observation = _approved_observation(selection)
+        if observation.node[1:] != (selection["node_key"], bound["dns"]):
+            raise PublicationRefused("native_state_changed")
+        # Check the root-installed entry unit matches the reviewed selected account.
+        name = "claudlobby-workspace-read-entry.service"
+        path = UNIT_DIR / name
+        trusted_parents(path)
+        if read_file(path, mode=0o644) != unit_plan(selection)[name]:
+            raise PublicationRefused("entry_unit_unavailable")
+        generation, pid = _entry_generation(unit_state)
+        plan.update(snapshot_digest=_snapshot_digest(observation), native_identity=digest([observation.daemon, observation.node]), entry_generation=[generation, pid],
+                    disclosure="Publish only this computer's authenticated read listener on HTTPS port 8443 for up to ten minutes.")
+    return plan
+
+
+def _publication_mark(record, action, session, pin_identity):
+    lock = lock_store(blocking=True)
+    try:
+        current = load(record["request_id"])
+        require(current["state"] == "running" and current["invocation_id"] == record["invocation_id"]
+                and not current.get("publication_stop"), "worker_receipt_changed")
+        current["publication"] = {"state": action, "session": session, "inode": list(pin_identity)}
+        save(current)
+    finally:
+        os.close(lock)
+
+
+def publication_worker(record, api):
+    selection = record["selection"]
+    proposal = record["proposal"]
+    if proposal["kind"] == "workspace-entry-unpublish":
+        target = proposal["target"]
+        lock = lock_store(blocking=True)
+        try:
+            require(_current_publisher(selection) == target, "publisher_changed")
+            original = load(target["request_id"])
+            if target["state"] == "orphan":
+                verified = _approved_observation(selection)
+                require(digest([verified.daemon, verified.node]) == original["proposal"]["native_identity"], "native_state_changed")
+                retire_orphaned_publication_pin(publication_preflight, _owner_sock(selection), verified,
+                    lambda: binding(selection, api) == proposal["binding"],
+                    lambda: _worker_gone(unit_state(unit_name(target["request_id"]))),
+                    target["request_id"], original["publication"]["inode"])
+                return
+            require(not original.get("publication_stop"), "publisher_changed")
+            original["publication_stop"] = record["request_id"]
+            save(original)
+        finally:
+            os.close(lock)
+        # The receipt-bound worker closes its own watch. Never select a PID to kill.
+        for _ in range(24):
+            original = load(target["request_id"])
+            if original["state"] in ("completed", "failed_partial") and original.get("publication_stop") == record["request_id"]:
+                require_unpublished()
+                obs = _approved_observation(selection)
+                require(digest([obs.daemon, obs.node]) == original["proposal"]["native_identity"], "native_state_changed")
+                return
+            time.sleep(.5)
+        raise PublicationRefused("publication_teardown_unconfirmed")
+
+    require(publication_plan(proposal["kind"], selection, binding(selection, api)) == proposal, "proposal_changed")
+    approved = _approved_observation(selection)
+    require(_snapshot_digest(approved) == proposal["snapshot_digest"], "proposal_changed")
+    def stable():
+        daemon, _, profile = publication_preflight._get("profiles/current", time.monotonic() + 3)
+        return (daemon == approved.daemon and type(profile) is dict
+                and profile.get("ID") == selection["profile_id"]
+                and digest(profile) == proposal["binding"]["profile_digest"])
+    def unit(name):
+        current = unit_state(name)
+        expected_id, expected_pid = proposal["entry_generation"]
+        require((current.get("InvocationID"), current.get("MainPID")) == (expected_id, str(expected_pid)), "entry_unit_changed")
+        return current
+    def held():
+        if load(record["request_id"]).get("publication_stop"):
+            raise PublicationRefused("publication_stopped")
+        return stable()
+    try:
+        run_publication(publication_preflight, _owner_sock(selection), approved, selection["uid"], unit, held,
+                        lambda *args: _publication_mark(record, *args), time.monotonic() + 600, record["request_id"])
+    except PublicationRefused as exc:
+        if str(exc) != "publication_stopped":
+            raise
+    # The daemon may process watch disconnect just after the Unix stream closes.
+    for _ in range(10):
+        try:
+            confirm_unpublication(publication_preflight, _owner_sock(selection), approved, stable)
+            return
+        except publication_preflight.PreflightRefused as exc:
+            if str(exc) != "occupied_8443":
+                raise
+            time.sleep(.2)
+    raise PublicationRefused("publication_teardown_unconfirmed")

@@ -141,3 +141,37 @@ def test_pinned_socket_cannot_follow_a_replaced_entry(monkeypatch, tmp_path):
                 with pytest.raises(pub.PublicationRefused, match="entry_listener_changed"):
                     check()
             assert not parent.exists() and entry.is_socket()
+
+
+def test_sealed_system_receipt_starts_and_closes_its_own_watcher(monkeypatch):
+    selection = {"uid": 123, "home": "/home/fixture", "profile_id": "fixture", "node_key": "key"}
+    record = {"selection": selection, "request_id": str(uuid4()),
+              "proposal": {"kind": "workspace-entry-publish", "binding": {"profile_digest": "profile"},
+                           "snapshot_digest": "snapshot", "entry_generation": ["invocation", 321]}}
+    approved = SimpleNamespace(daemon=(1, 2, 3, "4"))
+    observed = []
+    def require(ok, reason):
+        if not ok:
+            raise pub.PublicationRefused(reason)
+    for name, value in {
+        "require": require, "binding": lambda *_: record["proposal"]["binding"],
+        "publication_preflight": SimpleNamespace(_get=lambda *_: (approved.daemon, None, {"ID": "fixture"})),
+        "digest": lambda _: "profile", "unit_state": lambda _: {"InvocationID": "invocation", "MainPID": "321"},
+        "load": lambda _: record,
+    }.items():
+        monkeypatch.setattr(pub, name, value, raising=False)
+    monkeypatch.setattr(pub, "publication_plan", lambda *_: record["proposal"])
+    monkeypatch.setattr(pub, "_approved_observation", lambda _: approved)
+    monkeypatch.setattr(pub, "_snapshot_digest", lambda _: "snapshot")
+    monkeypatch.setattr(pub, "_publication_mark", lambda actual, *args: observed.append((actual, args)))
+    def run(pf, owner, actual, uid, unit, held, save, until, req):
+        assert req == record["request_id"] and actual is approved and uid == selection["uid"]
+        assert unit("fixture")["MainPID"] == "321" and held()
+        save("published", "fixture-session", (1, 2))
+        record["publication_stop"] = str(uuid4())
+        held()
+    monkeypatch.setattr(pub, "run_publication", run)
+    ended = []
+    monkeypatch.setattr(pub, "confirm_unpublication", lambda _pf, _path, _a, stable: ended.append(stable()))
+    pub.publication_worker(record, None)
+    assert ended == [True] and observed == [(record, ("published", "fixture-session", (1, 2)))]
