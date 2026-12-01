@@ -63,6 +63,7 @@ RELAY_DIR = Path("/etc/systemd/system")
 RELAY_RUN = "/run"
 RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
 RELAY_SAFE = re.compile(r"[A-Za-z0-9._/-]+")
+RELAY_TEMPORARY = re.compile(r"\.claudlobby-[a-z0-9_]{8}")  # tempfile.mkstemp(prefix=".claudlobby-")
 RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs as the selected account, then "
     "reloads the system manager (systemctl daemon-reload) and enables the socket.")
 TEAM = "claudlobby"
@@ -175,12 +176,12 @@ def trusted_parents(path):
                 and not info.st_mode & 0o022, "unsafe_parent")
 
 
-def read_file(path, limit=LIMIT, mode=0o600):
+def read_file(path, limit=LIMIT, mode=0o600, links=1):
     trusted_parents(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == links
                 and stat.S_IMODE(info.st_mode) == mode and info.st_size <= limit, "unsafe_file")
         raw = os.read(fd, limit + 1)
         require(len(raw) <= limit, "oversize_file")
@@ -660,23 +661,48 @@ def relay_proxy():
             and not info.st_mode & 0o022, "relay_proxy_missing")
 
 
+def relay_leftover(path):
+    # relay_install links a temporary file to the unit's name, then removes the
+    # temporary name. A run stopped between the two leaves the unit file with a
+    # second link under that temporary name. Returns that name when it is the
+    # file's only other link, else None.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 2:
+        return None
+    found = []
+    for entry in RELAY_DIR.iterdir():
+        if RELAY_TEMPORARY.fullmatch(entry.name):
+            try:
+                other = entry.lstat()
+            except FileNotFoundError:
+                continue  # gone since the listing; never read as the unit file's absence
+            if (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino):
+                found.append(entry)
+    return found[0] if len(found) == 1 else None
+
+
 def relay_state(uid, account, home):
     # present: both files exactly ours; install: both absent; partial: some
     # exactly ours and the rest absent, as an install stopped before its reload
-    # leaves them. Anything else is relay_custom.
+    # leaves them, or a file of ours still linked from the temporary name of a
+    # run stopped just after writing it. Anything else is relay_custom.
     found = []
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
         try:
-            raw = read_file(path, mode=0o644)
+            leftover = relay_leftover(path)
+            raw = read_file(path, mode=0o644, links=1 if leftover is None else 2)
         except FileNotFoundError:
-            found.append(False); continue
+            found.append("absent"); continue
         except (OSError, Refusal):
             raise Refusal("relay_custom") from None
         require(raw == text.encode("ascii"), "relay_custom")
-        found.append(True)
-    return "present" if all(found) else "partial" if any(found) else "install"
+        found.append("ours" if leftover is None else "leftover")
+    return ("present" if set(found) == {"ours"} else "install" if set(found) == {"absent"} else "partial")
 
 
 def relay_plan(selection):
@@ -728,6 +754,12 @@ def relay_install(uid, account, home):
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
+        leftover = relay_leftover(path)
+        if leftover is not None:
+            # The second name a stopped run left on a file of ours (relay_state
+            # checked it); the unit file itself stays.
+            os.unlink(leftover)
+            sync_relay_directory()
         if os.path.lexists(path):
             continue  # exactly ours (relay_state checked it, and checks again after)
         fd, temporary = tempfile.mkstemp(prefix=".claudlobby-", dir=RELAY_DIR)
@@ -742,11 +774,15 @@ def relay_install(uid, account, home):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-        dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        sync_relay_directory()
+
+
+def sync_relay_directory():
+    dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dirfd)
+    finally:
+        os.close(dirfd)
 
 
 def relay_activate(selection, planned):
@@ -761,9 +797,19 @@ def relay_activate(selection, planned):
         # Reload before enabling, also for files an interrupted run wrote but
         # the manager never read.
         require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
-        # A drop-in or another fragment is never enabled or started.
+        # A drop-in or another fragment is never enabled.
         require(relay_loaded(uid, account, home) is not None, "relay_custom")
-        require(native([SYSTEMCTL, "enable", "--now", socket_unit], effect=True) == 0, "relay_failed")
+        # Link the socket into sockets.target without starting it. systemd then
+        # reports every unit as needing a reload, so reload and check again,
+        # and start only what that check saw: start never reloads.
+        require(native([SYSTEMCTL, "enable", "--no-reload", socket_unit], effect=True) == 0, "relay_failed")
+        require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
+        if relay_loaded(uid, account, home) is None:
+            # Changed since the first check: take back this run's link, so the
+            # next boot does not start what the check refused.
+            native([SYSTEMCTL, "disable", "--no-reload", socket_unit], effect=True)
+            raise Refusal("relay_custom")
+        require(native([SYSTEMCTL, "start", socket_unit], effect=True) == 0, "relay_failed")
     require(relay_running(uid, account, home), "relay_postcondition_unproved")
 
 
