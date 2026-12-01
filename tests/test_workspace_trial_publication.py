@@ -148,7 +148,7 @@ def test_pinned_socket_cannot_follow_a_replaced_entry(monkeypatch, tmp_path):
 
 
 def test_sealed_system_receipt_starts_and_closes_its_own_watcher(monkeypatch):
-    selection = {"uid": 123, "home": "/home/fixture", "profile_id": "fixture", "node_key": "key"}
+    selection = {"uid": 123, "home": str(Path("/home") / "fixture"), "profile_id": "fixture", "node_key": "key"}
     record = {"selection": selection, "request_id": str(uuid4()),
               "proposal": {"kind": "workspace-entry-publish", "binding": {"profile_digest": "profile"},
                            "snapshot_digest": "snapshot", "entry_generation": ["invocation", 321], "max_seconds": pub.PUBLICATION_MAX_SECONDS}}
