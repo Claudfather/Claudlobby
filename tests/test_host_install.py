@@ -298,16 +298,17 @@ def test_existing_preflight_policy_runs_through_injected_runner(tmp_path):
     assert all(command[:2] == ["git", "--no-optional-locks"] for command in commands)
 
 
-@pytest.fixture
-def local_install_source(tmp_path):
-    """Exact reviewed source plus a real tiny wheel; no remote network or host install."""
+@pytest.fixture(scope="module")
+def local_install_source(tmp_path_factory):
+    """Share the read-only fetch source and wheel; each test owns its install."""
     import shutil
     from tests.test_git_update import _tiny_wheel
-    remote = tmp_path / "public-source-fixture"; remote.mkdir()
+    root = tmp_path_factory.mktemp("host-install-source")
+    remote = root / "public-source-fixture"; remote.mkdir()
     (remote / "claudlobby").mkdir()
     for name in ("bootstrap.py", "installation.py", "git_update.py", "__init__.py"):
         shutil.copyfile(ROOT / "claudlobby" / name, remote / "claudlobby" / name)
-    wheels = tmp_path / "wheels"; wheels.mkdir()
+    wheels = root / "wheels"; wheels.mkdir()
     (remote / "requirements-runtime.lock").write_bytes(_tiny_wheel(wheels, "1.0"))
     def git(*arguments):
         result = subprocess.run(["/usr/bin/git", "-c", "user.name=Fixture", "-c",
@@ -1429,7 +1430,7 @@ def test_the_shell_answers_each_update_action_in_its_own_names(tmp_path, action,
                                              "schema_version": 1, "state": "unavailable"}
 
 
-def test_update_status_on_an_absent_computer(tmp_path, local_install_source):
+def test_update_status_on_an_absent_computer(tmp_path):
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     before = snapshot(home)
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
