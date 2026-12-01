@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import stat
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -149,16 +150,38 @@ def serve(config, socket_path):
             raise OwnerServerConfigurationError("workspace read entry failed to start")
 
 
+def _installed_launcher_config(root, config_path):
+    from ..installation import read_installation
+
+    directory = os.environ.get("CLAUDLOBBY_INSTALLATION")
+    if not directory:
+        raise ValueError
+    installation = read_installation(Path(directory))
+    if (Path(root) != installation.data_root
+            or os.environ.get("CLAUDLOBBY_ROOT") != str(installation.data_root)
+            or Path(sys.argv[0]).absolute() != installation.cli
+            or config_path != _installed_config_paths(installation.data_root)[0]):
+        raise ValueError
+
+
 def dispatch(args):
+    from ..installation import InstallationError
     from .host_owner import _GENERATED
 
     if any(key in os.environ for key in _GENERATED):
         raise CommandFailure("conflict", "workspace read entry requires an operator shell")
-    if any(getattr(args, key, None) for key in ("root", "fleet", "seed", "json")):
+    if any(getattr(args, key, None) for key in ("fleet", "seed", "json")):
         raise CommandFailure("invalid_argument", "workspace read entry uses only its explicit entry configuration")
     try:
+        if args.root is not None:
+            _installed_launcher_config(args.root, args.config)
         config = load_config(args.config)
-    except (OSError, ValueError, RecursionError):
+        if args.root is not None:
+            from ..plane.owner_connector_observation import CONNECTOR_SOCKET
+
+            if config.connector_socket != str(CONNECTOR_SOCKET):
+                raise ValueError
+    except (InstallationError, OSError, ValueError, RecursionError):
         raise CommandFailure("invalid_argument", "workspace read entry requires an exact owner-only configuration") from None
     except ImportError:
         raise CommandFailure("unavailable", "workspace read entry requires the optional [plane-ui] dependencies") from None

@@ -263,7 +263,7 @@ def verify_artifact(path, sha):
     return raw
 
 
-def native(argv, effect=False):
+def native(argv, effect=False, timeout=15):
     # All argv originate below; no wire field becomes a command or option.
     binary = Path(argv[0]).resolve(strict=True)
     trusted_parents(binary)
@@ -279,7 +279,7 @@ def native(argv, effect=False):
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(argv, env=ENV, stdin=subprocess.DEVNULL, stdout=output,
-                                stderr=subprocess.DEVNULL, timeout=15)
+                                stderr=subprocess.DEVNULL, timeout=timeout)
         require(output.tell() <= 8 * 1024 * 1024, "native_output_oversize")
         output.seek(0); text = output.read().decode("utf-8", "strict")
     require(result.returncode == 0, "native_inspection_failed")
@@ -398,8 +398,9 @@ def unit_name(request_id):
 SYSTEMCTL = "/usr/bin/systemctl"
 
 
-def unit_state(name):
-    raw = native([SYSTEMCTL, "show", name, "--property=LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath"])
+def unit_state(name, *, timeout=None):
+    options = {} if timeout is None else {"timeout": timeout}
+    raw = native([SYSTEMCTL, "show", name, "--property=LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath"], **options)
     return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 
 
@@ -830,7 +831,7 @@ def team_state():
         return "unexpected"
 
 
-def trial_config_digest(selection, dns):
+def trial_config(selection, dns):
     """Read only the fixed private config through no-follow descriptors."""
     home = Path(selection["home"])
     trusted_parents(home)
@@ -858,9 +859,65 @@ def trial_config_digest(selection, dns):
                 and config["private_origin"] == "https://" + dns
                 and config["entry_origin"] == "https://" + dns + ":8443"
                 and config["connector_socket"] == f"/run/{CONNECTOR}/tailscaled.sock", "trial_config_refused")
-        return hashlib.sha256(raw).hexdigest()
+        origin = config["operational_origin"]
+        require(type(origin) is str and re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?", origin),
+                "trial_config_refused")
+        return hashlib.sha256(raw).hexdigest(), origin
     finally:
         os.close(directory)
+
+
+def trial_entry_responds(selection, proposal):
+    """Test the existing no-data preflight on the current verified unit process."""
+    config_digest, origin = trial_config(selection, proposal["binding"]["dns"])
+    if config_digest != proposal["config_sha256"]:
+        return False
+    name = ENTRY + ".service"
+    try:
+        observed = unit_state(name, timeout=0.5)
+    except subprocess.TimeoutExpired:
+        return False
+    pid = observed.get("MainPID", "")
+    invocation = observed.get("InvocationID", "")
+    if (observed.get("ActiveState") != "active" or not re.fullmatch(r"[1-9][0-9]*", pid)
+            or not re.fullmatch(r"[0-9a-f]{32}", invocation)):
+        return False
+    connection = http.client.HTTPConnection("localhost", timeout=0.25)
+    try:
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(0.25)
+        connection.sock.connect(str(ENTRY_SOCKET))
+        peer = connection.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        actual_pid, uid, _gid = struct.unpack("3i", peer)
+        if (actual_pid, uid) != (int(pid), selection["uid"]):
+            return False
+        connection.request("OPTIONS", "/api/owner/connected/challenge", headers={
+            "Host": proposal["binding"]["dns"] + ":8443",
+            "Origin": origin, "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type,x-claudlobby-owner,x-claudlobby-workspace-access",
+        })
+        response = connection.getresponse()
+        if response.status != 204 or response.getheader("Access-Control-Allow-Origin") != origin:
+            return False
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+    try:
+        current = unit_state(name, timeout=0.5)
+    except subprocess.TimeoutExpired:
+        return False
+    return all(current.get(field) == observed.get(field) for field in ("ActiveState", "MainPID", "InvocationID"))
+
+
+def wait_trial_entry(selection, proposal):
+    deadline = time.monotonic() + 5
+    while True:
+        if trial_entry_responds(selection, proposal):
+            return
+        if time.monotonic() >= deadline:
+            raise Refusal("trial_entry_not_ready")
+        time.sleep(0.1)
 
 
 def trial_disclosure(phase):
@@ -899,7 +956,7 @@ def inspect_trial(kind, selection, api):
         require(units[CONNECTOR + ".service"] and unit_state(CONNECTOR + ".service").get("ActiveState") == "active",
                 "trial_connector_not_running")
         try:
-            result["config_sha256"] = trial_config_digest(selection, bound["dns"])
+            result["config_sha256"], _ = trial_config(selection, bound["dns"])
         except (OSError, ValueError):
             raise Refusal("trial_config_refused") from None
     return result
@@ -978,8 +1035,11 @@ def observe(record, api):
             current = binding(record["selection"], api)
             result["context_continuity_observed"] = current == record["proposal"]["binding"]
             if result["context_continuity_observed"]:
-                result["trial_units"] = {name: unit_state(name).get("ActiveState") == "active"
-                                         for name in unit_plan(record["selection"])}
+                units = {name: unit_state(name).get("ActiveState") == "active"
+                         for name in unit_plan(record["selection"])}
+                if record["proposal"]["kind"] == "workspace-entry-start":
+                    units[ENTRY + ".service"] = trial_entry_responds(record["selection"], record["proposal"])
+                result["trial_units"] = units
         except Exception:
             result["trial_units_unavailable"] = True
         return result
@@ -1201,6 +1261,8 @@ def private_worker(request_id, source, api):
                             read_file=read_file, inspect_unit=unit_state, control_units=trial_control)
             except TrialUnitsRefused as exc:
                 raise Refusal(str(exc)) from None
+            if TRIAL_PHASES[kind] == "entry":
+                wait_trial_entry(record["selection"], record["proposal"])
             rc = 0
         elif kind in PUBLICATION_KINDS:
             try:
