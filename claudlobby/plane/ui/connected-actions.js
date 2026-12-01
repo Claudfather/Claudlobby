@@ -1,4 +1,4 @@
-import { sameRuntime, scopeKey, validContext, validTaskActionContext, validTaskActionTarget, samePreparation, sameReceipt, validPermissionContext, validPermissionTarget, samePermissionReceipt } from "./action-state.js";
+import { sameRuntime, scopeKey, validContext, validViewerActorUid, validTaskActionContext, validTaskActionTarget, samePreparation, sameReceipt, validPermissionContext, validPermissionTarget, samePermissionReceipt } from "./action-state.js";
 
 const unknown = () => new Error('Action outcome unknown. Check the original receipt.');
 const uid = (value, prefix) => typeof value === 'string' && value.length === prefix.length + 33
@@ -47,7 +47,9 @@ export function createSourceActionInterface({key, owner, snapshot, stamp, onPaus
         || !(kind === 'message' ? validContext(value) && value.actions.length === 1 && value.actions[0] === kind
           : validTaskActionContext(value,kind)) || !value.recipients.every(r => uid(r.id,'actor'))) return null;
     const raw = JSON.parse(JSON.stringify(value));
-    const ui = Object.freeze({...raw,room:room(rawRoom),scope:Object.freeze(scope(raw.scope)),
+    const {viewer_actor_uid:viewer, ...display} = raw;
+    const ui = Object.freeze({...display,room:room(rawRoom),scope:Object.freeze(scope(raw.scope)),
+      ...(kind === 'message' && validViewerActorUid(viewer) ? {viewer_actor_uid:qualify(viewer)} : {}),
       recipients:Object.freeze(raw.recipients.map(r => Object.freeze({...r,id:qualify(r.id)})))});
     contexts.set(kind,{raw,ui}); return ui;
   }

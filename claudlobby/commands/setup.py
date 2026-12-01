@@ -108,8 +108,11 @@ def _authored_config(source: Path, fleet: str) -> bytes:
 def _local_project(value, *, forbidden=()) -> Path:
     """One locally selected real directory, never a browser-supplied scope."""
     if (not isinstance(value, str) or not value or len(value) > 2048 or not value.isprintable()
-            or any(char in value for char in "*?[]")):
-        raise CommandFailure("invalid_argument", "local project requires an explicit absolute project directory")
+            or any(char in value for char in "*?[]\\")):
+        raise CommandFailure(
+            "invalid_argument",
+            "local project requires an explicit absolute project directory without wildcard or escape characters",
+        )
     path = Path(value)
     home = Path.home().resolve()
     protected = [(home / name).resolve() for name in (".claude", ".ssh", ".config", ".local", "Library", ".codex", ".agents", ".aws", ".gnupg")]
@@ -180,11 +183,17 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
             scope = ScopeConfig(org=parts[0], repos=[repository])
             body["defaults"]["scope"] = {"org": scope.org, "repos": scope.repos}
         else:
-            body["defaults"]["external_paths"] = [{"path": str(project) + "/**", "purpose": "Locally approved project"}]
+            project_path = str(project)
+            project_pattern = f"{project_path}/**"
+            body["defaults"]["external_paths"] = [{"path": project_pattern, "purpose": "Locally approved project"}]
+            # Claude Code anchors // at the filesystem root. Edit covers Write.
+            body["defaults"]["tool_permissions"]["allow"].append(f"Read(/{project_pattern})")
+            engineer_permissions = body["bots"]["engineer"].setdefault("tool_permissions", {})
+            engineer_permissions.setdefault("allow", []).append(f"Edit(/{project_pattern})")
             if account is not None:
                 body["accounts"]["default"] = str(account)
             for bot in body["bots"].values():
-                bot["mounts"] = {"project": str(project)}
+                bot["mounts"] = {"project": project_path}
         content = yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode("utf-8")
         load_fleet_snapshot(source, content, None)
         return content

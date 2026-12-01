@@ -1,4 +1,4 @@
-import { runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
+import { validViewerActorUid, runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
 import { createPermissionPanel, taskPermissionSummary } from "./permission-panel.js";
 import { esc, ago, graphemePrefix, stateBlock } from "./panel-state.js";
 
@@ -23,7 +23,7 @@ export function conversationTaskLink(thread) {
   return link;
 }
 
-export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {} }) {
+export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {}, onMessageRecipientActivate }) {
   const root = document.getElementById("work-loop");
   const dialog = document.getElementById("task-detail");
   let storage;
@@ -46,64 +46,46 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let selected = null, target = null, kind = "message", sending = false, inFlightRequest = null, opener = null, openerIdentity = null, readsPaused = false;
   let view = "channel";
   let notice = "Choose a team to see its available actions.";
-  // The composer starts folded to its summary row (a native disclosure: reachable and announced), so the
-  // conversation keeps the screen. It opens from its summary, Message bot or a task action, and coming
-  // back from Tasks restores the state it was left in. composerKept: open when the person went to Tasks.
-  let composerKept = false;
-  root.innerHTML = `<details id="work-composer"><summary id="work-composer-toggle"><span id="work-composer-label">Message team</span><span id="work-composer-status"></span></summary>
+  let showTaskComposer = false;
+  let recipientMarkup = "", shownRecipient = null;
+  root.innerHTML = `<div id="work-composer">
+    <div class="work-composer-heading"><h3 id="work-composer-label" tabindex="-1">Message</h3><span id="work-composer-status"></span>
+      <button id="work-composer-toggle" class="pill ghost" type="button" aria-controls="work-composer-content" hidden>Show messages and receipts</button></div>
+    <div id="work-composer-content">
     <div class="work-loop-head"><p id="work-scope"></p><span id="work-mode" class="tag"></span></div>
     <button id="work-manager" class="pill ghost" type="button" hidden>Talk to manager</button>
     <p id="work-unavailable" class="note"></p>
     <button id="work-check-access" class="pill ghost" type="button" hidden>Check action access</button>
-    <details id="work-access-help" class="task-record-details" hidden><summary>Action access help</summary>
-      <p id="work-access-room" class="note"></p><p id="work-access-status" class="note"></p>
-      <p class="note">Reading this team and acting on it are separate permissions. Messages, task nudges and task feedback
-        need local approval by this computer’s owner for this team. Unavailable access does not prove that approval is missing.
-        Check action access only reads existing permissions; it does not approve access, reconnect, send anything or check saved receipts.</p>
-      <p class="note">On hosts that support <code>host owner allow-actions</code>, the owner can approve selected actions together
-        in a local operator terminal. Replace DATA_ROOT, TEAM and human:ALIAS with this computer’s installation, exact team name and local human actor.
-        Keep only the capabilities the owner intends to approve:</p>
-      <p><code>claudlobby --root DATA_ROOT host owner allow-actions --target-fleet TEAM --actor human:ALIAS --capabilities messages nudges feedback --register-actor</code></p>
-      <p class="note">The owner must review the local preview and explicitly confirm ALLOW-ACTIONS. If the actor is new,
-        --register-actor also requires a separate REGISTER confirmation. Permission decisions require their own local approval.
-        Older hosts can use their existing allow-messages, allow-nudges and allow-feedback doors individually.
-        After approval, reconnect in Computers &amp; status if needed, select this team and choose Check action access.</p>
-      <p class="note"><a href="https://github.com/Claudfather/Claudlobby/blob/main/documentation/first-team-setup.md#approve-team-actions-after-launch"
-        target="_blank" rel="noopener noreferrer">Local action approval guide</a></p>
-    </details>
+    <div id="work-access-help" hidden>
+      <p id="work-access-room" class="note" hidden></p><p id="work-access-status" class="note"></p>
+      <a class="work-access-link" href="https://github.com/Claudfather/Claudlobby/blob/main/documentation/first-team-setup.md#approve-team-actions-after-launch"
+        target="_blank" rel="noopener noreferrer">Action approval guide</a>
+    </div>
     <form id="work-form" hidden>
-      <div class="work-target"><label for="work-recipient">To</label>
-        <select id="work-recipient"></select><span id="work-task"></span>
+      <div class="work-target"><fieldset id="work-recipient"><legend>To</legend>
+        <div id="work-recipient-choices"></div></fieldset><span id="work-task"></span>
         <button id="work-open-task" class="pill ghost" type="button" hidden>Open task</button>
         <button id="work-reset" class="pill ghost" type="button" hidden>New message</button></div>
       <p id="work-mode-note" class="note task-mode-note"></p>
       <label id="work-label" for="work-body">Message</label>
-      <textarea id="work-body" maxlength="2000" rows="3" placeholder="What should the team focus on next?"></textarea>
+      <textarea id="work-body" maxlength="2000" rows="1" placeholder="Write a message…"></textarea>
       <div class="work-controls"><span class="note">Drafts stay in this tab. Refreshing clears unsent text.</span>
         <button id="work-send" type="submit" class="pill">Send message</button></div>
     </form>
+    <p id="work-notice" role="status" aria-live="polite"></p>
+    <details id="work-receipts" hidden><summary id="work-receipt-label">Saved requests</summary>
+    <div class="work-receipt-records">
     <div id="work-retained" hidden>
       <p id="work-retained-label" class="note"></p>
       <textarea id="work-retained-body" rows="3" readonly aria-label="Retained draft"></textarea>
     </div>
-    <p id="work-notice" role="status" aria-live="polite"></p>
     <div id="work-pending"></div>
     <div id="work-recoverable"></div>
-    <button id="work-clear-saved" class="pill ghost" type="button" hidden>Clear unreadable saved requests</button></details>`;
+    <button id="work-clear-saved" class="pill ghost" type="button" hidden>Clear unreadable saved requests</button></div></details></div></div>`;
   const $ = id => document.getElementById(id);
-  // On a phone the folded row waits at the bottom of the screen; opened, the composer returns to the end
-  // of the page, so bring it into view. Elsewhere it is already in view and nothing moves.
-  $("work-composer").addEventListener("toggle", () => { if ($("work-composer").open) root.scrollIntoView?.({ block: "nearest" }); });
-  // The folded row's real height, for the phone page's scroll padding (workspace.css), so focus never lands under it.
-  if (typeof globalThis.ResizeObserver === "function") new globalThis.ResizeObserver(() =>
-    document.documentElement?.style?.setProperty("--work-loop-height", `${root.offsetHeight}px`)).observe(root);
-  // Where the composer scrolls inside its own box (wide screens), keep a send's result line in sight in that box.
-  // Only the composer's own scroll position moves; the page never does.
   function revealNotice() {
-    const line = $("work-notice"), box = root.getBoundingClientRect?.(), at = line.getBoundingClientRect?.();
-    if (!box || !at || !line.textContent || root.scrollHeight <= root.clientHeight) return;
-    if (at.bottom > box.bottom) root.scrollTop += at.bottom - box.bottom;
-    else if (at.top < box.top) root.scrollTop -= box.top - at.top;
+    const line = $("work-notice");
+    if (line.textContent && root.contains(document.activeElement)) line.scrollIntoView?.({block:"nearest"});
   }
   const row = () => context && target ? { ...(context.version === 2 ? { version: 2 } : {}), scope: context.scope, kind, target } : null;
   const requestContext = request => {
@@ -130,8 +112,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   const readDraft = () => row() ? state.draft(row()) : "";
   const roomLabel = value => api.roomLabel?.(value) || value;
   function paintComposer() {
-    $("work-composer-label").textContent = target?.task_id ? kind === "feedback" ? "Task feedback" : "Ask team lead" : "Message team";
+    $("work-composer-label").textContent = target?.task_id ? kind === "feedback" ? "Task feedback" : "Ask team lead" : "Message";
     const pending = state.pending.filter(visibleRequest).length;
+    const inTasks = view === "tasks";
+    root.hidden = view !== "channel" && !inTasks;
+    const toggle = $("work-composer-toggle");
+    toggle.hidden = !inTasks;
+    toggle.textContent = showTaskComposer ? "Hide messages and receipts" : "Show messages and receipts";
+    toggle.setAttribute?.("aria-expanded", String(showTaskComposer));
+    $("work-composer-content").hidden = inTasks && !showTaskComposer;
     $("work-composer-status").textContent = [sending ? "Sending…" : "",
       $("work-body").value || retainedComposition?.text ? "Draft kept" : "",
       pending ? `${pending} awaiting confirmation` : "",
@@ -139,14 +128,17 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   }
   function setView(next) {
     if (view === next) return;
-    const leaving = view; view = next;
-    if (view === "tasks") { composerKept = $("work-composer").open; $("work-composer").open = false; }
-    else if (leaving === "tasks") $("work-composer").open ||= composerKept;
-    // Only presentation changes: the mounted form and its action selection stay
-    // intact. Do not leave keyboard focus inside a newly collapsed composer.
-    if (!$("work-composer").open && root.contains(document.activeElement)) $("work-composer-toggle").focus();
+    view = next;
+    showTaskComposer = false;
     paintComposer();
+    paintAccess();
+    if (view === "tasks" && root.contains(document.activeElement)) $("work-composer-toggle").focus();
   }
+  $("work-composer-toggle").onclick = () => {
+    if (view !== "tasks") return;
+    showTaskComposer = !showTaskComposer;
+    paintComposer();
+  };
   const accessReaders = () => typeof api.sendAction === "function" && typeof api.actionReceipt === "function"
     ? [["message", api.interactionContext], ["nudge", typeof api.prepareAction === "function" ? api.nudgeContext : null],
       ["feedback", typeof api.prepareAction === "function" ? api.feedbackContext : null]].filter(([, read]) => typeof read === "function") : [];
@@ -156,12 +148,21 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     && !sending && !checkingReceipts.size && pendingDetail === null && !checkingTaskContexts.size && missingAccess().length > 0;
   function paintAccess() {
     const readers = accessReaders(), missing = missingAccess();
-    $("work-check-access").hidden = !missing.length && document.activeElement !== $("work-check-access");
+    const messageSupported = readers.some(([action]) => action === "message");
+    const messageAvailable = contextsByKind.has("message");
+    const needsCheck = view === "channel" ? messageSupported && !messageAvailable : missing.length > 0;
+    $("work-check-access").hidden = !needsCheck && document.activeElement !== $("work-check-access");
     $("work-check-access").disabled = !canCheckAccess();
     $("work-check-access").textContent = checkingTaskContexts.size ? "Checking action access…" : "Check action access";
-    $("work-access-help").hidden = !room || room === "all";
+    $("work-access-help").hidden = !room || room === "all" || view === "channel" && messageAvailable;
     $("work-access-room").textContent = `Current team: ${roomLabel(room || "All teams")}`;
-    $("work-access-status").textContent = !room || room === "all" ? "Choose one team to check its action access."
+    $("work-access-status").textContent = view === "channel"
+      ? !messageSupported ? "Messaging isn’t supported in this view."
+        : readsPaused || readsUnavailable() ? "Check your team connection before checking message access."
+        : checkingTaskContexts.has("message") ? "Checking message access…"
+        : deniedContexts.has("message") ? "The team hasn’t authorized messages from this browser."
+        : "Message access couldn’t be confirmed."
+      : !room || room === "all" ? "Choose one team to check its action access."
       : readsPaused ? "Session access is paused. Check your session in Computers & status first."
       : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Computers & status first."
       : !readers.length ? "This view does not support browser actions. Reading does not grant action access."
@@ -200,9 +201,12 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       && identity.fleet === room && message.room === room && message.scope.fleet === room
       && message.recipients.some(recipient => recipient.id === identity.uid);
   }
-  function selectMessageRecipient(identity) {
+  function selectMessageRecipient(identity, options) {
     if (!canSelectMessageRecipient(identity)) return false;
-    return composeMessage(identity.uid);
+    const scope = contextsByKind.get("message").scope;
+    const composed = composeMessage(identity.uid, options);
+    if (composed) onMessageRecipientActivate?.({id:identity.uid, scope});
+    return composed;
   }
   function managerRecipient() {
     const message = contextsByKind.get("message");
@@ -214,14 +218,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     }))];
     return leads.length === 1 && message.recipients.some(r => r.id === leads[0]) ? leads[0] : null;
   }
-  function composeMessage(recipient) {
+  function composeMessage(recipient, {focus = true} = {}) {
     saveDraft(); ++compositionEpoch;
     context = contextsByKind.get("message"); kind = "message"; targetTitle = null;
     target = { recipient, task_id: null };
     messageRecipients.set(scopeKey(context.scope), recipient);
     opener = null; openerIdentity = null;
-    closeDetail(); notice = ""; $("work-composer").open = true;
-    paint({ restoreDraft: true }); $("work-body").focus();
+    closeDetail(); notice = ""; showTaskComposer = true;
+    paint({ restoreDraft: true });
+    if (focus) $("work-body").focus();
     return true;
   }
   function pendingRows() {
@@ -240,6 +245,31 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     && composerTask.epoch === epoch && composerTask.room === room
     && composerTask.context === context && composerTask.target === target
     && (!channel || channel.state === "ok");
+  function paintRecipients(usable) {
+    const picker = $("work-recipient"), choices = $("work-recipient-choices");
+    const recipients = usable ? context.recipients : [];
+    const label = r => r.label + (r.lead && r.label.toLowerCase() !== "lead" ? " · lead" : "");
+    const markup = recipients.map(r => `<label class="work-recipient-pill" title="${esc(label(r))}">
+        <input type="radio" name="work-recipient" data-recipient-choice="true" value="${esc(r.id)}">
+        <span>${esc(label(r))}</span></label>`).join("");
+    const changed = markup !== recipientMarkup;
+    const restoreFocus = changed && document.activeElement && choices.contains(document.activeElement);
+    if (changed) { choices.innerHTML = markup; recipientMarkup = markup; }
+    picker.disabled = !usable || kind !== "message";
+    for (const choice of choices.querySelectorAll("[data-recipient-choice]")) {
+      choice.checked = choice.value === target.recipient;
+      if (!choice.checked || picker.disabled) continue;
+      if (restoreFocus) choice.focus({preventScroll:true});
+      if ((changed || shownRecipient !== choice.value) && choice.parentElement) {
+        // Keep the selection visible by moving only the chip strip.
+        const pill = choice.parentElement.getBoundingClientRect();
+        const strip = choices.getBoundingClientRect();
+        if (pill.left < strip.left) choices.scrollLeft += pill.left - strip.left;
+        else if (pill.right > strip.right) choices.scrollLeft += pill.right - strip.right;
+      }
+    }
+    shownRecipient = usable && kind === "message" ? target.recipient : null;
+  }
   function paint({ restoreDraft = false } = {}) {
     const usable = !!context && !!target;
     paintAccess();
@@ -255,17 +285,13 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       : checkingTaskContexts.size ? "Checking task action access…"
       : deniedContexts.size ? deniedNote
       : "Browser actions are unavailable for this view. Check the task and activity panels for read status.";
+    paintRecipients(usable);
     if (usable) {
-      // A lead whose name already says lead is not marked again ("lead · lead").
-      const options = context.recipients.map(r => `<option value="${esc(r.id)}">${esc(r.label)}${r.lead && r.label.toLowerCase() !== "lead" ? " · lead" : ""}</option>`).join("");
-      if ($("work-recipient").innerHTML !== options) $("work-recipient").innerHTML = options;
-      $("work-recipient").value = target.recipient;
-      $("work-recipient").disabled = kind !== "message";
       $("work-task").textContent = target.task_id ? `Task: ${targetTitle || target.task_id}` : "";
       $("work-reset").hidden = !target.task_id || !contextsByKind.has("message");
       $("work-label").textContent = kind === "feedback" ? "Feedback on this task" : kind === "nudge" ? "Ask the team lead about this task (not approval)" : "Message";
       const recipient = context.recipients.find(r => r.id === target.recipient)?.label || target.recipient;
-      $("work-mode-note").textContent = kind === "message" ? `Direct message to ${recipient}. This is not linked to a task.`
+      $("work-mode-note").textContent = kind === "message" ? ""
         : kind === "feedback" ? `Feedback to ${recipient} about ${targetTitle || target.task_id}. This does not approve, reopen or change the task.`
         : `Question to ${recipient} about ${targetTitle || target.task_id}. This does not approve or complete the task.`;
       $("work-send").textContent = sending ? "Sending…" : kind === "nudge" ? "Ask team lead" : kind === "feedback" ? "Send feedback" : "Send message";
@@ -288,6 +314,10 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       : "";
     $("work-clear-saved").hidden = !state.corruptStorage;
     pendingRows();
+    const receipts = $("work-receipts");
+    receipts.hidden = !showingRetained && !state.corruptStorage && !$("work-pending").innerHTML;
+    if (receipts.hidden) receipts.open = false;
+    $("work-receipt-label").textContent = showingRetained ? "Saved draft and requests" : "Saved requests";
     paintComposer();
     onActionsChange();
   }
@@ -379,7 +409,6 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       value = retainContext(value);
       retainedScopes.add(scopeKey(value.scope));
       for (const action of value.actions) if (taskKind || value.simulation || action === "message") contextsByKind.set(action, value);
-      if (!taskKind && kind === "message" && !target && !contextsByKind.has("message")) $("work-recipient").value = leadId(value);
       if (kind === "message" && contextsByKind.has("message") && !target) {
         context = contextsByKind.get("message");
         target = messageTarget(context);
@@ -399,7 +428,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   function setRoom(fleet, {keepDetail = false} = {}) {
     saveDraft();
     if (room === (fleet || "all")) retainPresentation();
-    else { retainedScopes.clear(); retainedComposition = null; }
+    else { retainedScopes.clear(); retainedComposition = null; $("work-receipts").open = false; }
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
       rememberRecipient(context.scope);
     const token = ++epoch, selectedRoom = fleet || "all";
@@ -409,7 +438,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     if (selectedRoom !== "all") for (const action of ["nudge", "feedback"])
       if (typeof taskContextReader(action) === "function") checkingTaskContexts.add(action);
     if (!keepDetail) { board = null; channel = null; closeDetail(); }
-    else if (pendingDetail) { ++detailEpoch; pendingDetail = null; detailSnapshot = null; conversation = null; showDetailUnavailable(null); } $("work-body").value = ""; $("work-recipient").innerHTML = ""; $("work-recipient").value = "";
+    else if (pendingDetail) { ++detailEpoch; pendingDetail = null; detailSnapshot = null; conversation = null; showDetailUnavailable(null); } $("work-body").value = "";
     notice = "Checking available actions…"; paint();
     if (keepDetail && detailSnapshot) void permissions.show($("task-permissions"),detailSnapshot.task);
     Promise.resolve().then(() => token === epoch ? api.interactionContext?.(selectedRoom) : null)
@@ -707,7 +736,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         opener = null; openerIdentity = null;
         closeDetail(); notice = context.simulation ? "Example task action. No real bot delivery."
           : kind === "feedback" ? "Send a comment about this task to the lead. This does not approve or change the task." : "This asks the team lead about the selected task. It does not approve or complete work. Refresh and select again if its assignment or release changes.";
-        $("work-composer").open = true; paint({ restoreDraft: true }); $("work-body").focus();
+        showTaskComposer = true; paint({ restoreDraft: true }); $("work-body").focus();
       };
     }
     const feedback = capability("feedback"), nudge = capability("nudge");
@@ -744,7 +773,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // Only the admitted recent conversation read may update in place.
     if (selected) { $("task-detail-refresh").hidden = false; updateConversation(); }
   }
-  function openTask(event, mainChannel = false) {
+  function openTask(event, mainChannel = false, returnFocus) {
     const button = event.target.closest("[data-task-open]");
     if (!button) return;
     let link = null;
@@ -758,9 +787,10 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     ++compositionEpoch; selected = { id: button.dataset.taskOpen, fleet: button.dataset.taskFleet || "",
       ...(link ? {fleetUid:link.fleet_uid,hostUid:link.host_uid} : {}) };
     opener = button; openerIdentity = { ...selected, panel: mainChannel ? "channel" : button.closest("#attention, #tasks")?.id,
-      ...(mainChannel ? {thread:button.dataset.taskThread} : {}) };
+      ...(mainChannel ? {thread:button.dataset.taskThread, returnFocus} : {}) };
     detail(); $("task-detail-refresh").hidden = true;
     dialog.showModal(); $("task-detail-close").focus();
+    return true;
   }
   document.getElementById("rail-right").addEventListener("click", event => openTask(event));
   $("channel").addEventListener("click", event => openTask(event, true));
@@ -791,7 +821,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     const fallback = openerIdentity.panel === "channel" ? $("channel") : buttons[0] || rail;
     const openerAvailable = opener?.isConnected && !opener.hidden && !opener.disabled
       && (opener !== $("work-open-task") || !$("work-form").hidden);
-    const focusTarget = openerAvailable ? opener : replacement || fallback;
+    const focusTarget = openerIdentity.returnFocus?.() || (openerAvailable ? opener : replacement || fallback);
     if (focusTarget === rail || focusTarget === $("channel")) focusTarget.tabIndex = -1;
     focusTarget.focus(); opener = null; openerIdentity = null;
   });
@@ -817,16 +847,43 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       paint();
     }
   };
-  $("work-manager").onclick = () => { const recipient = managerRecipient(); if (recipient) composeMessage(recipient); };
-  $("work-recipient").onchange = () => {
-    saveDraft(); ++compositionEpoch; target = { ...target, recipient: $("work-recipient").value };
+  $("work-manager").onclick = () => {
+    const recipient = managerRecipient();
+    if (!recipient) return;
+    composeMessage(recipient);
+    onMessageRecipientActivate?.({id:recipient, scope:context.scope});
+  };
+  function currentRecipientChoice(event) {
+    const picker = $("work-recipient"), choice = event.target;
+    return !picker.disabled && kind === "message" && !readsPaused && target &&
+      event.currentTarget.contains(choice) && choice.dataset?.recipientChoice === "true" &&
+      choice.checked &&
+      context?.recipients.some(recipient => recipient.id === choice.value) ? choice : null;
+  }
+  $("work-recipient-choices").addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+  });
+  $("work-recipient-choices").onchange = event => {
+    const choice = currentRecipientChoice(event);
+    if (!choice || choice.value === target.recipient) return;
+    const scope = context.scope;
+    saveDraft(); ++compositionEpoch; target = { ...target, recipient: choice.value };
     notice = ""; paint({ restoreDraft: true });
+    onMessageRecipientActivate?.({id:choice.value, scope});
+  };
+  // A click on the checked radio has no change event. On a new choice the
+  // native change event also serves arrow-key selection and handles it once.
+  $("work-recipient-choices").onclick = event => {
+    const choice = currentRecipientChoice(event);
+    if (choice && choice.value === target.recipient)
+      onMessageRecipientActivate?.({id:choice.value, scope:context.scope});
   };
   $("work-reset").onclick = () => {
     const message = contextsByKind.get("message"); if (!message) return;
     saveDraft(); ++compositionEpoch; context = message; kind = "message"; targetTitle = null;
     target = messageTarget(context);
     notice = ""; paint({ restoreDraft: true }); $("work-body").focus();
+    onMessageRecipientActivate?.({id:target.recipient, scope:context.scope});
   };
   const requestLabel = request => `${request.kind} to ${recipientLabel(request)}${request.target.task_id ? ` · task ${request.target.task_id}` : ""}`;
   function receiptNotice(status, simulation, actionKind) {
@@ -920,7 +977,14 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     } finally { checkingReceipts.delete(request.request_id); if (token === epoch) paint({ restoreDraft: selection === selectionKey() }); }
   };
   paint();
-  return { setRoom, setView,
+  function messageHistoryContext() {
+    const message = contextsByKind.get("message"), uid = message?.viewer_actor_uid;
+    const parts = typeof uid === "string" ? uid.split("::") : [];
+    if (readsPaused || !message || message.room !== room || !message.actions.includes("message")
+        || parts.length > 2 || !validViewerActorUid(parts.at(-1)) || parts.length === 2 && !/^[a-z][a-z0-9-]{0,31}$/.test(parts[0])) return null;
+    return {viewerActorUid:uid, scope:message.scope, recipientIds:message.recipients.map(recipient => recipient.id)};
+  }
+  return { setRoom, setView, messageHistoryContext, openRoomTask: (event, returnFocus) => openTask(event, true, returnFocus),
     refreshActions(source) { if (room.startsWith(source + " / ")) setRoom(room,{keepDetail:true}); },
     update, updateChannel, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
 }
