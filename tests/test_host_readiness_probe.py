@@ -22,9 +22,10 @@ from tests.conftest import constructed_env
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "claudlobby/preinstall/host-readiness-probe.sh"
 LEAF = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
+LEAF_PYTHON = LEAF.with_name("linux_system_payload.py")
 # Read once: the leaf fixtures below patch pathlib reads while they run.
 PROBE_SOURCE = PROBE.read_text()
-LEAF_SOURCE = LEAF.read_text()
+LEAF_SOURCE = LEAF_PYTHON.read_text()
 TOOLS = ("python3", "git", "tailscale", "claude", "tmux", "jq", "systemctl", "launchctl")
 # The shipped probe runs these tools and reads these root files by fixed
 # absolute path. Fixtures run a copy with each one rewritten into the test's
@@ -768,10 +769,9 @@ def test_the_worst_case_stays_small_and_fast(host, tmp_path):
 
 
 def leaf_module():
-    module = types.ModuleType("linux_system_leaf")
-    body = leaf_body()
-    exec(compile(body, str(LEAF), "exec"), module.__dict__)
-    return module
+    from tests.test_linux_system_preinstall import payload
+
+    return payload()
 
 
 def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkeypatch):
@@ -864,7 +864,7 @@ IMPORTS = ["import os", "import re", "import signal", "import stat", "import pwd
 
 
 def leaf_body():
-    return LEAF_SOURCE.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    return LEAF_SOURCE
 
 
 def team_check_block():
@@ -1211,7 +1211,7 @@ def test_the_team_check_is_the_leafs_own_byte_for_byte():
     assert value == "\n# BEGIN TEAM POLICY COPY\n" + block + "# END TEAM POLICY COPY\n"
     assert block.count("signal.alarm(4)") == 1
     # The leaf is unchanged by this copy and still under its limit.
-    assert len(LEAF_SOURCE.encode()) <= 61440
+    assert LEAF.stat().st_size <= 61440
 
 
 # Edits that would change what the copy checks while every definition still
@@ -1404,7 +1404,7 @@ def test_only_these_leaf_functions_name_the_team_account():
 def test_a_present_team_check_added_in_the_leaf_fails_the_pin(monkeypatch, old, new, test, message):
     assert LEAF_SOURCE.count(old) == 1
     drifted = LEAF_SOURCE.replace(old, new)
-    ast.parse(drifted.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0])
+    ast.parse(drifted)
     monkeypatch.setitem(globals(), "LEAF_SOURCE", drifted)
     with pytest.raises(AssertionError, match=re.escape(message)):
         test()
