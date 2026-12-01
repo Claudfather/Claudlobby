@@ -1833,18 +1833,18 @@ def test_trial_entry_config_rejects_wrong_origin_and_links(tmp_path, monkeypatch
     value = {key: "fixture" for key in ("issuer", "subject", "workspace_id", "reference_id", "revision",
                                        "operational_origin", "host_uid", "binding_generation")}
     value.update(private_origin=f"https://{dns}", entry_origin=f"https://{dns}:8443",
-                 connector_socket=f"/run/{module.CONNECTOR}/tailscaled.sock")
+                 operational_origin="https://plane.fixture.example", connector_socket=f"/run/{module.CONNECTOR}/tailscaled.sock")
     raw = module.canonical(value)
     path.write_bytes(raw)
     path.chmod(0o600)
-    assert module.trial_config_digest(selected, dns) == hashlib.sha256(raw).hexdigest()
+    assert module.trial_config(selected, dns) == (hashlib.sha256(raw).hexdigest(), value["operational_origin"])
     with pytest.raises(module.Refusal, match="trial_config_refused"):
-        module.trial_config_digest(selected, "other.example.ts.net")
+        module.trial_config(selected, "other.example.ts.net")
     external = tmp_path / "external"
     path.rename(external)
     path.symlink_to(external)
     with pytest.raises(OSError):
-        module.trial_config_digest(selected, dns)
+        module.trial_config(selected, dns)
 
 
 def test_trial_remove_refuses_active_ingress_without_writing():
@@ -1854,3 +1854,40 @@ def test_trial_remove_refuses_active_ingress_without_writing():
         return 200, "etag", {"TCP": {"443": {"HTTPS": True}, "8443": {"HTTPS": True}}}
     with pytest.raises(module.Refusal, match="trial_publication_active"):
         module.require_trial_unpublished(api)
+
+
+def test_entry_worker_requires_same_responding_process_before_completion(monkeypatch):
+    import struct
+    from types import SimpleNamespace
+
+    module = payload()
+    chosen = selection()
+    approved = {"config_sha256": "a" * 64, "binding": {"dns": "fixture.example.ts.net"}}
+    origin = "https://plane.fixture.example"
+    observed = {"ActiveState": "active", "MainPID": "42", "InvocationID": "a" * 32}
+    monkeypatch.setattr(module, "trial_config", lambda *args: (approved["config_sha256"], origin))
+    monkeypatch.setattr(module, "unit_state", lambda name, timeout: dict(observed))
+    response = SimpleNamespace(status=204, getheader=lambda key: origin if key == "Access-Control-Allow-Origin" else None)
+    received = []
+    peer = [42, chosen["uid"], chosen["gid"]]
+    sock = SimpleNamespace(settimeout=lambda _: None, connect=lambda path: received.append(path),
+                           getsockopt=lambda *args: struct.pack("3i", *peer))
+    fake = SimpleNamespace(request=lambda *args, **kwargs: received.append((args, kwargs)),
+                           getresponse=lambda: response, close=lambda: None)
+    monkeypatch.setattr(module, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, SOL_SOCKET=1, SO_PEERCRED=1,
+                                                         socket=lambda *args: sock))
+    monkeypatch.setattr(module, "http", SimpleNamespace(client=SimpleNamespace(
+        HTTPConnection=lambda *args, **kwargs: fake, HTTPException=Exception)))
+    assert module.trial_entry_responds(chosen, approved) is True
+    assert received[1][0] == ("OPTIONS", "/api/owner/connected/challenge")
+    assert received[1][1]["headers"]["Origin"] == origin
+    peer[0] = 77
+    assert module.trial_entry_responds(chosen, approved) is False
+    peer[0] = 42
+    response.status = 403
+    assert module.trial_entry_responds(chosen, approved) is False
+    monkeypatch.setattr(module, "trial_entry_responds", lambda *_: False)
+    clock = iter((0, 5))
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(module.Refusal, match="trial_entry_not_ready"):
+        module.wait_trial_entry(chosen, approved)

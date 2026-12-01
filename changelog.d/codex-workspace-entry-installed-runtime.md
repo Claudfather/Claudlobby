@@ -1,0 +1,1 @@
+Start the workspace reader through its installed launcher and confirm the service answers on its private socket before reporting a successful start. Show pending connector approval without starting another sign-in.

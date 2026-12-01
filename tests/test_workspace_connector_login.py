@@ -96,3 +96,18 @@ def test_retained_grant_never_reauthenticates(monkeypatch):
     with pytest.raises(StdioRefused, match="workspace_connector_changed"):
         _workspace_connector_login(None, {}, profile, lambda: (binding, grant), binding, grant)
     assert call == [False]
+
+
+@pytest.mark.parametrize("state", ["Starting", "NeedsMachineAuth"])
+def test_transient_native_admission_never_returns_stale_link_or_restarts(monkeypatch, state):
+    dedicated = Dedicated(state, URL, control=ORIGIN, tags=[observed.CONNECTOR_TAG])
+    monkeypatch.setattr(observed, "_start_login", lambda *_: pytest.fail("another login was requested"))
+    assert asyncio.run(observed._login_offer(dedicated, start=True, identity="same")) == ("pending", None)
+
+
+def test_pending_native_login_result_contains_no_link(monkeypatch):
+    binding = SimpleNamespace()
+    profile = SimpleNamespace(runtime=None, origin=lambda: "https://fixture.example.ts.net")
+    monkeypatch.setattr(observed, "connector_login_offer", lambda **_: ("pending", None))
+    result = _workspace_connector_login(None, {}, profile, lambda: (binding, None), binding, None)
+    assert result == {"state": "workspace_connector_login_pending"}

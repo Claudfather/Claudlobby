@@ -414,6 +414,10 @@ def _workspace_connector_login(channel, workspace, profile, snapshot, binding, g
                     or profile.origin() != owner_origin):
                 raise StdioRefused("workspace_connector_changed")
             return {"state": "workspace_connector_login_ready"}
+        if state == "pending":
+            if snapshot() != (binding, grant) or profile.origin() != owner_origin:
+                raise StdioRefused("workspace_connector_changed")
+            return {"state": "workspace_connector_login_pending"}
         if grant is not None:
             raise StdioRefused("workspace_connector_changed")
         if state == "new":
@@ -434,6 +438,8 @@ def _workspace_connector_login(channel, workspace, profile, snapshot, binding, g
             return {"state": "workspace_connector_login_ready"}
         if state == "approval":
             return {"state": "workspace_connector_login_required", "approval_url": url}
+        if state == "pending":
+            return {"state": "workspace_connector_login_pending"}
         raise StdioRefused("workspace_connector_login_unavailable")
     except FileNotFoundError:
         raise StdioRefused("workspace_connector_not_configured") from None

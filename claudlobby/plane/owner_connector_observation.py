@@ -122,6 +122,8 @@ async def _login_offer(dedicated, *, start, identity):
     status = await dedicated._bounded(lambda: dedicated._command("status", "--json", "--peers=false"))
     if status.get("BackendState") == "Running":
         return "ready", None
+    if status.get("BackendState") in ("Starting", "NeedsMachineAuth"):
+        return "pending", None
     # Never reauthenticate a retained node, alter its preferences, or parse
     # provider output if a different machine already owns this local profile.
     node = status.get("Self")

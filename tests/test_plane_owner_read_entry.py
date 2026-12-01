@@ -844,3 +844,66 @@ def test_installed_config_preserves_fresh_owner_admission(entry, tmp_path):
     caller.persist_installed_config(root, entry[1])
     assert caller.load_config(directory / "workspace-read-entry.json") == entry[1]
     fresh_owner_setup(root)
+
+
+def test_installed_launcher_starts_the_actual_private_reader(entry, tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    import sysconfig
+    import tempfile
+    import time
+    from pathlib import Path
+
+    from claudlobby.commands.owner_read_entry import config_document
+    from claudlobby.plane.owner_connector_observation import CONNECTOR_SOCKET
+    from tests.conftest import constructed_env
+    from tests.test_package_resources import REPO, _run, _stable_launcher
+
+    installation = _stable_launcher(tmp_path)
+    shutil.copytree(REPO / "claudlobby", installation.source / "claudlobby", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("_artifact.json", "_resources", "__pycache__"))
+    _run([sys.executable, "-m", "venv", "--without-pip", installation.environment], tmp_path)
+    purelib = Path(_run([installation.environment / "bin/python", "-c",
+                        "import sysconfig; print(sysconfig.get_path('purelib'))"], tmp_path).strip())
+    (purelib / "test-dependencies.pth").write_text(sysconfig.get_path("purelib") + "\n")
+    config = replace(entry[1], ticket=replace(entry[1].ticket, entry_origin=PRIVATE + ":8443"),
+                     connector_socket=str(CONNECTOR_SOCKET))
+    config_path = installation.data_root / "state/owner/workspace-read-entry.json"
+    config_path.parent.mkdir(parents=True, mode=0o700)
+    config_path.write_text(json.dumps(config_document(config)))
+    config_path.chmod(0o600)
+    outside = installation.data_root / "outside.json"
+    shutil.copy2(config_path, outside)
+
+    with tempfile.TemporaryDirectory(prefix="cf-entry-", dir="/tmp") as private:
+        socket = Path(private) / "entry.sock"
+        prefix = [str(installation.cli), "host", "owner", "serve-workspace-read-entry", "--socket", str(socket)]
+        kwargs = {"cwd": installation.data_root, "env": constructed_env()}
+        refused = subprocess.run([*prefix, "--config", str(outside)], **kwargs, capture_output=True, timeout=15)
+        assert refused.returncode != 0 and not socket.exists()
+        assert b"exact owner-only configuration" in refused.stderr
+        with subprocess.Popen([*prefix, "--config", str(config_path)], **kwargs,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                deadline = time.monotonic() + 10
+                with httpx.Client(transport=httpx.HTTPTransport(uds=str(socket)), timeout=0.25) as client:
+                    while True:
+                        try:
+                            response = client.options("http://localhost" + PREFIX + "challenge", headers={
+                                "Host": PRIVATE.removeprefix("https://") + ":8443",
+                                "Origin": PLANE,
+                                "Access-Control-Request-Method": "POST",
+                                "Access-Control-Request-Headers": f"content-type,x-claudlobby-owner,{AUTH}",
+                            })
+                            break
+                        except httpx.TransportError:
+                            assert child.poll() is None, child.communicate(timeout=1)
+                            assert time.monotonic() < deadline, "installed reader did not answer"
+                            time.sleep(0.05)
+                assert response.status_code == 204
+                assert response.headers["Access-Control-Allow-Origin"] == PLANE
+            finally:
+                child.terminate()
+                child.communicate(timeout=10)
+        assert not socket.exists()
