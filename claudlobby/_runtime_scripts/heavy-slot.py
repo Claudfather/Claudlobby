@@ -91,13 +91,13 @@ runs a headless render through its render profile:
     starts, the job included, gains privileges through a setuid or setgid
     program or a file's capabilities. The record and the events say how the
     run ended (done, refused or killed) and what it measured. A render also
-    stops when its proxy ends early (line ``proxy``), or when the browser's
-    own command line does not carry the proxy the profile composed (line
-    ``reach``). After a kill no render starts for 30 minutes, and two kills in
-    one local day hold renders until someone lifts the hold: the runner
-    refuses both itself, from the render record (exit 75 for the 30 minutes,
-    2 for a hold). A stop on line ``proxy`` or ``reach`` is not a kill to
-    that rule. Linux only.
+    stops when its proxy ends early (line ``proxy``), and when the browser's
+    own command line does not carry the proxy the profile composed, or the job
+    ends before that line could be read (line ``reach``). After a kill no
+    render starts for 30 minutes, and two kills in one local day hold renders
+    until someone lifts the hold: the runner refuses both itself, from the
+    render record (exit 75 for the 30 minutes, 2 for a hold). A stop on line
+    ``proxy`` or ``reach`` is not a kill to that rule. Linux only.
 
 ``lift-hold --by NAME [--reason TEXT]``
     Lifts a render hold. Only the fleet's manager, or the operator from a
@@ -3608,18 +3608,41 @@ _BROWSER_SWITCHES_OFF = ("no-proxy-server", "proxy-pac-url", "proxy-auto-detect"
                          "load-extension", "disable-extensions-except")
 _BROWSER_SWITCHES_OURS = ("proxy-server", "proxy-bypass-list", "host-resolver-rules",
                           "host-rules")
+# each loads no extension with an empty list (Debian's chromium launcher adds one, empty)
+_BROWSER_SWITCHES_EMPTY_INERT = ("load-extension", "disable-extensions-except")
+TRIP_UNREAD = "the job ended before its browser's command line was read"
 
 
 def _cmdline(pid: int) -> Optional[List[str]]:
-    """A live process's argv from /proc, or None when it cannot be read."""
+    """A live process's argv from /proc, its empty words left out, or None when it
+    cannot be read. A process that rewrote its title reads as one word: the title,
+    its words joined by spaces."""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         return None
-    words = raw.split(b"\0")
-    if words and words[-1] == b"":
-        words.pop()
-    return [w.decode("utf-8", "surrogateescape") for w in words] or None
+    return [w.decode("utf-8", "surrogateescape") for w in raw.split(b"\0") if w] or None
+
+
+def _exe(pid: int) -> Optional[str]:
+    """The file name of a live process's executable, or None when it cannot be read."""
+    try:
+        target = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+    if target.endswith(" (deleted)"):
+        target = target[:-len(" (deleted)")]
+    return os.path.basename(target)
+
+
+def _spaced(args: List[str]) -> Optional[str]:
+    """The title of a process whose command line reads as one word holding spaces."""
+    return args[0] if len(args) == 1 and " " in args[0] else None
+
+
+def _in_title(title: str, word: Optional[str]) -> bool:
+    """Whether a rewritten title holds word whole, between spaces or at an end."""
+    return word is not None and f" {word} " in f" {title} "
 
 
 class _Tripwire:
@@ -3642,12 +3665,18 @@ class _Tripwire:
         found = False
         for pid in pids:
             args = _cmdline(pid)
-            if not args or os.path.basename(args[0]) in _SHELLS:
+            if not args:
                 continue
-            if any(a.startswith("--type=") for a in args):
+            title = _spaced(args)
+            words = title.split(" ") if title is not None else args
+            exe, first = _exe(pid), os.path.basename(words[0])
+            if first in _SHELLS or exe in _SHELLS:
                 continue
-            if (os.path.basename(args[0]) not in _BROWSER_BINARIES
-                    and self.ours.get("proxy-server") not in args):
+            if any(a.startswith("--type=") for a in words):
+                continue
+            ours = self.ours.get("proxy-server")
+            carried = _in_title(title, ours) if title is not None else ours in args
+            if exe not in _BROWSER_BINARIES and first not in _BROWSER_BINARIES and not carried:
                 continue
             found = True
             said = self.judge(args)
@@ -3662,19 +3691,28 @@ class _Tripwire:
         return None
 
     def judge(self, args: List[str]) -> Optional[str]:
-        seen = set()
-        for word in args[1:]:
+        """The stop's reading for a browser's command line, or None when it runs as
+        composed. A rewritten title is read word by word: a switch of the off list by
+        its word, each of the render's own by its whole text."""
+        title = _spaced(args)
+        seen: dict = {}
+        for word in (title.split(" ") if title is not None else args)[1:]:
             if word == "--":
                 break
             if not _is_switch(word):
                 continue
             name = _switch_name(word)
             if name in _BROWSER_SWITCHES_OFF:
+                if name in _BROWSER_SWITCHES_EMPTY_INERT and word.partition("=")[2] == "":
+                    continue
                 return f"the browser runs with --{name}, which the render does not set"
             if name in _BROWSER_SWITCHES_OURS:
-                if word != self.ours.get(name):
+                seen[name] = seen.get(name, 0) + 1
+                if title is None and word != self.ours.get(name):
                     return f"the browser runs with a --{name} the render did not set"
-                seen.add(name)
+        for name, count in seen.items():
+            if count > 1 or (title is not None and not _in_title(title, self.ours.get(name))):
+                return f"the browser runs with a --{name} the render did not set"
         if "proxy-server" not in seen:
             return "the browser runs without the render's --proxy-server"
         return None
@@ -3842,6 +3880,9 @@ class _Render:
                                           "before its keeper reported a scope")
                 else:
                     self.stop = ("keeper", "the scope's keeper ended before its job did")
+        if (self.stop is None and self.trip is not None and not self.trip.judged
+                and "pid" in report and "exit" in report):
+            self.stop = ("reach", TRIP_UNREAD)
         if scope.cgroup is not None:
             if self.stop is None:  # done: anything still in the scope was left behind
                 scoped, live = scope.members()
@@ -4317,7 +4358,7 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
                 pass
         else:
             if child.poll() is not None:
-                return child.returncode, None
+                return _ended(child, group, lines, trip)
             if select.select([proxy.rd], [], [], min(wait, 0.2))[0]:
                 proxy.read()
                 if proxy.ended:
@@ -4325,7 +4366,7 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
                                     "the run's proxy ended before its browser did")
                 continue
             if child.poll() is not None:
-                return child.returncode, None
+                return _ended(child, group, lines, trip)
         now = time.monotonic()
         if trip is not None and trip.due is not None and now >= trip.due:
             members, live = group.walk()
@@ -4343,6 +4384,14 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
         if watch.take(mib):
             return _stopped(child, group, lines, "stop_mib", watch.reading())
         _note_pss(watch.peak, _pss_mib(members + live))  # after the decision (#1645)
+
+
+def _ended(child, group: _Group, lines: dict, trip: Optional[_Tripwire]):
+    """A plain run's job that ended on its own, as _watch returns it: a page render's
+    job whose browser was never read ends on line reach."""
+    if trip is not None and not trip.judged:
+        return _stopped(child, group, lines, "reach", TRIP_UNREAD)
+    return child.returncode, None
 
 
 def _stopped(child, group: _Group, lines: dict, line: str, reading: str):

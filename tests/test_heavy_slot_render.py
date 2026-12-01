@@ -737,8 +737,9 @@ echo 'Failed to connect to bus: No medium found' >&2
 exit 1
 """
 # a browser that records the command line it was given
-STUB_BROWSER = """#!/bin/sh
+STUB_BROWSER = """#!/bin/bash
 printf '%s\\n' "$@" > "$STUB_DIR/browser-argv"
+exec -a chromium python3 -I -c 'import time; time.sleep(1)' "$@"
 """
 
 
@@ -1519,3 +1520,69 @@ def test_a_render_s_browser_is_read_in_its_scope(rs, user_scope, pages):
     assert rec["ended"] == "killed" and rec["stop"]["line"] == "reach", rec
     assert "--no-proxy-server" in rec["stop"]["reading"]
     assert _render_record(rs) == [] and "No render starts before" not in r.stderr, r.stderr
+
+
+@needs_linux
+@pytest.mark.parametrize("title, switch", [
+    ("/usr/lib/chromium/chromium $* --no-proxy-server", "--no-proxy-server"),
+    ("/usr/lib/chromium/chromium --proxy-server=http://192.0.2.9:3128 $*", "--proxy-server"),
+])
+def test_a_browser_line_that_reads_as_one_spaced_word_is_still_judged(rs, pages, title, switch):
+    """Chromium on Linux rewrites its process title, after which /proc gives its command
+    line as one string, the words joined by spaces. The runner judges that string too:
+    a switch that undoes the proxy by its word, the render's own switches by their text."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", f'#!/bin/bash\nexec -a "{title}" cat < <(sleep 30)\n')
+    began = time.monotonic()
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert time.monotonic() - began < 20
+    stop = _record(rs)["stop"]
+    assert stop["line"] == "reach" and switch in stop["reading"], stop
+    assert "192.0.2.9" not in stop["reading"] and "192.0.2.9" not in r.stderr
+
+
+@needs_linux
+def test_a_spaced_line_as_composed_with_the_stock_launcher_s_empty_switches_runs(rs, pages):
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nexec -a "/usr/lib/chromium/chromium --load-extension= '
+                          '--disable-extensions-except= $*" cat < <(sleep 2)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs)
+
+
+@needs_linux
+def test_a_process_whose_executable_is_a_browser_is_read_whatever_it_calls_itself(rs, pages):
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+                          'exec -a "renamed --headless" "$STUB_DIR/real/chromium" < <(sleep 30)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {"line": "reach",
+                                   "reading": "the browser runs without the render's --proxy-server"}
+
+
+@needs_linux
+def test_a_job_that_ends_before_its_browser_is_read_does_not_end_done(rs, pages):
+    """The window rule waits 3 s for a browser's line; a job that ends sooner, its browser
+    never read, is stopped on the same line, not passed as done."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", "#!/bin/sh\nexit 0\n")
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach", "reading": "the job ended before its browser's command line was read"}
+
+
+@needs_linux
+def test_the_stock_launcher_s_empty_extension_switches_do_not_stop_a_render(rs, pages):
+    """Debian's chromium launcher adds --load-extension= or --disable-extensions-except=
+    with an empty list when no system extension is installed: neither loads anything."""
+    (a, _), _ = pages
+    _browser(rs, "--load-extension= --disable-extensions-except=")
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="1",
+               STUB_FETCH=f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs)
+    assert _stub_said(rs)["fetched"] == {f"http://127.0.0.1:{a}/": "200"}
