@@ -154,3 +154,15 @@ def test_version_or_mid_read_drift_refuses(native, tmp_path, capsys, monkeypatch
     monkeypatch.setattr(preflight, "_get", changed)
     expected = "native_version_unqualified" if drift == "version" else "native_state_changed"
     assert inspect(tmp_path, capsys) == {"state": "blocked", "code": expected}
+
+
+def test_absence_after_funnel_permission_and_owner_route_removed(native, tmp_path):
+    status, config, _, _ = native
+    del status["Self"]["CapMap"]["funnel"]
+    config.clear()
+    with pytest.raises(preflight.PreflightRefused, match="native_funnel_capability_required"):
+        preflight.inspect_workspace_entry(tmp_path)
+    assert preflight.inspect_workspace_entry(tmp_path, absence_only=True).daemon == GENERATION
+    config["Foreground"] = {"foreign": {"TCP": {"8443": HTTPS_ROUTE}}}
+    with pytest.raises(preflight.PreflightRefused, match="occupied_8443"):
+        preflight.inspect_workspace_entry(tmp_path, absence_only=True)

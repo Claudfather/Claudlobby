@@ -148,7 +148,7 @@ def test_pinned_socket_cannot_follow_a_replaced_entry(monkeypatch, tmp_path):
 
 
 def test_sealed_system_receipt_starts_and_closes_its_own_watcher(monkeypatch):
-    selection = {"uid": 123, "home": "/home/fixture", "profile_id": "fixture", "node_key": "key"}
+    selection = {"uid": 123, "home": str(Path("/home") / "fixture"), "profile_id": "fixture", "node_key": "key"}
     record = {"selection": selection, "request_id": str(uuid4()),
               "proposal": {"kind": "workspace-entry-publish", "binding": {"profile_digest": "profile"},
                            "snapshot_digest": "snapshot", "entry_generation": ["invocation", 321], "max_seconds": pub.PUBLICATION_MAX_SECONDS}}
@@ -181,3 +181,33 @@ def test_sealed_system_receipt_starts_and_closes_its_own_watcher(monkeypatch):
     monkeypatch.setattr(pub, "confirm_unpublication", lambda _pf, _path, _a, stable: ended.append(stable()))
     pub.publication_worker(record, None)
     assert ended == [True] and observed == [(record, ("published", "fixture-session", (1, 2)))]
+
+
+@pytest.mark.parametrize("previous_state", ["running", "failed_partial"])
+def test_existing_stop_can_only_be_observed_after_prior_worker_ends(monkeypatch, previous_state):
+    import os
+    target = {"request_id": str(uuid4()), "state": "active"}
+    selected = {"home": "/fixture"}
+    stop_id = str(uuid4())
+    plan = {"kind": "workspace-entry-unpublish", "target": target}
+    record = {"request_id": str(uuid4()), "proposal": plan, "selection": selected}
+    earlier = {"proposal": plan, "selection": selected, "state": previous_state}
+    original = {"proposal": {"native_identity": "identity"}, "state": "running", "publication_stop": stop_id}
+    def read(key):
+        return earlier if key == stop_id else original
+    def require(value, code):
+        if not value:
+            raise pub.PublicationRefused(code)
+    for name, fn in {
+        "require": require, "load": read, "TERMINAL": {"failed_partial", "completed"},
+        "unit_state": lambda _: {"LoadState": "not-found", "ActiveState": "inactive", "MainPID": "0"},
+        "unit_name": str, "lock_store": lambda **_: os.open(os.devnull, os.O_RDONLY),
+        "digest": lambda _: "identity", "save": lambda _: pytest.fail("stop must not be repeated"),
+    }.items():
+        monkeypatch.setattr(pub, name, fn, raising=False)
+    monkeypatch.setattr(pub, "_current_publisher", lambda _: target)
+    monkeypatch.setattr(pub, "require_unpublished", lambda: None)
+    monkeypatch.setattr(pub, "_absence_observation", lambda _: SimpleNamespace(node=1, daemon=2))
+    monkeypatch.setattr(pub.time, "sleep", lambda _: original.update(state="completed"))
+    with pytest.raises(pub.PublicationRefused, match="publisher_changed") if previous_state == "running" else nullcontext():
+        pub.publication_worker(record, None)
