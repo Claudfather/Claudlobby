@@ -85,6 +85,49 @@ def test_stdio_approves_the_retained_original_object_only(pipes, action):
     assert not thread.is_alive() and outcome == [original]
 
 
+def test_first_connector_login_uses_the_real_guide_consent(pipes, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import select
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from claudlobby.commands.owner_stdio import OwnerStdio, _workspace_connector_login
+    from claudlobby.plane import owner_connector_observation as observed
+
+    incoming, outgoing, client, observer = pipes
+    channel = OwnerStdio(incoming, outgoing)
+    workspace = {"issuer": "https://example.test", "subject": str(uuid4()), "workspace_id": str(uuid4())}
+    binding = SimpleNamespace(owner=SimpleNamespace(host_uid="fixture"), revision=1, generation=str(uuid4()))
+    profile = SimpleNamespace(runtime=None, origin=lambda: "https://fixture.example.ts.net")
+    starts = []
+    url = "https://login.tailscale.com/a/fixture"
+    def provider_offer(*, start=False):
+        starts.append(start)
+        return ("approval", url) if start else ("new", None)
+
+    monkeypatch.setattr(observed, "connector_login_offer", provider_offer)
+    channel.hello()
+    session = read_frame(observer)["session_id"]
+    os.write(client, wire(start(session, workspace=workspace)))
+    assert channel.start(connector="login")["workspace"] == workspace
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(_workspace_connector_login, channel, workspace, profile,
+                                 lambda: (binding, None), binding, None)
+        try:
+            assert select.select([observer], [], [], 2)[0], "guide failed before sending consent"
+            proposal = read_frame(observer)
+            assert proposal["proposal"]["action"] == "start_workspace_connector_login"
+            assert proposal["proposal"]["scope"]["workspace"] == workspace
+            assert starts == [False]
+            os.write(client, wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+                     "proposal_id": proposal["proposal_id"], "digest": proposal["digest"], "approve": True}))
+            assert result.result(timeout=2) == {"state": "workspace_connector_login_required", "approval_url": url}
+        finally:
+            if not result.done():
+                os.close(client)
+    assert starts == [False, True]
+
+
 @pytest.mark.parametrize("mutation", [
     {"seq": 2}, {"session_id": "different"}, {"profile": "other"},
     {"expected_uid": True}, {"source_revision": "A" * 40},
