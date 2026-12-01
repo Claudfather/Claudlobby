@@ -475,6 +475,31 @@ def test_status_through_the_stable_cli_is_compact_and_full_prints_the_whole_reco
     assert read_update(installation) == record
 
 
+@pytest.mark.parametrize("flags", [(), ("--browser-status",), ("--full",)], ids=["compact", "browser", "full"])
+def test_status_refuses_duplicate_retained_fields(update, flags):
+    installation, _, target, _ = update
+    door = _installed_door(installation)
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        record.update(phase="done", maintenance=False, config_committed=True,
+                      health_errors={"example.service": "failed"})
+        store.save(record)
+    unique = door("status", *flags)
+    assert unique.returncode == 0, unique.stderr
+    assert list(json.loads(unique.stdout)["update"]["health_errors"]) == ["example.service"]
+
+    path = installation.data_root / "state/update.json"
+    original = path.read_bytes()
+    for corrupt in (original[:-1] + b',"health_errors":{}}',
+                    original.replace(b'"example.service":"failed"', b'"example.service":"failed","example.service":""')):
+        assert corrupt != original
+        path.write_bytes(corrupt)
+        refused = door("status", *flags)
+        assert refused.returncode == 6 and refused.stdout == ""
+        assert refused.stderr == "claudlobby update: current update record cannot be read\n"
+        assert path.read_bytes() == corrupt
+
+
 def test_recovery_full_prints_the_whole_record_through_the_stable_cli(update):
     """#2915: `recovery --full` prints the whole record, as `status --full` does, not the compact view."""
     installation, _, target, _ = update

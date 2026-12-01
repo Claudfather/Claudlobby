@@ -470,13 +470,20 @@ def _require_quiet(record):
             raise UpdateError("quiet receipt differs from its frozen consumer identity")
 
 
+def _unique_update_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate update record field")
+    return fields
+
+
 def read_update(installation):
     """Source/environment-independent metadata read; creates no files or locks."""
     state = _plain(installation.data_root / "state")
     path = state / "update.json"
     try:
         _plain(path)
-        return _validate(installation, json.loads(path.read_bytes()))
+        return _validate(installation, json.loads(path.read_bytes(), object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError) as exc:
