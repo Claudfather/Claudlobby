@@ -18,12 +18,15 @@ SOURCE = ROOT / "claudlobby/preinstall/linux_system_payload.py"
 
 def payload():
     assert SCRIPT.is_file(), "bounded root payload has not been implemented"
-    from claudlobby.preinstall.pack_linux_system import SOURCES
+    import shlex
 
+    # Load exactly the Python program the pinned shell invokes. The fixture name
+    # keeps the CLI entry idle while tests exercise its real operation functions.
+    shell = SCRIPT.read_text()
+    command = shell[shell.index("exec /usr/bin/python3 -I -S -B -c "):]
+    program = shlex.split(command)[6]
     module = types.ModuleType("linux_system_fixture")
-    for name in SOURCES:
-        source = SOURCE.with_name(name)
-        exec(compile(source.read_bytes(), str(source), "exec"), module.__dict__)
+    exec(compile(program, str(SCRIPT), "exec"), module.__dict__)
     return module
 
 
