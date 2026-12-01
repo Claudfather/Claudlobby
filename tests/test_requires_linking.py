@@ -749,6 +749,7 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby fleet notify --help)",
         "Bash(claudlobby event list --help)",
         "Bash(claudlobby event show --help)",
+        "Bash(claudlobby assignment --help)",
         "Bash(claudlobby assignment show --help)",
         "Bash(claudlobby assignment accept --help)",
         "Bash(claudlobby assignment deliver --help)",

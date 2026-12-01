@@ -34,6 +34,7 @@ function dom() {
       if (id) elements.set(id, this);
     }
     set innerHTML(html) {
+      if (this.id === 'work-recipient-choices') this.children.forEach(child => { child.isConnected = false; });
       this.html = html; this.children = [];
       for (const match of html.matchAll(/<([a-z][\w-]*)\b([^>]*)>/g)) {
         const attributes = match[2], id = attributes.match(/\bid="([^"]+)"/)?.[1] || '';
@@ -41,7 +42,13 @@ function dom() {
         for (const data of attributes.matchAll(/data-([\w-]+)="([^"]*)"/g))
           dataset[data[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = data[2];
         if (id || Object.keys(dataset).length) {
-          const child = new Element(id, dataset); child.hidden = /\bhidden\b/.test(attributes); child.disabled = /\bdisabled\b/.test(attributes); this.children.push(child);
+          const child = new Element(id, dataset); child.hidden = /\bhidden\b/.test(attributes); child.disabled = /\bdisabled\b/.test(attributes);
+          if (dataset.recipientChoice) {
+            child.type = match[1] === 'select' ? 'select-one' : 'radio';
+            child.value = attributes.match(/\bvalue="([^"]*)"/)?.[1] || '';
+            child.checked = false;
+          }
+          this.children.push(child);
         }
       }
     }
@@ -90,7 +97,18 @@ function harness(options = {}) {
     actionReceipt: request => { lookups.push(request); return options.actionReceipt ? options.actionReceipt(request) : receipt(request); },
   };
   if (options.transport) Object.assign(api, options.transport);
-  const loop = mountWorkLoop({ api, renderThread: options.renderThread ? thread => options.renderThread(thread, ui) : () => new ui.Element(), refresh: () => {} });
+  const loop = mountWorkLoop({ api, renderThread: options.renderThread ? thread => options.renderThread(thread, ui) : () => new ui.Element(),
+    refresh: () => {}, onMessageRecipientActivate: options.onMessageRecipientActivate });
+  const picker = ui.get('work-recipient-choices');
+  const recipientControls = () => picker.querySelectorAll('[data-recipient-choice]');
+  const recipient = () => recipientControls().find(control => control.checked || control.type === 'select-one')?.value;
+  const selectRecipient = (id, event = 'change') => {
+    const control = recipientControls().find(element => element.value === id || element.type === 'select-one');
+    assert.ok(control, 'recipient is offered by the current grant');
+    if (control.type === 'radio') control.checked = true;
+    else control.value = id;
+    picker['on' + event]({target:control, currentTarget:picker});
+  };
   const board = { state: 'ok', data: { tasks: ['task-a', 'task-b'].map(task_id => ({ task_id, fleet: 'web', title: task_id })) } };
   const update = (messages = { state: 'ok', data: { threads: [] } }, tasks = board) => loop.update(tasks, messages);
   const open = (id = 'task-a', fleet = 'web', panel = 'tasks') => {
@@ -107,8 +125,68 @@ function harness(options = {}) {
   };
   const pendingClick = (id, discard = false) => ui.get('work-pending').onclick({ target: new ui.Element('', { [discard ? 'discard' : 'request']: id }) });
   const submit = () => { ui.get('work-body').value = 'Hello'; ui.get('work-body').emit('input'); return ui.get('work-form').onsubmit({ preventDefault() {} }); };
-  return { ...ui, loop, api, storage, sends, lookups, preparations, confirmations, update, open, channelOpen, pendingClick, submit };
+  return { ...ui, loop, api, storage, sends, lookups, preparations, confirmations, update, open, channelOpen, pendingClick, submit,
+    recipient, recipientControls, selectRecipient };
 }
+test('recipient pills emit exact explicit choices and keep separate drafts without sending', async () => {
+  const opened = [], h = harness({onMessageRecipientActivate: value => opened.push(value)});
+  h.loop.setRoom('web'); await settle();
+  assert.equal(h.recipient(), 'lead');
+  assert.deepEqual(opened, [], 'an admitted default does not navigate');
+  h.selectRecipient('lead', 'click');
+  assert.deepEqual(opened, [{id:'lead', scope:context.scope}]);
+  h.get('work-body').value = 'Lead draft'; h.get('work-body').emit('input');
+  const worker = h.recipientControls().find(choice => choice.value === 'worker');
+  const strip=h.get('work-recipient-choices');
+  strip.scrollLeft=0;
+  strip.getBoundingClientRect=()=>({left:0,right:120});
+  worker.parentElement={getBoundingClientRect:()=>({left:115,right:185})};
+  worker.focus(); h.selectRecipient('worker', 'click');
+  assert.equal(opened.length, 1, 'new radio activation is handled by the native change event');
+  h.selectRecipient('worker');
+  assert.deepEqual(opened.at(-1), {id:'worker', scope:context.scope});
+  assert.equal(h.document.activeElement, worker, 'the native radio retains keyboard focus');
+  assert.equal(strip.scrollLeft,65,'scroll only the picker to reveal the newly selected recipient');
+  h.update();
+  assert.equal(strip.scrollLeft,65,'a background refresh leaves the strip alone');
+  assert.equal(h.get('work-body').value, '');
+  h.get('work-body').value = 'Worker draft'; h.get('work-body').emit('input');
+  h.selectRecipient('lead'); assert.equal(h.get('work-body').value, 'Lead draft');
+  h.selectRecipient('worker'); assert.equal(h.get('work-body').value, 'Worker draft');
+  const stale = h.get('work-recipient-choices'), count = opened.length;
+  h.loop.setRoom('all'); await settle();
+  stale.onchange({target:worker,currentTarget:stale});
+  stale.onclick({target:worker,currentTarget:stale});
+  assert.equal(h.recipient(), undefined);
+  assert.equal(opened.length, count, 'a prior room control cannot activate a new room');
+  assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
+});
+
+test('Enter on a recipient pill cannot implicitly submit a saved draft', async () => {
+  const h=harness();
+  h.loop.setRoom('web');await settle();
+  h.get('work-body').value='Leave this draft unsent';h.get('work-body').emit('input');
+  const event={key:'Enter',preventDefault(){this.defaultPrevented=true;}};
+  h.get('work-recipient-choices').emit('keydown',event);
+  assert.equal(event.defaultPrevented,true);
+  assert.equal(h.get('work-body').value,'Leave this draft unsent');
+  assert.equal(h.sends.length,0);
+});
+
+test('large recipient lists keep the same native one-choice group', async () => {
+  const opened = [];
+  const large = {...context, recipients:[...context.recipients, {id:'reviewer',label:'Reviewer'}, {id:'other',label:'Other'}]};
+  const h = harness({interactionContext:() => large, onMessageRecipientActivate: value => opened.push(value)});
+  h.loop.setRoom('web'); await settle();
+  assert.deepEqual(h.recipientControls().map(control => control.type), ['radio','radio','radio','radio']);
+  assert.equal(h.recipient(), 'lead');
+  assert.match(h.get('work-recipient-choices').innerHTML, /value="reviewer">[\s\S]*Reviewer/);
+  h.selectRecipient('other');
+  assert.equal(h.recipient(), 'other');
+  assert.deepEqual(opened, [{id:'other', scope:context.scope}]);
+  assert.equal(h.sends.length, 0);
+});
+
 function saved(storage, task = null) {
   return new ActionState(storage).begin(context, 'message', { recipient: 'lead', task_id: task }, 'Private old message', 'saved-request');
 }
@@ -145,7 +223,7 @@ test('late receipt names its original recipient and preserves a newly selected r
   const storage = store(), original = saved(storage), lookup = deferred();
   const h = harness({ storage, actionReceipt: () => lookup.promise }); h.loop.setRoom('web'); await settle();
   const checking = h.pendingClick(original.request_id);
-  h.get('work-recipient').value = 'worker'; h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value = 'Worker draft'; h.get('work-body').emit('input');
   lookup.resolve(receipt(original)); await checking;
   assert.match(h.get('work-notice').textContent, /message to Lead:.*delivery confirmed/);
@@ -211,7 +289,7 @@ test('one pending send attempts transport once and its late result preserves ano
   h.loop.setRoom('web'); await settle();
   const first = h.submit(); await settle(); await h.submit();
   assert.equal(h.sends.length, 1);
-  h.get('work-recipient').value = 'worker'; h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value = 'Keep worker draft'; h.get('work-body').emit('input');
   sending.resolve(receipt(h.sends[0])); await first;
   assert.equal(h.get('work-body').value, 'Keep worker draft');
@@ -272,7 +350,7 @@ test('late refusal from send and receipt lookup remains visible against its orig
     const h = harness({storage, sendAction:()=>transport.promise, actionReceipt:()=>transport.promise});
     h.loop.setRoom('web'); await settle();
     const pending = operation === 'lookup' ? h.pendingClick(original.request_id) : h.submit();
-    h.get('work-recipient').value = 'worker'; h.get('work-recipient').onchange();
+    h.selectRecipient('worker');
     h.get('work-body').value = 'Keep the new draft'; h.get('work-body').emit('input');
     transport.resolve(receipt(original || h.sends[0], 'rejected')); await pending;
     assert.match(h.get('work-notice').textContent, /message to Lead.*request refused/);
@@ -320,19 +398,19 @@ test('main conversation opens an exact task outside the board without action eff
   const thread=linkedConversation(), calls=[];let contexts=0;
   const h=harness({interactionContext(){contexts++;return context;},jget(url){calls.push(url);return linkedDetail(thread);}});
   h.loop.setRoom('web');await settle();h.update(linkedChannel(thread),{state:'ok',data:{tasks:[]}});
-  h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value='Unsent worker draft';h.get('work-body').emit('input');
   const saved=h.storage.getItem('plane.pending-actions.v1'),old=h.channelOpen(thread);await settle();
   assert.deepEqual(calls,['/api/tasks/'+thread.work_item_id+'?fleet=web']);assert.equal(contexts,1);
   assert.match(h.get('task-detail-content').innerHTML,/Full selected task/);assert.match(h.get('task-detail-content').innerHTML,/&lt;body&gt;/);
-  assert.equal(h.get('work-body').value,'Unsent worker draft');assert.equal(h.get('work-recipient').value,'worker');
+  assert.equal(h.get('work-body').value,'Unsent worker draft');assert.equal(h.recipient(),'worker');
   assert.equal(h.storage.getItem('plane.pending-actions.v1'),saved);assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
   old.isConnected=false;
   const wrong=new h.Element('',{...old.dataset,taskHost:'host_'+'d'.repeat(32)}),replacement=new h.Element('',{...old.dataset});
   h.get('channel').children=[wrong,replacement];h.loop.updateChannel(linkedChannel(thread));
   h.get('task-detail-close').onclick();await settle();
   assert.equal(h.document.activeElement,replacement);assert.equal(h.get('task-detail-content').innerHTML,'');
-  assert.equal(h.get('work-body').value,'Unsent worker draft');assert.equal(h.get('work-recipient').value,'worker');assert.equal(calls.length,1);
+  assert.equal(h.get('work-body').value,'Unsent worker draft');assert.equal(h.recipient(),'worker');assert.equal(calls.length,1);
 });
 
 test('cross-team conversation opens only its recorded owner without switching room or borrowing its action context', async () => {
@@ -343,8 +421,8 @@ test('cross-team conversation opens only its recorded owner without switching ro
   assert.match(h.get('task-detail-content').innerHTML,/other · TASK/);
   assert.ok(h.get('task-detail-content').querySelectorAll('[data-kind]').every(button=>button.disabled));
   assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
-  assert.equal(h.get('work-recipient').value,'lead');assert.equal(h.get('work-send').disabled,false);
-  h.get('task-detail-close').onclick();await settle();assert.equal(h.get('work-recipient').value,'lead');
+  assert.equal(h.recipient(),'lead');assert.equal(h.get('work-send').disabled,false);
+  h.get('task-detail-close').onclick();await settle();assert.equal(h.recipient(),'lead');
 });
 
 test('main conversation refuses missing, mismatched, superseded and paused link metadata before any detail read', async () => {
@@ -598,7 +676,7 @@ test('fresh submission refusal removes only owned pending row and keeps draft', 
   const refusal=Object.assign(Error('Refused'),{effect:'not_started'});
   const h=harness({storage,sendAction(){throw refusal;}});
   h.loop.setRoom('web'); await settle();
-  h.get('work-recipient').value='worker'; h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   await h.submit();
   const rows=JSON.parse(storage.getItem('plane.pending-actions.v1'));
   assert.deepEqual(rows.map(r=>r.request_id),['saved-request']);
@@ -611,7 +689,7 @@ test('reused local pending UUID cannot start a send or clear its earlier row', a
   const storage=store(); saved(storage);
   const h=harness({storage,crypto:{randomUUID:()=> 'saved-request'}});
   h.loop.setRoom('web'); await settle();
-  h.get('work-recipient').value='worker'; h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   await h.submit();
   assert.equal(h.sends.length,0);
   assert.equal(JSON.parse(storage.getItem('plane.pending-actions.v1'))[0].request_id,'saved-request');
@@ -620,7 +698,7 @@ test('reused local pending UUID cannot start a send or clear its earlier row', a
 test('paused action context preserves selected team and does not fetch grants', async () => {
   const rooms=[]; const h=harness({interactionContext(room){rooms.push(room);return context;}});
   h.loop.setRoom('web'); await settle();
-  h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value='Kept';h.get('work-body').emit('input');
   h.loop.pause(); await settle();
   assert.deepEqual(rooms,['web']);
@@ -632,7 +710,7 @@ test('paused action context preserves selected team and does not fetch grants', 
   assert.match(h.get('work-retained-label').textContent,/message to Worker/);
   h.loop.setRoom('web');await settle();
   assert.equal(h.get('work-body').value,'Kept');
-  assert.equal(h.get('work-recipient').value,'worker');
+  assert.equal(h.recipient(),'worker');
   assert.equal(h.get('work-retained').hidden,true);
   assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
   assert.doesNotMatch(h.storage.getItem('plane.pending-actions.v1') || '',/Kept/);
@@ -860,7 +938,7 @@ test('real nudge never selects from a legacy board snapshot',async()=>{
 });
 test('message draft and receipt remain usable while composing nudge and after only nudge grant refusal',async()=>{
   const storage=store(),original=saved(storage),h=harness(nudgeOptions({storage,interactionContext:()=>context}));
-  h.loop.setRoom('web');await settle();h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+  h.loop.setRoom('web');await settle();h.selectRecipient('worker');
   h.get('work-body').value='Unsent worker message';h.get('work-body').emit('input');
   h.open(nudgeTaskId);await settle();h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='nudge').onclick();await settle();
   h.get('work-body').value='Unsent nudge reason';h.get('work-body').emit('input');
@@ -871,7 +949,7 @@ test('message draft and receipt remain usable while composing nudge and after on
   const buttons=h.get('task-detail-content').querySelectorAll('[data-kind]');assert.equal(buttons.find(b=>b.dataset.kind==='nudge').disabled,true);
   h.get('task-detail-close').onclick();await settle();
   // Resume with unchanged message authority restores its original recipient/body.
-  h.loop.setRoom('web');await settle();assert.equal(h.get('work-recipient').value,'worker');assert.equal(h.get('work-body').value,'Unsent worker message');
+  h.loop.setRoom('web');await settle();assert.equal(h.recipient(),'worker');assert.equal(h.get('work-body').value,'Unsent worker message');
 });
 test('message capability refusal preserves selected nudge reason and late old nudge scope cannot disable a new generation',async()=>{
   const h=harness(nudgeOptions({interactionContext:()=>context}));await chooseNudge(h);
@@ -938,7 +1016,7 @@ test('late old-manager denial preserves refreshed nudge context with unchanged s
   h.loop.invalidate(undefined,original.scope,'nudge',original.target.recipient);await settle();
   assert.equal(contextReads,2); // The old manager cannot start recovery for the new capability.
   assert.equal(h.get('work-form').hidden,false);assert.equal(h.get('work-body').value,'New lead reason');
-  assert.equal(h.get('work-recipient').value,current.recipients[0].id);
+  assert.equal(h.recipient(),current.recipients[0].id);
   late.resolve({...original,status:'unknown'});await submitting;
   assert.equal(new ActionState(h.storage).pending.length,1);assert.equal(h.sends.length,1);
   h.loop.invalidate(undefined,current.scope,'nudge',current.recipients[0].id);
@@ -991,7 +1069,7 @@ test(`real prepare403 performs one capability read without mutation replay: mess
   try {
     h.loop.setRoom('web');await flushRecovery();
     if(messages) {
-      h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+      h.selectRecipient('worker');
       h.get('work-body').value='Ordinary worker draft';h.get('work-body').emit('input');
     }
     h.open(nudgeTaskId);await flushRecovery();
@@ -1001,7 +1079,7 @@ test(`real prepare403 performs one capability read without mutation replay: mess
     assert.equal(h.nudgeReads,2);assert.equal(h.calls.filter(c=>c.url.endsWith('/prepare')).length,1);
     assert.equal(h.calls.filter(c=>c.url.endsWith('/send')).length,0);assert.equal(new ActionState(h.storage).pending.length,0);
     assert.equal(h.get('work-form').hidden,!messages);assert.deepEqual(h.redirects,[]);
-    if(messages) {assert.equal(h.get('work-recipient').value,'worker');assert.equal(h.get('work-body').value,'Ordinary worker draft');}
+    if(messages) {assert.equal(h.recipient(),'worker');assert.equal(h.get('work-body').value,'Ordinary worker draft');}
     h.open(nudgeTaskId);await flushRecovery();
     const button=h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='nudge');
     assert.equal(button.disabled,recovery!==200);assert.match(h.get('task-detail-content').innerHTML,/Complete canonical body/);
@@ -1034,10 +1112,10 @@ test('capability recovery does not overwrite a message edited while its nudge co
   const held=deferred(),h=await ownerRecoveryHarness({messages:true,heldRecovery:held});
   try {
     await chooseNudge(h);await flushRecovery();const submitting=h.submit();await flushRecovery();
-    assert.equal(h.get('work-form').hidden,false);h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+    assert.equal(h.get('work-form').hidden,false);h.selectRecipient('worker');
     h.get('work-body').value='Message edited during recovery';h.get('work-body').emit('input');
     held.resolve();await submitting;await flushRecovery();
-    assert.equal(h.get('work-body').value,'Message edited during recovery');assert.equal(h.get('work-recipient').value,'worker');
+    assert.equal(h.get('work-body').value,'Message edited during recovery');assert.equal(h.recipient(),'worker');
     assert.equal(h.nudgeReads,2);assert.equal(h.calls.filter(c=>c.url.endsWith('/send')).length,0);
   } finally {h.controls.dispose();}
 });
@@ -1051,19 +1129,20 @@ test(`manager shortcut composes only an explicit matching granted lead and never
   const nudge=authority==='other-host'?{...ownerNudge,scope:{...ownerNudge.scope,host:'another-host'}}:ownerNudge;
   const h=harness({interactionContext:()=>message,...(authority==='no-lead'?{}:{nudgeContext:()=>nudge})});
   h.loop.setRoom('web');await settle();
-  assert.equal(h.get('work-manager').hidden,authority!=='matching');
   h.loop.setView('tasks');
+  h.update();
+  assert.equal(h.get('work-manager').hidden,authority!=='matching');
   // With the lead known a new message goes to the lead (41-08); this draft is written to the first recipient instead.
-  if(authority==='matching'){assert.equal(h.get('work-recipient').value,lead.id);h.get('work-recipient').value=first.id;h.get('work-recipient').onchange();}
+  if(authority==='matching'){assert.equal(h.recipient(),lead.id);h.selectRecipient(first.id);}
   h.get('work-body').value='First recipient draft';h.get('work-body').emit('input');
   h.get('work-manager').onclick();await settle();
-  assert.equal(h.get('work-composer').open,authority==='matching');
+  assert.equal(h.get('work-composer-content').hidden,authority!=='matching');
   if(authority==='matching') {
-    assert.equal(h.get('work-recipient').value,lead.id);assert.equal(h.get('work-form').hidden,false);
-    h.get('work-recipient').value=first.id;h.get('work-recipient').onchange();
+    assert.equal(h.recipient(),lead.id);assert.equal(h.get('work-form').hidden,false);
+    h.selectRecipient(first.id);
     assert.equal(h.get('work-body').value,'First recipient draft');
     h.loop.invalidate(undefined,message.scope,'message');assert.equal(h.get('work-manager').hidden,true);
-  } else assert.equal(h.get('work-recipient').value,first.id);
+  } else assert.equal(h.recipient(),first.id);
   assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
 });
 // 41-08: a computer's message context lists its bots by name and marks no lead; the team's task contexts name its lead.
@@ -1083,13 +1162,13 @@ test(`a new message goes to the team's lead by default: ${order}`,async()=>{
   if(order==='lead first'){nudge.resolve(ownerNudge);await settle();}
   message.resolve(unmarkedMessage);await settle();
   if(order!=='lead first'){
-    assert.equal(h.get('work-recipient').value,'engineer','before the lead is known: the first bot, as before');
+    assert.equal(h.recipient(),'engineer','before the lead is known: the first bot, as before');
     nudge.resolve(ownerNudge);await settle();
   }
-  assert.equal(h.get('work-form').hidden,false);assert.equal(h.get('work-recipient').value,lead);
-  assert.equal(h.get('work-mode-note').textContent,'Direct message to lead. This is not linked to a task.');
+  assert.equal(h.get('work-form').hidden,false);assert.equal(h.recipient(),lead);
+  assert.equal(h.get('work-mode-note').textContent,'');
   h.loop.setRoom('web');await settle();
-  assert.equal(h.get('work-recipient').value,lead,'an action refresh keeps the lead');
+  assert.equal(h.recipient(),lead,'an action refresh keeps the lead');
   assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
 });
 // A computer that marks its lead on the message context needs no task grant: the lead is the default from the first paint.
@@ -1099,10 +1178,10 @@ test('a message-only grant whose context marks the lead addresses a new message 
   const h=harness({interactionContext:()=>message.promise});
   h.loop.setRoom('web');await settle();
   message.resolve(marked);await settle();
-  assert.equal(h.get('work-form').hidden,false);assert.equal(h.get('work-recipient').value,lead,'the first value shown is the lead');
-  assert.match(h.get('work-recipient').innerHTML,/>manager · lead</);
+  assert.equal(h.get('work-form').hidden,false);assert.equal(h.recipient(),lead,'the first value shown is the lead');
+  assert.match(h.get('work-recipient-choices').innerHTML,/>manager · lead</);
   h.loop.setRoom('web');await settle();
-  assert.equal(h.get('work-recipient').value,lead,'an action refresh keeps the lead');
+  assert.equal(h.recipient(),lead,'an action refresh keeps the lead');
   assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
 });
 // A lead bot already named lead is listed once by name; any other lead keeps the mark.
@@ -1112,23 +1191,23 @@ test('a lead whose name already is lead is not marked lead again in the To list'
     const marked={...unmarkedMessage,recipients:[{id:'engineer',label:'engineer'},{id:lead,label,lead:true},{id:'reviewer',label:'reviewer'}]};
     const h=harness({interactionContext:()=>marked});
     h.loop.setRoom('web');await settle();
-    const options=[...h.get('work-recipient').innerHTML.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)].map(m=>[m[1],m[2]]);
+    const options=[...h.get('work-recipient-choices').innerHTML.matchAll(/<input type="radio"[^>]* value="([^"]*)">\s*<span>([^<]*)<\/span>/g)].map(m=>[m[1],m[2]]);
     assert.deepEqual(options,[['engineer','engineer'],[lead,shown],['reviewer','reviewer']],label);
-    assert.equal(h.get('work-recipient').value,lead,`${label}: still the default`);
+    assert.equal(h.recipient(),lead,`${label}: still the default`);
   }
 });
 test('a bot the person chose, or a message already written, is not moved when the lead becomes known',async()=>{
   for(const touch of ['chosen','written']){
     const nudge=deferred(),h=harness({interactionContext:()=>unmarkedMessage,nudgeContext:()=>nudge.promise});
     h.loop.setRoom('web');await settle();
-    assert.equal(h.get('work-recipient').value,'engineer',touch);
-    if(touch==='chosen'){h.get('work-recipient').value='reviewer';h.get('work-recipient').onchange();}
+    assert.equal(h.recipient(),'engineer',touch);
+    if(touch==='chosen'){h.selectRecipient('reviewer');}
     else{h.get('work-body').value='Hello engineer';h.get('work-body').emit('input');}
     nudge.resolve(ownerNudge);await settle();
-    assert.equal(h.get('work-recipient').value,touch==='chosen'?'reviewer':'engineer',touch);
+    assert.equal(h.recipient(),touch==='chosen'?'reviewer':'engineer',touch);
     if(touch==='written')assert.equal(h.get('work-body').value,'Hello engineer');
     h.loop.setRoom('web');await settle();
-    assert.equal(h.get('work-recipient').value,touch==='chosen'?'reviewer':'engineer',`${touch}: kept across an action refresh`);
+    assert.equal(h.recipient(),touch==='chosen'?'reviewer':'engineer',`${touch}: kept across an action refresh`);
   }
 });
 const feedbackOptions = extra => ({interactionContext:()=>null,feedbackContext:()=>ownerFeedback,protected:true,jget:()=>ownerDetail(),
@@ -1219,11 +1298,11 @@ test('feedback refusal has one independent refresh and preserves message/nudge d
   let feedbackReads=0,nudgeReads=0;const held=deferred();
   const h=harness(feedbackOptions({interactionContext:()=>({...context,simulation:false,actions:['message']}),nudgeContext:()=>{nudgeReads++;return ownerNudge;},
     feedbackContext:()=>++feedbackReads===1?ownerFeedback:held.promise}));
-  h.loop.setRoom('web');await settle();h.get('work-recipient').value='worker';h.get('work-recipient').onchange();h.get('work-body').value='Worker draft';h.get('work-body').emit('input');
+  h.loop.setRoom('web');await settle();h.selectRecipient('worker');h.get('work-body').value='Worker draft';h.get('work-body').emit('input');
   h.open(nudgeTaskId);await settle();h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='nudge').onclick();await settle();
   h.get('work-body').value='Nudge reason';h.get('work-body').emit('input');h.open(nudgeTaskId);await settle();h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='feedback').onclick();await settle();
   h.get('work-body').value='Feedback comment';h.get('work-body').emit('input');h.loop.invalidate(undefined,ownerFeedback.scope,'feedback',ownerFeedback.recipients[0].id);await settle();
-  assert.equal(feedbackReads,2);assert.equal(nudgeReads,1);assert.equal(h.get('work-body').value,'Worker draft');assert.equal(h.get('work-recipient').value,'worker');
+  assert.equal(feedbackReads,2);assert.equal(nudgeReads,1);assert.equal(h.get('work-body').value,'Worker draft');assert.equal(h.recipient(),'worker');
   h.get('work-body').value='New worker draft';h.get('work-body').emit('input');held.resolve(ownerFeedback);await settle();assert.equal(h.get('work-body').value,'New worker draft');
   h.open(nudgeTaskId);await settle();h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='feedback').onclick();await settle();assert.equal(h.get('work-body').value,'Feedback comment');
   h.open(nudgeTaskId);await settle();h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='nudge').onclick();await settle();assert.equal(h.get('work-body').value,'Nudge reason');assert.equal(h.sends.length,0);
@@ -1283,14 +1362,16 @@ const inspectionContext = { ...context, simulation: false, room: inspectedWorker
 
 test('bot selection uses the exact admitted UID and room, keeps recipient drafts and never calls transport', async () => {
   let contextReads = 0;
-  const h = harness({ interactionContext: () => { contextReads++; return inspectionContext; } });
+  const opened = [];
+  const h = harness({ interactionContext: () => { contextReads++; return inspectionContext; },
+    onMessageRecipientActivate:value=>opened.push(value) });
   h.loop.setRoom(inspectedWorker.fleet); await settle();
   h.loop.setView('tasks');
   const lead = { ...inspectedWorker, uid: inspectionContext.recipients[0].id, alias: 'bot:web/subteam/lead' };
   h.get('work-body').value = 'Draft for the lead'; h.get('work-body').emit('input');
   assert.equal(h.loop.selectMessageRecipient(inspectedWorker), true);
-  assert.equal(h.get('work-composer').open, true);
-  assert.equal(h.get('work-recipient').value, inspectedWorker.uid);
+  assert.equal(h.get('work-composer-content').hidden, false);
+  assert.equal(h.recipient(), inspectedWorker.uid);
   assert.equal(h.get('work-body').value, '');
   h.get('work-body').value = 'Draft for this worker'; h.get('work-body').emit('input');
   assert.equal(h.loop.selectMessageRecipient(lead), true);
@@ -1299,6 +1380,8 @@ test('bot selection uses the exact admitted UID and room, keeps recipient drafts
   assert.equal(h.get('work-body').value, 'Draft for this worker');
   assert.equal(h.document.activeElement, h.get('work-body'));
   assert.equal(contextReads, 1); assert.deepEqual(h.sends, []); assert.deepEqual(h.lookups, []); assert.deepEqual(h.preparations, []);
+  assert.deepEqual(opened.map(p=>p.id), [inspectedWorker.uid,lead.uid,inspectedWorker.uid]);
+  for (const activation of opened) assert.deepEqual(activation.scope, inspectionContext.scope);
 });
 
 for (const patch of [{ uid: 'actor_' + '9'.repeat(32) }, { fleet: 'other/team' },
@@ -1306,10 +1389,10 @@ for (const patch of [{ uid: 'actor_' + '9'.repeat(32) }, { fleet: 'other/team' }
 test(`bot selection refuses unavailable identity ${JSON.stringify(patch)} without lead fallback`, async () => {
   const h = harness({ interactionContext: () => inspectionContext }); h.loop.setRoom(inspectedWorker.fleet); await settle();
   h.get('work-body').value = 'Keep this draft'; h.get('work-body').emit('input');
-  const previous = h.get('work-recipient').value;
+  const previous = h.recipient();
   assert.equal(h.loop.canSelectMessageRecipient({ ...inspectedWorker, ...patch }), false);
   assert.equal(h.loop.selectMessageRecipient({ ...inspectedWorker, ...patch }), false);
-  assert.equal(h.get('work-recipient').value, previous); assert.equal(h.get('work-body').value, 'Keep this draft');
+  assert.equal(h.recipient(), previous); assert.equal(h.get('work-body').value, 'Keep this draft');
   assert.deepEqual(h.sends, []); assert.deepEqual(h.lookups, []); assert.deepEqual(h.preparations, []);
 });
 
@@ -1319,7 +1402,7 @@ test('unavailable inspection selection is never queued when later authority arri
   h.loop.setRoom(inspectedWorker.fleet); await settle();
   assert.equal(h.loop.selectMessageRecipient(inspectedWorker), false);
   waiting.resolve(inspectionContext); await settle();
-  assert.equal(h.get('work-recipient').value, inspectionContext.recipients[0].id);
+  assert.equal(h.recipient(), inspectionContext.recipients[0].id);
   h.loop.invalidate(undefined, inspectionContext.scope, 'message', inspectedWorker.uid);
   assert.equal(h.loop.selectMessageRecipient(inspectedWorker), false);
   assert.equal(reads, 1); assert.deepEqual(h.sends, []);
@@ -1346,7 +1429,7 @@ test('selecting an inspected bot resets task composition and fences a pending pr
   assert.equal(h.preparations.length, 1); assert.equal(h.sends.length, 0);
   assert.equal(h.loop.selectMessageRecipient(worker), true);
   assert.equal(h.get('work-task').textContent, ''); assert.equal(h.get('work-label').textContent, 'Message');
-  assert.equal(h.get('work-recipient').value, worker.uid); assert.equal(h.get('work-body').value, '');
+  assert.equal(h.recipient(), worker.uid); assert.equal(h.get('work-body').value, '');
   const { body, ...metadata } = h.preparations[0]; prepare.resolve({ ...metadata, semantic_sha256: 'd'.repeat(64) });
   await submitting;
   assert.equal(h.sends.length, 0); assert.equal(new ActionState(h.storage).pending.length, 0);
@@ -1365,7 +1448,7 @@ test('late delivery for the prior recipient keeps the newly selected bot draft',
   assert.equal(h.loop.selectMessageRecipient(inspectedWorker), true);
   h.get('work-body').value = 'New worker draft'; h.get('work-body').emit('input');
   sent.resolve(receipt(h.sends[0])); await submitting;
-  assert.equal(h.get('work-recipient').value, inspectedWorker.uid);
+  assert.equal(h.recipient(), inspectedWorker.uid);
   assert.equal(h.get('work-body').value, 'New worker draft');
   assert.equal(h.sends.length, 1); assert.deepEqual(h.lookups, []);
 });
@@ -1409,10 +1492,10 @@ function conversationRenderer(thread, ui) {
       esc: value => String(value ?? ''), ago: () => '', clip: text => text, latestTx: () => null, nudgeReason: () => null,
       deliveryLine: () => '', bodyBlock: message => `<div class="body">${message.body}</div>`,
       CLASS_TAGS: new Set(), THREAD_TERMINAL_STATUS: {} };
-    runInNewContext(appSlice('function machineryBlock(', '// Keyed render:'), bindings);
+    runInNewContext(appSlice('function roomAddress(', 'function focusedThreads(') + appSlice('function machineryBlock(', '// Keyed render:'), bindings);
     ui.threadArticle = bindings.threadArticle;
   }
-  return ui.threadArticle(thread);
+  return ui.threadArticle(thread, false);
 }
 // Located by structure, not by the controller's selectors.
 const nodesIn = (root, match) => root.children.flatMap(child => [...(match(child) ? [child] : []), ...nodesIn(child, match)]);
@@ -1431,7 +1514,7 @@ test('same-task recent replies update only conversation, retaining disclosures a
   const h = await conversationHarness(), content = h.get('task-detail-content'), snapshot = content.innerHTML;
   const first = h.get('task-reports').children[0];
   assert.equal(messagesIn(first).length, 1); assert.equal(disclosuresIn(first).length, 1); disclosuresIn(first)[0].open = true;
-  h.get('work-recipient').value = 'worker'; h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value = 'Unsent worker draft'; h.get('work-body').emit('input');
   h.update(conversationRead(conversationThread('task-a', ['first', 'reply']), conversationThread('task-b', ['foreign'])),
     {state:'ok',data:{tasks:[{task_id:'task-a',fleet:'web',state:'active',current_assignment:{assignment_id:'new'}}]}});
@@ -1439,7 +1522,7 @@ test('same-task recent replies update only conversation, retaining disclosures a
   assert.deepEqual(messagesIn(article).map(message => message.dataset.msgId), ['first', 'reply']);
   assert.deepEqual(disclosuresIn(article).map(disclosure => disclosure.open), [true, false]);
   assert.equal(content.innerHTML, snapshot); assert.equal(h.reads.length, 1);
-  assert.equal(h.get('work-recipient').value, 'worker'); assert.equal(h.get('work-body').value, 'Unsent worker draft');
+  assert.equal(h.recipient(), 'worker'); assert.equal(h.get('work-body').value, 'Unsent worker draft');
   content.querySelectorAll('[data-kind]')[0].onclick();
   h.get('work-body').value = 'Task comment'; await h.get('work-form').onsubmit({preventDefault(){}});
   assert.equal(h.sends[0].target.task_id, 'task-a'); assert.equal(h.sends[0].kind, 'feedback');
@@ -1498,7 +1581,7 @@ test('the real stream source callback clears an open conversation through the ch
   const listeners = new Map(), cleared = [];
   const bindings = { createEventSource: () => ({ addEventListener: (name, listener) => listeners.set(name, listener) }),
     workLoop: h.loop, $: id => h.get(id), renderSummary() {}, renderHeader: value => cleared.push(value),
-    renderHostFacts: value => cleared.push(value), invalidateOverview() {cleared.push(null,null);}, resetAgentPresence(){}, clearTaskHistory(){}, sessionPaused:false, renderState() {}, pushDebugRow() {}, scheduleRefresh() {}, generation: 0 };
+    renderHostFacts: value => cleared.push(value), invalidateOverview() {cleared.push(null,null);}, resetAgentPresence(){}, clearTaskHistory(){}, sessionPaused:false, renderChannel() {}, pushDebugRow() {}, scheduleRefresh() {}, generation: 0 };
   runInNewContext(appSlice('function openStream() {', '$("debug-toggle")'), bindings); bindings.openStream();
   listeners.get('source')({ data: JSON.stringify({state:'unreadable',remediation:'Source access unavailable'}) });
   assert.deepEqual(cleared, [null, null]);
@@ -1530,12 +1613,12 @@ test('a refresh started before stream source loss cannot restore the cleared con
     listeners.get('source')({ data: JSON.stringify({state:'unreadable',remediation:'Source access unavailable'}) });
     assert.equal(reports.children.length, 0); assert.match(reports.innerHTML, /Source access unavailable/);
     await answer(conversationRead(conversationThread('task-a', ['first', 'older']))); await stale;
-    assert.deepEqual(painted, []); assert.equal(reports.children.length, 0); assert.match(reports.innerHTML, /Source access unavailable/);
+    assert.deepEqual(painted.map(env=>env.state), ["unreadable"]); assert.equal(reports.children.length, 0); assert.match(reports.innerHTML, /Source access unavailable/);
     // The retired read is replaced through the existing coalesced refetch, which re-arms the safety timer.
     assert.equal(timers.filter(timer => timer.delay===400).length,1);
     timers.find(timer=>timer.delay===400).callback(); assert.equal(requests.length, 5);
     await answer(conversationRead(conversationThread('task-a', ['first', 'recovered'])));
-    assert.equal(painted.length, 1);
+    assert.deepEqual(painted.map(env=>env.state), ["unreadable", "ok"]);
     assert.deepEqual(messagesIn(reports.children[0]).map(message => message.dataset.msgId), ['first', 'recovered']);
     assert.ok(timers.some(timer => timer.delay===60000),'fast board safety timer is rearmed');
     assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
@@ -1632,7 +1715,7 @@ ${recipient}`, bindings);
   assert.equal(message.disabled, false);
   h.get('work-loop').scrollIntoView = () => {};
   message.emit('click');
-  assert.equal(h.get('work-recipient').value, worker.uid); assert.equal(contextReads, 1);
+  assert.equal(h.recipient(), worker.uid); assert.equal(contextReads, 1);
   if (source) {
     // The other computer can expose the same raw actor and fleet IDs.
     const twin = { ...identity, uid: identity.uid.replace('north::', 'south::'),
@@ -1681,13 +1764,13 @@ test('absent or invalid lineage diagnostics stay compatible and a resolved windo
 test('notice-only updates preserve conversation focus, expanded disclosures and message draft until explicit update', async () => {
   const h = await conversationHarness(), reports = h.get('task-reports'), first = reports.children[0], note = h.get('task-lineage-note');
   const disclosure = disclosuresIn(first)[0], control = disclosure.children[0]; disclosure.open = true; control.focus();
-  h.get('work-recipient').value = 'worker'; h.get('work-recipient').onchange(); h.get('work-body').value = 'Keep this draft'; h.get('work-body').emit('input');
+  h.selectRecipient('worker'); h.get('work-body').value = 'Keep this draft'; h.get('work-body').emit('input');
   control.focus(); h.update(lineageRead(4,conversationThread()));
   assert.equal(note.hidden, true); assert.equal(h.get('task-conversation-update').hidden, false);
   assert.equal(h.document.activeElement, control); assert.equal(reports.children[0], first); assert.equal(disclosure.open, true);
   h.get('task-conversation-update').onclick(); assert.equal(note.hidden, false); assert.equal(reports.children[0], first);
   assert.equal(disclosure.open, true); assert.equal(h.document.activeElement, reports);
-  assert.equal(h.get('work-recipient').value, 'worker'); assert.equal(h.get('work-body').value, 'Keep this draft');
+  assert.equal(h.recipient(), 'worker'); assert.equal(h.get('work-body').value, 'Keep this draft');
   assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
 });
 test('selected lineage text defers notice removal and conversation changes together', async () => {
@@ -1799,8 +1882,9 @@ test('task comments and replies precede report duplicates without dropping or mu
 test('composer names the recipient and keeps direct message distinct from task feedback', async () => {
   const h = harness(feedbackOptions({interactionContext:()=>context}));
   h.loop.setRoom('web'); await settle();
-  h.get('work-recipient').value='worker'; h.get('work-recipient').onchange();
-  assert.match(h.get('work-mode-note').textContent,/Direct message to Worker.*not linked to a task/);
+  h.selectRecipient('worker');
+  assert.equal(h.recipient(),'worker');
+  assert.equal(h.get('work-task').textContent,'');
   h.open(nudgeTaskId); await settle();
   h.get('task-detail-content').querySelectorAll('[data-kind]').find(b=>b.dataset.kind==='feedback').onclick();
   assert.match(h.get('work-mode-note').textContent,/Feedback to Manager.*does not approve, reopen or change/);
@@ -1921,7 +2005,7 @@ test(`composer opens ${kind} context without changing its ${outcome} draft, targ
   h.get('work-body').value = 'Keep my task comment'; h.get('work-body').emit('input');
   if (outcome !== 'draft') await h.get('work-form').onsubmit({preventDefault(){}});
   const pending = h.storage.getItem('plane.pending-actions.v1'), notice = h.get('work-notice').textContent;
-  const recipient = h.get('work-recipient').value, label = h.get('work-task').textContent;
+  const recipient = h.recipient(), label = h.get('work-task').textContent;
   const counts = [h.preparations.length,h.sends.length,h.lookups.length];
   assert.equal(h.get('work-open-task').hidden, false); assert.equal(h.get('work-open-task').disabled, false);
   h.get('work-open-task').onclick(); await settle();
@@ -1929,7 +2013,7 @@ test(`composer opens ${kind} context without changing its ${outcome} draft, targ
   assert.equal(h.get('task-detail').open, true); assert.match(h.get('task-detail-content').innerHTML, /Complete canonical body/);
   h.get('task-detail-close').onclick(); await settle();
   assert.equal(h.document.activeElement, h.get('work-open-task'));
-  assert.equal(h.get('work-body').value, 'Keep my task comment'); assert.equal(h.get('work-recipient').value, recipient);
+  assert.equal(h.get('work-body').value, 'Keep my task comment'); assert.equal(h.recipient(), recipient);
   assert.equal(h.get('work-task').textContent, label); assert.equal(h.get('work-notice').textContent, notice);
   assert.equal(h.storage.getItem('plane.pending-actions.v1'), pending);
   assert.deepEqual([h.preparations.length,h.sends.length,h.lookups.length], counts);
@@ -2096,11 +2180,13 @@ test('explicit action access check reads only missing capabilities once and pres
     interactionContext:room=>{reads.push(['message',room]);return {...context,simulation:false,actions:['message']};},
     nudgeContext:room=>{reads.push(['nudge',room]);if(!allowed)throw actionDenied();return held.promise;}}));
   h.loop.setRoom('web');await settle();h.update();
-  h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value='Keep the worker draft';h.get('work-body').emit('input');h.get('work-body').focus();
   const pending=storage.getItem('plane.pending-actions.v1'),check=h.get('work-check-access');
+  assert.equal(check.hidden,true,'working messages require no task-access controls');
+  assert.equal(h.get('work-access-help').hidden,true);
+  h.loop.setView('tasks');h.get('work-composer-toggle').onclick();
   assert.equal(check.hidden,false);assert.equal(check.disabled,false);
-  assert.equal(h.get('work-access-help').open,false);
   assert.match(h.get('work-access-room').textContent,/<Current computer> \/ Team/);
   assert.match(h.get('work-access-status').textContent,/Nudges: not authorized/);
   allowed=true;check.focus();check.onclick();check.onclick();await settle();
@@ -2109,7 +2195,7 @@ test('explicit action access check reads only missing capabilities once and pres
   assert.equal(check.hidden,false);assert.equal(check.disabled,true);assert.equal(h.get('work-body').value,'Keep the worker draft');
   assert.equal(h.get('work-access-help').hidden,false); // Allowed actions remain inspectable independently of connection.
   assert.match(h.get('work-access-status').textContent,/Messages: available.*Nudges: available/);
-  assert.equal(h.get('work-recipient').value,'worker');assert.equal(h.document.activeElement,check);
+  assert.equal(h.recipient(),'worker');assert.equal(h.document.activeElement,check);
   assert.equal(storage.getItem('plane.pending-actions.v1'),pending);
   assert.match(h.get('work-pending').innerHTML,new RegExp(original.request_id));
   assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0]);
@@ -2139,19 +2225,19 @@ test(`action access check preserves the ${mode} and its exact task target`,async
 test('action access help distinguishes authorization, unavailable transport and disconnected reads',async()=>{
   const h=harness(nudgeOptions({interactionContext:()=>null,nudgeContext:()=>{throw actionDenied();}}));
   h.loop.setRoom('web');await settle();h.update();
-  assert.match(h.get('work-access-status').textContent,/Messages: unavailable.*Nudges: not authorized/);
+  assert.match(h.get('work-access-status').textContent,/Message access couldn’t be confirmed/);
   const help=h.get('work-loop').innerHTML;
-  assert.match(help,/Reading this team and acting on it are separate permissions/i);
-  assert.match(help,/--root DATA_ROOT host owner allow-actions --target-fleet TEAM --actor human:ALIAS/);
-  assert.match(help,/hosts that support.*allow-actions/i);
+  assert.doesNotMatch(help,/--root DATA_ROOT|local operator terminal/);
   assert.match(help,/first-team-setup\.md#approve-team-actions-after-launch/);
-  assert.doesNotMatch(h.get('work-access-status').textContent,/Messages: not authorized/);
+  h.loop.setView('tasks');
+  assert.match(h.get('work-access-status').textContent,/Messages: unavailable.*Nudges: not authorized/);
+  h.loop.setView('channel');
   h.update({state:'disconnected'});assert.equal(h.get('work-check-access').disabled,true);
-  assert.match(h.get('work-access-status').textContent,/disconnected.*does not prove.*approval/i);
+  assert.match(h.get('work-access-status').textContent,/Check your team connection/i);
   const readonly=harness({transport:{interactionContext:undefined,nudgeContext:undefined,feedbackContext:undefined,sendAction:undefined,actionReceipt:undefined}});
   readonly.loop.setRoom('web');await settle();
   assert.equal(readonly.get('work-check-access').hidden,true);
-  assert.match(readonly.get('work-access-status').textContent,/does not support browser actions/i);
+  assert.match(readonly.get('work-access-status').textContent,/Messaging isn’t supported/i);
   assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0]);
 });
 
@@ -2180,7 +2266,7 @@ test('action access check is disabled during context reads, task reads, writes, 
   h.open(nudgeTaskId);await settle();assert.equal(h.get('work-check-access').disabled,true);
   taskRead.resolve(ownerDetail());await settle();assert.equal(h.get('work-check-access').disabled,false);
   h.get('task-detail-close').onclick();await settle();
-  h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   const sending=h.submit();await settle();assert.equal(h.get('work-check-access').disabled,true);
   write.resolve(receipt(h.sends[0],'recorded'));await sending;
   const checking=h.pendingClick('saved-request');await settle();assert.equal(h.get('work-check-access').disabled,true);
@@ -2189,44 +2275,44 @@ test('action access check is disabled during context reads, task reads, writes, 
   const count=reads;h.get('work-check-access').onclick();await settle();assert.equal(reads,count);
 });
 
-test('composer starts folded to its announced summary and comes back from Tasks as the person left it',async()=>{
+test('Rooms shows its editor without a disclosure and Tasks can show the same composer explicitly',async()=>{
   const h=harness();h.loop.setRoom('web');await settle();h.update();
-  const composer=h.get('work-composer');
-  assert.match(h.get('work-loop').innerHTML,/<details id="work-composer"><summary id="work-composer-toggle">/,'a native disclosure, closed in the markup');
-  assert.equal(composer.open,false,'the conversation keeps the screen until the composer is asked for');
-  assert.equal(h.get('work-composer-label').textContent,'Message team');
-  h.loop.setView('tasks');assert.equal(composer.open,false);h.loop.setView('channel');assert.equal(composer.open,false,'folded stays folded');
-  composer.open=true;h.loop.setView('tasks');assert.equal(composer.open,false);
-  h.loop.setView('channel');assert.equal(composer.open,true,'opened before Tasks is open again after it');
+  const content=h.get('work-composer-content'),toggle=h.get('work-composer-toggle');
+  assert.doesNotMatch(h.get('work-loop').innerHTML,/<details id="work-composer"/);
+  assert.equal(content.hidden,false);assert.equal(toggle.hidden,true);
+  assert.equal(h.get('work-composer-label').textContent,'Message');
+  h.loop.setView('tasks');assert.equal(content.hidden,true);assert.equal(toggle.hidden,false);
+  toggle.onclick();assert.equal(content.hidden,false);
+  h.loop.setView('channel');assert.equal(content.hidden,false);assert.equal(toggle.hidden,true);
   assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0]);
 });
 
-test('an opened composer stays open through a room change, an action refresh and an invalidation',async()=>{
+test('the Rooms editor stays on the page through a room change, an action refresh and an invalidation',async()=>{
   const h=harness();h.loop.setRoom('north / web');await settle();h.update();
-  const composer=h.get('work-composer');composer.open=true;
+  const content=h.get('work-composer-content');
   h.get('work-body').value='Keep this draft';h.get('work-body').emit('input');
-  h.loop.setRoom('north / docs');await settle();h.update();assert.equal(composer.open,true,'room change');
-  h.loop.refreshActions('north');await settle();assert.equal(composer.open,true,'action refresh');
-  h.loop.invalidate();await settle();assert.equal(composer.open,true,'invalidation');
+  h.loop.setRoom('north / docs');await settle();h.update();assert.equal(content.hidden,false,'room change');
+  h.loop.refreshActions('north');await settle();assert.equal(content.hidden,false,'action refresh');
+  h.loop.invalidate();await settle();assert.equal(content.hidden,false,'invalidation');
   assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0]);
 });
 
 test('Tasks view keeps one collapsed composer, its draft and receipt IDs across refresh and manual reopening',async()=>{
   const storage=store();saved(storage);const h=harness({storage});h.loop.setRoom('web');await settle();h.update();
-  h.get('work-recipient').value='worker';h.get('work-recipient').onchange();
+  h.selectRecipient('worker');
   h.get('work-body').value='Keep the worker draft';h.get('work-body').emit('input');h.get('work-body').focus();
-  const pending=storage.getItem('plane.pending-actions.v1'),form=h.get('work-form'),composer=h.get('work-composer');
+  const pending=storage.getItem('plane.pending-actions.v1'),form=h.get('work-form'),content=h.get('work-composer-content'),toggle=h.get('work-composer-toggle');
   const c={currentView:'channel',workLoop:h.loop,agentDirectoryVisible:()=>false,closeEquipment(){},clearInterval(){},gridTimer:null,trustTimer:null,
     $:id=>h.get(id)||new h.Element(id),document:Object.assign(h.document,{body:{classList:{toggle(){}}},querySelectorAll:()=>[]})};
-  runInNewContext(appSlice('function setView(', 'let trustTimer ='),c);
-  c.setView('tasks');assert.equal(composer.open,false);assert.equal(h.document.activeElement,h.get('work-composer-toggle'));
+  runInNewContext(appSlice('function setRoomOptions(', 'let trustTimer ='),c);
+  c.setView('tasks');assert.equal(content.hidden,true);assert.equal(h.document.activeElement,h.get('work-composer-toggle'));
   assert.match(h.get('work-composer-label').textContent,/Message/);
   assert.match(h.get('work-composer-status').textContent,/Draft kept.*1 awaiting confirmation/);
-  h.update();assert.equal(composer.open,false);
-  composer.open=true;h.update();c.setView('tasks');assert.equal(composer.open,true);
-  c.setView('channel');assert.equal(composer.open,true);c.setView('tasks');assert.equal(composer.open,false);
+  h.update();assert.equal(content.hidden,true);
+  toggle.onclick();h.update();c.setView('tasks');assert.equal(content.hidden,false);
+  c.setView('channel');assert.equal(content.hidden,false);c.setView('tasks');assert.equal(content.hidden,true);
   assert.equal(h.get('work-form'),form);assert.equal(h.get('work-body').value,'Keep the worker draft');
-  assert.equal(h.get('work-recipient').value,'worker');assert.equal(storage.getItem('plane.pending-actions.v1'),pending);
+  assert.equal(h.recipient(),'worker');assert.equal(storage.getItem('plane.pending-actions.v1'),pending);
   assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0]);
 });
 
@@ -2234,27 +2320,41 @@ for(const action of ['feedback','nudge'])
 test(`task ${action} deliberately reveals the same composer and keeps its frozen selection while collapsed`,async()=>{
   const h=harness((action==='feedback'?feedbackOptions:nudgeOptions)());h.loop.setView('tasks');
   await (action==='feedback'?chooseFeedback:chooseNudge)(h);
-  const composer=h.get('work-composer');assert.equal(composer.open,true);assert.equal(h.document.activeElement,h.get('work-body'));
+  const content=h.get('work-composer-content'),toggle=h.get('work-composer-toggle');assert.equal(content.hidden,false);assert.equal(h.document.activeElement,h.get('work-body'));
   h.get('work-body').value='Keep this task draft';h.get('work-body').emit('input');
   assert.match(h.get('work-composer-label').textContent,action==='feedback'?/Task feedback/:/Ask team lead/);
   assert.match(h.get('work-composer-status').textContent,/Draft kept/);
-  composer.open=false;h.update();assert.equal(composer.open,false);
+  toggle.onclick();h.update();assert.equal(content.hidden,true);
   assert.equal(h.get('work-body').value,'Keep this task draft');assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
-  composer.open=true;await h.get('work-form').onsubmit({preventDefault(){}});
+  toggle.onclick();await h.get('work-form').onsubmit({preventDefault(){}});
   assert.equal(h.preparations.length,1);assert.equal(h.sends.length,1);assert.equal(h.lookups.length,0);
   assert.equal(h.sends[0].kind,action);assert.equal(h.sends[0].target.task_id,nudgeTaskId);
   assert.equal(h.sends[0].target.assignment_id,null);assert.equal(h.sends[0].target.release_id,ownerNudge.release_id);
 });
 
+test('a saved receipt is discoverable without expanding the room editor',async()=>{
+  const storage=store(),original=saved(storage),h=harness({storage});
+  h.loop.setRoom('web');await settle();h.update();
+  assert.equal(h.get('work-form').hidden,false);
+  assert.equal(h.get('work-receipts').hidden,false);
+  assert.equal(h.get('work-receipts').open,false);
+  assert.match(h.get('work-pending').innerHTML,new RegExp(original.request_id));
+  assert.equal(h.lookups.length,0);
+  h.get('work-receipts').open=true;
+  await h.pendingClick(original.request_id);
+  assert.equal(h.lookups.length,1);
+  assert.equal(h.sends.length,0);
+});
+
 test('collapsing during a send preserves one request and exposes its unconfirmed outcome without replay',async()=>{
   const sent=deferred(),h=harness({sendAction:()=>sent.promise});h.loop.setRoom('web');await settle();
   const submitting=h.submit();await settle();const request=h.sends[0],pending=h.storage.getItem('plane.pending-actions.v1');
-  h.loop.setView('tasks');assert.equal(h.get('work-composer').open,false);
+  h.loop.setView('tasks');assert.equal(h.get('work-composer-content').hidden,true);
   assert.match(h.get('work-composer-status').textContent,/Sending.*1 awaiting confirmation/);
-  h.loop.setView('channel');h.get('work-composer').open=false;await h.get('work-form').onsubmit({preventDefault(){}});
+  h.loop.setView('channel');await h.get('work-form').onsubmit({preventDefault(){}});
   assert.equal(h.sends.length,1);assert.equal(h.storage.getItem('plane.pending-actions.v1'),pending);
   sent.resolve(receipt(request,'recorded'));await submitting;
-  assert.equal(h.get('work-composer').open,false);assert.match(h.get('work-composer-status').textContent,/1 awaiting confirmation/);
+  assert.equal(h.get('work-composer-content').hidden,false);assert.match(h.get('work-composer-status').textContent,/1 awaiting confirmation/);
   assert.equal(new ActionState(h.storage).pending[0].request_id,request.request_id);
   assert.equal(h.get('work-body').value,'Hello');assert.equal(h.lookups.length,0);
 });
@@ -2275,10 +2375,10 @@ test(`unconfirmed action context offers neutral recovery without diagnosing a mi
 
 // Document 03: once a team is ready the website's frame shows this message box. Without a message grant it keeps the
 // words it has today and sends nothing.
-test('without message access the message box says Messages: not authorized. and sends nothing',async()=>{
+test('without message access the message box reports refusal and sends nothing',async()=>{
   const h=harness({interactionContext:()=>{throw actionDenied();},protected:true});
   h.loop.setRoom('web');await settle();h.update();
-  assert.match(h.get('work-access-status').textContent,/Messages: not authorized\./);
+  assert.match(h.get('work-access-status').textContent,/hasn’t authorized messages from this browser/);
   assert.equal(h.get('work-mode').textContent,'ACTION NOT AUTHORIZED');
   assert.equal(h.get('work-form').hidden,true);assert.equal(h.get('work-send').disabled,true);
   await h.submit();
@@ -2302,13 +2402,15 @@ async function renderTaskAndComposer(value){
     issues:[{code:value('issue code'),blocking:true}]}}};
   const h=harness({storage,interactionContext:()=>owner,protected:true,jget:()=>detail});
   h.loop.setRoom('web');await settle();h.update();h.open(nudgeTaskId);await settle();
-  return ['task-detail-content','work-recipient','work-pending'].map(id=>h.get(id).innerHTML).join('\n');
+  return ['task-detail-content','work-recipient-choices','work-pending'].map(id=>h.get(id).innerHTML).join('\n');
 }
 test('bot-written text in the task detail, recipients and saved requests is drawn as plain text',async()=>{
   const fields=new Set(),hostile=await renderTaskAndComposer(name=>{fields.add(name);return `${HOSTILE}·${name}`;});
   const plain=await renderTaskAndComposer(name=>`plain words·${name}`);
   assert.deepEqual(tagsOf(hostile),tagsOf(plain),'the same elements, whatever the text');
-  assert.doesNotMatch(hostile,/<(?:img|form|input)\b|<a href="https:\/\/example\.invalid"/i);
+  assert.doesNotMatch(hostile,/<(?:img|form)\b|<a href="https:\/\/example\.invalid"/i);
+  for (const input of hostile.matchAll(/<input\b[^>]*>/g))
+    assert.match(input[0], /^<input type="radio" name="work-recipient" data-recipient-choice="true" value="[^"]*">$/);
   const text=plainText(hostile);
   assert.equal(fields.size,17);
   for(const name of fields)assert.ok(text.includes(`${HOSTILE}·${name}`),`${name} is visible as its literal text`);

@@ -96,14 +96,15 @@ def test_workspace_phone_has_one_scroller():
     assert not re.search(r"max-height:\s*(30|48)dvh", phone)
 
 
-def test_workspace_wide_conversation_keeps_its_share():
-    # Wide screens: main fills what the header leaves (no guessed header height), the conversation
-    # keeps a minimum share and the composer shrinks and scrolls inside itself first.
+def test_workspace_wide_room_uses_the_remaining_height_for_one_history_scroll():
     wide = _workspace_media("min-width:761px")
     assert "calc(100dvh - 78px)" not in wide
     assert re.search(r"main \{[^}]*flex:1 1 0;", wide)
-    assert re.search(r"#channel \{[^}]*min-height:max\(140px, 45%\)", wide)
-    assert re.search(r"#work-loop \{[^}]*flex:0 1 auto;[^}]*min-height:0", wide)
+    history = r"\.plane-workspace\.rooms-view #channel"
+    editor = r"\.plane-workspace\.rooms-view #work-loop"
+    assert _computed("overflow", 1178, history) == "auto"
+    assert _computed("overflow", 1178, editor) == "visible"
+    assert _computed("max-height", 1178, editor) == "none"
 
 
 def test_workspace_has_no_dead_wide_side_space_rule():
@@ -173,25 +174,13 @@ def test_workspace_bot_inspector_scrolls_with_the_page_on_a_phone():
     assert _computed("max-height", 1280, inspector) == "30dvh"
 
 
-def test_workspace_folded_composer_row_never_shrinks_beside_a_strip():
-    # Beside a parts or setup strip (data-setup-focus="shared") the folded row keeps its full height.
-    wide = _workspace_media("min-width:761px")
-    assert re.search(r"#work-loop:not\(:has\(> #work-composer\[open\]\)\) \{[^}]*flex-shrink:0", wide)
-    folded = r"\.plane-workspace #work-loop:not\(:has\(> #work-composer\[open\]\)\)"
-    assert _computed("flex-shrink", 1280, folded) == "0"
-    # The composer's larger share follows its open state, never where focus is.
-    assert "focus-within" not in wide
-    assert re.search(r"#rail-channel:has\(> #work-loop > #work-composer\[open\]\) > #channel,\s*"
-                     r"\.plane-workspace #rail-channel\[data-setup-focus=\"shared\"\] > #channel \{[^}]*"
-                     r"min-height:max\(120px, 30%\)", wide)
-
-
-def test_workspace_phone_row_and_targets():
-    # The folded row is one 44px target, focus scrolls clear of it by its measured height, Hide is 44px tall.
+def test_workspace_phone_room_keeps_the_editor_visible_and_history_scrollable():
+    history = r"\.plane-workspace\.rooms-view #channel"
+    editor = r"\.plane-workspace\.rooms-view #work-loop"
+    assert _computed("overflow", 390, history) == "auto"
+    assert _computed("overflow", 390, editor) == "visible"
+    assert _computed("max-height", 390, editor) == "none"
     phone = _workspace_media("max-width:760px")
-    assert re.search(r"#work-composer > summary \{[^}]*min-height:44px", phone)
-    assert re.search(r"html:has\(#work-composer:not\(\[open\]\)\) \{[^}]*"
-                     r"scroll-padding-bottom:calc\(var\(--work-loop-height", phone)
+    assert re.search(r"#work-body \{[^}]*font-size:16px", phone)
     assert re.search(r"\.fleet-hide \{[^}]*min-height:44px", phone)
-    work_loop = CSS.with_name("work-loop.js").read_text()
-    assert '"--work-loop-height"' in work_loop, "work-loop.js measures the row for the scroll padding"
+    assert re.search(r"\.work-recipient-pill span \{[^}]*min-height:44px", phone)

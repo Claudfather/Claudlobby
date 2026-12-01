@@ -442,6 +442,29 @@ class TestClassifyGrantPaths:
     def test_read_grant_absolute_denied(self):
         assert classify_grant_paths("Read(/Users/x/f)", []) == ["/Users/x/f"]
 
+    @pytest.mark.parametrize("tool", ["Read", "Edit"])
+    def test_native_absolute_path_is_one_pattern(self, tool):
+        project = "/home/operator/Project: local (2024)"
+        declarations = self._decls(project + "/**")
+        assert classify_grant_paths(f"{tool}(/{project}/**)", declarations) == []
+        assert classify_grant_paths(f"{tool}(/{project}/notes.txt)", declarations) == []
+        for outside in (project + "-copy/**", "/home/operator/*/**", project + "/../sibling/**",
+                        project + "-copy/../Project: local (2024)/**"):
+            assert classify_grant_paths(f"{tool}(/{outside})", declarations)
+
+    def test_native_absolute_declaration_cannot_bless_pattern_as_directory_name(self):
+        project = "/home/operator/Project?"
+        assert classify_grant_paths(f"Edit(/{project}/**)", self._decls(project + "/**"))
+
+    @pytest.mark.parametrize(("tool", "declared"), [
+        ("Read", "//home/operator/project/notes.txt"),
+        ("Edit", "//home/operator/project/**"),
+    ])
+    def test_native_absolute_accepts_existing_double_slash_declaration(self, tool, declared):
+        assert classify_grant_paths(
+            f"{tool}(//home/operator/project/notes.txt)", self._decls(declared),
+        ) == []
+
     def test_bash_grant_embedded_absolute_denied(self):
         assert classify_grant_paths("Bash(python3 /Users/x/h.py)", []) == [
             "/Users/x/h.py"
