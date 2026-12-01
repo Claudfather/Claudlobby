@@ -1,4 +1,5 @@
 """Read the installed Linux owner's original SYSTEM Tailscale ingress."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import http.client
 import json
@@ -53,7 +54,8 @@ def _generation(connection, socket_info):
     return socket_info.st_dev, socket_info.st_ino, pid, started
 
 
-def _get(endpoint, end):
+@contextmanager
+def native_connection(end, expected_daemon=None):
     def remaining():
         timeout = end - time.monotonic()
         if timeout <= 0:
@@ -79,7 +81,16 @@ def _get(endpoint, end):
         daemon = _generation(connection, info)
         client = http.client.HTTPConnection("local-tailscaled.sock")
         client.sock = connection
-        connection.settimeout(remaining())
+        if expected_daemon is not None and daemon != expected_daemon:
+            raise PreflightRefused("native_state_changed")
+        yield client, daemon
+        current = _SYSTEM_SOCKET.lstat()
+        if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
+            raise PreflightRefused("native_state_changed")
+
+
+def _get(endpoint, end):
+    with native_connection(end) as (client, daemon):
         client.request("GET", "/localapi/v0/" + endpoint)
         with client.getresponse() as response:
             raw = response.read(_BODY_LIMIT + 1)
@@ -89,11 +100,8 @@ def _get(endpoint, end):
             if len(etags) > 1:
                 raise PreflightRefused("native_api_unavailable")
             etag = etags[0] if etags else None
-        current = _SYSTEM_SOCKET.lstat()
-        if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
-            raise PreflightRefused("native_state_changed")
-        remaining()
         return daemon, etag, json.loads(raw, object_pairs_hook=_object)
+
 
 
 def _node(status):

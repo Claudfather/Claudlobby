@@ -12,7 +12,7 @@ import re
 import textwrap
 
 DIRECTORY = Path(__file__).resolve().parent
-SOURCES = ("workspace_trial_units.py", "linux_system_payload.py")
+SOURCES = ("workspace_trial_units.py", "../plane/workspace_entry_preflight.py", "workspace_trial_publication.py", "linux_system_payload.py")
 LEAF_NAME = "linux-system-v1.sh"
 ENTRY_NAME = "linux-system-entry-v1.sh"
 HEADER = """#!/bin/sh
@@ -28,7 +28,13 @@ import base64
 import bz2
 """
 FOOTER = """for name, code in payloads:
-    exec(compile(bz2.decompress(base64.b64decode(code)), name, "exec"))
+    import types
+    compiled = compile(bz2.decompress(base64.b64decode(code)), name, "exec")
+    if name.endswith("workspace_entry_preflight.py"):
+        publication_preflight = types.ModuleType("sealed_publication_preflight")
+        exec(compiled, publication_preflight.__dict__)
+    else:
+        exec(compiled)
 \' "$1" "$0" "${2-}"
 """
 

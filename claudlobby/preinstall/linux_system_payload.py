@@ -124,6 +124,9 @@ def validate_selection(s, full=False):
     return s
 
 
+PUBLICATION_KINDS = ("workspace-entry-publish", "workspace-entry-unpublish")
+
+
 def validate_request(verb, value):
     base = {"schema_version", "request_id", "artifact_sha256", "selection"}
     fields = base | ({"kind"} if verb == "inspect" else {"digest", "decision"} if verb == "apply" else set())
@@ -133,7 +136,7 @@ def validate_request(verb, value):
             and SHA.fullmatch(value["artifact_sha256"]), "invalid_request")
     validate_selection(value["selection"], full=verb == "apply")
     if verb == "inspect":
-        require(value["kind"] in ("system", "index-refresh", "ingress", *TRIAL_PHASES), "invalid_request")
+        require(value["kind"] in ("system", "index-refresh", "ingress", *TRIAL_PHASES, *PUBLICATION_KINDS), "invalid_request")
     if verb == "apply":
         require(value["decision"] == "approve" and type(value["digest"]) is str
                 and SHA.fullmatch(value["digest"]), "invalid_request")
@@ -917,6 +920,8 @@ def inspect_plan(kind, selection, api):
         return inspect_trial(kind, selection, api)
     team = selection["account"] == TEAM
     bound = binding(selection, api, True) if team else binding(selection, api)
+    if kind in PUBLICATION_KINDS:
+        return publication_plan(kind, selection, bound)
     login = team_block(selection, kind, api) if team else None
     if kind == "ingress":
         etag, before = api_get(api, "serve-config")
@@ -937,6 +942,8 @@ def inspect_plan(kind, selection, api):
 
 
 def observe(record, api):
+    if record["proposal"]["kind"] in PUBLICATION_KINDS:
+        return observe_publication(record, api)
     result = {"receipt_state": record["state"], "never_replay": record["state"] != "planned"}
     if record["state"] == "planned":
         return result
@@ -985,7 +992,7 @@ def observe(record, api):
     return result
 
 
-def no_pending(api=None):
+def no_pending(api=None, *, stop_selection=None):
     remnants = 0
     for path in STORE.iterdir():
         name = path.name
@@ -1001,6 +1008,12 @@ def no_pending(api=None):
         record = load(name[:-5])
         if record["state"] == "planned":
             continue
+        if (record["proposal"]["kind"] == "workspace-entry-unpublish" and record["proposal"].get("no_op") is True
+                and record["state"] == "completed" and record.get("effect") == "none_workspace_publication_absent"):
+            continue
+        if (stop_selection and record["proposal"]["kind"] == "workspace-entry-publish"
+                and all(record["selection"].get(k) == v for k, v in stop_selection.items())):
+            continue
         if record["proposal"]["kind"] == "ingress":
             if record["state"] not in TERMINAL:
                 observed = observe(record, api)
@@ -1015,7 +1028,7 @@ def no_pending(api=None):
         # terminal result permits same-boot absence; uncertain dispatch does not.
         absent_admitted = (record["state"] in TERMINAL or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
         require(loaded_inactive or absent_admitted, "prior_operation_not_inactive")
-        if record["proposal"]["kind"] not in TRIAL_PHASES:
+        if record["proposal"]["kind"] not in TRIAL_PHASES and record["proposal"]["kind"] not in PUBLICATION_KINDS:
             package_health()  # a new ingress UUID cannot bypass dirty prior packages
 
 
@@ -1028,6 +1041,12 @@ def prune():
             record = load(path.name[:-5])
             if record["state"] == "planned" and type(record.get("expires_at")) is int and time.time() > record["expires_at"]:
                 os.unlink(path)
+
+
+def public_receipt(record):
+    if record["proposal"]["kind"] in PUBLICATION_KINDS:
+        return {key: value for key, value in record.items() if key not in ("publication", "publication_stop")}
+    return record
 
 
 def execute(verb, value, source, api):
@@ -1047,12 +1066,12 @@ def execute(verb, value, source, api):
             require(matches and record["artifact_sha256"] == value["artifact_sha256"], "request_identity_conflict")
             if verb == "inspect":
                 require(record["proposal"]["kind"] == value["kind"], "request_identity_conflict")
-                return record
+                return public_receipt(record)
             if verb == "status":
-                return {"record": record, "observation": observe(record, api)}
+                return {"record": public_receipt(record), "observation": observe(record, api)}
         else:
             require(verb == "inspect", "original_receipt_absent")
-            no_pending(api)
+            no_pending(api, stop_selection=value["selection"]) if value["kind"] == "workspace-entry-unpublish" else no_pending(api)
             selected = derive_selection(value["selection"], api)
             proposal = inspect_plan(value["kind"], selected, api)
             require(len(canonical(proposal)) <= RECORD_BUDGET - 4096, "proposal_oversize")
@@ -1068,9 +1087,9 @@ def execute(verb, value, source, api):
             prune(); save(record); return record
         require(record["digest"] == value["digest"] and value["decision"] == "approve", "proposal_conflict")
         if record["state"] != "planned":
-            return {"record": record, "observation": observe(record, api)}
+            return {"record": public_receipt(record), "observation": observe(record, api)}
         require(time.time() <= record["expires_at"], "proposal_expired")
-        no_pending(api)
+        no_pending(api, stop_selection=record["selection"]) if record["proposal"]["kind"] == "workspace-entry-unpublish" else no_pending(api)
         verify_artifact(artifact_path(record["artifact_sha256"]), record["artifact_sha256"])
         try:
             current = inspect_plan(record["proposal"]["kind"], record["selection"], api)
@@ -1081,7 +1100,9 @@ def execute(verb, value, source, api):
             raise
         require(current == record["proposal"], "proposal_changed")
         if record["proposal"].get("no_op"):
-            record["state"] = "completed"; record["effect"] = "none_existing_exact_route"
+            record["state"] = "completed"
+            record["effect"] = ("none_workspace_publication_absent" if record["proposal"]["kind"] == "workspace-entry-unpublish"
+                                else "none_existing_exact_route")
             save(record); return record
         record["state"] = "dispatched"
         record["dispatch"] = {"boot_id": boot_id(), "submitted_at": int(time.time())}
@@ -1110,7 +1131,7 @@ def execute(verb, value, source, api):
             save(record); return record
         try:
             native(["/usr/bin/systemd-run", "--unit=" + unit_name(record["request_id"]), "--service-type=exec",
-                "--property=Restart=no", "--property=TimeoutStartSec=infinity", "--property=RuntimeMaxSec=infinity",
+                "--property=Restart=no", "--property=TimeoutStartSec=infinity", (f"--property=RuntimeMaxSec={PUBLICATION_MAX_SECONDS + 30}" if record["proposal"]["kind"] == "workspace-entry-publish" else "--property=RuntimeMaxSec=infinity"),
                 "--property=RemainAfterExit=no", "--property=StandardOutput=null", "--property=StandardError=null",
                 "/bin/sh", str(artifact_path(record["artifact_sha256"])), "_worker", record["request_id"]])
             record["submission"] = "exec_acknowledged"
@@ -1178,6 +1199,9 @@ def private_worker(request_id, source, api):
             except TrialUnitsRefused as exc:
                 raise Refusal(str(exc)) from None
             rc = 0
+        elif kind in PUBLICATION_KINDS:
+            publication_worker(record, api)
+            rc = 0
         elif kind == "index-refresh":
             require(inspect_plan("index-refresh", record["selection"], api) == record["proposal"], "proposal_changed")
             rc = native(apt_base() + ["update"], effect=True)
@@ -1222,7 +1246,7 @@ def private_worker(request_id, source, api):
                 require(native(["/usr/bin/loginctl", "enable-linger", record["selection"]["account"]], effect=True) == 0, "linger_failed")
             record["manager_observation"] = wait_manager(record["selection"], manager)
         require(rc == 0, "native_effect_failed")
-        if kind not in TRIAL_PHASES:
+        if kind not in TRIAL_PHASES and kind not in PUBLICATION_KINDS:
             package_health()
         record["state"] = "completed"
     except Exception as exc:
