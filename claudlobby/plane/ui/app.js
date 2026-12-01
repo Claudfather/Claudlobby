@@ -1020,12 +1020,14 @@ function taskIssueNote(r) {
     + ` — inspect ${esc(r.task_id)}</div>`;
 }
 
-let taskFilters = {status:"",assignee:""}, taskSnapshot = null;
+let taskFilters = {status:"",assignee:"",objective:""}, taskSnapshot = null;
+let taskObjectiveScope = null;
 let taskHistoryHeld = false, taskHistoryBusy = false, taskHistoryVersion = 0, taskHistoryNotice = "";
 function taskWindowIdentity(env) {
   return JSON.stringify([env?.data?.task_page?.window || null, env?.data?.coverage || null]);
 }
 function clearTaskHistory(env = {state:"loading"}) {
+  if (typeof workLoop !== "undefined") workLoop?.clearTaskReturn?.();
   taskHistoryHeld = taskHistoryBusy = false; taskHistoryVersion++; taskHistoryNotice = "";
   taskSnapshot = null;
   renderTasks(env);
@@ -1040,6 +1042,7 @@ function acceptTaskPoll(env, settled = true, recordState) {
     if (env?.state === "ok" && taskWindowIdentity(env) === taskWindowIdentity(taskSnapshot)) return taskSnapshot;
     taskHistoryHeld = taskHistoryBusy = false; taskHistoryVersion++; taskHistoryNotice = "";
   }
+  if (settled && typeof workLoop !== "undefined") workLoop?.updateTaskReturn?.(env);
   renderTasks(env, settled, recordState);
   return env;
 }
@@ -1088,10 +1091,12 @@ async function loadOlderTasks() {
     }
     const tasks = [...rows.values()];
     const issues = [...new Map([...(previous.data.issues || []),...(next.data.issues || [])].map(i => [JSON.stringify(i),i])).values()];
-    renderTasks({...next,data:{...next.data,tasks,issues,
+    const loaded = {...next,data:{...next.data,tasks,issues,
       issue_count:(previous.data.issue_count || 0) + (next.data.issue_count || 0),
       issues_truncated:previous.data.issues_truncated || next.data.issues_truncated,
-      issue_scope:"loaded_tasks",attention_count:tasks.filter(t => t.attention).length}});
+      issue_scope:"loaded_tasks",attention_count:tasks.filter(t => t.attention).length}};
+    if (typeof workLoop !== "undefined") workLoop?.updateTaskReturn?.(loaded);
+    renderTasks(loaded);
   } catch { taskHistoryNotice = "Older work could not be read. Retry or refresh tasks."; }
   finally { if (version === taskHistoryVersion) { taskHistoryBusy = false; paintTaskHistory(taskSnapshot); } }
 }
@@ -1101,20 +1106,80 @@ function taskAssigneeKey(task) {
   const identity = assignment.assignee_uid || assignment.assignee_alias;
   return identity ? JSON.stringify([task.fleet || "",identity]) : "unknown";
 }
+function taskHasResolvedCompletion(task) {
+  return task.state === "completed" && task.resolved === true;
+}
+function taskNeedsDecision(task) {
+  const reasons = task.attention_reason;
+  return Array.isArray(reasons) && (reasons.includes("escalated") || reasons.includes("permission_pending"));
+}
 function resetTaskFilters() {
   taskHistoryHeld = taskHistoryBusy = false; taskHistoryVersion++; taskHistoryNotice = "";
-  taskFilters = {status:"",assignee:""}; taskSnapshot = null;
+  taskFilters = {status:"",assignee:"",objective:""}; taskSnapshot = null;
+  taskObjectiveScope = null;
   for (const rail of [$("attention"), $("tasks")]) {
     for (const summary of openTaskSummaries(rail)) summary.parentElement.open = false;
   }
   paintTaskFilters([],false);
+  paintTaskObjective(null);
   paintTaskHistory(null);
+}
+function paintTaskObjective(data) {
+  const field = $("task-objective-filter"), select = $("task-filter-objective"), progress = $("task-objective-progress");
+  if (!field || !select || !progress) return null;
+  const room = typeof activeRoom === "function" ? activeRoom() : "all";
+  const team = room !== "all" && fleets.find(fleet => fleet.alias === room);
+  const scope = team?.uid ? JSON.stringify([room, team.uid]) : null;
+  if (scope !== taskObjectiveScope) taskFilters.objective = "";
+  taskObjectiveScope = scope;
+  const inScope = task => scope !== null && task.fleet === room && task.fleet_uid === team.uid;
+  const rows = data?.tasks.filter(inScope) || [];
+  const groups = [["Projects", "project", "project_key"], ["Workstreams", "workstream", "workstream_id"]];
+  const key = (type, value) => JSON.stringify([type, value]);
+  const choices = new Map();
+  const groupsMarkup = groups.map(([label, type, property]) => {
+    const values = [...new Set(rows.map(task => task[property]).filter(value => typeof value === "string" && value.trim()))].sort();
+    if (!values.length) return "";
+    const options = values.map(value => {
+      const id = key(type, value);
+      choices.set(id, [property, value]);
+      return `<option value="${esc(id)}">${esc(value)}</option>`;
+    }).join("");
+    return `<optgroup label="${label}">${options}</optgroup>`;
+  }).join("");
+  const selected = data && scope ? taskFilters.objective : "";
+  const missing = selected && !choices.has(selected);
+  const options = '<option value="">All recorded work</option>' + groupsMarkup
+    + (missing ? `<option value="${esc(selected)}">Selected objective (outside this window)</option>` : "");
+  if (select.innerHTML !== options) select.innerHTML = options;
+  select.value = selected;
+  field.hidden = !choices.size && !selected;
+  select.onchange = () => {
+    if (!taskSnapshot || select.value && !choices.has(select.value)) return;
+    taskFilters.objective = select.value;
+    renderTasks(taskSnapshot);
+  };
+  progress.hidden = !selected;
+  if (!selected) { progress.textContent = ""; return null; }
+
+  const [property, value] = choices.get(selected) || [];
+  const matches = task => property !== undefined && inScope(task) && task[property] === value;
+  const shown = rows.filter(matches);
+  const completed = shown.filter(taskHasResolvedCompletion).length;
+  const decisions = shown.filter(taskNeedsDecision).length;
+  const blocked = shown.filter(task => task.state === "blocked" || task.attention_reason?.includes("blocked_waiting")).length;
+  const incomplete = data.coverage?.partial || data.truncated || data.task_page?.unavailable || data.task_page?.next_cursor;
+  const summary = `${shown.length} loaded ${shown.length === 1 ? "task" : "tasks"} · ${completed} completed · ${decisions} awaiting a decision · ${blocked} blocked. `
+    + (incomplete ? "History coverage is incomplete." : "Counts cover recorded tasks in this window.")
+    + (shown.some(task => task.permission_incomplete) ? " Permission records are incomplete." : "");
+  if (progress.textContent !== summary) progress.textContent = summary;
+  return matches;
 }
 function paintTaskFilters(rows, available) {
   const status = $("task-filter-status"), assignee = $("task-filter-assignee"), reset = $("task-filter-reset");
   if (!status || !assignee || !reset) return;
   const count = $("task-filter-count");
-  if (count && (!available || !taskFilters.status && !taskFilters.assignee)) { count.hidden = true; count.textContent = ""; }
+  if (count && (!available || !taskFilters.status && !taskFilters.assignee && !taskFilters.objective)) { count.hidden = true; count.textContent = ""; }
   const choices = new Map();
   for (const task of rows) {
     const key = taskAssigneeKey(task), actor = task.current_assignment || task.assignment_history?.at(-1);
@@ -1129,11 +1194,11 @@ function paintTaskFilters(rows, available) {
   if (assignee.innerHTML !== options) assignee.innerHTML = options;
   status.value = taskFilters.status; assignee.value = taskFilters.assignee;
   status.disabled = assignee.disabled = !available;
-  reset.disabled = !available || !taskFilters.status && !taskFilters.assignee;
+  reset.disabled = !available || !taskFilters.status && !taskFilters.assignee && !taskFilters.objective;
   const repaint = () => { if (taskSnapshot) renderTasks(taskSnapshot); };
   status.onchange = () => { taskFilters.status = status.value; repaint(); };
   assignee.onchange = () => { taskFilters.assignee = assignee.value; repaint(); };
-  reset.onclick = () => { taskFilters = {status:"",assignee:""}; repaint(); };
+  reset.onclick = () => { taskFilters = {status:"",assignee:"",objective:""}; repaint(); };
 }
 function openTaskSummaries(rail) {
   return rail?.querySelectorAll?.(".task-record[open] > summary[data-task-record]") || [];
@@ -1172,6 +1237,7 @@ function renderTasks(env, settled = true, recordState) {
   }
   taskSnapshot = ok ? env : null;
   paintTaskHistory(env);
+  const objectiveMatches = paintTaskObjective(taskSnapshot?.data);
   paintTaskFilters(ok ? env.data.tasks : [], ok);
   const restoreFocus = () => {
     if (!identity) return;
@@ -1190,16 +1256,19 @@ function renderTasks(env, settled = true, recordState) {
   const coverage = ok ? env.data?.coverage : null;
   const partial = coverage?.partial === true;
   if (renderState(taskEl, env,
-                  { idleWhenEmpty: (d) => !taskFilters.status && !taskFilters.assignee && !partial && !d.tasks.length && !d.issue_count && !d.truncated })) {
+                  { idleWhenEmpty: (d) => !taskFilters.status && !taskFilters.assignee && !objectiveMatches && !partial && !d.tasks.length && !d.issue_count && !d.truncated })) {
     renderState(attEl, env, { idleWhenEmpty: () => true });
     badge.hidden = true;
     restoreFocus();
     return;
   }
   const rows = env.data.tasks;
-  const matches = row => (!taskFilters.status || row.state === taskFilters.status)
-    && (!taskFilters.assignee || taskAssigneeKey(row) === taskFilters.assignee);
-  const filtered = !!taskFilters.status || !!taskFilters.assignee;
+  const statusMatches = taskFilters.status === "review"
+    ? task => taskHasResolvedCompletion(task) || taskNeedsDecision(task)
+    : task => !taskFilters.status || task.state === taskFilters.status;
+  const matches = row => statusMatches(row)
+    && (!taskFilters.assignee || taskAssigneeKey(row) === taskFilters.assignee) && (!objectiveMatches || objectiveMatches(row));
+  const filtered = Boolean(taskFilters.status || taskFilters.assignee || objectiveMatches);
   const attn = rows.filter((r) => r.attention);
   const visible = rows.filter(matches);
   const filterCount = $("task-filter-count");
@@ -2819,6 +2888,7 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onResume: resumeOwnerReads,
       onActionPause(scope, kind, recipient) { workLoop.invalidate(undefined, scope, kind, recipient); },
       onActionSourceChange(source) { workLoop.refreshActions(source); },
+      onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });

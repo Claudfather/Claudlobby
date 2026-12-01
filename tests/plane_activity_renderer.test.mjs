@@ -956,8 +956,9 @@ test('older task browsing survives polls, deduplicates qualified rows and refres
   const boardSource=source.slice(source.indexOf('// WHY a card needs you'),source.indexOf('function railRow('));
   const row=(id,title)=>({task_id:id,fleet:'north / web',title,state:'queued',attention:false,current_assignment:null,assignment_count:0});
   const env=(tasks,cursor,next,window='same')=>({state:'ok',data:{tasks,issue_count:0,truncated:!!next,task_page:{version:1,cursor,next_cursor:next,window}}});
-  const recent=env([row('north::'+wi,'Recent')],null,'older');let calls=0,refreshes=0;
+  const recent=env([row('north::'+wi,'Recent')],null,'older');let calls=0,refreshes=0,returnBoard=null;
   const board=runInNewContext(`${rendering}\n${boardSource}\n({renderTasks,loadOlderTasks,acceptTaskPoll,refreshTaskHistory})`,{...panel,document,
+    workLoop:{updateTaskReturn(value){returnBoard=value;},clearTaskReturn(){returnBoard=null;}},
     sessionPaused:false,sessionEpoch:1,currentFleet:'all',fleetQuery:()=>'',refreshBoards(){refreshes++;},
     async jget(url){calls++;assert.equal(url,'/api/tasks?cursor=older');return env([row('north::'+wi,'Repeated'),row('south::'+wi,'Older peer')],'older',null);}});
   board.renderTasks(recent);assert.equal(nodes['task-load-older'].hidden,false);
@@ -965,10 +966,13 @@ test('older task browsing survives polls, deduplicates qualified rows and refres
   await board.loadOlderTasks();assert.equal(calls,1);
   assert.match(nodes['task-history-count'].textContent,/^2 tasks loaded\./);
   assert.match(nodes.tasks.innerHTML,/Recent/);assert.match(nodes.tasks.innerHTML,/Older peer/);assert.doesNotMatch(nodes.tasks.innerHTML,/Repeated/);
+  assert.deepEqual(Array.from(returnBoard.data.tasks, task => task.title), ['Recent','Older peer']);
+  const loaded = returnBoard;
   board.acceptTaskPoll(env([row('north::new','Polled')],null,'newer'),true);
+  assert.equal(returnBoard,loaded);
   assert.match(nodes.tasks.innerHTML,/Older peer/);assert.doesNotMatch(nodes.tasks.innerHTML,/Polled/);
   assert.match(nodes['task-history-count'].textContent,/Browsing loaded history/);
-  board.refreshTaskHistory();assert.equal(refreshes,1);assert.doesNotMatch(nodes.tasks.innerHTML,/Older peer/);
+  board.refreshTaskHistory();assert.equal(refreshes,1);assert.equal(returnBoard,null);assert.doesNotMatch(nodes.tasks.innerHTML,/Older peer/);
   board.renderTasks(recent);await board.loadOlderTasks();board.acceptTaskPoll(env([row('north::new','New admission')],null,null,'changed'),true);
   assert.doesNotMatch(nodes.tasks.innerHTML,/Older peer/);assert.match(nodes.tasks.innerHTML,/New admission/);
 });
@@ -1014,6 +1018,92 @@ test('task filters use exact assignees locally, preserve warning/count truth and
   assert.doesNotMatch(nodes.tasks.innerHTML,/no matching recorded tasks|no other tasks/);
   board.renderTasks(env);assignee.value=board.taskAssigneeKey(peer);assignee.onchange();board.resetTaskFilters();
   assert.equal(assignee.value,'');assert.equal(status.value,'');assert.equal(assignee.disabled,true);
+});
+
+test('objective progress uses recorded membership in one team and stays honest about the loaded window', () => {
+  const ids = ['attention', 'tasks', 'attn-count', 'task-filter-status', 'task-filter-assignee', 'task-filter-reset',
+    'task-filter-count', 'task-objective-filter', 'task-filter-objective', 'task-objective-progress'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {innerHTML:'', value:'', hidden:true}]));
+  const document = {activeElement:null, getElementById:id => nodes[id], documentElement:{style:{setProperty(){}}}};
+  const fleet = {alias:'north / web', uid:'north::web-uid'};
+  const otherFleet = {alias:'south / web', uid:'south::web-uid'};
+  let room = 'all';
+  const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
+  const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
+    ...panel, document, fleets:[fleet, otherFleet], activeRoom:() => room,
+  });
+  const completed = {task_id:'north::done', fleet:fleet.alias, fleet_uid:fleet.uid,
+    project_key:'shared', workstream_id:'release', title:'Finished work', state:'completed', resolved:true};
+  const decision = {...completed, task_id:'north::ask', title:'A recorded decision', state:'active', attention:true,
+    attention_reason:['escalated']};
+  const blocked = {...decision, task_id:'north::blocked', title:'Waiting on a blocker', workstream_id:'next',
+    attention_reason:['blocked_waiting']};
+  const foreign = {...decision, task_id:'south::ask', fleet:otherFleet.alias, fleet_uid:otherFleet.uid, title:'Other computer'};
+  const stale = {...decision, task_id:'north::stale', fleet_uid:'north::old-uid', title:'Old identity for the same alias'};
+  const env = {state:'ok', data:{tasks:[completed,decision,blocked,foreign,stale], truncated:true,
+    task_page:{version:1,next_cursor:'older'}, coverage:{total:2,reachable:1,partial:true}}};
+  const filter = nodes['task-filter-objective'], progress = nodes['task-objective-progress'];
+  board.renderTasks(env);
+  assert.equal(nodes['task-objective-filter'].hidden, true);
+
+  room = fleet.alias;
+  board.renderTasks(env);
+  assert.equal(nodes['task-objective-filter'].hidden, false);
+  filter.value = JSON.stringify(['project','shared']);
+  filter.onchange();
+  assert.match(progress.textContent, /3 loaded tasks.*1 completed.*1 awaiting a decision.*1 blocked/i);
+  assert.match(progress.textContent, /incomplete/i);
+  assert.match(nodes.attention.innerHTML, /A recorded decision|Waiting on a blocker/);
+  assert.doesNotMatch(nodes.attention.innerHTML, /Other computer|Old identity for the same alias/);
+
+  filter.value = JSON.stringify(['workstream','release']);
+  filter.onchange();
+  assert.match(progress.textContent, /2 loaded tasks.*1 completed.*1 awaiting a decision.*0 blocked/i);
+  assert.doesNotMatch(nodes.attention.innerHTML, /Waiting on a blocker/);
+  board.renderTasks({state:'unavailable'});
+  assert.equal(progress.hidden, true);
+
+  room = otherFleet.alias;
+  board.renderTasks(env);
+  assert.equal(filter.value,'');
+  assert.equal(progress.hidden,true);
+});
+
+test('review and decisions shows resolved results and recorded asks within the selected objective', () => {
+  const ids = ['attention', 'tasks', 'attn-count', 'task-filter-status', 'task-filter-assignee', 'task-filter-reset',
+    'task-filter-count', 'task-objective-filter', 'task-filter-objective', 'task-objective-progress'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {innerHTML:'', value:'', hidden:true}]));
+  const document = {activeElement:null, getElementById:id => nodes[id], documentElement:{style:{setProperty(){}}}};
+  const team = {alias:'Workshop / Web app', uid:'north::web'};
+  const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
+  const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
+    ...panel, document, taskPermissionSummary, fleets:[team], activeRoom:() => team.alias,
+  });
+  const base = {fleet:team.alias, fleet_uid:team.uid, project_key:'signup', resolved:true};
+  const tasks = [
+    {...base, task_id:'done', title:'Recorded result', state:'completed'},
+    {...base, task_id:'ask', title:'Audience choice', state:'active', attention:true, attention_reason:['escalated']},
+    {...base, task_id:'permission', title:'Requested access', state:'active', attention:true,
+      attention_reason:['permission_pending'], permission_pending:1},
+    {...base, task_id:'blocked', title:'Routine blocker', state:'blocked', attention:true, attention_reason:['blocked_waiting']},
+    {...base, task_id:'incomplete', title:'Access state unavailable', state:'active', attention:true,
+      attention_reason:['permission_unavailable'], permission_incomplete:true},
+    {...base, task_id:'ambiguous', title:'Unresolved result', state:'completed', resolved:false},
+    {...base, task_id:'other-project', title:'Other project result', state:'completed', project_key:'billing'},
+    {...base, task_id:'other-computer', title:'Other computer result', state:'completed', fleet_uid:'south::web'},
+  ];
+  board.renderTasks({state:'ok',data:{tasks}});
+  const objective = nodes['task-filter-objective'], status = nodes['task-filter-status'];
+  objective.value = JSON.stringify(['project','signup']);
+  objective.onchange();
+  status.value = 'review';
+  status.onchange();
+  assert.match(nodes.tasks.innerHTML, /Recorded result/);
+  assert.match(nodes.attention.innerHTML, /Audience choice/);
+  assert.match(nodes.attention.innerHTML, /Requested access/);
+  assert.doesNotMatch(nodes.tasks.innerHTML + nodes.attention.innerHTML,
+    /Routine blocker|Access state unavailable|Unresolved result|Other project result|Other computer result/);
+  assert.match(nodes['task-filter-count'].textContent, /3 of 8 loaded task records match/);
 });
 
 const visibleText = html => html.replace(/<[^>]*>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')

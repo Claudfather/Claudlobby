@@ -74,6 +74,8 @@ These milestones grant no authority. Work enters through the existing intake and
 
 Track fleets in real use, uptime and time between restarts, time from scaffold to a running paired bot, resource use on the Pi 5 baseline, distinct bot roles in active fleets, and issues attributable to undocumented procedures. The proposed trial adds measures of whether the team reliably delivers the business result and what it costs the operator.
 
+Track whether owners can return to the same objective and find successive results with review evidence at the project's declared rigor.
+
 ## Product boundaries
 
 A fleet runs on one host under the operator's control. The core focuses on supervised agent CLIs and their host-owned operations. Cross-host fleet coordination and running fleets as a hosted service are outside this scope. The Plane and optional website connection follow the host authority contract. A provider abstraction beneath the agent CLI is outside this scope.
