@@ -102,7 +102,7 @@ def register_host_owner(hosts):
     mode.add_argument("--stdio", action="store_true", help=SUPPRESS)
     mode.add_argument("--stdio-status", action="store_true", help=SUPPRESS)
     mode.add_argument("--stdio-computer", action="store_true", help=SUPPRESS)
-    mode.add_argument("--stdio-connector", choices=("status", "revoke", "enroll"), help=SUPPRESS)
+    mode.add_argument("--stdio-connector", choices=("status", "revoke", "enroll", "login"), help=SUPPRESS)
     guided.add_argument("--provider-signin", type=Path, help="Separately approve browser-mediated setup-token using this reviewed Claude executable")
     guided.add_argument("--managed-owner", action="store_true", help="Locally approve a managed connection service in this team's original Launch")
     for flag in ("origin", "workspace-issuer", "workspace-origin", "target-fleet", "repository"):

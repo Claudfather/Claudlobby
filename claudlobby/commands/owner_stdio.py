@@ -398,19 +398,63 @@ def _status(paths, store, *, profile=None):
     return value
 
 
+def _workspace_connector_login(channel, workspace, profile, snapshot, binding, grant):
+    from ..plane.owner_access import AccessDenied
+    from ..plane.owner_connector_observation import CONNECTOR_TAG, connector_login_offer, observe_connector
+
+    if binding is None or profile is None or profile.runtime is not None:
+        raise StdioRefused("workspace_connector_changed")
+    try:
+        owner_origin = profile.origin()
+        state, url = connector_login_offer()
+        if state == "ready":
+            peer = observe_connector().peer
+            if ((grant is not None and peer != grant.peer) or snapshot() != (binding, grant)
+                    or profile.origin() != owner_origin):
+                raise StdioRefused("workspace_connector_changed")
+            return {"state": "workspace_connector_login_ready"}
+        if grant is not None:
+            raise StdioRefused("workspace_connector_changed")
+        if state == "new":
+            channel.approve("start_workspace_connector_login", {
+                "workspace": workspace, "tag": CONNECTOR_TAG, "host_uid": binding.owner.host_uid,
+                "binding_revision": binding.revision, "binding_generation": binding.generation,
+            })
+            channel.check_cancel()
+            if snapshot() != (binding, None) or profile.origin() != owner_origin:
+                raise StdioRefused("workspace_connector_changed")
+            state, url = connector_login_offer(start=True)
+        if snapshot() != (binding, None) or profile.origin() != owner_origin:
+            raise StdioRefused("workspace_connector_changed")
+        if state == "ready":
+            observe_connector()
+            if snapshot() != (binding, None):
+                raise StdioRefused("workspace_connector_changed")
+            return {"state": "workspace_connector_login_ready"}
+        if state == "approval":
+            return {"state": "workspace_connector_login_required", "approval_url": url}
+        raise StdioRefused("workspace_connector_login_unavailable")
+    except FileNotFoundError:
+        raise StdioRefused("workspace_connector_not_configured") from None
+    except AccessDenied:
+        raise StdioRefused("workspace_connector_login_unavailable") from None
+
+
 def _workspace_connector(store, channel, operation, workspace, *, enrollment=None, reference=None, profile=None):
     from ..plane.owner_access import AccessDenied
 
-    if operation not in {"status", "revoke", "enroll"}:
+    if operation not in {"status", "revoke", "enroll", "login"}:
         raise StdioRefused()
     connector = store.connected().connector
     def snapshot():
         try:
-            return connector.current(workspace, include_ungranted=operation == "enroll") if os.path.lexists(store.path) else (None, None)
+            return connector.current(workspace, include_ungranted=operation in {"enroll", "login"}) if os.path.lexists(store.path) else (None, None)
         except AccessDenied:
             raise StdioRefused("workspace_connector_changed") from None
 
     binding, grant = snapshot()
+    if operation == "login":
+        return _workspace_connector_login(channel, workspace, profile, snapshot, binding, grant)
     scope = None if grant is None else {
         "node_id": grant.peer.node_id,
         "host_uid": binding.owner.host_uid,
