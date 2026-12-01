@@ -652,6 +652,37 @@ def _confirm_owner(paths, store, terminal, *, consent=None):
                          lines=("Owner paired. Return to your browser and sign in.",))
 
 
+def _workspace_connector(args, store, terminal):
+    from ..plane.owner_connector import ConnectorPeer
+
+    connector = store.connected().connector
+    previous = connector.status()
+    if previous is not None:
+        _say(terminal, f"Retained connector: {previous.peer.node_id} "
+             f"(workspace binding revision {previous.binding_revision}).\n")
+    if args.owner_action == "revoke-workspace-connector":
+        if previous is None:
+            raise CommandFailure("conflict", "no retained workspace connector grant")
+        _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
+        connector.replace(previous)
+        return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
+    try:
+        peer = ConnectorPeer(args.node_id)
+    except ValueError as exc:
+        raise CommandFailure("invalid_argument", str(exc)) from exc
+    binding = store.workspace().active_binding(_active_owner(store).principal)
+    _say(terminal, "Approve this exact tagged Tailscale connector for signed-in workspace reads.\n")
+    _say(terminal, json.dumps({"node_id": peer.node_id, "host_uid": binding.owner.host_uid,
+        "issuer": binding.issuer, "account": binding.subject, "workspace": binding.workspace_id,
+        "binding_revision": binding.revision, "binding_generation": binding.generation},
+        ensure_ascii=True) + "\n")
+    _approve(terminal, "ALLOW-WORKSPACE-CONNECTOR")
+    changed = connector.replace(previous, peer=peer, expected_binding=binding)
+    line = ("Workspace connector approved for signed-in reads." if changed
+            else "Workspace connector already approved for signed-in reads.")
+    return CommandOutput({"state": "approved"}, lines=(line,))
+
+
 def dispatch(args):
     from ..context import resolve_paths
     from ..paths import InvalidPathSelector
@@ -714,6 +745,17 @@ def dispatch(args):
                 *(() if state.launch_id is None else (f"Original request: {state.launch_id}; configuration {state.launch_plan}.",)),
                 *(() if card is None else (card_line(card["messages"]),))))
         if args.owner_action == "workspace-status":
+            if getattr(args, "entry_preflight", False):
+                from ..plane.workspace_entry_preflight import PreflightRefused
+                from .host_owner_setup import check_workspace_read_ingress
+                try:
+                    check_workspace_read_ingress(paths.root)
+                except PreflightRefused as exc:
+                    code = str(exc)
+                    return CommandOutput({"state": "blocked", "code": code},
+                                         lines=(f"Workspace read entry preflight blocked ({code}).",))
+                return CommandOutput({"state": "ready"},
+                                     lines=("This computer’s network settings allow workspace reads.",))
             state, binding = store.workspace().status()
             return CommandOutput({"state": state, "effective_active": state == "active",
                                   "binding": asdict(binding) if binding else None},
@@ -739,6 +781,8 @@ def dispatch(args):
                                   "permission_grants": [asdict(p) for p in status.permission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
+            if args.owner_action in {"allow-workspace-connector", "revoke-workspace-connector"}:
+                return _workspace_connector(args, store, terminal)
             if args.owner_action in {"allow-setup", "revoke-setup"}:
                 from ..plane.owner_setup import OwnerSetup
                 if args.owner_action == "revoke-setup":
@@ -838,6 +882,8 @@ def dispatch(args):
         }[observation.reason]
         raise CommandFailure(code, message) from exc
     except AccessDenied as exc:
+        if args.owner_action.endswith("-workspace-connector"):
+            raise CommandFailure("conflict", "the current workspace binding or connector grant changed; inspect local authority") from exc
         if args.owner_action == "initialize-connected":
             raise CommandFailure("conflict", "connected initialization requires the current native paired owner; inspect host owner status") from exc
         if "workspace" in args.owner_action:
@@ -845,6 +891,8 @@ def dispatch(args):
                                  "workspace-status and obtain a fresh verified proposal if needed") from exc
         raise CommandFailure("conflict", "owner request is no longer valid; inspect status and request pairing again") from exc
     except (AccessUnavailable, ValueError) as exc:
+        if args.owner_action.endswith("-workspace-connector"):
+            raise CommandFailure("unavailable", "connector authority unavailable; inspect local workspace and connected storage") from exc
         if args.owner_action == "initialize-connected":
             if args.prepare_workspace:
                 raise CommandFailure("unavailable", "connected storage or workspace authority is unavailable; inspect local schemas; "

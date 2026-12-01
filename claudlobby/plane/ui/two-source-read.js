@@ -54,12 +54,12 @@ export function createWorkspaceReadTransport({ sources }) {
   if (!Array.isArray(sources) || sources.length < 1 || sources.length > MAX_SAVED_COMPUTERS) throw new Error('One to eight core read handles are required.');
   const rooms = new Map(), streams = new Set();
   let disposed = false;
-  const entries = sources.map(({ key, label, savedLabel, reader, connectionState, readFailure, shown }) => {
+  const entries = sources.map(({ key, label, savedLabel, reader, connectionState, readFailure, shown, connectionRemediation }) => {
     if (typeof key !== 'string' || !slug.test(key) || key.trim() !== key || typeof label !== 'string' || !label || label.length > 80 ||
         savedLabel !== undefined && (typeof savedLabel !== 'string' || !savedLabel.trim() || savedLabel.length > 80
           || !savedLabel.isWellFormed() || savedLabel.includes('\0')) ||
         !isOwnerReadHandle(reader) || shown !== undefined && typeof shown !== 'function') throw new Error('A named core read handle is required.');
-    return { key, label:savedLabel || label, savedLabel, reader, connectionState, readFailure, shown, epoch: 0, readerEpoch: null, host: null, state: 'checking', fleets: [], rosterRequest: 0, routingRevision: 0, overviewTimeout: null, overviewRevision: 0, overviewReadAt: null, overviewSnapshot: null, overviewPending: null, unsubscribe: null };
+    return { key, label:savedLabel || label, savedLabel, reader, connectionState, readFailure, shown, connectionRemediation, epoch: 0, readerEpoch: null, host: null, state: 'checking', fleets: [], rosterRequest: 0, routingRevision: 0, overviewTimeout: null, overviewRevision: 0, overviewReadAt: null, overviewSnapshot: null, overviewPending: null, unsubscribe: null };
   });
   // Presentation only: aggregate reads, facts, coverage and blocker text cover the sources the entry
   // shows (a browser carrier serves one computer). Admission, routing and per-source reads are unchanged,
@@ -74,7 +74,7 @@ export function createWorkspaceReadTransport({ sources }) {
   if (new Set(admittedHosts).size !== admittedHosts.length)
     throw new Error('Distinct independently admitted hosts are required.');
   function sourceFailure(e) {
-    const note = e.reader.snapshot().remediation;
+    const note = e.connectionRemediation?.() || e.reader.snapshot().remediation;
     return failed(e.state, note || (e.state === 'not_connected'
       ? 'Not connected. Rooms and Tasks need this computer’s connection. Open Computers & status and choose Connect; for first-time owner pairing, use Set up computer access. Teams have not been checked.'
       : 'Open Computers & status and check this computer’s connection.'));

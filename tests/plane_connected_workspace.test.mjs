@@ -74,23 +74,30 @@ const stubLocalStorage=()=>{const store=new Map();return stubGlobal('localStorag
 const visible=node=>{for(let n=node;n;n=n.parentNode)if(n.hidden)return false;return true;};
 function harness(options={}) {
   const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count),...options.documentFields},calls=[],timers=[],streams=[],overrides=new Map();
-  let metadata=context(doc.references),metadataStatus=200,time=0;
+  if(options.entry)doc.workspace_entry={reference_id:doc.references[0].reference_id,connector_origin:'https://connector.example.test',...options.entry};
+  let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0;
   const tokens=new Map(),receipts=new Map(), grants=new Set(['message','nudge','feedback']);
   const fetch=async(url,init)=>{
     calls.push({url,init});const u=new URL(url),path=u.pathname;
     if(overrides.has(url))return overrides.get(url)(init);
     if(u.origin===doc.shell_origin){
       if(path==='/api/plane/context')return reply(metadataStatus,metadata);
+      if(path==='/api/plane/workspace-entry-ticket')return reply(200,{version:1,ticket:'e30.e30.AAAA',expires_at:1800000090,connector_origin:doc.workspace_entry.connector_origin});
       if(path==='/api/plane/host-assertion')return reply(200,{version:1,assertion:'e30.e30.AAAA',expires_at:1800000120});
       if(path==='/api/plane/session-assertion')return reply(200,{version:1,assertion:'e30.e30.AAAA',expires_at:1800000120});
       throw new Error('Unexpected website route');
     }
-    const n=u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
-    const ready=token=>({version:1,state:'ready',expires_in:900,read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
+    if(options.entry) {
+      assert.equal(u.origin,doc.workspace_entry.connector_origin);
+      assert.equal(init.headers['X-Claudlobby-Workspace-Access'],'e30.e30.AAAA');
+      assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');
+    }
+    const n=options.entry ? 'a' : u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
+    const ready=token=>({version:1,state:'ready',expires_in:options.connector?120:900,...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
     if(path==='/api/owner/workspace/challenge')return reply(202,{version:1,state:'awaiting_assertion',issuer:doc.shell_origin,host_uid:host,nonce:'A'.repeat(43),operational_origin:doc.operational_origin,expires_at:1800000300});
     if(path==='/api/owner/workspace/stage')return reply(202,{version:1,state:'awaiting_local_approval',expires_at:1800000120});
     if(path.endsWith('/challenge'))return reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),issuer:doc.shell_origin,host_uid:host,operational_origin:doc.operational_origin,...binding,expires_at:1800000120});
-    if(path.endsWith('/issue')){const token=n.toUpperCase().repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
+    if(path.endsWith('/issue')){const token=(options.connector&&issueCount++ ? 'R' : n.toUpperCase()).repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
     if(init.headers.Authorization!=='Bearer '+tokens.get(n))return reply(403,{state:'denied'});
     if(path.endsWith('/status'))return reply(200,ready());
     if(path.endsWith('/renew')){const token='R'.repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
@@ -2871,9 +2878,9 @@ function framedPage(ui) {
 }
 // One localStorage per test, restored once after every landing in it closes (t.after runs first-in, first-out).
 const landingStorage=new WeakMap();
-function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry}={}) {
+function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry,connector}={}) {
   if(!landingStorage.has(t)){const restore=stubLocalStorage();landingStorage.set(t,[]);t.after(()=>{for(const close of landingStorage.get(t))close();restore();});}
-  const h=harness({references}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
+  const h=harness({references,connector}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
   if(metadata)h.metadata=metadata;
   if(browser)h.api.dispose();
   const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,savedEntry}):h.api;
@@ -5611,4 +5618,204 @@ test('task return scope requires current signed metadata and an admitted exact s
   assert.equal(h.api.snapshot().phase, 'denied');
   assert.equal(h.calls.filter(c => c.url.endsWith('/issue')).length, 1);
   h.api.dispose();
+});
+
+test('the read-only browser workspace keeps the board through fresh website proof and exposes expiry', async t => {
+  const l = landing(t, { connector: true });
+  await l.workspace.checkAccount(); await flush();
+  assert.equal(await l.workspace.act(0,'connect'), true);
+  await flush();
+  assert.deepEqual(l.shownCards(), ['a.example.test · Connected · Read-only']);
+  assert.equal(l.frame.page.attributes['data-workspace-view'], undefined);
+  assert.equal(l.panel(), undefined);
+  const fleets = await l.workspace.jget('/api/fleets');
+  assert.equal(fleets.data.fleets.length, 1);
+  const room = fleets.data.fleets[0].alias;
+  assert.equal(await l.workspace.interactionContext(room), null);
+  const stream = l.workspace.createEventSource('/api/stream'), invalidations = [];
+  stream.onmessage = event => {
+    if (JSON.parse(event.data).stream_changed) invalidations.push('resync');
+  };
+  await flush();
+  assert.deepEqual(invalidations, ['resync'], 'true startup still asks the board to resync');
+  const previousStream = l.h.streams[0];
+  previousStream.control.enqueue(new TextEncoder().encode('id: 5\ndata: {"rows":[]}\n\n'));
+  await flush();
+
+  l.h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});
+  l.h.time = 100000;
+  l.h.timer(100000);
+  await flush();
+  assert.equal(l.h.calls.filter(c => c.url.endsWith('/session-assertion')).length, 2);
+  assert.equal(l.h.calls.filter(c => c.url.endsWith('/renew')).length, 0);
+  assert.equal(l.h.streams.at(-1).init.headers['Last-Event-ID'], '5');
+  assert.deepEqual(invalidations, ['resync'], 'verified rotation leaves loaded Tasks history and position alone');
+  const [initial, refresh] = l.h.calls.filter(c => c.url.endsWith('/issue'));
+  assert.equal(JSON.parse(initial.init.body).replace_token, undefined);
+  assert.equal(JSON.parse(refresh.init.body).replace_token, 'A'.repeat(43));
+  assert.equal(l.h.calls.filter(c => /\/connected\/(setup|actions)\//.test(c.url)).length, 0);
+  assert.equal(l.frame.page.attributes['data-workspace-view'], undefined);
+  assert.deepEqual((await l.workspace.jget('/api/fleets')).data.fleets, fleets.data.fleets);
+  assert.equal(l.h.calls.findLast(c => c.url.endsWith('/read/fleets')).init.headers.Authorization,
+    'Bearer ' + 'R'.repeat(42) + 'A');
+
+  l.h.ui.document.visibilityState = 'hidden';
+  l.h.ui.listeners.get('visibilitychange')();
+  l.h.time = 220000;
+  l.h.timer(120000);
+  assert.deepEqual(l.shownCards(), ['a.example.test · Session expired']);
+  assert.equal(l.h.calls.filter(c => c.url.endsWith('/session-assertion')).length, 2);
+  const before = l.h.calls.length;
+  assert.notEqual((await l.workspace.jget('/api/summary')).state, 'ok');
+  assert.equal(l.h.calls.length, before, 'expiration closes the read gate before network dispatch');
+  stream.close();
+});
+
+test('workspace entry opens only the signed reference and shares fresh connector tickets across canonical reads', async () => {
+  const h = harness({entry:{},connector:true,references:[refs[0],{...refs[1],transport:'mac_openssh'}]});
+  const stream = h.api.createEventSource('/api/stream');
+  h.mount();
+  try {
+    assert.equal(await h.api.checkAccount(),true);
+    await flush();
+    assert.deepEqual(h.api.snapshot().computers.map(row=>[row.reference_id,row.state,row.readOnly]),[[refs[0].reference_id,'ready',true]]);
+    assert.match(h.ui.get('owner-session').children[0].children[0].textContent,/Read-only workspace/);
+    assert.equal((await h.api.jget('/api/overview')).state,'ok');
+    const tickets=()=>h.calls.filter(({url})=>url.endsWith('/api/plane/workspace-entry-ticket'));
+    assert.equal(tickets().length,1);
+    assert.equal(tickets()[0].init.credentials,'include');
+    assert.deepEqual(JSON.parse(tickets()[0].init.body),{workspace_id:id(2),reference_id:refs[0].reference_id,
+      expected_context_generation:id(3),expected_revision:1});
+    const assertion=h.calls.find(({url})=>url.endsWith('/api/plane/session-assertion'));
+    assert.equal(assertion.url,h.doc.shell_origin+'/api/plane/session-assertion');
+    assert.equal(assertion.init.headers['X-Claudlobby-Workspace-Access'],undefined);
+    assert.equal(h.streams.length,1);
+    h.time=30001;
+    const [rooms,tasks]=await Promise.all([h.api.jget('/api/channel'),h.api.jget('/api/tasks')]);
+    assert.equal(rooms.state,'ok'); assert.equal(tasks.state,'ok');
+    assert.equal(tickets().length,2);
+    const room = `${sourceA} / team`;
+    assert.equal(h.api.taskReturnScope(room)?.key, sourceA);
+    assert.equal(h.api.taskReturnScope(`${sourceB} / team`), null);
+    assert.deepEqual(await h.api.checkTaskReturnScope(room), h.api.taskReturnScope(room));
+    assert.equal(h.api.interactionContext,undefined);
+    assert.equal(await h.api.act(0,'enroll'),false);
+    assert.equal(await h.api.act(0,'logout'),undefined);
+    assert.equal(h.api.snapshot().computers[0].state,'signed_out');
+    assert.ok(h.calls.every(({url})=>[h.doc.shell_origin,h.doc.workspace_entry.connector_origin].includes(new URL(url).origin)));
+    assert.ok(h.calls.every(({url})=>!url.match(/\/(actions|setup|renew)(\/|$)/)));
+  } finally { stream.close();h.api.dispose(); }
+});
+
+test('workspace entry fails closed for nonmatching, SSH and unsigned connector responses', async () => {
+  for (const options of [
+    {entry:{reference_id:id(9)}},
+    {entry:{},references:[{...refs[0],transport:'mac_openssh'}]},
+    {entry:{connector_origin:'https://connector.example.test/path'}},
+    {entry:{},documentFields:{native_target:{reference_id:refs[0].reference_id,revision:refs[0].revision}}},
+  ]) {
+    const h=harness(options);
+    try {
+      assert.equal(await h.api.checkAccount(),false);
+      assert.equal(h.api.snapshot().phase,'denied');
+      assert.equal(h.calls.length,0);
+    } finally {h.api.dispose();}
+  }
+  const h=harness({entry:{},connector:true});
+  h.overrides.set(h.doc.shell_origin+'/api/plane/workspace-entry-ticket',()=>reply(200,
+    {version:1,ticket:'e30.e30.AAAA',expires_at:1800000090,connector_origin:'https://other.example.test'}));
+  try {
+    await h.api.checkAccount(); await flush();
+    assert.deepEqual(h.calls.map(({url})=>new URL(url).origin),[h.doc.shell_origin,h.doc.shell_origin]);
+    assert.equal(h.api.snapshot().computers[0].state,'unavailable');
+  } finally {h.api.dispose();}
+});
+
+test('workspace entry rejects native sessions and clears account scope on ticket refusal', async () => {
+  const native=harness({entry:{}});
+  try {
+    await native.api.checkAccount(); await flush();
+    assert.equal(native.api.snapshot().computers[0].state,'unavailable');
+    assert.notEqual((await native.api.jget('/api/channel')).state,'ok');
+  } finally {native.api.dispose();}
+  const h=harness({entry:{},connector:true});
+  try {
+    h.mount();
+    await h.api.checkAccount(); await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    h.time=31000;
+    h.overrides.set(h.doc.shell_origin+'/api/plane/workspace-entry-ticket',()=>reply(403,{}));
+    assert.equal((await h.api.jget('/api/channel')).state,'denied');
+    assert.equal(h.api.snapshot().phase,'denied');
+    assert.match(h.ui.get('owner-session').children[0].children[0].textContent,/access ended/);
+  } finally {h.api.dispose();}
+});
+
+test('workspace entry restores recovery attention and gives a monotonic expiry warning despite wall clock skew', async () => {
+  const h=harness({entry:{},connector:true,dependencies:{now:()=>1800000600}});
+  const path=h.doc.shell_origin+'/api/plane/workspace-entry-ticket';
+  h.overrides.set(path,()=>reply(503,{}));
+  const attention=[], cleared=[];
+  h.mount({onConnectionAttention:e=>attention.push(e.state),onConnectionAttentionCleared:e=>cleared.push(e.state)});
+  const card=()=>h.ui.get('owner-session').children[0];
+  const reconnect=()=>card().children[1].children[0];
+  try {
+    assert.equal(await h.api.checkAccount(),true);
+    await flush();
+    assert.deepEqual(attention,['unavailable']);
+    assert.equal(reconnect().hidden,false);
+    assert.match((await h.api.jget('/api/channel')).remediation,/choose Reconnect/);
+    h.overrides.delete(path);
+    reconnect().click(); await flush();
+    assert.deepEqual(cleared,['ready']);
+    const held=deferred();
+    h.overrides.set(h.doc.workspace_entry.connector_origin+'/api/owner/connected/logout',()=>held.promise);
+    const loggingOut=h.api.act(0,'logout'); await flush();
+    assert.match(card().children[0].textContent,/Disconnecting/);
+    assert.equal(reconnect().hidden,true);
+    held.resolve(reply(403,{state:'denied'}));
+    await loggingOut;
+    reconnect().click(); await flush();
+    h.time=100001;
+    const timer=h.timers.find(t=>t.active && t.ms===100000);
+    assert.ok(timer); timer.fn();
+    assert.equal(attention.at(-1),'warning');
+    assert.match(card().children[0].textContent,/expires soon.*Keep connected/);
+  } finally {h.api.dispose();}
+});
+
+test('workspace entry resumes after clean ticket expiry at exactly the last delivered stream cursor', async () => {
+  const h=harness({entry:{},connector:true});
+  const stream=h.api.createEventSource('/api/stream'),ids=[],errors=[];
+  stream.onmessage=ev=>ids.push(...JSON.parse(ev.data).rows.map(row=>row.test));
+  stream.onerror=ev=>errors.push(ev);
+  const data=(stream,id,test,complete=true)=>stream.control.enqueue(new TextEncoder().encode(
+    'id: '+id+'\ndata: '+JSON.stringify({rows:[{test}]})+'\n'+(complete?'\n':'')));
+  try {
+    await h.api.checkAccount(); await flush();
+    assert.equal(h.streams.length,1);
+    assert.equal(h.streams[0].init.headers['Last-Event-ID'],undefined);
+    data(h.streams[0],10,'one'); await flush();
+    h.time=29000;
+    data(h.streams[0],11,'incomplete',false);
+    h.streams[0].control.close(); await flush();
+    assert.equal(h.streams.length,2);
+    assert.equal(h.streams[1].init.headers['Last-Event-ID'],'10');
+    assert.equal(h.calls.filter(({url})=>url.endsWith('/api/plane/workspace-entry-ticket')).length,2);
+    data(h.streams[1],11,'two'); await flush();
+    assert.deepEqual(ids,['one','two']);
+    assert.equal(errors.length,0);
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    assert.equal(h.calls.filter(({url})=>url.endsWith('/status')).length,0,'scheduled ticket boundary does not probe or rotate host session');
+  } finally {stream.close();h.api.dispose();}
+});
+
+test('invalid workspace entry still omits every action capability',()=>{
+  const h=harness({entry:{reference_id:id(9)}});
+  try {
+    assert.equal(h.api.readOnlyWorkspaceEntry,true);
+    assert.equal(h.api.taskReturnScope(`${sourceA} / team`),null);
+    for (const action of ['interactionContext','nudgeContext','feedbackContext','permissionContext','prepareAction','sendAction','actionReceipt'])
+      assert.equal(h.api[action],undefined);
+  } finally {h.api.dispose();}
 });

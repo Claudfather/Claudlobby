@@ -85,6 +85,49 @@ def test_stdio_approves_the_retained_original_object_only(pipes, action):
     assert not thread.is_alive() and outcome == [original]
 
 
+def test_first_connector_login_uses_the_real_guide_consent(pipes, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import select
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from claudlobby.commands.owner_stdio import OwnerStdio, _workspace_connector_login
+    from claudlobby.plane import owner_connector_observation as observed
+
+    incoming, outgoing, client, observer = pipes
+    channel = OwnerStdio(incoming, outgoing)
+    workspace = {"issuer": "https://example.test", "subject": str(uuid4()), "workspace_id": str(uuid4())}
+    binding = SimpleNamespace(owner=SimpleNamespace(host_uid="fixture"), revision=1, generation=str(uuid4()))
+    profile = SimpleNamespace(runtime=None, origin=lambda: "https://fixture.example.ts.net")
+    starts = []
+    url = "https://login.tailscale.com/a/fixture"
+    def provider_offer(*, start=False):
+        starts.append(start)
+        return ("approval", url) if start else ("new", None)
+
+    monkeypatch.setattr(observed, "connector_login_offer", provider_offer)
+    channel.hello()
+    session = read_frame(observer)["session_id"]
+    os.write(client, wire(start(session, workspace=workspace)))
+    assert channel.start(connector="login")["workspace"] == workspace
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(_workspace_connector_login, channel, workspace, profile,
+                                 lambda: (binding, None), binding, None)
+        try:
+            assert select.select([observer], [], [], 2)[0], "guide failed before sending consent"
+            proposal = read_frame(observer)
+            assert proposal["proposal"]["action"] == "start_workspace_connector_login"
+            assert proposal["proposal"]["scope"]["workspace"] == workspace
+            assert starts == [False]
+            os.write(client, wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+                     "proposal_id": proposal["proposal_id"], "digest": proposal["digest"], "approve": True}))
+            assert result.result(timeout=2) == {"state": "workspace_connector_login_required", "approval_url": url}
+        finally:
+            if not result.done():
+                os.close(client)
+    assert starts == [False, True]
+
+
 @pytest.mark.parametrize("mutation", [
     {"seq": 2}, {"session_id": "different"}, {"profile": "other"},
     {"expected_uid": True}, {"source_revision": "A" * 40},
@@ -1342,11 +1385,16 @@ def test_stdio_computer_is_one_more_hidden_mode_of_the_same_exclusive_group(monk
                 if "--stdio" in [flag for action in group._group_actions for flag in action.option_strings]]
     modes = {action.option_strings[0]: action.help for action in group._group_actions}
     assert modes == {"--stdio": argparse.SUPPRESS, "--stdio-status": argparse.SUPPRESS,
-                     "--stdio-computer": argparse.SUPPRESS}
+                     "--stdio-computer": argparse.SUPPRESS, "--stdio-connector": argparse.SUPPRESS}
     routed = []
     monkeypatch.setattr(parsers, "import_module", lambda name, package: SimpleNamespace(
         dispatch=lambda value: routed.append(name) or 0))
     assert parsers._dispatch(args) == 0 and routed == [".owner_stdio"]
+    for operation in ("status", "revoke", "enroll"):
+        connector = parser.parse_args(["owner", "setup", "--stdio-connector", operation])
+        assert connector.stdio_connector == operation
+        assert parsers._dispatch(connector) == 0
+    assert routed == [".owner_stdio"] * 4
 
 
 def _team_card(pipes, *, marked, answer):
@@ -1590,3 +1638,35 @@ def test_link_signal_or_failure_on_the_wire(fixed_profile, monkeypatch, failure,
     assert frames[-1]["code"] == ("installed_" if installed else "") + word
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
+
+
+@pytest.mark.parametrize("operation", ["status", "revoke", "enroll"])
+def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypatch, pipes, operation):
+    from claudlobby.commands import owner_stdio
+
+    paths, request, _, _ = moved_profile
+    workspace = {"issuer": "https://issuer.example.test", "subject": "11111111-1111-4111-8111-111111111111",
+                 "workspace_id": "22222222-2222-4222-8222-222222222222"}
+    incoming, outgoing, client, observer = pipes
+
+    class Channel(owner_stdio.OwnerStdio):
+        def __init__(self, _incoming, _outgoing):
+            super().__init__(incoming, outgoing)
+
+        def hello(self):
+            super().hello()
+            enrollment = {"enrollment": {"ticket_sha256": "a" * 64, "response": "A" * 43,
+                                         "expires_at": int(time.time()) + 120}} if operation == "enroll" else {}
+            os.write(client, wire({**request, "session_id": self.session_id, "workspace": workspace, **enrollment}))
+
+    monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
+    monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
+    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
+    code = owner_stdio.dispatch(SimpleNamespace(stdio_status=False, stdio_connector=operation))
+    assert read_frame(observer)["type"] == "hello"
+    result = read_frame(observer)
+    if operation == "enroll":
+        assert code == 4 and result["type"] == "error" and result["code"] == "workspace_connector_changed"
+        return
+    assert code == 0 and result["type"] == "result"
+    assert result["state"] == ("workspace_connector_status" if operation == "status" else "workspace_connector_absent")

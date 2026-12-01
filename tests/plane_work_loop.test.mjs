@@ -2443,7 +2443,6 @@ test('bot-written text in the task detail, recipients and saved requests is draw
   for(const name of fields)assert.ok(text.includes(`${HOSTILE}·${name}`),`${name} is visible as its literal text`);
 });
 
-
 const lastTaskKey = 'claudlobby:last-task:v2', legacyLastTaskKey = 'claudlobby:last-task:v1';
 const referenceId = '55555555-5555-4555-8555-555555555555';
 const returnKey = 'c-' + BigInt('0x' + referenceId.replaceAll('-', '')).toString(36);
@@ -2460,7 +2459,7 @@ const immediateDigest = {subtle:{async digest(algorithm, bytes) {
   assert.equal(algorithm, 'SHA-256');
   return Uint8Array.from(createHash('sha256').update(bytes).digest()).buffer;
 }}};
-function taskReturnHarness(returnStorage, {read, scope, crypto = immediateDigest, board = null} = {}) {
+function taskReturnHarness(returnStorage, {read, scope, crypto = immediateDigest, board = null, readOnly = false} = {}) {
   const fixture = returnFixture;
   const task = {...fixture, title:'Continue the brief', body:'Sensitive brief text', state:'completed', history:[]};
   const scopeFor = () => ({key:fixture.key, identity:JSON.stringify(returnIdentity), epoch:1,
@@ -2469,6 +2468,7 @@ function taskReturnHarness(returnStorage, {read, scope, crypto = immediateDigest
   const detail = {state:'ok', data:{task}};
   const reads = [], accountChecks = [];
   const h = harness({returnStorage, crypto, protected:true, transport:{
+    ...(readOnly && {readOnlyWorkspaceEntry:true, interactionContext:undefined, sendAction:undefined, actionReceipt:undefined}),
     taskReturnScope: fleet => fleet === fixture.fleet ? scopeFor() : null,
     checkTaskReturnScope:async fleet => {accountChecks.push(fleet); return scopeFor();},
   }, jget: url => {reads.push(url); return read ? read(url, tasks, detail) : url.startsWith('/api/tasks?') ? tasks : detail;}});
@@ -2652,4 +2652,34 @@ test('task return reopens admitted older work with a fresh exact read and no aut
   assert.match(refused.get('task-return-status').textContent, /Couldn’t reopen/);
   refused.loop.clearTaskReturn();
   assert.equal(refused.get('task-return').hidden, true);
+});
+
+test('read-only workspace entry shows recorded tasks without their action controls', async () => {
+  const h = harness({transport:{readOnlyWorkspaceEntry:true,interactionContext:undefined,sendAction:undefined,actionReceipt:undefined}});
+  h.loop.setRoom('web'); await settle(); h.update(); h.open(); await settle();
+  assert.equal(h.get('work-loop').hidden,true);
+  assert.match(h.get('task-detail-content').innerHTML,/task-a/);
+  assert.doesNotMatch(h.get('task-detail-content').innerHTML,/Give feedback|Nudge task/);
+  assert.equal(h.get('task-action-note').textContent,'Read-only workspace.');
+});
+
+test('read-only task return reopens review evidence after fresh scope checks without offering actions', async () => {
+  const saved = store();
+  const initial = taskReturnHarness(saved, {readOnly:true});
+  initial.open(initial.task.task_id, initial.task.fleet);
+  await settle();
+  assert.deepEqual(Object.keys(JSON.parse(saved.getItem(lastTaskKey))).sort(), ['id','scope']);
+
+  const reopened = taskReturnHarness(saved, {readOnly:true});
+  await settle();
+  assert.equal(reopened.get('task-return').hidden, false);
+  await reopened.get('task-return').onclick();
+  assert.deepEqual(reopened.accountChecks, [initial.task.fleet]);
+  assert.equal(reopened.get('task-detail').open, true);
+  assert.equal(reopened.get('work-loop').hidden, true);
+  const detail = reopened.get('task-detail-content').innerHTML;
+  assert.match(detail, /Review evidence/);
+  assert.doesNotMatch(detail, /Give feedback|Nudge task/);
+  assert.equal(reopened.get('task-action-note').textContent, 'Read-only workspace.');
+  assert.deepEqual(reopened.sends, []);
 });

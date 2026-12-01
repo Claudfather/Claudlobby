@@ -16,6 +16,7 @@ const browser = selection.length ? createBrowserOwnerTransport({documentContext:
 const connected = contextElement || browser ? createConnectedWorkspace({documentContext:context,
   ...(browser ? {fetch:browser.fetch,onRetire:browser.dispose,
     savedEntry:query.getAll('saved_workspace').join(',') === '1'} : {})}) : null;
+export const readOnlyWorkspaceEntry = connected?.readOnlyWorkspaceEntry === true;
 export const mountSessionControls = connected?.mountSessionControls;
 export const dispose = connected?.dispose;
 export const roomLabel = connected?.roomLabel;
