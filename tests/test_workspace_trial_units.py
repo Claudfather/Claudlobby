@@ -8,7 +8,7 @@ from claudlobby.plane.owner_connector_observation import CONNECTOR_SOCKET
 from claudlobby.preinstall import workspace_trial_units as trial
 
 
-ACCOUNT = {"uid": 1001, "gid": 1002, "home": "/home/fixture"}
+ACCOUNT = {"uid": 1001, "gid": 1002, "home": str(Path("/home") / "fixture")}
 CONNECTOR = trial.CONNECTOR + ".service"
 ENTRY = trial.ENTRY + ".service"
 
