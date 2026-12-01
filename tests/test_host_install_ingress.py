@@ -137,8 +137,7 @@ def _definitions(source):
 
 def test_the_predicate_is_the_root_cards_own_byte_for_byte():
     host, root = payload(), root_card.payload()
-    text = root_card.SCRIPT.read_text()
-    body = text.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    body = root_card.SOURCE.read_text()
     copied, original = _definitions(host._SERVE_PREDICATE_SOURCE), _definitions(body)
     assert set(copied) == {"Refusal", "require", "canonical", "unique", "decode", "closed_map", "serve_schema",
                            "ingress_after"}
