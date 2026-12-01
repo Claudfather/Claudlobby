@@ -319,7 +319,7 @@ def local_install_source(tmp_path):
     return remote, wheels, git("rev-parse", "HEAD")
 
 
-def invoke_fixture(tmp_path, home, local_install_source, action, *, fail_download=False):
+def invoke_fixture(tmp_path, home, local_install_source, action, *, fail_download=False, crash=""):
     remote, wheels, revision = local_install_source
     driver = tmp_path / "fixture-driver.py"
     # Separate interpreter: the payload must import only its newly verified stage.
@@ -331,7 +331,24 @@ from pathlib import Path
 body=Path(sys.argv[1]).read_text().split("# BEGIN EMBEDDED PYTHON\\n",1)[1].split("# END EMBEDDED PYTHON\\n",1)[0]
 m=types.ModuleType("isolated_operation");exec(compile(body,sys.argv[1],"exec"),m.__dict__)
 home=Path(sys.argv[2]);remote=sys.argv[3];wheels=sys.argv[4];action=sys.argv[5];fail=sys.argv[6]=="1"
+crash=sys.argv[7]
 python=Path(sys.executable).resolve()
+def die(): os.kill(os.getpid(),9)
+# A crash point kills this process as a lost connection would: no finally runs.
+if crash=="created":
+ made=m.tempfile.mkdtemp
+ m.tempfile.mkdtemp=lambda **k:(made(**k),die())
+if crash=="recording":
+ write=m.os.write
+ m.os.write=lambda fd,data:die() if bytes(data).startswith(b'{"data_root":') else write(fd,data)
+if crash in ("published","discarding","emptied"):
+ def discard(folder):
+  if crash!="published":
+   for e in folder.iterdir():
+    if e.name=="probe" or crash=="emptied" and e.name!="request.json": m.shutil.rmtree(e)
+   if crash=="emptied": (folder/"request.json").unlink()
+  die()
+ m.discard=discard
 m.account_profile=lambda uid: home
 m.independent_python=lambda: python
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
@@ -340,6 +357,11 @@ class LocalRunner(original):
  def __call__(self,args,*,env,timeout=300):
   args=[str(a) for a in args]
   assert env==m.fixed_environment(home), env
+  if crash=="probe" and "venv" in args and args[-1].endswith("/probe"): die()
+  if crash=="fetch" and "fetch" in args: die()
+  if crash=="download" and "download" in args: die()
+  if crash=="child" and "download" in args:
+   args=["/bin/sh","-c",'mktemp -d "$TMPDIR/pip-XXXXXX" >/dev/null && kill -KILL $PPID']
   if action=="status":
    assert args[0]=="/usr/bin/git" and not any(a in args for a in ("fetch","init","checkout")),args
   if "fetch" in args:
@@ -354,7 +376,7 @@ m.Runner=LocalRunner
 raise SystemExit(m.main(action))
 ''')
     return subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home),
-        str(remote), str(wheels), action, "1" if fail_download else "0"],
+        str(remote), str(wheels), action, "1" if fail_download else "0", crash],
         input=frame(source_revision=revision, expected_uid=os.getuid()),
         env=constructed_env(PATH="/nonexistent", HOME=str(tmp_path / "untrusted-home"),
             GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="url.file:///invalid/.insteadOf",
