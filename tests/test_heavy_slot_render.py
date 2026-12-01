@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -770,6 +771,11 @@ def _proxy_port(argv: list) -> int:
     return int(word.rsplit(":", 1)[1])
 
 
+def _proxy_host(argv: list) -> str:
+    (word,) = _switches(argv, "--proxy-server")
+    return word.split("//", 1)[1].rsplit(":", 1)[0]
+
+
 def _switches(out: list, name: str) -> list:
     return [w for w in out if w.split("=", 1)[0] == name]
 
@@ -1041,8 +1047,9 @@ def test_the_scope_is_asked_to_start_the_composed_command(rs):
     given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
     keep = given.index("_keep")
     assert given[keep + 5] == "--"
-    port = _proxy_port(given[keep + 6:])
-    assert given[keep + 6:] == hs_page.compose_render(argv, "http://127.0.0.2:8001", port)[0]
+    port, host = _proxy_port(given[keep + 6:]), _proxy_host(given[keep + 6:])
+    assert host.startswith("127.") and host != "127.0.0.1", host
+    assert given[keep + 6:] == hs_page.compose_render(argv, "http://127.0.0.2:8001", port, host)[0]
     (acquired,) = _of(rs, "heavy_slot_acquired")
     assert acquired["reach"] == "page-origin+allow" and _record(rs)["reach"] == "page-origin+allow"
     assert _record(rs)["proxy"]["origins"] == ["http://127.0.0.1:8000", "http://127.0.0.2:8001"]
@@ -1056,7 +1063,9 @@ def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     r = _wrapper(rs, "run", "--", *argv)
     assert r.returncode == 0, r.stderr
     given = (rs.tmp / "browser-argv").read_text().splitlines()
-    assert ["chromium", *given] == hs_page.compose_render(argv, None, _proxy_port(given))[0]
+    host = _proxy_host(given)
+    assert (host.startswith("127.") and host != "127.0.0.1") if LINUX else host == "127.0.0.1", host
+    assert ["chromium", *given] == hs_page.compose_render(argv, None, _proxy_port(given), host)[0]
     (acquired,) = _of(rs, "heavy_slot_acquired")
     assert acquired["reach"] == "page-origin"
     # a version read opens no page: it runs, kept to no host, with no proxy
@@ -1709,3 +1718,30 @@ def test_a_browser_whose_executable_cannot_be_read_is_told_by_its_first_word(rs,
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
     assert r.returncode == 0, r.stderr
     assert "stop" not in _record(rs)
+
+
+def _tcp_row(n: int, local: str, remote: str, state: str) -> str:
+    def hexed(addr: str) -> str:
+        ip, port = addr.rsplit(":", 1)
+        return "%08X:%04X" % (int.from_bytes(socket.inet_aton(ip), sys.byteorder), int(port))
+    return f"{n:4}: {hexed(local)} {hexed(remote)} {state} 00000000:00000000 00:00000000 00000000  1000 0 {n}"
+
+
+def test_the_proxy_s_address_is_picked_away_from_127_0_0_1_and_from_a_listener(tmp_path, monkeypatch):
+    """On Linux a page render's proxy listens on a loopback address picked for the run,
+    never 127.0.0.1 and none a listening TCP socket is bound to; elsewhere on 127.0.0.1."""
+    tcp = tmp_path / "tcp"
+    tcp.write_text("\n".join([
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+        _tcp_row(0, "127.0.0.5:8080", "0.0.0.0:0", "0A"),
+        _tcp_row(1, "127.0.0.6:8080", "127.0.0.1:5", "01")]) + "\n")
+    assert hs_page._tcp_listeners(tcp.read_text()) == {"127.0.0.5"}
+    picks = iter([0, 0, 0, 0, 0, 4, 0, 7, 9])  # 127.0.0.1, 127.0.0.5 (a listener's), 127.0.7.10
+    monkeypatch.setattr(hs_page.secrets, "randbelow", lambda n: next(picks))
+    assert hs_page._render_proxy_host(str(tcp)) == ("127.0.7.10" if LINUX else "127.0.0.1")
+
+
+def test_a_page_render_is_composed_with_the_proxy_address_it_is_given():
+    out = hs_page.compose_render(["chromium", "http://127.0.0.1:8000/p"], None, PORT, "127.9.8.7")[0]
+    assert _switches(out, "--proxy-server") == [f"--proxy-server=http://127.9.8.7:{PORT}"]
+    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE 127.9.8.7"]

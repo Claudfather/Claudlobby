@@ -154,6 +154,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import select
 import selectors
 import shlex
@@ -1962,7 +1963,8 @@ _RENDER_OWNED = ("host-resolver-rules", "host-rules", "disable-features",
                  "webrtc-ip-handling-policy", "force-webrtc-ip-handling-policy",
                  "proxy-server", "proxy-bypass-list", "proxy-pac-url", "proxy-auto-detect",
                  "no-proxy-server")
-# Where a page render's proxy listens, and the one host the browser may resolve.
+# Where a page render's proxy listens off Linux, and then the one host the browser may
+# resolve; on Linux the runner picks the address for each run (_render_proxy_host).
 RENDER_PROXY_HOST = "127.0.0.1"
 # The proxy rule that sends loopback hosts through the proxy too: Chromium sends
 # them direct unless the rules say <-loopback>
@@ -2106,14 +2108,14 @@ def _is_switch(word: str) -> bool:
     return word.startswith("-") and word != "-"
 
 
-def compose_render(argv: List[str], allow: Optional[str] = None, port: Optional[int] = None
-                   ) -> Tuple[List[str], str, List[str], List[Origin]]:
+def compose_render(argv: List[str], allow: Optional[str] = None, port: Optional[int] = None,
+                   host: str = RENDER_PROXY_HOST) -> Tuple[List[str], str, List[str], List[Origin]]:
     """(the argv the render runs, what it reaches, the names of the caller's switches
     it dropped, the origins its proxy admits). A Chromium-family browser, behind any
     runner the classifier strips (timeout, env, nice, ...), with at most one page
     among its arguments, is kept to that page's origin: "page-origin", or
     "page-origin+allow" when the allow admits more, every connection going to the
-    run's proxy on `port`; or "no-host" for a page that reaches none or no page at
+    run's proxy at `host`:`port`; or "no-host" for a page that reaches none or no page at
     all, which gets no proxy and resolves no host. Anything else is a script, which
     starts a browser of its own: it runs as given, "open". RenderRefused when a
     browser's page cannot be told, or for an allow the run cannot use."""
@@ -2148,9 +2150,9 @@ def compose_render(argv: List[str], allow: Optional[str] = None, port: Optional[
     if origins:
         if not isinstance(port, int) or not 0 < port < 65536:
             raise ValueError("a page render connects through its proxy: give the proxy's port")
-        proxy = [f"--proxy-server=http://{RENDER_PROXY_HOST}:{port}",
+        proxy = [f"--proxy-server=http://{host}:{port}",
                  f"--proxy-bypass-list={RENDER_PROXY_LOOPBACK}"]
-        rules += f", EXCLUDE {RENDER_PROXY_HOST}"
+        rules += f", EXCLUDE {host}"
     if not _RENDER_MAP.match(rules):
         raise RenderRefused("host", "the host map would not parse, and the browser drops a rule "
                             "it cannot parse")
@@ -3449,19 +3451,52 @@ def cmd_proxy(args: List[str]) -> int:
     return 0
 
 
+def _tcp_listeners(text: str) -> set:
+    """The IPv4 addresses that listening TCP sockets are bound to, from /proc/net/tcp."""
+    found = set()
+    for line in text.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 3 and fields[3] == "0A" and ":" in fields[1]:
+            try:
+                found.add(socket.inet_ntoa(int(fields[1].split(":")[0], 16).to_bytes(4, sys.byteorder)))
+            except (ValueError, OverflowError):
+                continue
+    return found
+
+
+def _render_proxy_host(tcp: str = "/proc/net/tcp") -> str:
+    """Where a page render's proxy listens. On Linux, a loopback address picked for the
+    run: never 127.0.0.1, and none that a listening TCP socket is bound to. Elsewhere,
+    RENDER_PROXY_HOST."""
+    if not sys.platform.startswith("linux"):
+        return RENDER_PROXY_HOST
+    try:
+        taken = _tcp_listeners(Path(tcp).read_text())
+    except OSError:
+        taken = set()
+    for _ in range(64):
+        host = "127.{}.{}.{}".format(secrets.randbelow(256), secrets.randbelow(256),
+                                     1 + secrets.randbelow(254))
+        if host != "127.0.0.1" and host not in taken:
+            return host
+    raise RenderRefused("runner", "no loopback address without a listener was free for the "
+                        "render's proxy")
+
+
 class _RenderProxy:
     """A page render's proxy from its runner's side: the socket the browser is
     composed with, the child that serves it once the slot is taken, and what that
     child reported."""
 
-    def __init__(self):
+    def __init__(self, host: str = RENDER_PROXY_HOST):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            self.sock.bind((RENDER_PROXY_HOST, 0))
+            self.sock.bind((host, 0))
             self.sock.listen(PROXY_CONNECTIONS)
         except OSError:
             self.sock.close()
             raise
+        self.host: str = host
         self.port: int = self.sock.getsockname()[1]
         self.origins: List[Origin] = []
         self.proc: Optional[subprocess.Popen] = None
@@ -4458,13 +4493,14 @@ def cmd_run(args: List[str]) -> int:
             if len(allows) > 1:
                 raise RenderRefused("allow", "a render takes one --allow-host, for the one origin "
                                     "its page needs besides its own")
+            host = _render_proxy_host()
             try:
-                proxy = _RenderProxy()
+                proxy = _RenderProxy(host)
             except OSError as e:
                 raise RenderRefused("runner", "the render's proxy could not listen on "
-                                    f"{RENDER_PROXY_HOST}: {e.strerror or e}")
+                                    f"{host}: {e.strerror or e}")
             argv, reach, dropped, origins = compose_render(argv, allows[0] if allows else None,
-                                                           proxy.port)
+                                                           proxy.port, proxy.host)
             policy = _policy_refusal() if origins else None
             if policy:
                 raise RenderRefused("policy", f"{policy}, and a page render does not run on a "
