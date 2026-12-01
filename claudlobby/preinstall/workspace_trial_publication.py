@@ -142,7 +142,7 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
     pin = _receipt_pin(request_id)
     if not now < until <= now + PUBLICATION_MAX_SECONDS:
         raise PublicationRefused("publication_deadline_refused")
-    if preflight.inspect_workspace_entry(owner_socket) != approved or not profile_matches():
+    if preflight.inspect_workspace_entry(owner_socket, relay_uid=uid) != approved or not profile_matches():
         raise PublicationRefused("native_state_changed")
     authority = approved.node[2] + ":8443"
     end = lambda: min(until, time.monotonic() + 4)
@@ -167,7 +167,7 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
                 info = pin.lstat()
                 pin_identity = (info.st_dev, info.st_ino)
                 record("publishing", session, pin_identity)
-                if not profile_matches() or preflight.inspect_workspace_entry(owner_socket) != approved:
+                if not profile_matches() or preflight.inspect_workspace_entry(owner_socket, relay_uid=uid) != approved:
                     raise PublicationRefused("native_state_changed")
                 check()
                 with preflight.native_connection(end(), approved.daemon) as (client, _):
@@ -188,7 +188,10 @@ def run_publication(preflight, owner_socket, approved, uid, inspect_unit, profil
                         raise PublicationRefused("native_state_changed")
                     remainder = deepcopy(current)
                     del remainder["Foreground"][session]
-                    preflight._routes(remainder, approved.node[2], owner_socket)
+                    preflight._routes(remainder, approved.node[2], owner_socket, relay_uid=uid)
+                    private_authority = approved.node[2] + ":443"
+                    if remainder["Web"][private_authority] != approved.config["Web"][private_authority]:
+                        raise PublicationRefused("native_state_changed")
                     check()
                     if not confirmed:
                         if current != after:
@@ -236,7 +239,7 @@ def _owner_sock(selection):
 
 
 def _approved_observation(selection):
-    return publication_preflight.inspect_workspace_entry(_owner_sock(selection))
+    return publication_preflight.inspect_workspace_entry(_owner_sock(selection), relay_uid=selection["uid"])
 
 
 def _absence_observation(selection):
@@ -479,7 +482,7 @@ def observe_publication(record, api):
         require(live["Foreground"][session] == _public_mapping(authority, pin), "native_state_changed")
         remainder = deepcopy(live)
         del remainder["Foreground"][session]
-        publication_preflight._routes(remainder, node[2], _owner_sock(selection))
+        publication_preflight._routes(remainder, node[2], _owner_sock(selection), relay_uid=selection["uid"])
         inode = pin.lstat()
         require(stat.S_ISSOCK(inode.st_mode) and [inode.st_dev, inode.st_ino] == marker["inode"]
                 and os.path.samestat(inode, _TRIAL_ENTRY.lstat()), "entry_listener_changed")

@@ -28,9 +28,9 @@ def test_once_only_foreground_lease(monkeypatch, scenario):
     request_id = str(uuid4())
     rejection = scenario != "expires"
 
-    def inspect(path):
-        assert path == owner
-        pf._routes(current, dns, path)
+    def inspect(path, *, relay_uid):
+        assert path == owner and relay_uid == 1234
+        pf._routes(current, dns, path, relay_uid=relay_uid)
         return approved
 
     @contextmanager

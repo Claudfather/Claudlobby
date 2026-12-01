@@ -316,7 +316,8 @@ def check_workspace_read_ingress(root):
             or not Path(address).is_absolute()):
         raise PreflightRefused("private_owner_route_required")
     path = Path(address)
-    observation = inspect_workspace_entry(path)
+    relay_target = Path.home() / ".local/share/claudlobby-browser/data/state/owner/owner.sock"
+    observation = inspect_workspace_entry(path, relay_uid=os.geteuid() if path == relay_target else None)
     if origin != "https://" + observation.node[2]:
         raise PreflightRefused("private_owner_route_required")
     if not _ready(path, origin):

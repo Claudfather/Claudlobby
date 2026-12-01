@@ -54,7 +54,7 @@ def render_leaf():
 
 def main():
     leaf = render_leaf()
-    if len(leaf) > 61440:
+    if len(leaf) > 77824:
         raise ValueError("Linux SYSTEM artifact exceeds its transport budget")
     pin = hashlib.sha256(leaf).hexdigest()
     entry = DIRECTORY / ENTRY_NAME

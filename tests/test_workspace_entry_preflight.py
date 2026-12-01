@@ -21,7 +21,8 @@ def native(tmp_path, monkeypatch):
     for name in host_owner._GENERATED:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(preflight.sys, "platform", "linux")
-    socket = tmp_path / "custom" / "private.sock"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    socket = tmp_path / ".local/share/claudlobby-browser/data/state/owner/owner.sock"
     monkeypatch.setattr(host_config, "load_host_jobs", lambda: {"plane-owner": {
         "enroll": True, "unit": "service", "script": "$CLAUDLOBBY_CLI",
         "socket": str(socket), "origin": "https://" + DNS}})
@@ -79,6 +80,15 @@ def test_reserved_port_conflicts_on_every_node_listener(native, tmp_path, capsys
     listener = config if placement == "background" else config.setdefault("Foreground", {}).setdefault("fg", {})
     listener.setdefault(kind, {})[key] = value
     assert inspect(tmp_path, capsys) == {"state": "blocked", "code": "occupied_8443"}
+
+
+@pytest.mark.parametrize("selected_account", [True, False])
+def test_existing_status_checks_the_exact_selected_owner_relay(native, tmp_path, capsys, monkeypatch, selected_account):
+    monkeypatch.setattr(host_owner_setup.os, "geteuid", lambda: 1001)
+    relay_uid = 1001 if selected_account else 1002
+    native[1]["Web"][DNS + ":443"]["Handlers"]["/"]["Proxy"] = f"unix:/run/claudlobby-owner-{relay_uid}.sock"
+    expected = {"state": "ready"} if selected_account else {"state": "blocked", "code": "private_owner_route_required"}
+    assert inspect(tmp_path, capsys) == expected
 
 
 def test_disabled_public_route_does_not_occupy_port(native, tmp_path, capsys):

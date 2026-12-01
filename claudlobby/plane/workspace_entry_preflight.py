@@ -160,7 +160,7 @@ def _map(config, field, key_pattern=None):
     return value
 
 
-def _routes(config, dns, owner_socket, *, require_private_owner=True):
+def _routes(config, dns, owner_socket, *, relay_uid=None, require_private_owner=True):
     # Named Services use their own addresses; they do not occupy this node's port.
     keys = {"TCP", "Web", "AllowFunnel", "Services", "Foreground"}
     if config is None and not require_private_owner:
@@ -189,14 +189,18 @@ def _routes(config, dns, owner_socket, *, require_private_owner=True):
             raise PreflightRefused("private_owner_route_required")
         if background:
             route = tcp.get("443")
-            expected = {dns + ":443": {"Handlers": {"/": {"Proxy": "unix:" + str(owner_socket)}}}}
-            if type(route) is not dict or route.keys() != {"HTTPS"} or route["HTTPS"] is not True or web_443 != expected:
+            targets = [str(owner_socket)]
+            if type(relay_uid) is int and relay_uid > 0:
+                targets.append(f"/run/claudlobby-owner-{relay_uid}.sock")
+            matches = any(web_443 == {dns + ":443": {"Handlers": {"/": {"Proxy": "unix:" + target}}}}
+                          for target in targets)
+            if type(route) is not dict or route.keys() != {"HTTPS"} or route["HTTPS"] is not True or not matches:
                 raise PreflightRefused("private_owner_route_required")
         elif "443" in tcp or web_443:
             raise PreflightRefused("private_owner_route_required")
 
 
-def inspect_workspace_entry(owner_socket: Path, *, absence_only=False) -> Observation:
+def inspect_workspace_entry(owner_socket: Path, *, relay_uid=None, absence_only=False) -> Observation:
     """Check live eligibility. Enable must recheck and use the ETag for native CAS."""
     if not sys.platform.startswith("linux"):
         raise PreflightRefused("linux_required")
@@ -208,7 +212,7 @@ def inspect_workspace_entry(owner_socket: Path, *, absence_only=False) -> Observ
         _, etag, config = first
         if not isinstance(etag, str) or not re.fullmatch(r"[!-~]{1,256}", etag):
             raise PreflightRefused("native_api_unavailable")
-        _routes(config, node[2], owner_socket, require_private_owner=not absence_only)
+        _routes(config, node[2], owner_socket, relay_uid=relay_uid, require_private_owner=not absence_only)
         current, _, status = _get("status?peers=false", end)
         if current != daemon or _node(status, require_funnel=not absence_only) != node or first[0] != daemon or _get("serve-config", end) != first:
             raise PreflightRefused("native_state_changed")
