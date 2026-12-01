@@ -3645,6 +3645,8 @@ _BROWSER_SWITCHES_OFF = ("no-proxy-server", "proxy-pac-url", "proxy-auto-detect"
                          "load-extension", "disable-extensions-except")
 _BROWSER_SWITCHES_OURS = ("proxy-server", "proxy-bypass-list", "host-resolver-rules",
                           "host-rules")
+# the three a page render's browser is composed with: each must be on its line
+_BROWSER_SWITCHES_COMPOSED = ("proxy-server", "proxy-bypass-list", "host-resolver-rules")
 # each loads no extension with an empty list (Debian's chromium launcher adds one, empty)
 _BROWSER_SWITCHES_EMPTY_INERT = ("load-extension", "disable-extensions-except")
 # The runners _strip_runners passes over: in front of a browser, each one's command
@@ -3771,8 +3773,9 @@ class _Tripwire:
         for name, count in seen.items():
             if count > 1 or (title is not None and not _in_title(title, self.ours.get(name))):
                 return f"the browser runs with a --{name} the render did not set"
-        if "proxy-server" not in seen:
-            return "the browser runs without the render's --proxy-server"
+        for name in _BROWSER_SWITCHES_COMPOSED:
+            if name not in seen:
+                return f"the browser runs without the render's --{name}"
         return None
 
 

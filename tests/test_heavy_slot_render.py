@@ -1745,3 +1745,17 @@ def test_a_page_render_is_composed_with_the_proxy_address_it_is_given():
     out = hs_page.compose_render(["chromium", "http://127.0.0.1:8000/p"], None, PORT, "127.9.8.7")[0]
     assert _switches(out, "--proxy-server") == [f"--proxy-server=http://127.9.8.7:{PORT}"]
     assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE 127.9.8.7"]
+
+
+@pytest.mark.parametrize("missing", ["--proxy-bypass-list", "--host-resolver-rules"])
+@pytest.mark.parametrize("form", ["argv", "title"])
+def test_a_browser_line_without_one_of_the_composed_switches_stops(missing, form):
+    """The proxy, its loopback rule and the host map are each composed: a browser line
+    without any one of them stops, read word by word or as a rewritten title."""
+    composed = [*PROXY, PROXY_MAP]
+    trip = hs_page._Tripwire(["chromium", *composed, "http://127.0.0.1:8000/p"], 0.1)
+    words = ["/usr/lib/chromium/chromium", *[w for w in composed if not w.startswith(missing + "=")]]
+    assert trip.judge(words if form == "argv" else [" ".join(words)]) == (
+        f"the browser runs without the render's {missing}")
+    full = ["/usr/lib/chromium/chromium", *composed]
+    assert trip.judge(full if form == "argv" else [" ".join(full)]) is None
