@@ -979,3 +979,136 @@ def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     given = (rs.tmp / "browser-argv").read_text().splitlines()
     assert given[0] == "--version" and _switches(given, "--host-resolver-rules") == [PAGE_MAP]
     assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-host", "no-host"]
+
+
+# --- what a render's processes may gain -------------------------------------------
+# The keeper first sets the kernel's no_new_privs flag on itself, so nothing it
+# starts gains privileges through a setuid or setgid program or a file's
+# capabilities. These tests run the keeper's own code (`_keep`) as a plain child of
+# the test: no systemd-run and no scope. Its one stand-in answers the scope check
+# with a cgroup path that names the unit and exists nowhere, so the keeper starts
+# its job as it would in its scope, and a kill would find nothing to kill.
+
+PLAIN_KEEPER = """
+import importlib.util, os, sys
+script, unit, report_fd, slot_fd, flag = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("heavy_slot", script)
+hs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hs)
+hs._cgroup_of = lambda pid: f"/no-such-cgroup-{unit}/{unit}.scope"
+if flag == "unset":  # a kernel that cannot set the flag
+    hs._set_no_new_privs = lambda: False
+sys.exit(hs.cmd_keep([unit, report_fd, slot_fd, str(os.getppid()), "--", *sys.argv[6:]]))
+"""
+CHROMIUMS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")
+SANDBOX_MARK = "rendered-in-its-sandbox"
+
+
+def _keep_plainly(tmp_path: Path, *argv: str, flag: str = "set", timeout: float = 60):
+    """The keeper's code as a plain child (PLAIN_KEEPER), ARGV its job: its exit
+    status, the job's stdout and stderr, and what the keeper reported."""
+    rd, wr = os.pipe()
+    slot = os.open(tmp_path / "slot-record", os.O_RDWR | os.O_CREAT, 0o600)
+    unit = f"heavy-render-plain-{os.getpid()}"
+    env = constructed_env(HEAVY_SLOT_DIR=tmp_path, HEAVY_SLOT_EVENTS_FILE=tmp_path / "events.jsonl",
+                          PLANE_EMIT_DISABLED="1")
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-c", PLAIN_KEEPER, str(WRAPPER), unit, str(wr), str(slot), flag,
+             *argv],
+            pass_fds=(wr, slot), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True)
+    finally:
+        os.close(wr)
+        os.close(slot)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)  # the keeper and its job share this session
+        proc.communicate()
+        raise
+    finally:
+        with os.fdopen(rd, "rb") as fh:
+            said = fh.read()
+    report = {}
+    for line in said.splitlines():
+        report.update(json.loads(line))
+    return proc.returncode, out, err, report
+
+
+def _plain_run(argv: list, timeout: float) -> subprocess.CompletedProcess:
+    """ARGV as a plain child in a session of its own: no keeper and no flag."""
+    proc = subprocess.Popen(argv, env=constructed_env(), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, err = proc.communicate()
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def _flag_already_set() -> bool:
+    """Whether this test itself runs with no_new_privs set (a container can start
+    every process so), when a child's flag cannot show the keeper's."""
+    try:
+        status = Path("/proc/self/status").read_text()
+    except OSError:
+        return False
+    return any(line.split()[1:] == ["1"] for line in status.splitlines()
+               if line.startswith("NoNewPrivs:"))
+
+
+@needs_linux
+def test_the_keeper_starts_its_job_with_no_new_privs(tmp_path):
+    """The flag is set before the job starts, so the job and what it starts carry
+    it: the job's shell runs grep, which reads its own flag as 1."""
+    if _flag_already_set():
+        pytest.skip("this test already runs with no_new_privs set, so a child's flag "
+                    "cannot show the keeper's")
+    status, out, err, report = _keep_plainly(
+        tmp_path, "sh", "-c", "grep '^NoNewPrivs:' /proc/self/status; true")
+    assert (status, report.get("exit")) == (0, 0), (err, report)
+    assert out.split() == ["NoNewPrivs:", "1"]
+
+
+def test_a_keeper_that_cannot_set_the_flag_starts_nothing(tmp_path):
+    """Without the flag the keeper tells its runner why and ends at 125 with its
+    job never started."""
+    ran = tmp_path / "job-ran"
+    status, out, err, report = _keep_plainly(tmp_path, "touch", str(ran), flag="unset")
+    assert status == 125, (err, report)
+    assert "no_new_privs" in report.get("error", "") and "pid" not in report, report
+    assert not ran.exists()
+
+
+@needs_linux
+def test_a_sandboxed_chromium_the_keeper_starts_still_renders(tmp_path):
+    """A render's browser keeps its sandbox under the flag: a Chromium that renders
+    a page with its sandbox on (no --no-sandbox) as a plain child renders it too
+    when the keeper starts it. With no Chromium here, or none that renders with its
+    sandbox on even without the keeper, it skips and says why."""
+    if _flag_already_set():
+        pytest.skip("this test already runs with no_new_privs set, so a browser run "
+                    "without the keeper has the flag too")
+    browsers = list(dict.fromkeys(filter(None, (shutil.which(name) for name in CHROMIUMS))))
+    if not browsers:
+        pytest.skip(f"no Chromium on PATH ({', '.join(CHROMIUMS)})")
+    why = []
+    for i, browser in enumerate(browsers):
+        switches = ["--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+                    "--dump-dom", f"data:text/html,<p>{SANDBOX_MARK}</p>"]
+        assert "--no-sandbox" not in switches
+        alone = _plain_run([browser, f"--user-data-dir={tmp_path / f'alone-{i}'}", *switches],
+                           timeout=120)
+        if alone.returncode != 0 or SANDBOX_MARK not in alone.stdout:
+            why.append(f"{browser}: {_last_line(alone.stderr) or f'exit {alone.returncode}'}")
+            continue
+        status, out, err, report = _keep_plainly(
+            tmp_path, browser, f"--user-data-dir={tmp_path / f'keeper-{i}'}", *switches,
+            timeout=120)
+        assert (status, report.get("exit")) == (0, 0), (_last_line(err), report)
+        assert SANDBOX_MARK in out
+        return
+    pytest.skip("no Chromium here renders with its sandbox on even without the keeper: "
+                + "; ".join(why))
