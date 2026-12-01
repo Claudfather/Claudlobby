@@ -160,9 +160,9 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite, 21 to 27 minutes on main's
-    # green runs (2026-11-30 to 12-01), so a slow runner can need more than 30.
-    # A hung one still fails here instead of holding the gate below for an hour.
+    # A shard runs about a quarter of the suite: up to 28 minutes on main's
+    # green runs of 2026-12-01, and a slow runner takes a few more. A hung one
+    # still fails here, long before GitHub's six-hour default.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -309,7 +309,7 @@ jobs:
       ${{ !cancelled() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true')) }}
     runs-on: macos-latest
-    # A shard runs about a quarter of the suite (around thirteen minutes).
+    # A shard runs about a quarter of the suite (around 25 minutes).
     timeout-minutes: 40
     strategy:
       fail-fast: false
