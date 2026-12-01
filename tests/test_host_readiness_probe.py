@@ -770,6 +770,8 @@ def test_the_worst_case_stays_small_and_fast(host, tmp_path):
 
 def leaf_module():
     module = types.ModuleType("linux_system_leaf")
+    unit_source = LEAF_PYTHON.with_name("workspace_trial_units.py")
+    exec(compile(unit_source.read_bytes(), str(unit_source), "exec"), module.__dict__)
     body = leaf_body()
     exec(compile(body, str(LEAF_PYTHON), "exec"), module.__dict__)
     return module

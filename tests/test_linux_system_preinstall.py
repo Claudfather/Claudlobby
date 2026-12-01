@@ -18,9 +18,12 @@ SOURCE = ROOT / "claudlobby/preinstall/linux_system_payload.py"
 
 def payload():
     assert SCRIPT.is_file(), "bounded root payload has not been implemented"
-    body = SOURCE.read_text()
+    from claudlobby.preinstall.pack_linux_system import SOURCES
+
     module = types.ModuleType("linux_system_fixture")
-    exec(compile(body, str(SOURCE), "exec"), module.__dict__)
+    for name in SOURCES:
+        source = SOURCE.with_name(name)
+        exec(compile(source.read_bytes(), str(source), "exec"), module.__dict__)
     return module
 
 
@@ -367,8 +370,7 @@ def test_index_refresh_proposal_binds_and_discloses_configured_update_hooks(tmp_
     module = payload(); source, value, _plan = root_fixture(module, tmp_path, monkeypatch, "index-refresh")
     # Exercise production inspection, replacing only native root facts/calls.
     del source, value
-    body = SOURCE.read_text()
-    real = types.ModuleType("fresh_inspection"); exec(compile(body, str(SOURCE), "exec"), real.__dict__)
+    real = payload()
     monkeypatch.setattr(real, "binding", lambda selected, api: {"selection": selected})
     monkeypatch.setattr(real, "manager_plan", lambda selected: {"linger": False})
     monkeypatch.setattr(real, "package_health", lambda: {})
@@ -1756,3 +1758,96 @@ def test_sealed_leaf_executes_in_isolation_from_the_source_tree(tmp_path):
                             env=constructed_env(), capture_output=True, timeout=5)
     assert result.returncode == 4
     assert json.loads(result.stdout)["code"] in {"root_required", "invalid_request"}
+
+
+def test_trial_connector_uses_normal_approval_worker_and_never_replays(tmp_path, monkeypatch):
+    module = payload()
+    inspect_plan = module.inspect_plan
+    source, value, _ = root_fixture(module, tmp_path, monkeypatch, "workspace-connector-start")
+    monkeypatch.setattr(module, "inspect_plan", inspect_plan)
+    units = tmp_path / "units"
+    units.mkdir()
+    monkeypatch.setattr(module, "UNIT_DIR", units)
+    monkeypatch.setattr(module, "CONNECTOR_STATE", tmp_path / "native-state")
+    monkeypatch.setattr(module, "_publish_unit", lambda source, target: Path(source).rename(target))
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    effects = []
+    active = set()
+
+    def native(argv, effect=False):
+        if argv[0] == "/usr/bin/systemd-run":
+            assert module.load(value["request_id"])["state"] == "dispatched"
+            assert argv[-2:] == ["_worker", value["request_id"]]
+            effects.append(("dispatch",))
+            return ""
+        assert argv[0] == module.SYSTEMCTL
+        if argv[1] == "show":
+            assert not effect
+            unit = argv[2]
+            if unit == module.unit_name(value["request_id"]):
+                return f"InvocationID={invocation}\nMainPID={os.getpid()}\n"
+            path = units / unit
+            fragment = str(path) if path.exists() else ""
+            state = "active" if unit in active else "inactive"
+            return (f"FragmentPath={fragment}\nDropInPaths=\nActiveState={state}\n"
+                    f"LoadState={'loaded' if fragment else 'not-found'}\n")
+        assert effect
+        effects.append(tuple(argv[1:]))
+        if argv[1] == "enable":
+            active.add(argv[-1])
+        return 0
+
+    monkeypatch.setattr(module, "native", native)
+    record = module.execute("inspect", value, source, None)
+    assert record["state"] == "planned" and effects == []
+    assert record["proposal"]["units"] == {module.CONNECTOR + ".service": False, module.ENTRY + ".service": False}
+    answer = approval(value, record)
+    with pytest.raises(module.Refusal, match="request_identity_conflict"):
+        module.execute("apply", {**answer, "selection": {**answer["selection"], "gid": 1002}}, source, None)
+    assert effects == []
+    assert module.execute("apply", answer, source, None)["state"] == "dispatched"
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    status = module.execute("status", {k: v for k, v in value.items() if k != "kind"}, source, None)
+    assert status["record"]["state"] == "completed"
+    assert status["observation"]["trial_units"] == {module.CONNECTOR + ".service": True,
+                                                  module.ENTRY + ".service": False}
+    assert module.execute("apply", answer, source, None)["record"]["state"] == "completed"
+    assert effects == [("dispatch",), ("daemon-reload",), ("enable", "--now", module.CONNECTOR + ".service")]
+
+
+def test_trial_entry_config_rejects_wrong_origin_and_links(tmp_path, monkeypatch):
+    import hashlib
+
+    module = payload()
+    monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    home = tmp_path / "home"
+    path = home / module.CONFIG_RELATIVE
+    path.parent.mkdir(parents=True)
+    selected = {**selection(), "home": str(home), "uid": os.geteuid()}
+    dns = "fixture.example.ts.net"
+    value = {key: "fixture" for key in ("issuer", "subject", "workspace_id", "reference_id", "revision",
+                                       "operational_origin", "host_uid", "binding_generation")}
+    value.update(private_origin=f"https://{dns}", entry_origin=f"https://{dns}:8443",
+                 connector_socket=f"/run/{module.CONNECTOR}/tailscaled.sock")
+    raw = module.canonical(value)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    assert module.trial_config_digest(selected, dns) == hashlib.sha256(raw).hexdigest()
+    with pytest.raises(module.Refusal, match="trial_config_refused"):
+        module.trial_config_digest(selected, "other.example.ts.net")
+    external = tmp_path / "external"
+    path.rename(external)
+    path.symlink_to(external)
+    with pytest.raises(OSError):
+        module.trial_config_digest(selected, dns)
+
+
+def test_trial_remove_refuses_active_ingress_without_writing():
+    module = payload()
+    def api(method, endpoint):
+        assert (method, endpoint) == ("GET", "serve-config")
+        return 200, "etag", {"TCP": {"443": {"HTTPS": True}, "8443": {"HTTPS": True}}}
+    with pytest.raises(module.Refusal, match="trial_publication_active"):
+        module.require_trial_unpublished(api)

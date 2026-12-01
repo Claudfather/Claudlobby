@@ -16,6 +16,9 @@ ENTRY = trial.ENTRY + ".service"
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(trial, "UNIT_DIR", tmp_path)
+    monkeypatch.setattr(trial, "CONNECTOR_STATE", tmp_path / "state")
+    # Simulate the Linux rename primitive on the fixture filesystem.
+    monkeypatch.setattr(trial, "_publish_unit", lambda source, target: Path(source).rename(target))
     observed = {}
     calls = []
 
@@ -105,4 +108,12 @@ def test_conflicting_unit_or_dropin_refuses_before_effect(manager, tmp_path):
     with pytest.raises(trial.TrialUnitsRefused, match="trial_unit_conflict"):
         apply("connector")
     assert not (tmp_path / CONNECTOR).exists()
+    assert not calls
+
+
+def test_retained_connector_state_is_never_transferred_to_another_account(manager, tmp_path):
+    apply, calls, _ = manager
+    (tmp_path / "state").mkdir(mode=0o700)
+    with pytest.raises(trial.TrialUnitsRefused, match="trial_connector_state_conflict"):
+        apply("connector")
     assert not calls

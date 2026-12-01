@@ -133,7 +133,7 @@ def validate_request(verb, value):
             and SHA.fullmatch(value["artifact_sha256"]), "invalid_request")
     validate_selection(value["selection"], full=verb == "apply")
     if verb == "inspect":
-        require(value["kind"] in ("system", "index-refresh", "ingress"), "invalid_request")
+        require(value["kind"] in ("system", "index-refresh", "ingress", *TRIAL_PHASES), "invalid_request")
     if verb == "apply":
         require(value["decision"] == "approve" and type(value["digest"]) is str
                 and SHA.fullmatch(value["digest"]), "invalid_request")
@@ -392,14 +392,17 @@ def unit_name(request_id):
     return "claudlobby-preinstall-" + request_id + ".service"
 
 
+SYSTEMCTL = "/usr/bin/systemctl"
+
+
 def unit_state(name):
-    raw = native(["/usr/bin/systemctl", "show", name, "--property=LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath"])
+    raw = native([SYSTEMCTL, "show", name, "--property=LoadState,ActiveState,SubState,InvocationID,MainPID,Result,ExecMainStatus,DropInPaths,FragmentPath"])
     return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 
 
 def manager_plan(selection):
     require(Path("/run/systemd/system").is_dir(), "system_manager_required")
-    require(native(["/usr/bin/systemctl", "--version"]).startswith("systemd 255"), "systemd_version_unqualified")
+    require(native([SYSTEMCTL, "--version"]).startswith("systemd 255"), "systemd_version_unqualified")
     units = {name: unit_state(name) for name in ("user@" + str(selection["uid"]) + ".service",
         "user-runtime-dir@" + str(selection["uid"]) + ".service")}
     # Ubuntu24 systemd owns these regular vendor templates. An instance or
@@ -824,7 +827,94 @@ def team_state():
         return "unexpected"
 
 
+def trial_config_digest(selection, dns):
+    """Read only the fixed private config through no-follow descriptors."""
+    home = Path(selection["home"])
+    trusted_parents(home)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(home, flags)
+    try:
+        for name in CONFIG_RELATIVE.parts[:-1]:
+            info = os.fstat(directory)
+            require(info.st_uid == selection["uid"] and not info.st_mode & 0o022, "trial_config_refused")
+            child = os.open(name, flags, dir_fd=directory)
+            os.close(directory); directory = child
+        info = os.fstat(directory)
+        require(info.st_uid == selection["uid"] and not info.st_mode & 0o022, "trial_config_refused")
+        fd = os.open(CONFIG_RELATIVE.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == selection["uid"]
+                    and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1 and info.st_size <= 8192,
+                    "trial_config_refused")
+            raw = stream.read(8193)
+        config = decode(raw)
+        require(len(raw) <= 8192 and type(config) is dict and set(config) == {
+                "issuer", "subject", "workspace_id", "reference_id", "revision", "operational_origin",
+                "entry_origin", "private_origin", "host_uid", "binding_generation", "connector_socket"}
+                and config["private_origin"] == "https://" + dns
+                and config["entry_origin"] == "https://" + dns + ":8443"
+                and config["connector_socket"] == f"/run/{CONNECTOR}/tailscaled.sock", "trial_config_refused")
+        return hashlib.sha256(raw).hexdigest()
+    finally:
+        os.close(directory)
+
+
+def trial_disclosure(phase):
+    return {
+        "connector": "Start the dedicated unprivileged workspace connector. The account must approve its separate Tailscale login.",
+        "entry": "Start or restart only the dedicated read-entry listener using the saved owner configuration.",
+        "remove": "Stop and remove the two dedicated trial services after public forwarding has stopped. Retain connector state.",
+    }[phase]
+
+
+def require_trial_unpublished(api):
+    # A separate publication action may own ingress. Local teardown cannot
+    # claim authority to remove it, or anything else listening on this port.
+    _, snapshot = api_get(api, "serve-config")
+    if snapshot is None:
+        return
+    serve_schema(snapshot)
+    require("8443" not in (snapshot.get("TCP") or {}) and
+            not any(key.endswith(":8443") for field in ("Web", "AllowFunnel") for key in (snapshot.get(field) or {})),
+            "trial_publication_active")
+
+
+def inspect_trial(kind, selection, api):
+    bound = binding(selection, api)
+    phase = TRIAL_PHASES[kind]
+    try:
+        units = inspect_units(selection, trusted_parents=trusted_parents, read_file=read_file, inspect_unit=unit_state)
+        unit_digests = {name: hashlib.sha256(raw).hexdigest() for name, raw in unit_plan(selection).items()}
+    except TrialUnitsRefused as exc:
+        raise Refusal(str(exc)) from None
+    result = {"kind": kind, "binding": bound, "units": units, "unit_digests": unit_digests,
+              "disclosure": trial_disclosure(phase)}
+    if phase != "connector":
+        require_trial_unpublished(api)
+    if phase == "entry":
+        require(units[CONNECTOR + ".service"] and unit_state(CONNECTOR + ".service").get("ActiveState") == "active",
+                "trial_connector_not_running")
+        try:
+            result["config_sha256"] = trial_config_digest(selection, bound["dns"])
+        except (OSError, ValueError):
+            raise Refusal("trial_config_refused") from None
+    return result
+
+
+def trial_control(action, *args):
+    names = {CONNECTOR + ".service", ENTRY + ".service"}
+    require((action == "daemon-reload" and not args) or
+            (action in ("enable", "disable") and len(args) == 2 and args[0] == "--now" and args[1] in names) or
+            (action == "restart" and args == (ENTRY + ".service",)), "invalid_trial_phase")
+    # Wait on the manager's job in the admitted worker. Unit start/stop are
+    # themselves bounded, and no new approval can bypass an active worker.
+    require(native([SYSTEMCTL, action, *args], effect=True) == 0, "trial_manager_effect_failed")
+
+
 def inspect_plan(kind, selection, api):
+    if kind in TRIAL_PHASES:
+        return inspect_trial(kind, selection, api)
     team = selection["account"] == TEAM
     bound = binding(selection, api, True) if team else binding(selection, api)
     login = team_block(selection, kind, api) if team else None
@@ -873,6 +963,16 @@ def observe(record, api):
                 result["state"] = "running" if invocation and invocation == unit.get("InvocationID") else "unknown"
     except Exception:
         result["native_unit_unavailable"] = True
+    if record["proposal"]["kind"] in TRIAL_PHASES:
+        try:
+            current = binding(record["selection"], api)
+            result["context_continuity_observed"] = current == record["proposal"]["binding"]
+            if result["context_continuity_observed"]:
+                result["trial_units"] = {name: unit_state(name).get("ActiveState") == "active"
+                                         for name in unit_plan(record["selection"])}
+        except Exception:
+            result["trial_units_unavailable"] = True
+        return result
     if result["state"] == "running":
         result["package_health"] = "in_progress"
     else:
@@ -915,7 +1015,8 @@ def no_pending(api=None):
         # terminal result permits same-boot absence; uncertain dispatch does not.
         absent_admitted = (record["state"] in TERMINAL or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
         require(loaded_inactive or absent_admitted, "prior_operation_not_inactive")
-        package_health()  # a new ingress UUID cannot bypass dirty prior packages
+        if record["proposal"]["kind"] not in TRIAL_PHASES:
+            package_health()  # a new ingress UUID cannot bypass dirty prior packages
 
 
 def prune():
@@ -1065,9 +1166,19 @@ def private_worker(request_id, source, api):
     try:
         require(record["dispatch"]["boot_id"] == boot_id(), "worker_boot_changed")
         team = record["selection"]["account"] == TEAM
-        require((binding(record["selection"], api, True) if team else binding(record["selection"], api))
-                == record["proposal"]["binding"], "binding_changed")
-        if record["proposal"]["kind"] == "index-refresh":
+        kind = record["proposal"]["kind"]
+        if kind not in TRIAL_PHASES:
+            require((binding(record["selection"], api, True) if team else binding(record["selection"], api))
+                    == record["proposal"]["binding"], "binding_changed")
+        if kind in TRIAL_PHASES:
+            require(inspect_trial(kind, record["selection"], api) == record["proposal"], "proposal_changed")
+            try:
+                apply_units(record["selection"], TRIAL_PHASES[kind], trusted_parents=trusted_parents,
+                            read_file=read_file, inspect_unit=unit_state, control_units=trial_control)
+            except TrialUnitsRefused as exc:
+                raise Refusal(str(exc)) from None
+            rc = 0
+        elif kind == "index-refresh":
             require(inspect_plan("index-refresh", record["selection"], api) == record["proposal"], "proposal_changed")
             rc = native(apt_base() + ["update"], effect=True)
         else:
@@ -1110,7 +1221,9 @@ def private_worker(request_id, source, api):
             if not manager["linger"] or any(v.get("ActiveState") != "active" for v in manager_runtime(record["selection"]).values()):
                 require(native(["/usr/bin/loginctl", "enable-linger", record["selection"]["account"]], effect=True) == 0, "linger_failed")
             record["manager_observation"] = wait_manager(record["selection"], manager)
-        require(rc == 0, "native_effect_failed"); package_health()
+        require(rc == 0, "native_effect_failed")
+        if kind not in TRIAL_PHASES:
+            package_health()
         record["state"] = "completed"
     except Exception as exc:
         record["state"] = "failed_partial"; record["code"] = exc.code if isinstance(exc, Refusal) else "worker_internal_failure"
