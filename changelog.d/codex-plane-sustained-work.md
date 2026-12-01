@@ -1,0 +1,3 @@
+- Add explicit return to the last Task in a connected workspace after fresh account and host reads. Tasks can show loaded results and decisions by recorded project or workstream.
+- Show retained task reports beside the recorded result and disclose gaps in exact-version review evidence.
+- Bind a native HTTPS computer card to its exact selected reference in a compatible Plane release. Keep SSH references in the verified workspace context and use their own connection path.

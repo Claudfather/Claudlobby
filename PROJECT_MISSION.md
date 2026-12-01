@@ -2,17 +2,17 @@
 
 ## What this project is
 
-Claudlobby is a framework for running a fleet of always-on agent-CLI bots — Claude Code today, Codex through its execution adapter (#2149) — on a single Linux or macOS host. Each bot has its own persona, its own Telegram bot for communication, its own MCP servers, isolated state, and a distinct identity. A manager bot orchestrates workers via tmux dispatch; workers report back through the `claudlobby` CLI, which records each report in the plane, the host's local record of the fleet's work.
+Claudlobby is a framework for running a fleet of always-on agent-CLI bots — Claude Code today, Codex through its execution adapter (#2149) — on a single Linux or macOS host. Each bot has its own persona, configured tools, isolated state, and a distinct identity. Teams can use Telegram or operate without a messaging channel. A manager bot orchestrates workers via tmux dispatch; workers report back through the `claudlobby` CLI, which records each report in the plane, the host's local record of the fleet's work.
 
-The name is the metaphor: a COD lobby. Bots gather in a shared room (Telegram group chat), the manager assigns missions, workers execute and report back. It's a coordination layer for a squad.
+The name is the metaphor: a COD lobby. Bots can gather in a shared room, the manager assigns missions, workers execute and report back. It's a coordination layer for a squad.
 
 ## What it's becoming
 
-The reference runtime for operating agent-CLI bots in production. Bots install clauDNA via marketplace plugin, get distinct GitHub App identities, query Claudron before tasks and write findings after, and optionally emit telemetry to Claudosseum. The framework stays local-first: a fleet runs on a Pi in a closet with zero required hosted dependencies. The hosted Claudosseum arena exists for those who want it.
+The reference runtime for operating agent-CLI bots in production. Bots install clauDNA via marketplace plugin, get distinct GitHub App identities, query Claudron before tasks and write findings after, and optionally emit telemetry to Claudosseum. The framework stays local-first. A fleet runs and records its work on the operator's hardware. Selected runtimes, provider sign-ins, repository access, and the optional hosted browser entry have their own service dependencies. The hosted Claudosseum arena is optional.
 
 ## North star
 
-Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and to point that fleet at a goal. A fleet doesn't just *run*; it runs *toward something*: it knows the mission it serves, picks work that advances it, and closes that work at the rigor each project declares.
+A team of distinct specialist agents can carry an ongoing responsibility on hardware its owner controls. It picks work that advances the mission, closes it at the rigor each project declares, and leaves a record the owner can understand and return to across sessions.
 
 *(The "run → run toward something" extension was ratified by the fleet owner on 2026-07-06 with the goal-aware-fleet plan — `documentation/plans/2026-07-06-goal-aware-fleet-portfolio.md`, decision forks F1–F6 locked. Those locks also satisfy this document's approval gate for the associated dispatch and lifecycle changes.)*
 
@@ -20,12 +20,12 @@ Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and t
 
 ## Guiding principles
 
-- **Local-first, no required hosted dependencies.** A Claudlobby fleet works offline. Anything that connects to a hosted service is opt-in.
-- **Distinct identities.** Each bot has its own Telegram bot, GitHub App, persona, isolated state. Bots are entities, not threads of a single account.
+- **Local-first execution and records.** Claudlobby runs on the operator's computer. The chosen agent CLI and integrations determine what external services the team uses.
+- **Distinct identities.** Each bot has its own persona, identity and isolated state. Configure channel and repository identities when the team uses those services.
 - **Reliable orchestration over flashy orchestration.** tmux dispatch is unsexy and works. Telegram-based dispatch drops messages. Use the reliable channel for control, the visible channel for reporting.
 - **Manager-worker pattern as the default.** One bot listens, others activate on demand. Scales naturally from 2 bots to a dozen without architectural changes.
 - **Ecosystem-aware.** Claudlobby bots know clauDNA, Claudron, and Claudosseum exist. They install clauDNA, query and write to Claudron, optionally emit to Claudosseum. They aren't generic Claude Code processes — they're citizens of the ecosystem.
-- **Bootstrap as a first-class operation.** Adding a new bot should be one command that handles every layer: directory scaffold, systemd unit, Telegram pairing, GitHub App provisioning, clauDNA install, Claudron vault wiring.
+- **Bootstrap as a first-class operation.** Adding a new bot should be one command that handles every layer: directory scaffold, native supervision, and the selected channel, repository and ecosystem integrations.
 - **Resource-conscious.** Targets cheap hardware (Pi 5, Mac mini). RAM and CPU budgets are real constraints, not afterthoughts.
 
 ## Position in the ecosystem
@@ -100,6 +100,7 @@ Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and t
 ## Success metrics
 
 - Fleets in production (humans actually running Claudlobby on their own hardware)
+- Owners returning to the same project and finding successive results with review evidence at the project's declared rigor
 - Bot uptime and mean time between restarts trending up
 - Time from fleet scaffold to a running, paired bot trending down
 - Resource efficiency holding on the Pi 5 baseline as features are added
@@ -109,7 +110,7 @@ Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and t
 ## What we choose not to build
 
 - **A hosted version.** Claudlobby is software users run themselves. We are not becoming "Claude Code Bots as a Service."
-- **Web UI for fleet management.** Telegram, tmux and the `claudlobby` CLI are the management surface. Adding a web UI would double the surface area for marginal benefit. The one exception is the workspace view of a started computer's parts (this computer, Claude, bots and the helper), part of the setup flow the owner approved for planning on 2026-11-21.
+- **General browser fleet administration.** Operational control remains with the host. The canonical Plane gives approved owners a view of their team's work and decisions, with actions limited to the scopes the host grants. The browser setup path guides approved installation, first-team launch and eligible maintenance. The account website provides entry and publishes the canonical interface. Native access and host-owned approval remain distinct from website sign-in.
 - **Cross-host fleet coordination.** A Claudlobby fleet runs on one host. Multi-host coordination is interesting and explicitly out of scope for v1 — the architecture would change too much.
 - **Skill or knowledge management.** That's clauDNA and Claudron. Claudlobby orchestrates bots that consume those; it does not become them.
 - **Per-bot LLM provider abstraction.** Claudlobby composes and supervises agent CLIs — Claude Code today, OpenAI Codex through its execution adapter (#2145 F18/F11, #2149) — and the model stays each CLI's concern. It does not abstract LLM providers beneath the CLI, and a bot that is not an agent CLI belongs in a different framework.

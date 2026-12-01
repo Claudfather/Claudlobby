@@ -73,7 +73,7 @@ function stubGlobal(name,descriptor){
 const stubLocalStorage=()=>{const store=new Map();return stubGlobal('localStorage',{value:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)}});};
 const visible=node=>{for(let n=node;n;n=n.parentNode)if(n.hidden)return false;return true;};
 function harness(options={}) {
-  const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count)},calls=[],timers=[],streams=[],overrides=new Map();
+  const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count),...options.documentFields},calls=[],timers=[],streams=[],overrides=new Map();
   let metadata=context(doc.references),metadataStatus=200,time=0;
   const tokens=new Map(),receipts=new Map(), grants=new Set(['message','nudge','feedback']);
   const fetch=async(url,init)=>{
@@ -2743,11 +2743,65 @@ for(const transport of ['https','ssh','MAC_OPENSSH','',null,1])
     await assert.rejects(bridge.fetch(doc.references[0].endpoint_origin+'/api/owner/connected/status',{headers:{Authorization:'Bearer '+'A'.repeat(43)}}));
     assert.equal(native.length,0);
   });
-test('connected workspace refuses an SSH computer without the browser carrier and labels it with one',async t=>{
+const mixedReferences=[refs[0],{reference_id:id(12),endpoint_origin:'https://ssh.example.test',revision:1,transport:'mac_openssh'},refs[1]];
+
+test('targeted native entry starts only its selected HTTPS client after comparing every saved reference',async t=>{
+  const native_target={reference_id:refs[1].reference_id,revision:refs[1].revision};
+  const h=harness({references:mixedReferences,documentFields:{native_target}});
+  t.after(()=>h.api.dispose());
+  assert.equal(await h.api.checkAccount(),true);
+  assert.deepEqual(h.api.snapshot().computers.map(row=>row.reference_id),[refs[1].reference_id]);
+  assert.equal(await h.api.act(0,'connect'),true);
+  const overview=await h.api.jget('/api/overview');
+  assert.equal(overview.state,'ok');
+  const stream=h.api.createEventSource('/api/stream');
+  await flush();
+  assert.deepEqual(h.streams.map(row=>row.n),['b']);
+  assert.deepEqual([...new Set(h.calls.map(c=>new URL(c.url).origin))].sort(),[h.doc.shell_origin,refs[1].endpoint_origin].sort());
+  h.metadata=context([mixedReferences[0],{...mixedReferences[1],revision:2},mixedReferences[2]]);
+  assert.equal(await h.api.checkAccount(),false,'unselected references still participate in full parity');
+  assert.equal((await h.api.jget('/api/overview')).state,'denied');
+  stream.close();
+});
+
+test('aggregate native entry admits both HTTPS computers in a mixed inventory and never contacts SSH',async t=>{
+  const h=harness({references:mixedReferences});
+  t.after(()=>h.api.dispose());
+  assert.equal(await h.api.checkAccount(),true);
+  assert.deepEqual(h.api.snapshot().computers.map(row=>row.reference_id),[refs[0].reference_id,refs[1].reference_id]);
+  assert.equal(await h.api.act(0,'connect'),true);
+  assert.equal(await h.api.act(1,'connect'),true);
+  assert.equal((await h.api.jget('/api/overview')).data.coverage.reachable,2);
+  assert.equal(h.calls.some(c=>new URL(c.url).origin===mixedReferences[1].endpoint_origin),false);
+});
+
+test('invalid, stale, SSH, and browser-carrier native targets refuse instead of widening admission',async()=>{
+  const valid={reference_id:refs[0].reference_id,revision:refs[0].revision};
+  for(const native_target of [null,{...valid,revision:2},{...valid,reference_id:id(99)},
+    {reference_id:mixedReferences[1].reference_id,revision:1},{...valid,endpoint_origin:refs[0].endpoint_origin}]){
+    const h=harness({references:mixedReferences,documentFields:{native_target}});
+    assert.equal(await h.api.checkAccount(),false);
+    assert.equal(h.api.snapshot().phase,'denied');
+    assert.equal(h.calls.length,0);
+    h.api.dispose();
+  }
+  const h=harness({references:mixedReferences,documentFields:{native_target:valid}});
+  h.api.dispose();
+  const fetch=Object.defineProperty(h.dependencies.fetch,'browserOwnerTransport',{value:true});
+  const browser=createConnectedWorkspace({...h.dependencies,fetch});
+  assert.equal(await browser.checkAccount(),false);
+  assert.equal(browser.snapshot().phase,'denied');
+  assert.equal(h.calls.length,0);
+  browser.dispose();
+});
+
+test('connected workspace explains SSH-only native entry and labels SSH with the browser carrier',async t=>{
   const references=[{...refs[0],transport:'mac_openssh'}];
   const native=harness({references});native.mount();
-  assert.equal(native.api.snapshot().phase,'denied');await native.api.checkAccount();await flush();
-  assert.equal(native.calls.length,0,'an SSH reference never reaches a native HTTPS fetch');native.api.dispose();
+  await native.api.checkAccount();await flush();
+  assert.equal(native.api.snapshot().phase,'unsupported');
+  assert.match((await native.api.jget('/api/tasks')).remediation,/Sign in again/);
+  assert.equal(native.calls.every(c=>new URL(c.url).origin===native.doc.shell_origin),true,'only the website can be checked');native.api.dispose();
   for(const transport of ['https','ssh',null]){
     const unknown=harness({references:[{...refs[0],transport}]});assert.equal(unknown.api.snapshot().phase,'denied');unknown.api.dispose();
   }
@@ -5531,4 +5585,30 @@ test('an older parts read draws as today',async t=>{
     const bad=await partsWorkspace(t,{answer:partsAnswer({provider})});
     assert.equal(bad.parts(),undefined,JSON.stringify(provider));
   }
+});
+
+test('task return scope requires current signed metadata and an admitted exact source team', async () => {
+  const h = harness(), room = `${sourceA} / team`, peer = `${sourceB} / team`;
+  h.mount(); await h.api.checkAccount(); await flush();
+  assert.equal(h.api.taskReturnScope(room), null);
+  assert.equal(await h.api.act(0, 'connect'), true);
+  await h.api.jget('/api/fleets');
+  const scope = h.api.taskReturnScope(room);
+  const host = `${sourceA}::host_${'a'.repeat(32)}`, fleet = `${sourceA}::${fleetUID}`;
+  assert.equal(scope.hostUid, host); assert.equal(scope.fleetUid, fleet);
+  assert.deepEqual(JSON.parse(scope.identity), [h.doc.shell_origin, h.doc.user_id, h.doc.workspace_id,
+    h.doc.context_generation, refs[0].reference_id, refs[0].revision, refs[0].endpoint_origin, null, host, fleet]);
+  assert.equal(h.api.taskReturnScope(peer), null);
+  assert.deepEqual(await h.api.checkTaskReturnScope(room), scope);
+  h.metadataStatus = 503;
+  assert.equal(await h.api.checkTaskReturnScope(room), null);
+  assert.equal(h.api.taskReturnScope(room), null);
+  assert.equal(h.api.snapshot().computers[0].state, 'ready', 'account check failure does not mutate host admission');
+  h.metadataStatus = 200;
+  h.metadata = context([{...refs[0],revision:2}, refs[1]]);
+  assert.equal(await h.api.checkTaskReturnScope(room), null);
+  assert.equal(h.api.taskReturnScope(room), null);
+  assert.equal(h.api.snapshot().phase, 'denied');
+  assert.equal(h.calls.filter(c => c.url.endsWith('/issue')).length, 1);
+  h.api.dispose();
 });

@@ -6,6 +6,8 @@ import { createWorkspaceParts, partNames } from "./workspace-parts.js";
 import { createWorkspaceReadTransport, MAX_SAVED_COMPUTERS, MAX_WORKSPACE_CONTEXT_BYTES } from "./two-source-read.js";
 
 export { MAX_WORKSPACE_CONTEXT_BYTES };
+// The connected publisher checks this export before enabling selected native tickets.
+export const NATIVE_TARGET_VERSION = 1;
 
 const uuid = value => typeof value === 'string' && value.length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
@@ -46,6 +48,7 @@ function runEndedMessage(data) {
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
 const failure = (state = 'unavailable', remediation = 'Open this workspace again to check its connection.') => ({state, provenance:null, remediation});
+const sshOnlyNote = 'This view cannot open Mac computers over SSH. Choose Sign in again on the saved computer in your workspace.';
 
 export function createConnectedWorkspace({ documentContext, documentOrigin = globalThis.location?.origin,
   fetch = globalThis.fetch.bind(globalThis), savedEntry = false, createClient = createConnectedReadClient,
@@ -58,13 +61,17 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // part_names is optional: the embedding page's names for the parts view. A malformed value is dropped whole
   // (partNames), never the document.
   const documentFields = ['version', 'user_id', 'workspace_id', 'context_generation', 'shell_origin', 'operational_origin', 'references', 'expires_at'];
-  const validDocument = (keys(documentContext, documentFields) || keys(documentContext, [...documentFields, 'part_names']))
+  if (Object.hasOwn(documentContext ?? {}, 'part_names')) documentFields.push('part_names');
+  const nativeTarget = documentContext?.native_target;
+  if (nativeTarget !== undefined) documentFields.push('native_target');
+  const validDocument = keys(documentContext, documentFields)
     && documentContext.version === 1 && [documentContext.user_id, documentContext.workspace_id, documentContext.context_generation].every(uuid)
     && origin(documentContext.shell_origin) && origin(documentContext.operational_origin)
     && documentContext.operational_origin === documentOrigin && documentContext.shell_origin !== documentOrigin
     && references(documentContext.references) && Number.isSafeInteger(documentContext.expires_at) && documentContext.expires_at > 0
-    // An SSH computer has no HTTPS door: without the browser carrier it is refused, never fetched.
-    && (browserTransport || documentContext.references.every(ref => ref.transport === undefined));
+    && (nativeTarget === undefined || !browserTransport && keys(nativeTarget, ['reference_id', 'revision'])
+      && documentContext.references.some(ref => ref.transport === undefined
+        && ref.reference_id === nativeTarget.reference_id && ref.revision === nativeTarget.revision));
   // Copy before asynchronous work; callers cannot retarget a live document.
   const doc = validDocument ? JSON.parse(JSON.stringify(documentContext)) : null;
   const partLabels = doc ? partNames(doc.part_names) : null;
@@ -132,6 +139,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   const invoke = (fn, ...args) => { try { fn?.(...args); } catch { /* consumer callbacks cannot change admission */ } };
   function changed() {
     render();
+    invoke(mount?.onTaskReturnChange);
     for (const listener of listeners) invoke(listener, snapshot());
   }
   function retire(next) {
@@ -227,11 +235,15 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const {computer_names:names, ...identity} = data;
     const context = Object.freeze({...identity, user:Object.freeze({...data.user}), workspace:Object.freeze({...data.workspace}),
       references:Object.freeze(data.references.map(ref => Object.freeze({...ref})))});
-    if (clients.length || !doc.references.length) { current = context; return false; }
+    // Keep the full context above. Only then select the references this carrier can open.
+    const selected = doc.native_target;
+    const clientReferences = browserTransport ? doc.references : doc.references.filter(ref =>
+      ref.transport === undefined && (!selected || ref.reference_id === selected.reference_id));
+    if (clients.length || !clientReferences.length) { current = context; return false; }
     const nextClients = [], nextSubscriptions = [];
     let nextTransport = null;
     try {
-      for (const reference of doc.references) {
+      for (const reference of clientReferences) {
         const row = {reference,label:names?.find(row => row.reference_id === reference.reference_id)?.name,
         key:'c-' + BigInt('0x' + reference.reference_id.replaceAll('-','')).toString(36), client:createClient({reference,
         documentContext:{issuer:doc.shell_origin, operational_origin:doc.operational_origin, subject:doc.user_id,
@@ -298,7 +310,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         if (disposed || ticket !== sequence) return false;
         if ([401,403,409].includes(result.status) || result.status === 200 && !matches(result.data)) { retire('denied'); return false; }
         if (result.status !== 200) throw new Error();
-        const created = admit(result.data); accountUnavailable = false; phase = clients.length ? 'ready' : 'empty';
+        const created = admit(result.data); accountUnavailable = false;
+        phase = clients.length ? 'ready' : doc.references.length ? 'unsupported' : 'empty';
         if (created) for (const {client} of clients) void client.start();
         changed();
         if (paused && mount) { paused = false; invoke(mount.onResume); }
@@ -326,6 +339,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   async function jget(url, onUpdate) {
     if (disposed || phase === 'denied') return failure('denied');
     if (phase === 'empty') return failure('empty', 'Save a computer address in your website workspace, then open it again.');
+    if (phase === 'unsupported') return failure('unavailable', sshOnlyNote);
     if (phase !== 'ready' || !transport) return failure('unavailable', 'Check your account before connecting a computer.');
     const ticket = sequence, active = transport, recovery = new Map(clients.map(row => [row.key,row.actionRecoveryPending]));
     const value = await active.jget(url, typeof onUpdate === 'function' ? value => {
@@ -356,6 +370,20 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const route = transport?.routeRoom(room);
     const row = route && clients.find(row => row.key === route.key);
     return row ? {row,fleet:route.fleet} : null;
+  }
+  function taskReturnScope(room) {
+    if (disposed || phase !== 'ready' || accountUnavailable || !current) return null;
+    const route = transport?.routeRoom(room, true);
+    const row = route && clients.find(row => row.key === route.key);
+    if (!row || !shown(row.reference) || !route.hostUid || !route.fleetUid) return null;
+    const {reference} = row;
+    return Object.freeze({key:route.key, hostUid:route.hostUid, fleetUid:route.fleetUid,
+      identity:JSON.stringify([doc.shell_origin, current.user.id, current.workspace.id, current.context_generation,
+        reference.reference_id, reference.revision, reference.endpoint_origin, reference.transport || null, route.hostUid, route.fleetUid]),
+      epoch:JSON.stringify([sequence, route.epoch, route.routingRevision])});
+  }
+  async function checkTaskReturnScope(room) {
+    return await checkAccount() ? taskReturnScope(room) : null;
   }
   async function actionContext(room,kind,task) {
     const source = actionSource(room); if (!source) return null;
@@ -445,6 +473,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const controls = mount.controls, bound = boundReference();
     controls.note.textContent = phase === 'denied' ? 'Your account or saved computers changed. Close this view and open your workspace again.'
       : phase === 'empty' ? 'No computers saved yet. Add one in your workspace, then reopen this view.'
+      : phase === 'unsupported' ? sshOnlyNote
       : phase === 'checking' ? 'Checking your workspace…'
       : phase === 'unavailable' ? 'Account check unavailable. No computer has been connected.'
       : phase === 'disposed' ? 'Workspace closed.'
@@ -715,7 +744,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       }
     }
   }
-  function mountSessionControls({document, element, onPause = () => {}, onResume = () => {}, onActionPause = () => {}, onActionSourceChange = () => {}, onConnectionAttention = () => {}, onConnectionAttentionCleared = () => {}}) {
+  function mountSessionControls({document, element, onPause = () => {}, onResume = () => {}, onActionPause = () => {}, onActionSourceChange = () => {}, onTaskReturnChange = () => {}, onConnectionAttention = () => {}, onConnectionAttentionCleared = () => {}}) {
     // While a computer is setup-only, its first-team panel takes the main area instead of the sidebar card.
     const rail = document.getElementById('rail-channel'), setupHost = rail ? document.createElement('section') : null;
     if (setupHost) { setupHost.id = 'setup-focus'; setupHost.className = 'setup-focus'; setupHost.hidden = true; rail.prepend(setupHost); }
@@ -726,7 +755,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (setupHost) { setupStatus = document.createElement('p'); setupStatus.className = 'setup-only-status';
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
-    mount = {document,element,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
+    mount = {document,element,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
     const unavailable = 'Unavailable in this connected read view. Activity and task records remain available.';
     const tools = document.getElementById('view-nav')?.querySelector?.('details');
     if (tools) {
@@ -853,6 +882,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const stream of [...streams]) stream.close(); listeners.clear();
   }
   return Object.freeze({jget,retryOverview:key => !disposed && phase === 'ready' && !!current && (transport?.retryOverview?.(key) || false),roomLabel:room => transport?.roomLabel(room) || room,createEventSource,mountSessionControls,dispose,checkAccount,snapshot,act,
+    taskReturnScope,checkTaskReturnScope,
     interactionContext:room => actionContext(room,'interactionContext'),
     nudgeContext:room => actionContext(room,'nudgeContext'),feedbackContext:room => actionContext(room,'feedbackContext'),
     permissionContext:(room,task) => actionContext(room,'permissionContext',task),

@@ -74,13 +74,14 @@ function dom() {
     showModal() { this.open = true; }
     close() { this.open = false; queueMicrotask(() => this.emit('close')); }
   }
-  for (const id of ['work-loop', 'task-detail', 'task-detail-content', 'task-detail-close', 'task-detail-refresh', 'rail-right', 'attention', 'tasks', 'channel']) new Element(id);
+  for (const id of ['work-loop', 'task-detail', 'task-detail-content', 'task-detail-close', 'task-detail-refresh', 'task-return', 'task-return-status', 'rail-right', 'attention', 'tasks', 'channel']) new Element(id);
   return { document, Element, get: id => elements.get(id) };
 }
 function harness(options = {}) {
   const ui = dom(), storage = options.storage || store();
   Object.defineProperty(globalThis, 'document', { configurable: true, value: ui.document });
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: options.returnStorage || store() });
   Object.defineProperty(globalThis, 'crypto', { configurable: true, value: options.crypto === undefined ? { randomUUID: () => 'new-request' } : options.crypto });
   const confirmations = [];
   globalThis.confirm = text => { confirmations.push(text); return options.confirm !== false; };
@@ -1867,6 +1868,28 @@ test('recorded reports survive the recent window and remain a frozen task snapsh
   assert.match(olderHost.get('task-recorded-reports').innerHTML, /Recorded reports are unavailable/);
 });
 
+test('task review exposes retained evidence without treating a completion or a reported review as verified', async () => {
+  const h = await conversationHarness({jget() {
+    const response = canonicalDetail('task-a');
+    const task = response.data.task;
+    task.state = 'completed';
+    const thread = conversationThread('task-a', ['reported-review']);
+    thread.messages[0].message_class = 'report';
+    thread.messages[0].report = {state:'captured', pr_role:'reviewed', pr_url:'https://example.test/pull/7'};
+    task.report_threads = [thread, conversationThread('task-b', ['foreign-report'])];
+    task.reports_window = {limit:8,truncated:true};
+    return response;
+  }});
+  const content = h.get('task-detail-content').innerHTML;
+  assert.match(content, /Review status: Unknown/);
+  assert.match(content, /exact result version.*independent reviewer/i);
+  assert.ok(content.indexOf('id="task-recorded-reports"') < content.indexOf('Feedback and conversation'));
+  assert.match(content, /Some recorded reports are outside this bounded view/);
+  const reports = h.get('task-recorded-reports');
+  assert.deepEqual(reports.children.flatMap(messagesIn).map(m => m.dataset.msgId), ['reported-review']);
+  assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
+});
+
 test('task comments and replies precede report duplicates without dropping or mutating messages', async () => {
   const thread = conversationThread('task-a', ['long-report','feedback','reply','dispatch']);
   thread.messages[0].message_class = 'report'; thread.messages[2].message_class = 'answer';
@@ -2414,4 +2437,131 @@ test('bot-written text in the task detail, recipients and saved requests is draw
   const text=plainText(hostile);
   assert.equal(fields.size,17);
   for(const name of fields)assert.ok(text.includes(`${HOSTILE}·${name}`),`${name} is visible as its literal text`);
+});
+
+
+const returnFixture = {
+  fleet: 'c-test / web', key: 'c-test',
+  task_id: `c-test::wi_${'1'.repeat(32)}`,
+  fleet_uid: `c-test::fleet_${'2'.repeat(32)}`,
+  host_uid: `c-test::host_${'3'.repeat(32)}`,
+};
+function taskReturnHarness(returnStorage, {read, scope, board = null} = {}) {
+  const fixture = returnFixture;
+  const task = {...fixture, title:'Continue the brief', body:'Sensitive brief text', state:'completed', history:[]};
+  const scopeFor = () => ({key:fixture.key, identity:'same opaque binding', epoch:1,
+    fleetUid:fixture.fleet_uid, hostUid:fixture.host_uid, ...scope?.()});
+  const tasks = board || {state:'ok',data:{tasks:[task],sources:[{key:fixture.key,state:'ok'}]}};
+  const detail = {state:'ok', data:{task}};
+  const reads = [], accountChecks = [];
+  const h = harness({returnStorage, protected:true, transport:{
+    taskReturnScope: fleet => fleet === fixture.fleet ? scopeFor() : null,
+    checkTaskReturnScope:async fleet => {accountChecks.push(fleet); return scopeFor();},
+  }, jget: url => {reads.push(url); return read ? read(url, tasks, detail) : url.startsWith('/api/tasks?') ? tasks : detail;}});
+  h.loop.setRoom(fixture.fleet);
+  h.loop.setView('tasks');
+  h.loop.updateTaskReturn(tasks);
+  return {...h, reads, accountChecks, task, tasks};
+}
+
+test('explicit task return starts with fresh account and board checks before exact task detail in a new session', async () => {
+  const saved = store();
+  const initial = taskReturnHarness(saved);
+  assert.equal(initial.get('task-return').hidden, true);
+  initial.open(initial.task.task_id, initial.task.fleet);
+  await settle();
+  const bookmark = JSON.parse(saved.getItem('claudlobby:last-task:v1'));
+  assert.deepEqual(bookmark, {scope:'same opaque binding', id:initial.task.task_id});
+  assert.equal(initial.get('task-return').hidden, false);
+
+  const reopened = taskReturnHarness(saved);
+  assert.equal(reopened.get('task-return').hidden, false);
+  assert.equal(reopened.get('task-detail').open, false);
+  assert.deepEqual(reopened.reads, []);
+  await reopened.get('task-return').onclick();
+  assert.deepEqual(reopened.accountChecks, [initial.task.fleet]);
+  const fleet = encodeURIComponent(initial.task.fleet);
+  assert.deepEqual(reopened.reads, [`/api/tasks?fleet=${fleet}`, `/api/tasks/${encodeURIComponent(initial.task.task_id)}?fleet=${fleet}`]);
+  assert.equal(reopened.get('task-detail').open, true);
+  assert.match(reopened.get('task-detail-content').innerHTML, /Continue the brief/);
+  assert.deepEqual(reopened.sends, []);
+});
+
+test('task return hides other bindings and ignores a delayed detail after source replacement', async () => {
+  const saved = store();
+  const initial = taskReturnHarness(saved);
+  initial.open(initial.task.task_id, initial.task.fleet);
+  await settle();
+  const other = taskReturnHarness(saved, {scope:() => ({identity:'different account, reference or host'})});
+  assert.equal(other.get('task-return').hidden, true);
+  await other.get('task-return').onclick();
+  assert.deepEqual(other.reads, []);
+
+  const waiting = deferred(), requested = deferred();
+  let sourceEpoch = 1;
+  const reopened = taskReturnHarness(saved, {scope:() => ({epoch:sourceEpoch}), read(url, board) {
+    if (url.startsWith('/api/tasks?')) return board;
+    requested.resolve();
+    return waiting.promise;
+  }});
+  const opening = reopened.get('task-return').onclick();
+  await requested.promise;
+  ++sourceEpoch;
+  reopened.loop.taskReturnChanged();
+  waiting.resolve({state:'ok',data:{task:{...reopened.task, title:'Stale private result'}}});
+  await opening;
+  assert.equal(reopened.get('task-return').hidden, true);
+  assert.equal(reopened.get('task-detail').open, false);
+  assert.doesNotMatch(reopened.get('task-detail-content').innerHTML, /Stale private result/);
+  assert.deepEqual(reopened.sends, []);
+});
+
+test('task return ignores saved browser state outside an admitted connected source', async () => {
+  const saved = store();
+  const initial = taskReturnHarness(saved);
+  initial.open(initial.task.task_id, initial.task.fleet);
+  await settle();
+  const noScope = harness({returnStorage:{getItem:() => assert.fail('synthetic Plane must not read a real bookmark')}});
+  noScope.loop.setRoom(initial.task.fleet);
+  noScope.loop.setView('tasks');
+  noScope.loop.updateTaskReturn(initial.tasks);
+  assert.equal(noScope.get('task-return').hidden, true);
+
+  const wrongHost = taskReturnHarness(saved, {board:{state:'ok',data:{tasks:[initial.task], sources:[
+    {key:initial.task.key, state:'ok', host_uid:`${initial.task.key}::host_${'f'.repeat(32)}`},
+  ]}}});
+  assert.equal(wrongHost.get('task-return').hidden, true);
+  assert.deepEqual(wrongHost.reads, []);
+});
+
+test('task return reopens admitted older work with a fresh exact read and no automatic paging', async () => {
+  const saved = store();
+  const initial = taskReturnHarness(saved);
+  const newest = {...initial.tasks, data:{...initial.tasks.data, tasks:[]}};
+  const loaded = {...initial.tasks, data:{...initial.tasks.data, task_page:{version:1, cursor:'older'}}};
+  initial.loop.updateTaskReturn(loaded);
+  initial.open(initial.task.task_id, initial.task.fleet);
+  await settle();
+
+  const reopened = taskReturnHarness(saved, {board:newest});
+  assert.equal(reopened.get('task-return').hidden, true);
+  reopened.loop.updateTaskReturn(loaded);
+  assert.equal(reopened.get('task-return').hidden, false);
+  assert.deepEqual(reopened.reads, []);
+  await reopened.get('task-return').onclick();
+  const fleet = encodeURIComponent(initial.task.fleet);
+  assert.deepEqual(reopened.accountChecks, [initial.task.fleet]);
+  assert.deepEqual(reopened.reads, [`/api/tasks?fleet=${fleet}`, `/api/tasks/${encodeURIComponent(initial.task.task_id)}?fleet=${fleet}`]);
+  assert.equal(reopened.get('task-detail').open, true);
+  assert.deepEqual(reopened.sends, []);
+
+  const refused = taskReturnHarness(saved, {board:newest, read(url, board) {
+    return url.startsWith('/api/tasks?') ? board : {state:'denied'};
+  }});
+  refused.loop.updateTaskReturn(loaded);
+  await refused.get('task-return').onclick();
+  assert.equal(refused.get('task-detail').open, false);
+  assert.match(refused.get('task-return-status').textContent, /Couldn’t reopen/);
+  refused.loop.clearTaskReturn();
+  assert.equal(refused.get('task-return').hidden, true);
 });

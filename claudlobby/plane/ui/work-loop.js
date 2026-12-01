@@ -11,6 +11,8 @@ import { esc, ago, graphemePrefix, stateBlock } from "./panel-state.js";
 const LINK_TASK = /^(?:([a-z][a-z0-9-]*)::)?wi_[0-9a-f]{32}$/;
 const LINK_FLEET = /^(?:([a-z][a-z0-9-]*)::)?fleet_[0-9a-f]{32}$/;
 const LINK_HOST = /^(?:([a-z][a-z0-9-]*)::)?host_[0-9a-f]{32}$/;
+const TASK_RETURN_KEY = "claudlobby:last-task:v1";
+const taskDetailURL = (id, fleet) => `/api/tasks/${encodeURIComponent(id)}?fleet=${encodeURIComponent(fleet)}`;
 export function conversationTaskLink(thread) {
   const link = thread?.task_link;
   if (!link || typeof thread.key !== "string" || !thread.key || thread.key.length > 240
@@ -45,6 +47,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let conversation = null;
   let selected = null, target = null, kind = "message", sending = false, inFlightRequest = null, opener = null, openerIdentity = null, readsPaused = false;
   let view = "channel";
+  let returnBoard = null, returnEpoch = 0, returnBusy = false, returnNotice = "";
   let notice = "Choose a team to see its available actions.";
   let showTaskComposer = false;
   let recipientMarkup = "", shownRecipient = null;
@@ -83,6 +86,102 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     <div id="work-recoverable"></div>
     <button id="work-clear-saved" class="pill ghost" type="button" hidden>Clear unreadable saved requests</button></div></details></div></div>`;
   const $ = id => document.getElementById(id);
+  const returnButton = $("task-return"), returnStatus = $("task-return-status");
+  const returnScope = () => !readsPaused && room && room !== "all" && api.taskReturnScope?.(room) || null;
+  const sameReturnScope = (scope, current) => scope && current
+    && scope.identity === current.identity && scope.epoch === current.epoch;
+  function matchesReturnTask(task, id, scope, fleet) {
+    return typeof id === "string" && id.length <= 70 && LINK_TASK.exec(id)?.[1] === scope.key
+      && task?.task_id === id && task.fleet === fleet && task.fleet_uid === scope.fleetUid;
+  }
+  function boardAdmitsSource(envelope, scope) {
+    const sources = envelope?.data?.sources;
+    return envelope?.state === "ok" && Array.isArray(sources)
+      && sources.some(source => source.key === scope.key && source.state === "ok"
+        && (source.host_uid === undefined || source.host_uid === scope.hostUid));
+  }
+  function boardProvesTask(envelope, id, scope, fleet) {
+    const tasks = envelope?.data?.tasks;
+    return boardAdmitsSource(envelope, scope) && Array.isArray(tasks)
+      && tasks.filter(task => matchesReturnTask(task, id, scope, fleet)).length === 1;
+  }
+  function returnCandidate(scope) {
+    if (!scope || returnBoard?.identity !== scope.identity || returnBoard.epoch !== scope.epoch) return null;
+    try {
+      const value = JSON.parse(globalThis.localStorage.getItem(TASK_RETURN_KEY));
+      return value?.scope === scope.identity && boardProvesTask(returnBoard.envelope, value.id, scope, room) ? value.id : null;
+    } catch { return null; }
+  }
+  function paintTaskReturn() {
+    if (!returnButton) return;
+    const scope = view === "tasks" ? returnScope() : null;
+    returnButton.hidden = !returnCandidate(scope);
+    returnButton.disabled = returnBusy;
+    returnButton.textContent = returnBusy ? "Checking task…" : "Reopen last task";
+    returnStatus.hidden = !scope || !returnNotice;
+    returnStatus.textContent = returnStatus.hidden ? "" : returnNotice;
+  }
+  function clearTaskReturn() {
+    ++returnEpoch; returnBoard = null; returnBusy = false; returnNotice = "";
+    paintTaskReturn();
+  }
+  function taskReturnChanged() {
+    if (returnBoard && !sameReturnScope(returnBoard, returnScope())) clearTaskReturn();
+  }
+  function updateTaskReturn(envelope) {
+    const scope = returnScope();
+    if (envelope?.state !== "ok" || !scope) { clearTaskReturn(); return; }
+    returnBoard = { identity:scope.identity, epoch:scope.epoch, envelope };
+    paintTaskReturn();
+  }
+  function rememberTaskReturn(task, selection, scope) {
+    if (!scope || !sameReturnScope(scope, returnScope()) || selection.fleet !== room
+        || selection.hostUid && selection.hostUid !== scope.hostUid
+        || !matchesReturnTask(task, selection.id, scope, room)
+        || !boardProvesTask(returnBoard?.envelope, selection.id, scope, room)
+        || !sameReturnScope(returnBoard, scope)) return;
+    // This is navigation only. Persist the opaque binding and task ID without a grant or any task content.
+    try { globalThis.localStorage.setItem(TASK_RETURN_KEY, JSON.stringify({ scope:scope.identity, id:selection.id })); }
+    catch { return; }
+    paintTaskReturn();
+  }
+  if (returnButton) returnButton.onclick = async () => {
+    const scope = returnScope(), id = returnCandidate(scope), fleet = room, detailVersion = detailEpoch;
+    if (view !== "tasks" || !id || returnBusy || typeof api.checkTaskReturnScope !== "function") return;
+    const ticket = ++returnEpoch;
+    const stillCurrent = () => ticket === returnEpoch && detailVersion === detailEpoch && view === "tasks" && room === fleet
+      && sameReturnScope(scope, returnScope());
+    returnBusy = true; returnNotice = ""; paintTaskReturn();
+    try {
+      const admitted = await api.checkTaskReturnScope(fleet);
+      if (!stillCurrent() || !sameReturnScope(scope, admitted)) return;
+      const fresh = await api.jget(`/api/tasks?fleet=${encodeURIComponent(fleet)}`);
+      if (!stillCurrent()) return;
+      // A verified history continuation can cover a task outside the newest page.
+      // Keep that coverage only while its source is readable and the admitted window is current.
+      const inFreshBoard = boardProvesTask(fresh, id, scope, fleet);
+      const currentSourceWithNoMatch = boardAdmitsSource(fresh, scope) && Array.isArray(fresh.data.tasks)
+        && !fresh.data.tasks.some(task => task.task_id === id);
+      const inLoadedHistory = () => currentSourceWithNoMatch && sameReturnScope(returnBoard, scope)
+        && returnBoard.envelope.data?.task_page?.cursor && boardProvesTask(returnBoard.envelope, id, scope, fleet);
+      if (!inFreshBoard && !inLoadedHistory()) throw new Error();
+      const result = await api.jget(taskDetailURL(id, fleet));
+      if (!stillCurrent()) return;
+      if (!inFreshBoard && !inLoadedHistory()) throw new Error();
+      const task = result?.state === "ok" ? result.data?.task : null;
+      if (!matchesReturnTask(task, id, scope, fleet)) throw new Error();
+      ++compositionEpoch;
+      selected = { id, fleet, fleetUid:scope.fleetUid, hostUid:scope.hostUid };
+      opener = returnButton; openerIdentity = { ...selected };
+      renderDetail(task, false);
+      $("task-detail-refresh").hidden = false;
+      dialog.showModal(); $("task-detail-close").focus();
+    } catch {
+      if (stillCurrent()) returnNotice = "Couldn’t reopen that task. Refresh tasks to check current records.";
+    } finally {
+      if (ticket === returnEpoch) { returnBusy = false; paintTaskReturn(); }
+    }
+  };
   function revealNotice() {
     const line = $("work-notice");
     if (line.textContent && root.contains(document.activeElement)) line.scrollIntoView?.({block:"nearest"});
@@ -129,6 +228,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   function setView(next) {
     if (view === next) return;
     view = next;
+    if (next !== "tasks") { ++returnEpoch; returnBusy = false; returnNotice = ""; }
+    paintTaskReturn();
     showTaskComposer = false;
     paintComposer();
     paintAccess();
@@ -393,6 +494,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   }
   function pause() {
     readsPaused = true;
+    clearTaskReturn();
     invalidate("Session access is paused. Actions are disabled until your session is checked again; your draft is kept.");
   }
   function acceptContext(value, taskKind, error, token, selectedRoom) {
@@ -437,7 +539,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     if (typeof api.interactionContext === "function") checkingTaskContexts.add("message");
     if (selectedRoom !== "all") for (const action of ["nudge", "feedback"])
       if (typeof taskContextReader(action) === "function") checkingTaskContexts.add(action);
-    if (!keepDetail) { board = null; channel = null; closeDetail(); }
+    if (!keepDetail) { board = null; channel = null; clearTaskReturn(); closeDetail(); }
     else if (pendingDetail) { ++detailEpoch; pendingDetail = null; detailSnapshot = null; conversation = null; showDetailUnavailable(null); } $("work-body").value = "";
     notice = "Checking available actions…"; paint();
     if (keepDetail && detailSnapshot) void permissions.show($("task-permissions"),detailSnapshot.task);
@@ -481,7 +583,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       return;
     }
     content.innerHTML = '<h2 id="task-detail-title">Task details</h2>' + stateBlock("loading");
-    const url = `/api/tasks/${encodeURIComponent(selection.id)}?fleet=${encodeURIComponent(selection.fleet)}`;
+    const url = taskDetailURL(selection.id, selection.fleet);
+    const scope = returnScope();
     pendingDetail = token;
     paintAccess();
     Promise.resolve().then(() => token === detailEpoch && selected === selection ? api.jget(url) : null).then(envelope => {
@@ -501,6 +604,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         return;
       }
       renderDetail(task, false);
+      rememberTaskReturn(task, selection, scope);
     }).catch(() => {
       if (token !== detailEpoch || selected !== selection) return;
       pendingDetail = null;
@@ -556,7 +660,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         && [event, row].every(value => !Object.hasOwn(value, "task_id") || value.task_id === task.task_id);
       text = prose(task.history?.find(same));
     }
-    if (!text) return `<p class="detail-empty">${closed ? "Result" : "Update"} text is not available in this snapshot. Open task details below to inspect the recorded reports and history.</p>`;
+    if (!text) return `<p class="detail-empty">${closed ? "Result" : "Update"} text is not available in this snapshot. Check the recorded reports and history.</p>`;
     const preview = graphemePrefix(text, 1000);
     if (preview === text) return `<pre class="task-record-body task-result">${esc(text)}</pre>`;
     return `<details class="task-record-details task-result-disclosure"><summary>Read full ${closed ? "result" : "update"}</summary><pre class="task-record-body task-result">${esc(text)}</pre></details>
@@ -589,7 +693,11 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       ${task.resolved === false ? '<p class="task-question">Task history has unresolved links. Its result cannot be treated as confirmed.</p>' : ""}
       ${boardOnly ? '<p class="note">Showing a limited board snapshot. Full task detail is unavailable in this view.</p>' : `
       <h3>${["completed", "failed", "cancelled"].includes(task.state) ? "Recorded result" : "Latest recorded update"}</h3>${recordedResult(task)}
-      <p class="note">This is a task snapshot. Completion alone does not mean the result was reviewed.</p>`}
+      <h3>Review evidence</h3>
+      <p><b>Review status: Unknown</b></p>
+      <p class="note">Verification requires a recorded link between the exact result version and an independent reviewer.</p>
+      ${task.reports_window?.truncated ? '<p class="note">Some recorded reports are outside this bounded view.</p>' : ""}
+      <div id="task-recorded-reports"></div>`}
       ${factsAfterResult ? assignmentFacts : ""}
       <h3>Feedback and conversation</h3><p class="note">Comments and replies appear first; recorded reports follow. This is the recent channel window, not a complete task history.</p>
       <button id="task-conversation-update" class="pill ghost" type="button" hidden>New conversation available</button>
@@ -602,10 +710,6 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       <details class="task-record-details"><summary>Task details and history</summary>
       ${recordIds([["Task", task.task_id], ["Team", task.fleet_uid], ["Created by", task.created_by_alias || task.created_by_uid]])}
       <h3>Task description</h3>${task.body === null || task.body === undefined ? '<p class="detail-empty">A separate task description is not available in this snapshot. Use the title, recorded result and conversation for context.</p>' : `<pre class="task-record-body">${esc(task.body)}</pre>`}
-      <h3>Recorded task reports</h3>
-      <p class="note">Reports recorded against this task, including those outside the recent activity window. Completion alone does not mean a result was reviewed.</p>
-      ${task.reports_window?.truncated ? '<p class="note">Some recorded reports are outside this bounded view.</p>' : ""}
-      <div id="task-recorded-reports"></div>
       <h3>Assignments</h3>${historyWindow("Assignments", task.assignments_window)}
       ${(task.assignments || []).map(a => `<details class="task-assignment"><summary>${esc(assigneeLabel(a))} · ${esc(a.state)}</summary>
         ${recordIds([["Assignment", a.assignment_id], ["Assignee", a.assignee_uid], ["Assigned by", a.assigned_by_uid], ["Dispatch message", a.dispatch_message_id]])}
@@ -986,5 +1090,5 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   }
   return { setRoom, setView, messageHistoryContext, openRoomTask: (event, returnFocus) => openTask(event, true, returnFocus),
     refreshActions(source) { if (room.startsWith(source + " / ")) setRoom(room,{keepDetail:true}); },
-    update, updateChannel, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
+    update, updateChannel, updateTaskReturn, clearTaskReturn, taskReturnChanged, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
 }

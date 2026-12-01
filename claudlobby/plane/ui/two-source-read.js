@@ -468,8 +468,12 @@ export function createWorkspaceReadTransport({ sources }) {
   function presentationChanged() { if (!disposed && streams.size) notify({coverage_changed:true, overview:overviewSnapshot()}); }
   return Object.freeze({ jget, createEventSource, dispose, retryOverview, presentationChanged,
     roomLabel(value) { const found = rooms.get(value); return found ? `${found.e.label} / ${found.raw.alias}` : value; },
-    routeRoom(selected) {
+    routeRoom(selected, includeIdentity = false) {
       const value = !disposed && rooms.get(selected);
-      return value && admitted(value.e) ? Object.freeze({key:value.e.key,fleet:value.raw.alias}) : null;
+      if (!value || !admitted(value.e)) return null;
+      const {e, raw} = value;
+      return Object.freeze({key:e.key, fleet:raw.alias, ...(includeIdentity ? {
+        hostUid:qualified(e, e.host), fleetUid:qualified(e, raw.uid), epoch:e.epoch, routingRevision:e.routingRevision,
+      } : {})});
     } });
 }
