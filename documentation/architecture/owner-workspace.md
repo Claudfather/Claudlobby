@@ -140,8 +140,59 @@ fresh-host admission; use the existing recovery path instead.
 For this pre-activation state the owner server defaults to the private
 `state/owner/owner.sock`, outside recorder storage. An explicit socket must also
 be outside `state/plane`; existing hosts retain their original socket default.
-After first activation, continue using the explicit original socket if Serve is
-configured for that path; no socket is moved automatically.
+After first activation, keep the original socket; no socket is moved
+automatically. The owner relay reaches only the default path.
+
+### Serve target: the owner relay
+
+Tailscale Serve does not point at the owner socket. Its target is the
+root-owned relay socket `/run/claudlobby-owner-<uid>.sock` (owner and group
+root, mode 0600). A relay reaches the account's own listener
+(`state/owner/owner.sock` under its home) as that account. The root preparation
+bundle (`linux-system-v1.sh`) installs two system units per account uid in its
+System tools step, then reloads the system manager and enables the socket:
+
+- `claudlobby-owner-relay-<uid>.socket` listens on the relay socket.
+- `claudlobby-owner-relay-<uid>.service` runs `systemd-socket-proxyd` as the
+  account, with no new privileges, no network beyond Unix sockets and an empty
+  capability set.
+
+The Serve step refuses (`relay_unavailable`) unless all of these hold:
+- both unit files are exactly as written;
+- the system manager loaded each unit from its own file, with no drop-ins and
+  no reload pending;
+- the manager reports the expected account, limits and target for the service,
+  and the expected socket settings;
+- the socket unit is enabled and active;
+- the socket is root-owned with mode 0600.
+
+A Serve route that still holds the previous target for the same home is
+replaced by that step; any other route on port 443 is refused as before. The
+owner service itself is unchanged.
+
+If System tools stopped after writing one unit file, the next System tools
+proposal reads the relay as `partial` and writes only the missing file. If the
+files were written but never loaded, the next run reloads the manager before it
+enables the socket. A unit file that is not exactly the one System tools writes
+is never completed or replaced (`relay_custom`). After the reload and before
+enabling the socket, System tools checks the units as the manager loaded them,
+so a drop-in or another fragment is never started.
+
+To remove the relay by hand: `systemctl disable --now
+claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
+delete the two files in `/etc/systemd/system/` (and any `.claudlobby-*`
+temporary file an interrupted run left there), then `systemctl daemon-reload`.
+Point Serve elsewhere (or reset it) first, or the route has no target.
+
+An earlier Serve request whose reply was lost stays uncertain. Its request is
+never sent again. The first later request that observes the earlier request's
+exact route on the same account, node and profile records that observation in
+the earlier receipt (`reconciled`). The earlier request keeps its state and its
+unknown causality. Later requests are then not refused because of it, even
+after the route moves to the relay. A request whose route has never been
+observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
+daemon does not stop the earlier request's route from being recognised. Status
+reports the observation as `reconciled`.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner

@@ -1444,15 +1444,17 @@ def serve_schema(value, service=False):
         require(type(value["Tun"]) is bool, "unknown_serve_schema")
 
 
-def ingress_after(old, dns, home):
+def ingress_after(old, dns, home, uid):
     value = {} if old is None else decode(canonical(old)); serve_schema(value)
     target = dns + ":443"
+    require(type(uid) is int and uid > 0, "invalid_request")
     require(not (value.get("AllowFunnel") or {}).get(target), "target_funnel_refused")
     desired_tcp = {"HTTPS": True}
-    desired_web = {"Handlers": {"/": {"Proxy": "unix:" + home + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}
+    desired_web = {"Handlers": {"/": {"Proxy": "unix:/run/claudlobby-owner-" + str(uid) + ".sock"}}}
+    prior_web = {"Handlers": {"/": {"Proxy": "unix:" + home + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}}}
     tcp = value.get("TCP") or {}; web = value.get("Web") or {}
     require("443" not in tcp or tcp["443"] == desired_tcp, "occupied_443")
-    require(all(not key.endswith(":443") or key == target and entry == desired_web for key, entry in web.items()), "occupied_443")
+    require(all(not key.endswith(":443") or key == target and entry in (desired_web, prior_web) for key, entry in web.items()), "occupied_443")
     value["TCP"] = dict(tcp); value["TCP"]["443"] = desired_tcp
     value["Web"] = dict(web); value["Web"][target] = desired_web
     return value
@@ -1532,7 +1534,7 @@ def tailscale_get(endpoint, end):
         connection.close()
 
 
-def ingress(node_key, home, deadline):
+def ingress(node_key, home, uid, deadline):
     """exact: Serve already holds exactly the route the root card would set for this
     account, on the node named, with the daemon as that card requires it; differs: a
     fact read is otherwise, or the card would refuse what Serve holds; unknown:
@@ -1540,7 +1542,7 @@ def ingress(node_key, home, deadline):
     exact says only that the card could not change Serve, not that it would succeed:
     the card also checks what this read does not or cannot (the daemon's executable,
     the current profile, the configuration's ETag, operations pending in its store,
-    the account's shell and the shape of its home)."""
+    the account's shell, the shape of its home, and whether the owner relay is in place)."""
     end = min(time.monotonic() + INGRESS_SECONDS, deadline - 5)
     try:
         if platform.system() != "Linux":
@@ -1564,7 +1566,7 @@ def ingress(node_key, home, deadline):
             return "differs"
         before = read("serve-config")
         try:
-            after = predicate["ingress_after"](before, dns, str(home))
+            after = predicate["ingress_after"](before, dns, str(home), uid)
         except predicate["Refusal"]:
             return "differs"
         return "exact" if before == after else "differs"
@@ -1595,7 +1597,7 @@ def update_execute(action, value, deadline):
                       "receipt_is_ancestor": None, "binding_sha256": None, "setup": None, "interpreter": None,
                       "update": None, **({"relation": None} if "compare_revision" in value else {})}
             if "ingress_node_key" in value:
-                answer["ingress"] = ingress(value["ingress_node_key"], home, deadline)
+                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         head, source = found["head"], found["source"]
         update = read_record(runner, env, python, found)
@@ -1612,7 +1614,7 @@ def update_execute(action, value, deadline):
                 # Last: everything above is read before this read's own time starts.
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
                 # within 20 bytes of 8192 answers unavailable, as any longer one does.
-                answer["ingress"] = ingress(value["ingress_node_key"], home, deadline)
+                answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         if action == "update":
             target = value["target_revision"]
