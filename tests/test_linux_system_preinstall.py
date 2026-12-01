@@ -1891,3 +1891,49 @@ def test_entry_worker_requires_same_responding_process_before_completion(monkeyp
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     with pytest.raises(module.Refusal, match="trial_entry_not_ready"):
         module.wait_trial_entry(chosen, approved)
+
+
+@pytest.mark.parametrize(("kind", "responds", "expected_calls"), [
+    ("workspace-entry-start", True, ["entry", "wait"]),
+    ("workspace-entry-start", False, ["entry", "wait"]),
+    ("workspace-entry-publish", True, ["workspace-entry-publish"]),
+    ("workspace-entry-unpublish", True, ["workspace-entry-unpublish"]),
+])
+def test_private_worker_probes_only_entry_start(tmp_path, monkeypatch, kind, responds, expected_calls):
+    module = payload()
+    source, value, plan = root_fixture(module, tmp_path, monkeypatch, kind)
+    record = module.execute("inspect", value, source, None)
+    record.update(state="dispatched", dispatch={"boot_id": module.boot_id()})
+    module.save(record)
+    request_id = value["request_id"]
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda _: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "inspect_trial", lambda *args: plan)
+    calls = []
+
+    def apply(selection, phase, **_):
+        assert module.load(request_id)["state"] == "running"
+        calls.append(phase)
+
+    def wait(selection, proposal):
+        assert module.load(request_id)["state"] == "running" and proposal == plan
+        calls.append("wait")
+        if not responds:
+            raise module.Refusal("trial_entry_not_ready")
+
+    def publish(current, api):
+        assert module.load(request_id)["state"] == "running"
+        calls.append(current["proposal"]["kind"])
+
+    monkeypatch.setattr(module, "apply_units", apply)
+    monkeypatch.setattr(module, "wait_trial_entry", wait)
+    monkeypatch.setattr(module, "publication_worker", publish)
+    module.private_worker(request_id, module.artifact_path(value["artifact_sha256"]), None)
+    result = module.load(request_id)
+    assert calls == expected_calls
+    if responds:
+        assert result["state"] == "completed" and result["native_returncode"] == 0
+    else:
+        assert result["state"] == "failed_partial" and result["code"] == "trial_entry_not_ready"
