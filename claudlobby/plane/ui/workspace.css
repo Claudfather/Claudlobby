@@ -595,7 +595,7 @@ button:focus-visible,textarea:focus-visible,select:focus-visible { outline:3px s
 .task-facts dd { margin:0; overflow-wrap:anywhere }
 .task-question { margin-top:18px; padding:14px; border-radius:8px; border:1px solid #d9bd78; background:#fffcf3 }
 #task-reports { margin-top:16px }
-#task-reports .thread { margin-top:10px; overflow-wrap:anywhere }
+#task-reports .thread, #task-recorded-reports .thread { margin-top:10px; overflow-wrap:anywhere }
 .detail-empty { padding:18px 0; color:var(--dim) }
 .task-detail-actions { display:flex; flex-wrap:wrap; gap:10px; margin:20px 0 8px }
 @media(max-width:650px) {

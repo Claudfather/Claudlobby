@@ -85,6 +85,7 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 DIGEST = re.compile(r"[0-9a-f]{64}")
 NODE_KEY = re.compile(r"nodekey:[0-9a-f]{64}")
 MAX_CHILD_OUTPUT = 2 * 1024 * 1024
+PREPARING = re.compile(r"prepare-[a-z0-9_]{8}")  # the names tempfile.mkdtemp gives a prepare's folder
 # The fixed directories this product's own setup guide adds beside a completed
 # preparation (commands/owner_setup_consent.py: policy, provider, account).
 SETUP_FAMILY = {"host-policy", "provider-bin", "provider-profile"}
@@ -601,7 +602,7 @@ class Runner:
     """One owner of finite child groups; the canonical flock follows children."""
     def __init__(self, deadline, descriptors=()):
         self.deadline, self.descriptors = deadline, tuple(descriptors)
-        self.active, self.drained = {}, True
+        self.active, self.drained, self.tmpdir = {}, True, None
 
     def remaining(self):
         value = self.deadline - time.monotonic() - 4
@@ -648,6 +649,8 @@ class Runner:
 
     def __call__(self, arguments, *, env, timeout=300):
         end = time.monotonic() + min(timeout, self.remaining())
+        # A prepare's children keep their temporary files inside its own folder.
+        env = env if self.tmpdir is None else {**env, "TMPDIR": self.tmpdir}
         process = subprocess.Popen([str(x) for x in arguments], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/", env=env,
             pass_fds=self.descriptors, start_new_session=True)
@@ -865,18 +868,75 @@ def paths(home, create=False, in_use=False):
     return install, data, staging
 
 
-def setup_started(family, data, staging):
+def setup_started(family, data, staging, spare=None):
     # Names only: anything beyond the inactive skeleton a preparation leaves.
     # The state directory is admitted before it is listed, so a link is never followed.
     state = data / "state"
-    return bool(names(family) & SETUP_FAMILY or names(staging) or names(data) - {"state"}
+    return bool(names(family) & SETUP_FAMILY or names(staging) - {getattr(spare, "name", None)}
+                or names(data) - {"state"}
                 or directory(state, private=True) and names(state) - {"runtime-use.lock"})
 
 
-def contents_check(install, data, staging):
+def contents_check(install, data, staging, spare=None):
     data_check(data)
-    if staging.exists() and any(staging.iterdir()):
+    if names(staging) - {getattr(spare, "name", None)}:
         raise Refusal("existing_installation", next_step="inspect")
+
+
+def staging_record(install, data, folder, revision):
+    info = folder.lstat()
+    return {"schema": 1, "purpose": "installation-preparation-staging", "uid": os.geteuid(),
+            "installation": str(install), "data_root": str(data), "revision": revision,
+            "device": info.st_dev, "inode": info.st_ino}
+
+
+def left_preparation(install, data, staging, revision):
+    # The one folder an interrupted prepare left in staging, or None. It is
+    # admitted only by its own evidence: a mkdtemp name, a real directory of this
+    # account, mode 0700, on staging's device, holding the record that prepare
+    # wrote before any child ran. The record names this account, installation,
+    # data root, folder device and inode, and the request's revision (any full
+    # commit before a receipt exists). A folder whose record is still empty, or
+    # gone, holds nothing else. Anything else is uncertain and stays.
+    try:
+        found = names(staging)
+        folder = staging / found.pop() if len(found) == 1 else None
+        if folder is None or not PREPARING.fullmatch(folder.name):
+            return None
+        info = folder.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o700 or info.st_dev != staging.lstat().st_dev):
+            return None
+        inside = names(folder)
+        if inside and "request.json" not in inside:
+            return None
+        raw = plain_file(folder / "request.json", 4096) if inside else b""
+        if not raw:
+            return folder if inside <= {"request.json"} else None
+        recorded = json.loads(raw).get("revision")
+        if (raw == json.dumps(staging_record(install, data, folder, recorded), sort_keys=True).encode()
+                and type(recorded) is str and SHA.fullmatch(recorded)
+                and (recorded == revision or not os.path.lexists(install / "preparation.json"))):
+            return folder
+    except Refusal as error:
+        if error.code != "existing_installation":  # the deadline's own refusal still ends the run
+            raise
+    except (OSError, ValueError, TypeError, UnicodeError, AttributeError):
+        pass
+    return None
+
+
+def discard(folder):
+    # The record goes last, so an interruption here still leaves the evidence.
+    for entry in folder.iterdir():
+        if entry.name != "request.json":
+            if stat.S_ISDIR(entry.lstat().st_mode):
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+    if os.path.lexists(folder / "request.json"):
+        (folder / "request.json").unlink()
+    folder.rmdir()
 
 
 def claim_paths(home):
@@ -1068,6 +1128,16 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
     temporary = Path(tempfile.mkdtemp(prefix="prepare-", dir=staging))
     identity = temporary.stat()
     try:
+        # The evidence a later prepare needs to remove this folder if this one is killed.
+        body = json.dumps(staging_record(install, data, temporary, expected["ref"]), sort_keys=True).encode()
+        record = os.open(temporary / "request.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.write(record, body) != len(body):
+                raise OSError("the staging record was not written whole")
+        finally:
+            os.close(record)
+        (temporary / "tmp").mkdir(mode=0o700)
+        runner.tmpdir = str(temporary / "tmp")
         probe = temporary / "probe"
         value = runner([str(python), "-I", "-m", "venv", str(probe)], env=env)
         if value.returncode:
@@ -1096,12 +1166,13 @@ def stage_and_prepare(install, data, staging, expected, python, runner, env, loc
         finally:
             sys.path.pop(0)
     finally:
+        runner.tmpdir = None
         if runner.drained and temporary.exists():
             current = temporary.lstat()
             if (not stat.S_ISDIR(current.st_mode) or current.st_uid != os.geteuid()
                     or (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino)):
                 raise Refusal("existing_installation", next_step="inspect")
-            shutil.rmtree(temporary)
+            discard(temporary)
 
 
 def execute(action, value, deadline):
@@ -1143,9 +1214,12 @@ def execute(action, value, deadline):
         paths(home, in_use=action == "status")
         # Read-only status tells a completed preparation that setup has since
         # used from unknown state. Prepare keeps requiring the untouched skeleton.
-        in_use = action == "status" and setup_started(family, data, staging)
+        # An interrupted prepare's own folder is not setup's use, and the next
+        # prepare removes it once nothing is refused.
+        spare = left_preparation(install, data, staging, revision)
+        in_use = action == "status" and setup_started(family, data, staging, spare)
         if not in_use:
-            contents_check(install, data, staging)
+            contents_check(install, data, staging, spare)
         state = inspect(install, data, expected, python, runner, env, in_use=in_use)
         binding_hash = bound(expected)
         if action == "status":
@@ -1155,6 +1229,10 @@ def execute(action, value, deadline):
                 return ("recorded_in_use" if in_use else "recorded_complete", "none", "continue_onboarding", True,
                         revision, uid, binding_hash)
             return "incomplete", "preparation_incomplete", "resume_same", False, revision, uid, binding_hash
+        if spare is not None:
+            if left_preparation(install, data, staging, revision) != spare:
+                raise Refusal("existing_installation", next_step="inspect")
+            discard(spare)
         if state is None or not state["complete"]:
             directory(data, private=True, create=True)
             directory(staging, private=True, create=True)
@@ -1213,7 +1291,7 @@ def installed(home, python, runner, env):
         state = receipt(record, binding(install, data, value["ref"], python))
         if not state["complete"]:
             raise Refusal("not_prepared")
-        touched = setup_started(family, data, staging)
+        touched = setup_started(family, data, staging, left_preparation(install, data, staging, value["ref"]))
         if touched:
             in_use_data_check(data)
         else:

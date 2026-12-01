@@ -619,7 +619,8 @@ def test_initialize_refuses_existing_active_or_recovery_state_without_overwrite(
     assert not (store.root / "state/config.json").exists() or evidence == "config.json"
 
 
-def test_existing_update_includes_added_native_consumer_in_original_scope(initial_store, monkeypatch):
+@pytest.mark.parametrize("completed_legacy", [False, True])
+def test_existing_update_includes_added_native_consumer_in_original_scope(initial_store, monkeypatch, completed_legacy):
     store = initial_store
     store.record = None
     placement = {"manager": "Linux", "domain": "", "directory": str(store.root / "units")}
@@ -635,11 +636,15 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     monkeypatch.setattr(operation, "validate_candidate_consumers", lambda *_, baseline: None if baseline is None else pytest.fail("unexpected conversion baseline"))
     monkeypatch.setattr(operation, "_schema", lambda *_: operation.SQL_SCHEMA_VERSION)
     added = {"kind": "added", "target": "new.service", "phase": "producers"}
+    resident = {"target": "existing.service", "manager": "Linux", "installed": [{"path": "/units/existing.service"}]}
+    if completed_legacy:
+        store.record = {"phase": "done", "request_id": "previous-request",
+                        "scope": operation.consumer_scope([resident, added])}
     def freeze(current, native, directory, *, candidate_snapshot, rendered, baseline):
         assert baseline is None
         assert current == previous and candidate_snapshot == candidate
         assert rendered.fingerprint == "render"
-        return [added]
+        return [resident, added]
     monkeypatch.setattr(operation, "freeze_service_intent", freeze)
     def prepare(target, *, config_fingerprint, scope, request_id):
         store.record = {"phase": "prepare", "target": target, "config_fingerprint": config_fingerprint,
@@ -652,7 +657,9 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
                                          Path("/python"), "same-request")
     assert result["previous_config"] == "previous"
     assert result["consumers"]["new.service"]["intent"] == added
-    assert result["scope"] == operation.consumer_scope([added])
+    bound = {**resident, "parking_request": "same-request"}
+    assert result["consumers"]["existing.service"]["intent"] == bound
+    assert result["scope"] == operation.consumer_scope([bound, added])
 
 
 def test_initialize_preserves_canonical_owner_preparation(initial_store):
@@ -916,12 +923,15 @@ def test_committing_owned_database_refuses_retired_changed_source(initial_store,
         operation._fresh_root(store, store.load(), committed=True)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("changed", [False, True])
-def test_conversion_last_check_reuses_original_evidence_and_native_scope(monkeypatch, changed):
+def test_conversion_last_check_reuses_original_evidence_and_native_scope(monkeypatch, changed, legacy):
     from claudlobby.update_services import consumer_scope
     data = record()
-    original = [{"target": "original.timer", "saved_native": "enabled loaded inactive"}]
-    data["scope"] = consumer_scope(original)
+    original = [{"target": "original.timer", "saved_native": "enabled loaded inactive",
+                 "manager": "Linux", "installed": [{"path": "/units/original.timer"}]}]
+    frozen = original if legacy else [{**original[0], "parking_request": data["request_id"]}]
+    data["scope"] = consumer_scope(frozen)
     data["native_install_directory"] = "/units"
     store = Store(data)
     baseline = object()

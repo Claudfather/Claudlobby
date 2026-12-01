@@ -12,10 +12,11 @@ import os
 from pathlib import Path
 import platform
 import shlex
+import stat
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
-from .git_update import UpdateError, _sync
+from .git_update import UpdateError, _sync, healthy_done
 from .supervision_inventory import (
     FileSnapshot, collect_enrollment, is_unit_template, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
@@ -31,6 +32,14 @@ def _hash(value):
 def consumer_scope(rows):
     """Consent binds immutable intent, never mutable progress."""
     return {row["target"]: _hash(row) for row in rows}
+
+
+def bind_native_parking(rows, request_id, *, frozen_scope=None):
+    """Keep legacy scope on resume; bind newly frozen Linux parking to its owner."""
+    if frozen_scope is not None and consumer_scope(rows) == frozen_scope:
+        return rows
+    return [dict(row, parking_request=request_id) if row.get("manager") == "Linux"
+            and row.get("installed") else row for row in rows]
 
 
 def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
@@ -284,6 +293,48 @@ def _darwin(adapter, row):
 
 def _park_path(store, row):
     return store.work / "native" / _hash(row)
+
+
+def retire_native_parking(store, record):
+    """Retire only the verified before-images of a finished request."""
+    store._assert_locked()
+    stage_error = record.get("stage_error")
+    if isinstance(stage_error, dict) and stage_error.get("stage") == "retire-render":
+        # A retirement interruption did not undo the completed native restore.
+        record = {**record, "stage_error": None}
+    if not healthy_done(record):
+        return
+    directory = store.work / "native"
+    if (directory.resolve() != directory or not directory.is_dir()
+            or directory.stat().st_uid != os.getuid()):
+        return
+    for target, progress in record.get("consumers", {}).items():
+        if (progress.get("park") != "done" or progress.get("restore") != "done"
+                or not progress.get("publication_complete")):
+            continue
+        row = progress["intent"]
+        if row.get("parking_request") != record["request_id"] or row["target"] != target:
+            continue
+        digest = _hash(row)
+        if record["scope"].get(target) != digest:
+            continue
+        saved = row["installed"][0]
+        if saved["link"] is not None:
+            continue  # Restore returned the symlink to its native directory.
+        parked = directory / digest
+        try:
+            info = parked.lstat()
+        except FileNotFoundError:
+            continue
+        expected = _content(saved)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != saved["mode"] or info.st_size != len(expected)):
+            continue
+        with parked.open("rb") as stream:
+            if stream.read(len(expected) + 1) != expected:
+                continue
+        parked.unlink()
+        _sync(directory)
 
 
 def _park(store, record, progress, row):

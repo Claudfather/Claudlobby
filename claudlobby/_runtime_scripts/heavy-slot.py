@@ -78,11 +78,13 @@ runs a headless render through its render profile:
     scope's keeper, the process systemd-run starts in the scope, holds the
     kernel's parent-death signal, so a runner killed outright (SIGKILL) still
     takes its render with it, and records the kill as the runner would. The
-    record and the events say how the run ended (done, refused or killed) and
-    what it measured. After a kill no render starts for 30 minutes, and two
-    kills in one local day hold renders until someone lifts the hold: the
-    runner refuses both itself, from the render record (exit 75 for the 30
-    minutes, 2 for a hold). Linux only.
+    keeper first sets the kernel's no_new_privs flag on itself, so nothing it
+    starts, the job included, gains privileges through a setuid or setgid
+    program or a file's capabilities. The record and the events say how the
+    run ended (done, refused or killed) and what it measured. After a kill no
+    render starts for 30 minutes, and two kills in one local day hold renders
+    until someone lifts the hold: the runner refuses both itself, from the
+    render record (exit 75 for the 30 minutes, 2 for a hold). Linux only.
 
 ``lift-hold --by NAME [--reason TEXT]``
     Lifts a render hold. Only the fleet's manager, or the operator from a
@@ -2391,6 +2393,18 @@ def _arm_parent_death(signum: int) -> bool:
         return False
 
 
+def _set_no_new_privs() -> bool:
+    """PR_SET_NO_NEW_PRIVS: from now on no exec by this process, or by anything
+    it starts, gains privileges: setuid and setgid bits and file capabilities
+    no longer apply. Every child inherits the flag, and nothing can clear it."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(38, 1, 0, 0, 0) == 0  # 38 is PR_SET_NO_NEW_PRIVS
+    except (ImportError, OSError, AttributeError):
+        return False
+
+
 def _stat_fields(pid: int) -> Optional[Tuple[int, int, int]]:
     """(parent pid, process group, start time) of a live process; None once it is
     gone or a zombie."""
@@ -3028,13 +3042,15 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
 def cmd_keep(args: List[str]) -> int:
     """`_keep UNIT REPORT_FD SLOT_FD RUNNER_PID -- ARGV`: the render scope's
     keeper, the process systemd-run starts inside the scope (the render profile's
-    own step, never run by hand). It arms the kernel's parent-death signal,
-    reports its scope to the runner, starts the job with the session bus cut, and
-    reports how the job ended. If the runner dies first, however it died, the
-    kernel sends this process SIGTERM: it kills the job, records the kill where
-    the runner would have (the slot's file, the render record and the plane), and
-    kills the whole scope, itself included: a render never outlives its
-    watchdog."""
+    own step, never run by hand). It first sets the kernel's no_new_privs flag
+    on itself, so nothing it starts gains privileges through a setuid or setgid
+    program or a file's capabilities. Then it arms the kernel's parent-death
+    signal, reports its scope to the runner, starts the job with the session bus
+    cut, and reports how the job ended. If the runner dies first, however it
+    died, the kernel sends this process SIGTERM: it kills the job, records the
+    kill where the runner would have (the slot's file, the render record and the
+    plane), and kills the whole scope, itself included: a render never outlives
+    its watchdog."""
     try:
         unit, report_fd, slot_fd, runner = args[0], int(args[1]), int(args[2]), int(args[3])
         if args[4] != "--" or not args[5:]:
@@ -3130,6 +3146,10 @@ def cmd_keep(args: List[str]) -> int:
         finally:
             kill_scope()
 
+    if not _set_no_new_privs():
+        say({"error": "the kernel's no_new_privs flag could not be set, so a setuid "
+                      "program the render ran could gain privileges"})
+        return 125
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, on_signal)
     if not _arm_parent_death(signal.SIGTERM):

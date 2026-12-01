@@ -298,16 +298,17 @@ def test_existing_preflight_policy_runs_through_injected_runner(tmp_path):
     assert all(command[:2] == ["git", "--no-optional-locks"] for command in commands)
 
 
-@pytest.fixture
-def local_install_source(tmp_path):
-    """Exact reviewed source plus a real tiny wheel; no remote network or host install."""
+@pytest.fixture(scope="module")
+def local_install_source(tmp_path_factory):
+    """Share the read-only fetch source and wheel; each test owns its install."""
     import shutil
     from tests.test_git_update import _tiny_wheel
-    remote = tmp_path / "public-source-fixture"; remote.mkdir()
+    root = tmp_path_factory.mktemp("host-install-source")
+    remote = root / "public-source-fixture"; remote.mkdir()
     (remote / "claudlobby").mkdir()
     for name in ("bootstrap.py", "installation.py", "git_update.py", "__init__.py"):
         shutil.copyfile(ROOT / "claudlobby" / name, remote / "claudlobby" / name)
-    wheels = tmp_path / "wheels"; wheels.mkdir()
+    wheels = root / "wheels"; wheels.mkdir()
     (remote / "requirements-runtime.lock").write_bytes(_tiny_wheel(wheels, "1.0"))
     def git(*arguments):
         result = subprocess.run(["/usr/bin/git", "-c", "user.name=Fixture", "-c",
@@ -319,7 +320,7 @@ def local_install_source(tmp_path):
     return remote, wheels, git("rev-parse", "HEAD")
 
 
-def invoke_fixture(tmp_path, home, local_install_source, action, *, fail_download=False):
+def invoke_fixture(tmp_path, home, local_install_source, action, *, fail_download=False, crash=""):
     remote, wheels, revision = local_install_source
     driver = tmp_path / "fixture-driver.py"
     # Separate interpreter: the payload must import only its newly verified stage.
@@ -331,7 +332,24 @@ from pathlib import Path
 body=Path(sys.argv[1]).read_text().split("# BEGIN EMBEDDED PYTHON\\n",1)[1].split("# END EMBEDDED PYTHON\\n",1)[0]
 m=types.ModuleType("isolated_operation");exec(compile(body,sys.argv[1],"exec"),m.__dict__)
 home=Path(sys.argv[2]);remote=sys.argv[3];wheels=sys.argv[4];action=sys.argv[5];fail=sys.argv[6]=="1"
+crash=sys.argv[7]
 python=Path(sys.executable).resolve()
+def die(): os.kill(os.getpid(),9)
+# A crash point kills this process as a lost connection would: no finally runs.
+if crash=="created":
+ made=m.tempfile.mkdtemp
+ m.tempfile.mkdtemp=lambda **k:(made(**k),die())
+if crash=="recording":
+ write=m.os.write
+ m.os.write=lambda fd,data:die() if bytes(data).startswith(b'{"data_root":') else write(fd,data)
+if crash in ("published","discarding","emptied"):
+ def discard(folder):
+  if crash!="published":
+   for e in folder.iterdir():
+    if e.name=="probe" or crash=="emptied" and e.name!="request.json": m.shutil.rmtree(e)
+   if crash=="emptied": (folder/"request.json").unlink()
+  die()
+ m.discard=discard
 m.account_profile=lambda uid: home
 m.independent_python=lambda: python
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
@@ -340,6 +358,11 @@ class LocalRunner(original):
  def __call__(self,args,*,env,timeout=300):
   args=[str(a) for a in args]
   assert env==m.fixed_environment(home), env
+  if crash=="probe" and "venv" in args and args[-1].endswith("/probe"): die()
+  if crash=="fetch" and "fetch" in args: die()
+  if crash=="download" and "download" in args: die()
+  if crash=="child" and "download" in args:
+   args=["/bin/sh","-c",'mktemp -d "$TMPDIR/pip-XXXXXX" >/dev/null && kill -KILL $PPID']
   if action=="status":
    assert args[0]=="/usr/bin/git" and not any(a in args for a in ("fetch","init","checkout")),args
   if "fetch" in args:
@@ -354,7 +377,7 @@ m.Runner=LocalRunner
 raise SystemExit(m.main(action))
 ''')
     return subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home),
-        str(remote), str(wheels), action, "1" if fail_download else "0"],
+        str(remote), str(wheels), action, "1" if fail_download else "0", crash],
         input=frame(source_revision=revision, expected_uid=os.getuid()),
         env=constructed_env(PATH="/nonexistent", HOME=str(tmp_path / "untrusted-home"),
             GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="url.file:///invalid/.insteadOf",
@@ -1431,7 +1454,7 @@ def test_the_shell_answers_each_update_action_in_its_own_names(tmp_path, action,
                                              "schema_version": 1, "state": "unavailable"}
 
 
-def test_update_status_on_an_absent_computer(tmp_path, local_install_source):
+def test_update_status_on_an_absent_computer(tmp_path):
     home = tmp_path / "account"; home.mkdir(mode=0o700)
     before = snapshot(home)
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())

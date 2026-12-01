@@ -10,14 +10,17 @@ from __future__ import annotations
 import json
 import multiprocessing as mp
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from claudlobby.plane import emit_api
 from claudlobby.plane.db import connect, db_path
 from claudlobby.plane.emit_api import emit
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.migrations import migrate
+from claudlobby.plane.queue_paths import spool_path
 
 
 def _mk_request(i: int) -> dict:
@@ -75,20 +78,37 @@ def test_25_writer_burst_loses_nothing(tmp_path: Path):
     assert orphans == 0   # round-2 F1: ledger↔family 1:1 holds under load
 
 
-def test_busy_lock_leads_to_spool_not_loss(tmp_path: Path):
-    conn = connect(db_path(tmp_path))
-    migrate(conn)
+def test_busy_lock_leads_to_spool_not_loss(tmp_path: Path, monkeypatch):
+    path = db_path(tmp_path)
+    with closing(connect(path)) as conn:
+        migrate(conn)
     ensure_host_uid(tmp_path / "state")
-    # Hold an exclusive write lock from a raw connection with NO busy_timeout,
-    # long enough that emit's 5s busy_timeout expires:
-    blocker = sqlite3.connect(db_path(tmp_path))
-    blocker.execute("PRAGMA busy_timeout = 0")
-    blocker.execute("BEGIN EXCLUSIVE")
-    outcome = emit(tmp_path, _mk_request(1))
+
+    attempts = 0
+
+    def connect_with_short_timeout(path: Path, **kwargs) -> sqlite3.Connection:
+        nonlocal attempts
+        attempts += 1
+        conn = connect(path, **kwargs)
+        conn.execute("PRAGMA busy_timeout = 1")
+        return conn
+
+    # Keep a real write lock through every retry and shorten only the waits.
+    monkeypatch.setattr(emit_api, "connect", connect_with_short_timeout)
+    monkeypatch.setattr(emit_api, "LOCK_RETRY_BACKOFF_S", 0.001)
+    request = _mk_request(1)
+    with closing(sqlite3.connect(path, timeout=0)) as blocker:
+        blocker.execute("BEGIN EXCLUSIVE")
+        outcome = emit(tmp_path, request)
+
+    assert attempts == emit_api.LOCK_RETRY_ATTEMPTS > 1
     assert outcome.status == "spooled"
-    blocker.rollback()
-    blocker.close()
-    conn.close()
+    assert outcome.detail is not None
+    spool_files = list(spool_path(tmp_path).glob("*.json"))
+    assert spool_files == [Path(outcome.detail)]
+    entry = json.loads(spool_files[0].read_text())
+    assert entry["event_ids"] == [outcome.event_id]
+    assert [item["payload"] for item in entry["requests"]] == [request["payload"]]
 
 
 def test_disk_full_spools(tmp_path: Path):
