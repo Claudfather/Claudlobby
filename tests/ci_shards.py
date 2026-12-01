@@ -65,11 +65,11 @@ SKIP_CEILINGS = {
     # render's scope is asked to start, through a systemd-run stand-in, and only
     # a Linux host's render reaches systemd-run. 153 from #3242: three more tests
     # in that file read the flag a render's keeper sets with prctl, one of them
-    # with a browser started under it, and only Linux has the flag. 177 from
-    # #3221: twenty-four tests of a render's proxy read /proc, the kernel's
+    # with a browser started under it, and only Linux has the flag. 184 from
+    # #3221: thirty-one tests of a render's proxy read /proc, the kernel's
     # parent-death signal or the address-space limit (RLIMIT_AS), or start a
     # render's scope, and only Linux has them.
-    "supported (macos-latest, py3.11)": 177,
+    "supported (macos-latest, py3.11)": 184,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests

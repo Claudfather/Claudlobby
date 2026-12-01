@@ -3616,7 +3616,12 @@ _BROWSER_SWITCHES_EMPTY_INERT = ("load-extension", "disable-extensions-except")
 # line carries the browser's switches.
 _TRIP_RUNNERS = frozenset(("env", "timeout", "nice", "ionice", "stdbuf", "time", "nohup",
                            "xvfb-run", "uv", "poetry", "pipenv", "pdm", "hatch", "flock"))
-TRIP_UNREAD = "the job ended before its browser's command line was read"
+TRIP_UNREAD = "the job ended ({}) before its browser's command line was read"
+
+
+def _job_status(code) -> str:
+    """How a job ended, as a stop's reading names it: its exit status, or its signal."""
+    return f"signal {-code}" if isinstance(code, int) and code < 0 else f"exit {code}"
 
 
 def _cmdline(pid: int) -> Optional[List[str]]:
@@ -3900,7 +3905,7 @@ class _Render:
                     self.stop = ("keeper", "the scope's keeper ended before its job did")
         if (self.stop is None and self.trip is not None and not self.trip.judged
                 and "pid" in report and "exit" in report):
-            self.stop = ("reach", TRIP_UNREAD)
+            self.stop = ("reach", TRIP_UNREAD.format(_job_status(report["exit"])))
         if scope.cgroup is not None:
             if self.stop is None:  # done: anything still in the scope was left behind
                 scoped, live = scope.members()
@@ -4406,9 +4411,11 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
 
 def _ended(child, group: _Group, lines: dict, trip: Optional[_Tripwire]):
     """A plain run's job that ended on its own, as _watch returns it: a page render's
-    job whose browser was never read ends on line reach."""
+    job whose browser was never read ends on line reach, the reading naming the job's
+    own exit."""
     if trip is not None and not trip.judged:
-        return _stopped(child, group, lines, "reach", TRIP_UNREAD)
+        return _stopped(child, group, lines, "reach",
+                        TRIP_UNREAD.format(_job_status(child.returncode)))
     return child.returncode, None
 
 

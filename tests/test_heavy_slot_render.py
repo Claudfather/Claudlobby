@@ -1579,15 +1579,18 @@ def test_a_process_whose_executable_is_a_browser_is_read_whatever_it_calls_itsel
 
 
 @needs_linux
-def test_a_job_that_ends_before_its_browser_is_read_does_not_end_done(rs, pages):
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_job_that_ends_before_its_browser_is_read_does_not_end_done(rs, pages, code):
     """The window rule waits 3 s for a browser's line; a job that ends sooner, its browser
-    never read, is stopped on the same line, not passed as done."""
+    never read, is stopped on the same line, not passed as done, and the reading names
+    the job's own exit."""
     (a, _), _ = pages
-    _stub(rs, "chromium", "#!/bin/sh\nexit 0\n")
+    _stub(rs, "chromium", f"#!/bin/sh\nexit {code}\n")
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
     assert r.returncode == EX_STOPPED, r.stderr
     assert _record(rs)["stop"] == {
-        "line": "reach", "reading": "the job ended before its browser's command line was read"}
+        "line": "reach",
+        "reading": f"the job ended (exit {code}) before its browser's command line was read"}
 
 
 @needs_linux
@@ -1662,3 +1665,47 @@ def test_a_runner_s_line_does_not_count_as_its_browser_s(rs, pages):
     assert r.returncode == EX_STOPPED, r.stderr
     assert _record(rs)["stop"] == {
         "line": "reach", "reading": "no browser command line could be read within 3 s of the job's start"}
+
+
+@needs_linux
+@pytest.mark.parametrize("switch", ["--load-extension=/x", "--disable-extensions-except=/x"])
+@pytest.mark.parametrize("form", ["argv", "title"])
+def test_an_extension_switch_with_a_list_stops_a_render(rs, pages, switch, form):
+    """Only an empty list loads nothing: a list with a path in it stops the render, read
+    word by word or from a rewritten title."""
+    (a, _), _ = pages
+    if form == "argv":
+        _browser(rs, switch)
+    else:
+        _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+                              f'exec -a "/usr/lib/chromium/chromium $* {switch}" "$STUB_DIR/real/chromium" '
+                              '< <(sleep 30)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="30")
+    assert r.returncode == EX_STOPPED, r.stderr
+    name = switch.split("=")[0]
+    assert _record(rs)["stop"] == {"line": "reach",
+                                   "reading": f"the browser runs with {name}, which the render does not set"}
+
+
+@needs_linux
+def test_a_job_that_ends_before_its_browser_is_read_in_its_scope_is_stopped(rs, user_scope, pages):
+    """The scope's own end rule: the keeper reports the job's exit before any browser line
+    was judged, and the render stops on line reach, the reading naming that exit."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", "#!/bin/sh\nexit 3\n")
+    r = _render(rs, "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach", "reading": "the job ended (exit 3) before its browser's command line was read"}
+
+
+@needs_linux
+def test_a_browser_whose_executable_cannot_be_read_is_told_by_its_first_word(rs, pages):
+    """A process that is not dumpable hides /proc/PID/exe: the runner then goes by the
+    line's first word, so a browser named so is read and the render runs."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nexec -a chromium python3 -I -c "import ctypes, time; '
+                          'ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); time.sleep(4)" "$@"\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs)
