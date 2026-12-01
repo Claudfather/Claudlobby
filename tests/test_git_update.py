@@ -353,17 +353,18 @@ def test_status_view_leads_with_phase_and_target_and_leaves_out_what_grows_with_
     from claudlobby.git_update import status_view
     small, large = _with_units(STATUS_RECORD, 3), _with_units(STATUS_RECORD, 1000)
     texts = [json.dumps(status_view(record, written_at="2026-11-07T18:54:55Z")) for record in (small, large)]
-    for text, record in zip(texts, (small, large)):
+    for text, record, errors in zip(texts, (small, large), (dict.fromkeys(small["health_errors"]), 1000)):
         assert text.startswith('{"update": {"phase": "restore", "target": "' + "a" * 40 + '", ')
         view = json.loads(text)
-        assert view["update"] == {key: value for key, value in record.items() if key not in BULKY}
+        assert view["update"] == {**{key: value for key, value in record.items() if key not in BULKY},
+                                  "health_errors": errors}
         assert view["record_written_at"] == "2026-11-07T18:54:55Z" and view["read_only"] is True
         assert view["full_record"] == "claudlobby host update status --full"
     # 1,000 units make 3 MB of record, a health error each 0.3 MB of it, and add only the digits of
     # their counts to the status.
     assert _bytes(large) > 3_000_000 and _bytes(large["health_errors"]) > 300_000
     assert len(texts[1].encode()) < 6000
-    assert 0 < len(texts[1]) - len(texts[0]) < 64
+    assert abs(len(texts[1]) - len(texts[0])) < 100
     omitted = json.loads(texts[1])["omitted"]
     assert omitted == {
         "candidate_config": {"bytes": _bytes(large["candidate_config"]), "fleets": 1, "owned_outputs": 1000,
@@ -383,6 +384,32 @@ def test_status_view_leads_with_phase_and_target_and_leaves_out_what_grows_with_
         "phase", "target", *sorted(set(STATUS_RECORD) - {"phase", "target"}))},
         "record_written_at": None, "read_only": True}
     assert status_view(None) == {"read_only": True, "update": None}
+
+
+def test_compact_health_preserves_exact_maps_or_names_at_its_byte_limit():
+    from claudlobby.git_update import status_view
+    def compact(errors):
+        return status_view({**STATUS_RECORD, "health_errors": errors})["update"]["health_errors"]
+    name = "example-é.service"
+    detail = "x" * (1024 - _bytes({name: ""}))
+    assert compact({name: detail}) == {name: detail}
+    assert compact({name: detail + "x"}) == {name: None}
+    name += "x" * (1024 - _bytes({name: None}))
+    assert compact({name: detail}) == {name: None}
+    assert compact({name + "x": detail}) == 1
+
+
+def test_browser_status_counts_serialized_bytes_and_refuses_an_incomplete_error_list():
+    from claudlobby.git_update import _BROWSER_STATUS_BYTES, browser_status
+    record = {**STATUS_RECORD, "health_errors": {"unit-é": "detail"}}
+    space = _BROWSER_STATUS_BYTES - len(browser_status(record).encode()) - 1
+    name = "unit-é" + "x" * space
+    record["health_errors"] = {name: "detail"}
+    exact = browser_status(record).encode() + b"\n"
+    assert len(exact) == _BROWSER_STATUS_BYTES and json.loads(exact)["update"]["health_errors"] == {name: None}
+    record["health_errors"] = {name + "x": "detail"}
+    with pytest.raises(UpdateError, match="exceeds its output limit"):
+        browser_status(record)
 
 
 def test_status_time_is_the_record_save_only_when_the_record_held_still(update, monkeypatch):
@@ -431,7 +458,8 @@ def test_status_through_the_stable_cli_is_compact_and_full_prints_the_whole_reco
     assert len(full.stdout.encode()) > 800_000 and len(compact.stdout.encode()) < 4096
     assert compact.stdout.startswith('{"update": {"phase": "prepare", "target": "' + target + '", ')
     view = json.loads(compact.stdout)
-    assert view["update"] == {key: value for key, value in record.items() if key not in BULKY}
+    assert view["update"] == {**{key: value for key, value in record.items() if key not in BULKY},
+                              "health_errors": errors}
     assert view["omitted"]["consumers"]["units"] == view["omitted"]["scope"]["units"] == 200
     assert view["omitted"]["health_errors"] == {"bytes": _bytes(errors), "units": 2}
     saved = (installation.data_root / "state/update.json").stat().st_mtime_ns // 1_000_000_000
@@ -440,7 +468,36 @@ def test_status_through_the_stable_cli_is_compact_and_full_prints_the_whole_reco
     refused = door("apply", "--full")
     assert refused.returncode == 6 and refused.stdout == ""
     assert refused.stderr.endswith("claudlobby update: --full applies only to read-only update inspection\n")
+    for arguments in (("apply",), ("continue",), ("recovery",), ("status", "--full")):
+        refused = door(*arguments, "--browser-status")
+        assert refused.returncode == 6 and not refused.stdout
+        assert "--browser-status applies only to status without --full" in refused.stderr
     assert read_update(installation) == record
+
+
+@pytest.mark.parametrize("flags", [(), ("--browser-status",), ("--full",)], ids=["compact", "browser", "full"])
+def test_status_refuses_duplicate_retained_fields(update, flags):
+    installation, _, target, _ = update
+    door = _installed_door(installation)
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        record.update(phase="done", maintenance=False, config_committed=True,
+                      health_errors={"example.service": "failed"})
+        store.save(record)
+    unique = door("status", *flags)
+    assert unique.returncode == 0, unique.stderr
+    assert list(json.loads(unique.stdout)["update"]["health_errors"]) == ["example.service"]
+
+    path = installation.data_root / "state/update.json"
+    original = path.read_bytes()
+    for corrupt in (original[:-1] + b',"health_errors":{}}',
+                    original.replace(b'"example.service":"failed"', b'"example.service":"failed","example.service":""')):
+        assert corrupt != original
+        path.write_bytes(corrupt)
+        refused = door("status", *flags)
+        assert refused.returncode == 6 and refused.stdout == ""
+        assert refused.stderr == "claudlobby update: current update record cannot be read\n"
+        assert path.read_bytes() == corrupt
 
 
 def test_recovery_full_prints_the_whole_record_through_the_stable_cli(update):

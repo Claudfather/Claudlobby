@@ -1233,7 +1233,7 @@ class LocalRunner(original):
    code,out,*left=updater[key]
    if left: Path(left[0][0]).write_text(left[0][1])
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
-  assert not launcher or args[9:]==["status","--full","--json"], args
+  assert not launcher or args[9:]==["status","--browser-status","--json"], args
   return super().__call__(args,env=env,timeout=timeout)
 m.Runner=LocalRunner
 raise SystemExit(m.update_main(action))
@@ -1247,7 +1247,7 @@ def update_frame(**value):
 
 def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent"):
     """One update action against the fixture preparation. The real launcher answers
-    `host update status --full --json`; `updater` stands in for `host update apply|continue`,
+    `host update status --browser-status --json`; `updater` stands in for `host update apply|continue`,
     or for one status read named by its whole arguments."""
     driver, log = tmp_path / "update-driver.py", tmp_path / "children.jsonl"
     driver.write_text(UPDATE_DRIVER)
@@ -1295,6 +1295,8 @@ def _record(home, revision, kind="update", **changes):
     with updater.UpdateStore(installation) as store:
         record = prepare(store, revision)
     record.update({"phase": "quiesce", **changes})
+    if record["phase"] == "done":
+        record.setdefault("health_errors", {})
     if kind in {"start", "first_team"}:
         record["initialization_scope"] = {"directory": str(home / "native"), "manifests": (
             [] if kind == "start" else [str(home / "authored-team/fleet.yaml")])}
@@ -1507,7 +1509,7 @@ def test_update_status_reads_the_recorded_and_installed_revisions(tmp_path, loca
     assert answer["update"] is None and snapshot(home) == before
     # The record is the updater's own read, through the launcher's update route.
     assert [child["args"][5:] for child in children if child["launcher"]] == [
-        ["--root", str(family / "data"), "host", "update", "status", "--full", "--json"]]
+        ["--root", str(family / "data"), "host", "update", "status", "--browser-status", "--json"]]
     for compare, relation in ((revision, "same"), ("f" * 40, "other")):
         result, answer, _children = invoke_update(tmp_path, home, "update-status",
                                                   update_frame(compare_revision=compare))
@@ -1553,20 +1555,85 @@ RECORDS = {
 }
 
 
-def test_update_status_reads_an_updater_from_before_full(tmp_path, local_install_source):
-    """An updater installed before #2914 has no --full: argparse exits 2, and `status --json`
-    prints the whole record. The read asks again without --full and reports that record."""
+@pytest.mark.parametrize("supports_full", [False, True])
+def test_update_status_negotiates_older_updaters(tmp_path, local_install_source, supports_full):
+    """Only exit 2 advances to the next older read-only spelling."""
     _remote, _wheels, revision = local_install_source
     home, _family = _prepared(tmp_path, local_install_source, setup="started")
     record = _record(home, revision, "start", phase="done", job_dispatch={"state": "finished", "attempt": 1},
                      health_errors={"b.service": "x", "a.timer": "y"})
     whole = json.dumps({"read_only": True, "update": record}, sort_keys=True) + "\n"
-    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), updater={
-        "status --full --json": [2, ""], "status --json": [0, whole]})
+    reads = [["status", "--browser-status", "--json"], ["status", "--full", "--json"]]
+    if not supports_full:
+        reads.append(["status", "--json"])
+    responses = {" ".join(args): [2, ""] for args in reads[:-1]}
+    responses[" ".join(reads[-1])] = [0, whole]
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), updater=responses)
     assert result.returncode == 0, answer
     assert answer["update"]["health_errors"] == ["a.timer", "b.service"]
     assert answer["update"]["failed"] is True
-    assert _launched(children, "status") == [["status", "--full", "--json"], ["status", "--json"]]
+    assert _launched(children, "status") == reads
+
+
+def test_published_status_reader_cannot_miss_health_errors():
+    # 8bcf4716 reads only status --json's inner update and passes it to summary.
+    # Its complete map yields the original failure names. Its shape check
+    # refuses a count or unknown health when a complete map cannot be shown.
+    from claudlobby.git_update import status_view
+    module = payload()
+    record = {**SUMMARY_BASE, "phase": "done"}
+    for errors in ({}, {"example.service": "refused"}, {"example.service": "e" * 2048}):
+        update = module.summary(status_view({**record, "health_errors": errors})["update"])
+        assert update["health_errors"] == sorted(errors)
+        assert update["failed"] is bool(errors) and module.unfinished(update) is bool(errors)
+        assert module.continue_refusal(update, REQUEST_ID) == (None if errors else "nothing_to_continue")
+    for changes in ({}, {"health_errors": []}, {"health_errors": {f"unit-{n}.service": "x" for n in range(200)}}):
+        with pytest.raises(module.Refusal, match="unavailable"):
+            module.summary(status_view({**record, **changes})["update"])
+
+
+def test_browser_status_at_and_above_the_full_record_child_limit(tmp_path, local_install_source):
+    from tests.test_git_update import _with_units
+    _remote, _wheels, revision = local_install_source
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    module = payload()
+    python = Path(sys._base_executable).resolve()
+    found = {"install": family / "install", "data": family / "data"}
+    base = _record(home, revision, phase="restore", job_dispatch={"state": "entered", "attempt": 1})
+    record = _with_units(base, 500)
+    record["health_errors"] = {"unit-0001.service": "restore refused"}
+    record["consumers"]["unit-0000.service"]["restore"] = "done"
+    record["consumers"]["unit-0001.service"]["restore"] = "done"  # still has a restore error
+    record["runtime_wait"] = {"holders": []}
+    record["runtime_waits"] = [{"outcome": "refused"}]
+    record["stage_error"] = {"stage": "restore", "detail": "unit failed to restore"}
+    size = len(json.dumps({"update": record, "read_only": True}, sort_keys=True)) + 1
+    assert size < module.MAX_CHILD_OUTPUT
+    per_unit, remainder = divmod(module.MAX_CHILD_OUTPUT - size, len(record["consumers"]))
+    for index, row in enumerate(record["consumers"].values()):
+        row["intent"]["properties"] += "x" * (per_unit + (index < remainder))
+    for extra in (0, 1):
+        record["consumers"]["unit-0000.service"]["intent"]["properties"] += "x" * extra
+        _rewrite(home, record)
+        original = (found["data"] / "state/update.json").read_bytes()
+        runner = module.Runner(time.monotonic() + 20)
+        def inspect(*flags):
+            return module.launch(runner, constructed_env(), python, found, "status", *flags, "--json")
+        if extra:
+            with pytest.raises(module.Refusal):
+                inspect("--full")
+        else:
+            full = inspect("--full")
+            assert full.returncode == 0 and len(full.stdout) == module.MAX_CHILD_OUTPUT
+            assert json.loads(full.stdout)["update"] == record
+        brief = inspect("--browser-status")
+        assert brief.returncode == 0 and len(brief.stdout) < 1024
+        result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
+        update = answer["update"]
+        assert result.returncode == 0 and _launched(children) == [["status", "--browser-status", "--json"]]
+        assert update == module.summary(record) and update["request_id"] == base["request_id"]
+        assert update["units"] == {"done": 1, "total": 500} and update["failed"]
+        assert (found["data"] / "state/update.json").read_bytes() == original
 
 
 @pytest.mark.parametrize("name", sorted(RECORDS))
@@ -1613,7 +1680,7 @@ PROGRESS = {
     "stage": ({"phase": "restore", "stage_error": {"stage": "restore", "detail": "unit failed: secret text"}},
               {"stage": "restore", "failed": True}),
     "other_stage": ({"stage_error": {"stage": "something new", "detail": "x"}}, {"stage": "other", "failed": True}),
-    "finished": ({"phase": "done", "job_dispatch": {"state": "finished", "attempt": 1},
+    "finished": ({"phase": "done", "health_errors": {}, "job_dispatch": {"state": "finished", "attempt": 1},
                   "job_outcome": {"attempt": 1, "at": NOW, "result": "finished"}},
                  {"runner": "finished", "outcome": "finished", "failed": False}),
     "unfinished": ({"phase": "environment", "maintenance": True, "job_dispatch": {"state": "finished", "attempt": 1},
@@ -1670,6 +1737,33 @@ def test_update_status_reports_where_the_update_is_from_the_record_alone(name):
     assert update["runner"] in {"none", "pending", "entered", "finished"}
     assert update["outcome"] in {"finished", "unfinished", "refused", None}
     assert "secret text" not in json.dumps(update)
+
+
+@pytest.mark.parametrize("name", sorted(PROGRESS))
+def test_projected_and_full_records_report_the_same_progress(name, monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    record = {**SUMMARY_BASE, **PROGRESS[name][0]}
+    monkeypatch.setattr(module.time, "time", lambda: NOW)
+    def read(*args, **kwargs):
+        assert args[-3:] == ("status", "--browser-status", "--json")
+        return subprocess.CompletedProcess(args, 0, browser_status(record).encode())
+    monkeypatch.setattr(module, "launch", read)
+    assert module.read_record(None, None, None, None) == module.summary(record, now=NOW)
+
+
+@pytest.mark.parametrize("code,reply", [(6, b""), (0, b"{}"), (0, b'{"read_only":true,"update":null}'),
+    (0, b'{"read_only":true,"update":null,"units":{"done":0,"total":1}}')])
+def test_refused_or_malformed_browser_projection_never_retries(code, reply, monkeypatch):
+    module = payload()
+    calls = []
+    def read(*args, **kwargs):
+        calls.append(args[-3:])
+        return subprocess.CompletedProcess(args, code, reply)
+    monkeypatch.setattr(module, "launch", read)
+    with pytest.raises(module.Refusal, match="unavailable"):
+        module.read_record(None, None, None, None)
+    assert calls == [("status", "--browser-status", "--json")]
 
 
 def test_the_carrier_document_names_exactly_the_update_fields():
