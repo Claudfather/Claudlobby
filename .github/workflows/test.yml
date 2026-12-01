@@ -160,9 +160,10 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite (around ten minutes): a hung
-    # one fails here instead of holding the gate below for an hour.
-    timeout-minutes: 30
+    # A shard runs about a quarter of the suite, 21 to 27 minutes on main's
+    # green runs (2026-11-30 to 12-01), so a slow runner can need more than 30.
+    # A hung one still fails here instead of holding the gate below for an hour.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
