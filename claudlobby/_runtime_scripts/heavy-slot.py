@@ -3598,8 +3598,10 @@ class _RenderProxy:
 # and none of the switches in _BROWSER_SWITCHES_OFF may be there; else the render
 # stops (line "reach"), naming the switch, never its value. It reads every
 # TRIP_FAST_S for TRIP_WINDOW_S, then every poll_s. A shell (a wrapper script not yet
-# replaced by the browser) or a command line it cannot read is "not yet"; with no
-# browser read by the end of the window, the render stops. Linux only: it reads /proc.
+# replaced by the browser), a runner in front of the browser (timeout, env, nice, ...)
+# or a command line it cannot read is "not yet", and only a line whose program is a
+# browser counts as read; with no browser read by the end of the window, the render
+# stops. Linux only: it reads /proc.
 TRIP_FAST_S = 0.25
 TRIP_WINDOW_S = 3.0
 _BROWSER_BINARIES = frozenset(_CHROMIUM | {"msedge", "microsoft-edge", "microsoft-edge-stable",
@@ -3610,6 +3612,10 @@ _BROWSER_SWITCHES_OURS = ("proxy-server", "proxy-bypass-list", "host-resolver-ru
                           "host-rules")
 # each loads no extension with an empty list (Debian's chromium launcher adds one, empty)
 _BROWSER_SWITCHES_EMPTY_INERT = ("load-extension", "disable-extensions-except")
+# The runners _strip_runners passes over: in front of a browser, each one's command
+# line carries the browser's switches.
+_TRIP_RUNNERS = frozenset(("env", "timeout", "nice", "ionice", "stdbuf", "time", "nohup",
+                           "xvfb-run", "uv", "poetry", "pipenv", "pdm", "hatch", "flock"))
 TRIP_UNREAD = "the job ended before its browser's command line was read"
 
 
@@ -3682,7 +3688,7 @@ class _Tripwire:
             # a program is told by its executable, by its first word only when the
             # executable cannot be read
             prog = exe if exe is not None else first
-            if prog in _SHELLS:
+            if prog in _SHELLS or prog in _TRIP_RUNNERS:
                 continue
             if any(a.startswith("--type=") for a in words):
                 continue
@@ -3690,10 +3696,10 @@ class _Tripwire:
             carried = _in_title(title, ours) if title is not None else ours in args
             if prog not in _BROWSER_BINARIES and first not in _BROWSER_BINARIES and not carried:
                 continue
-            found = True
             said = self.judge(args)
             if said is not None:
                 return said
+            found = found or prog in _BROWSER_BINARIES  # only a browser's own line counts
         if found:
             self.judged = True
         elif not self.judged and now - self.began >= TRIP_WINDOW_S:

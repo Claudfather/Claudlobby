@@ -74,8 +74,21 @@ def user_scope():
         pytest.skip(f"no systemd user manager to make a scope: {probe.stderr.strip()[:200]}")
 
 
+@pytest.fixture(scope="session")
+def stub_chromium(tmp_path_factory) -> str:
+    """What the stub browsers run under. The runner tells a browser by its executable
+    (/proc/PID/exe), so on Linux this is a copy of the system's python3 named chromium;
+    elsewhere python3 itself."""
+    if not LINUX:
+        return "python3"
+    src = Path("/usr/bin/python3") if Path("/usr/bin/python3").exists() else Path(shutil.which("python3"))
+    path = tmp_path_factory.mktemp("stub-browser") / "chromium"
+    shutil.copy2(src.resolve(), path)
+    return str(path)
+
+
 @pytest.fixture()
-def rs(tmp_path):
+def rs(tmp_path, stub_chromium):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "cross").write_text(CROSS)
@@ -95,6 +108,7 @@ def rs(tmp_path):
         FLEET_NAME="testfleet",
         BOT_ID="alpha",
         STUB_DIR=tmp_path,
+        STUB_CHROMIUM=stub_chromium,
         PLANE_EMIT_DISABLED="1",
         HEAVY_SLOT_POLICY_ROOT=tmp_path / "policy-root",
         TZ="UTC",
@@ -739,7 +753,7 @@ exit 1
 # a browser that records the command line it was given
 STUB_BROWSER = """#!/bin/bash
 printf '%s\\n' "$@" > "$STUB_DIR/browser-argv"
-exec -a chromium python3 -I -c 'import time; time.sleep(1)' "$@"
+exec -a chromium "$STUB_CHROMIUM" -I -c 'import time; time.sleep(1)' "$@"
 """
 
 
@@ -1248,7 +1262,7 @@ with open(os.path.join(out, "stub.json"), "w") as f:
 time.sleep(float(os.environ.get("STUB_SLEEP") or 0))
 """
 # the stub under the browser's own name, with `extra` switches before the composed ones
-LAUNCHER = '#!/bin/bash\nexec -a chromium python3 -I "$STUB_DIR/stub.py" {extra} "$@"\n'
+LAUNCHER = '#!/bin/bash\nexec -a chromium "$STUB_CHROMIUM" -I "$STUB_DIR/stub.py" {extra} "$@"\n'
 
 
 class _Page(BaseHTTPRequestHandler):
@@ -1448,7 +1462,7 @@ def test_a_browser_whose_own_command_line_differs_from_the_composed_one_is_stopp
 def test_a_wrapper_script_is_read_once_it_has_become_the_browser(rs, pages):
     (a, _), _ = pages
     (rs.tmp / "stub.py").write_text(STUB_PY)
-    _stub(rs, "chromium", '#!/bin/bash\nsleep 1\nexec -a chromium python3 -I "$STUB_DIR/stub.py" '
+    _stub(rs, "chromium", '#!/bin/bash\nsleep 1\nexec -a chromium "$STUB_CHROMIUM" -I "$STUB_DIR/stub.py" '
                           '"$@"\n')
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="2",
                STUB_FETCH=f"http://127.0.0.1:{a}/")
@@ -1545,8 +1559,9 @@ def test_a_browser_line_that_reads_as_one_spaced_word_is_still_judged(rs, pages,
 @needs_linux
 def test_a_spaced_line_as_composed_with_the_stock_launcher_s_empty_switches_runs(rs, pages):
     (a, _), _ = pages
-    _stub(rs, "chromium", '#!/bin/bash\nexec -a "/usr/lib/chromium/chromium --load-extension= '
-                          '--disable-extensions-except= $*" cat < <(sleep 2)\n')
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+                          'exec -a "/usr/lib/chromium/chromium --load-extension= '
+                          '--disable-extensions-except= $*" "$STUB_DIR/real/chromium" < <(sleep 2)\n')
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
     assert r.returncode == 0, r.stderr
     assert "stop" not in _record(rs)
@@ -1633,3 +1648,17 @@ def test_a_browser_that_calls_itself_sh_is_judged_by_its_executable(rs, pages):
     assert r.returncode == EX_STOPPED, r.stderr
     assert _record(rs)["stop"] == {"line": "reach",
                                    "reading": "the browser runs without the render's --proxy-server"}
+
+
+@needs_linux
+def test_a_runner_s_line_does_not_count_as_its_browser_s(rs, pages):
+    """timeout carries the browser's composed switches on its own command line, and is
+    read as a shell is, not yet: a program behind it that is no browser leaves the
+    render's browser unread, and the window rule stops the render."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/renamed"\n'
+                          'exec "$STUB_DIR/real/renamed" < <(sleep 8)\n')
+    r = _plain(rs, "--", "timeout", "30", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach", "reading": "no browser command line could be read within 3 s of the job's start"}
