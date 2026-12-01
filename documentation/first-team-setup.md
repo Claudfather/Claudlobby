@@ -74,8 +74,9 @@ The previous supervised first-team trial is historical evidence, not acceptance 
 ## Managed Git browser trial
 
 This trial reuses the existing managed installation, owner pairing, workspace
-binding and first-team update operation. It is not an accepted newcomer path.
-Complete the native checks and credential gate in Getting started first. The
+binding and first-team update operation. The steps below use the ordinary setup
+approval and a separate optional grant for messages. Newcomer acceptance remains
+open. Complete the native checks and credential gate in Getting started first. The
 website sign-in does not configure private ingress, provider credentials or Git
 and MCP access on this computer.
 
@@ -140,8 +141,8 @@ that lacks this continuation refuses automatic waiting without repairing itself.
 After inspecting the original operation and healthy DONE, reopen the same guide
 to finish local consent; configuration and serving are not repeated. A lost browser response
 does not discard the retained original identifiers. Reading or downloading instructions
-has not performed these steps. Local setup approval does not grant ordinary
-messages, task feedback or permission decisions.
+has not performed these steps. Ordinary setup approval covers Launch. Messages,
+task feedback and permission decisions each have their own authority.
 
 If interrupted before launch, rerun the same guide with the same choices; it
 retains matching approvals and refuses changed bindings. If any launch or update
@@ -152,6 +153,22 @@ unknown response. After successful launch, observe native readiness and useful
 provider behavior separately. Closing the foreground guide disconnects browser
 access; it does not stop bots or revoke approvals. Stop a standalone foreground
 owner server normally before a later update so it does not retain a runtime reader.
+
+### Setup with an explicit messages mark
+
+The host also supports a guided team card that explicitly includes messages.
+After a healthy Launch, the guided finish can authorize messages for that team
+and submit the approved goal on behalf of the computer's operator. On a
+supported Linux host the computer can start the finish. The setup page or
+operator terminal can also start it. The host uses one retained goal request.
+A later finish can resume that request while it is pending. Inspect the
+original receipt when the outcome is uncertain. Sender submission, receiver
+delivery and task creation each have their own evidence.
+
+The website must supply the sender name from the bound account for this card.
+The current page described in the [website boundary](architecture/website-boundary.md#connecting-and-acting)
+omits that name, so the host refuses its answer to the marked card. The
+unmarked trial above uses the separate message approval.
 
 ## Local project without a repository connection
 
@@ -202,10 +219,11 @@ After the team is ready and messages are locally approved, tell the lead what to
 do, for example: “Create TRIAL.md in this project with a short description of the
 team, then have the reviewer check it.” The lead records that explicit human
 request as a canonical task and coordinates implementation and independent
-review. The setup goal does not start a task; setup sends no task, message or
-feedback and does not grant ordinary messages. Shell/test commands still require ordinary tool approval; these project
-permissions are not an operating-system sandbox. Existing host recorder/health
-policy remains effective and must be reviewed in the native consumer plan.
+review. This ordinary setup path leaves sending the first message to you. The
+marked team card above has its own one-time goal handoff. Shell and test commands
+still require ordinary tool approval. The host account defines the operating-system
+boundary. Review existing host recorder and health policy in the native consumer
+plan.
 
 Keep the original request/fingerprint/source identifiers across interruption.
 Use the same receipt/status/continue procedure above, never a new setup request.

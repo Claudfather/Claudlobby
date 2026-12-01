@@ -1411,18 +1411,34 @@ def launch(runner, env, python, found, *arguments, timeout=15):
 
 
 def read_record(runner, env, python, found):
-    # The whole record: `status` alone prints a compact one since #2914. An updater
-    # from before #2914 has no --full, so argparse exits 2, and prints it whole without.
-    result = launch(runner, env, python, found, "status", "--full", "--json")
-    if result.returncode == 2:
-        result = launch(runner, env, python, found, "status", "--json")
+    # Probe only read-only status. Argparse exit 2 means the installed updater
+    # predates the requested option. A refused or malformed read stays refused.
+    for option in (("--browser-status",), ("--full",), ()):
+        result = launch(runner, env, python, found, "status", *option, "--json")
+        if result.returncode != 2:
+            break
     try:
         value = json.loads(result.stdout, object_pairs_hook=unique)
         if result.returncode or not isinstance(value, dict) or value.get("read_only") is not True:
             raise ValueError()
-    except (ValueError, TypeError, UnicodeError):
+        record = value["update"]
+        projected = option == ("--browser-status",)
+        if (isinstance(record, dict) and (projected or "health_errors" in record or record.get("phase") == "done")
+                and not isinstance(record.get("health_errors"), dict)):
+            raise ValueError()
+        update = summary(record)
+        if projected:
+            units = value["units"]
+            if units is not None and (update is None or update["phase"] not in UNIT_FIELDS
+                    or not isinstance(units, dict) or set(units) != {"done", "total"}
+                    or any(type(count) is not int for count in units.values())
+                    or not 0 <= units["done"] <= units["total"] or units["total"] < 1):
+                raise ValueError()
+            if update is not None:
+                update["units"] = units
+        return update
+    except (ValueError, KeyError, TypeError, UnicodeError):
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
-    return summary(value.get("update"))
 
 
 def ancestor(runner, env, source, older, newer):

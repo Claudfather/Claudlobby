@@ -183,7 +183,7 @@ function paintConversationFocus() {
   root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">All recent conversations</option>
     ${group("Recorded conversations", recorded)}${group("Filter by bot", bots)}</select></label>
     <label>With <select id="room-participant"${conversationFocus.bot ? '' : ' disabled'}><option value="">Anyone</option>${options([...participants].filter(([id])=>id !== conversationFocus.bot),conversationFocus.other)}</select></label>
-    <button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' hidden'}>Message bot</button>
+    ${interactionApi.readOnlyWorkspaceEntry ? "" : `<button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' hidden'}>Message bot</button>`}
     <small>Recent recorded conversations only. Bot filters can include other participants.</small>`;
   const repaint = () => { if (conversationSnapshot) renderChannel(conversationSnapshot); };
   $("room-bot").onchange = event => {
@@ -197,14 +197,16 @@ function paintConversationFocus() {
     repaint();
   };
   $("room-participant").onchange = event => {conversationFocus.other = event.target.value;repaint();};
-  const recipient = identities.find(a => a.alias === conversationFocus.bot);
-  const allowed = recipient && rosterMessageRecipient(recipient.uid);
-  $("room-message-bot").disabled = !allowed;
-  $("room-message-bot").onclick = () => {
-    const current = recipient && rosterMessageRecipient(recipient.uid);
-    if (current?.alias === recipient.alias && current.fleet === recipient.fleet
-        && $("room-message-bot").isConnected && workLoop.selectMessageRecipient(current)) $("work-loop").scrollIntoView({block:"nearest"});
-  };
+  const messageButton = $("room-message-bot");
+  if (messageButton) {
+    const recipient = identities.find(a => a.alias === conversationFocus.bot);
+    messageButton.disabled = !(recipient && rosterMessageRecipient(recipient.uid));
+    messageButton.onclick = () => {
+      const current = recipient && rosterMessageRecipient(recipient.uid);
+      if (current?.alias === recipient.alias && current.fleet === recipient.fleet
+          && messageButton.isConnected && workLoop.selectMessageRecipient(current)) $("work-loop").scrollIntoView({block:"nearest"});
+    };
+  }
   if (["room-bot","room-participant"].includes(focused)) $(focused)?.focus();
 }
 
@@ -3186,7 +3188,7 @@ async function openRoomBot(identity) {
     ${value?.state !== "ok" ? '<p class="note">Presence is unavailable. No running or idle state is inferred.</p>' : ''}
     <div class="room-bot-actions"><button type="button" class="pill ghost rb-refresh">Refresh status</button>
     <button type="button" class="pill ghost rb-conversation" disabled>View conversation</button>
-    <button type="button" class="pill ghost ed-message" disabled>Message this bot</button>
+    ${interactionApi.readOnlyWorkspaceEntry ? "" : '<button type="button" class="pill ghost ed-message" disabled>Message this bot</button>'}
     ${typeof interactionApi.dispose !== "function" ? '<button type="button" class="pill ghost rb-equipment">Equipment details</button>' : ''}</div>`;
   connectClose();
   panel.querySelector(".rb-refresh").onclick = () => {
@@ -3204,7 +3206,7 @@ async function openRoomBot(identity) {
     $("room-bot")?.focus(); $("channel").scrollIntoView({block:"nearest"});
   };
   const message = panel.querySelector(".ed-message");
-  message.onclick = () => {
+  if (message) message.onclick = () => {
     if (!message.isConnected || ticket !== roomBotEpoch || !currentRoomBot(snapshot)) return;
     if (workLoop.selectMessageRecipient(roomBotRecipient())) { closeRoomBot(); $("work-loop").scrollIntoView({block:"nearest"}); }
     else refreshRoomBot();

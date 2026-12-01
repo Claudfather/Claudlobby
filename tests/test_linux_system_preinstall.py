@@ -13,13 +13,20 @@ from tests.conftest import constructed_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
+SOURCE = ROOT / "claudlobby/preinstall/linux_system_payload.py"
 
 
 def payload():
     assert SCRIPT.is_file(), "bounded root payload has not been implemented"
-    body = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    import shlex
+
+    # Load exactly the Python program the pinned shell invokes. The fixture name
+    # keeps the CLI entry idle while tests exercise its real operation functions.
+    shell = SCRIPT.read_text()
+    command = shell[shell.index("exec /usr/bin/python3 -I -S -B -c "):]
+    program = shlex.split(command)[6]
     module = types.ModuleType("linux_system_fixture")
-    exec(compile(body, str(SCRIPT), "exec"), module.__dict__)
+    exec(compile(program, str(SCRIPT), "exec"), module.__dict__)
     return module
 
 
@@ -369,8 +376,7 @@ def test_index_refresh_proposal_binds_and_discloses_configured_update_hooks(tmp_
     module = payload(); source, value, _plan = root_fixture(module, tmp_path, monkeypatch, "index-refresh")
     # Exercise production inspection, replacing only native root facts/calls.
     del source, value
-    body = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
-    real = types.ModuleType("fresh_inspection"); exec(compile(body, str(SCRIPT), "exec"), real.__dict__)
+    real = payload()
     monkeypatch.setattr(real, "binding", lambda selected, api: {"selection": selected})
     monkeypatch.setattr(real, "manager_plan", lambda selected: {"linger": False})
     monkeypatch.setattr(real, "package_health", lambda: {})
@@ -1739,6 +1745,238 @@ def test_the_leaf_and_its_root_command_stay_within_their_bounds():
         assert len(command.encode()) < 131072
 
 
+def test_release_artifact_contains_the_exact_reviewed_python_sources():
+    import ast
+    import base64
+    import bz2
+
+    from claudlobby.preinstall.pack_linux_system import SOURCES, render_leaf
+
+    leaf = SCRIPT.read_bytes()
+    assert leaf == render_leaf()
+    loader = leaf.decode("ascii").split("import bz2\n", 1)[1].split("for name, code", 1)[0]
+    (assignment,) = ast.parse(loader).body
+    payloads = ast.literal_eval(assignment.value)
+    assert tuple(name for name, _ in payloads) == SOURCES
+    for name, encoded in payloads:
+        assert bz2.decompress(base64.b64decode(encoded, validate=True)) == (SOURCE.parent / name).read_bytes()
+
+
+def test_sealed_leaf_executes_in_isolation_from_the_source_tree(tmp_path):
+    artifact = tmp_path / "bundle.sh"
+    artifact.write_bytes(SCRIPT.read_bytes())
+    result = subprocess.run(["/bin/sh", str(artifact), "inspect"], input=b"{}\n",
+                            env=constructed_env(), capture_output=True, timeout=5)
+    assert result.returncode == 4
+    assert json.loads(result.stdout)["code"] in {"root_required", "invalid_request"}
+
+
+def test_trial_connector_uses_normal_approval_worker_and_never_replays(tmp_path, monkeypatch):
+    module = payload()
+    inspect_plan = module.inspect_plan
+    source, value, _ = root_fixture(module, tmp_path, monkeypatch, "workspace-connector-start")
+    monkeypatch.setattr(module, "inspect_plan", inspect_plan)
+    units = tmp_path / "units"
+    units.mkdir()
+    monkeypatch.setattr(module, "UNIT_DIR", units)
+    monkeypatch.setattr(module, "CONNECTOR_STATE", tmp_path / "native-state")
+    monkeypatch.setattr(module, "_publish_unit", lambda source, target: Path(source).rename(target))
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    effects = []
+    active = set()
+
+    def native(argv, effect=False):
+        if argv[0] == "/usr/bin/systemd-run":
+            assert module.load(value["request_id"])["state"] == "dispatched"
+            assert argv[-2:] == ["_worker", value["request_id"]]
+            effects.append(("dispatch",))
+            return ""
+        assert argv[0] == module.SYSTEMCTL
+        if argv[1] == "show":
+            assert not effect
+            unit = argv[2]
+            if unit == module.unit_name(value["request_id"]):
+                return f"InvocationID={invocation}\nMainPID={os.getpid()}\n"
+            path = units / unit
+            fragment = str(path) if path.exists() else ""
+            state = "active" if unit in active else "inactive"
+            return (f"FragmentPath={fragment}\nDropInPaths=\nActiveState={state}\n"
+                    f"LoadState={'loaded' if fragment else 'not-found'}\n")
+        assert effect
+        effects.append(tuple(argv[1:]))
+        if argv[1] == "enable":
+            active.add(argv[-1])
+        return 0
+
+    monkeypatch.setattr(module, "native", native)
+    record = module.execute("inspect", value, source, None)
+    assert record["state"] == "planned" and effects == []
+    assert record["proposal"]["units"] == {module.CONNECTOR + ".service": False, module.ENTRY + ".service": False}
+    answer = approval(value, record)
+    with pytest.raises(module.Refusal, match="request_identity_conflict"):
+        module.execute("apply", {**answer, "selection": {**answer["selection"], "gid": 1002}}, source, None)
+    assert effects == []
+    assert module.execute("apply", answer, source, None)["state"] == "dispatched"
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    status = module.execute("status", {k: v for k, v in value.items() if k != "kind"}, source, None)
+    assert status["record"]["state"] == "completed"
+    assert status["observation"]["trial_units"] == {module.CONNECTOR + ".service": True,
+                                                  module.ENTRY + ".service": False}
+    assert module.execute("apply", answer, source, None)["record"]["state"] == "completed"
+    assert effects == [("dispatch",), ("daemon-reload",), ("enable", "--now", module.CONNECTOR + ".service")]
+
+
+def test_trial_entry_config_rejects_wrong_origin_and_links(tmp_path, monkeypatch):
+    import hashlib
+
+    module = payload()
+    monkeypatch.setattr(module, "trusted_parents", lambda path: None)
+    home = tmp_path / "home"
+    path = home / module.CONFIG_RELATIVE
+    path.parent.mkdir(parents=True)
+    selected = {**selection(), "home": str(home), "uid": os.geteuid()}
+    dns = "fixture.example.ts.net"
+    value = {key: "fixture" for key in ("issuer", "subject", "workspace_id", "reference_id", "revision",
+                                       "operational_origin", "host_uid", "binding_generation")}
+    value.update(private_origin=f"https://{dns}", entry_origin=f"https://{dns}:8443",
+                 operational_origin="https://plane.fixture.example", connector_socket=f"/run/{module.CONNECTOR}/tailscaled.sock")
+    raw = module.canonical(value)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    assert module.trial_config(selected, dns) == (hashlib.sha256(raw).hexdigest(), value["operational_origin"])
+    with pytest.raises(module.Refusal, match="trial_config_refused"):
+        module.trial_config(selected, "other.example.ts.net")
+    external = tmp_path / "external"
+    path.rename(external)
+    path.symlink_to(external)
+    with pytest.raises(OSError):
+        module.trial_config(selected, dns)
+
+
+def test_trial_remove_refuses_active_ingress_without_writing():
+    module = payload()
+    def api(method, endpoint):
+        assert (method, endpoint) == ("GET", "serve-config")
+        return 200, "etag", {"TCP": {"443": {"HTTPS": True}, "8443": {"HTTPS": True}}}
+    with pytest.raises(module.Refusal, match="trial_publication_active"):
+        module.require_trial_unpublished(api)
+
+
+def test_entry_worker_requires_same_responding_process_before_completion(monkeypatch):
+    import struct
+    from types import SimpleNamespace
+
+    module = payload()
+    chosen = selection()
+    approved = {"config_sha256": "a" * 64, "binding": {"dns": "fixture.example.ts.net"}}
+    origin = "https://plane.fixture.example"
+    observed = {"ActiveState": "active", "MainPID": "42", "InvocationID": "a" * 32}
+    monkeypatch.setattr(module, "trial_config", lambda *args: (approved["config_sha256"], origin))
+    monkeypatch.setattr(module, "unit_state", lambda name, timeout: dict(observed))
+    response = SimpleNamespace(status=204, getheader=lambda key: origin if key == "Access-Control-Allow-Origin" else None)
+    received = []
+    peer = [42, chosen["uid"], chosen["gid"]]
+    sock = SimpleNamespace(settimeout=lambda _: None, connect=lambda path: received.append(path),
+                           getsockopt=lambda *args: struct.pack("3i", *peer))
+    fake = SimpleNamespace(request=lambda *args, **kwargs: received.append((args, kwargs)),
+                           getresponse=lambda: response, close=lambda: None)
+    monkeypatch.setattr(module, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, SOL_SOCKET=1, SO_PEERCRED=1,
+                                                         socket=lambda *args: sock))
+    monkeypatch.setattr(module, "http", SimpleNamespace(client=SimpleNamespace(
+        HTTPConnection=lambda *args, **kwargs: fake, HTTPException=Exception)))
+    assert module.trial_entry_responds(chosen, approved) is True
+    assert received[1][0] == ("OPTIONS", "/api/owner/connected/challenge")
+    assert received[1][1]["headers"]["Origin"] == origin
+    peer[0] = 77
+    assert module.trial_entry_responds(chosen, approved) is False
+    peer[0] = 42
+    response.status = 403
+    assert module.trial_entry_responds(chosen, approved) is False
+    monkeypatch.setattr(module, "trial_entry_responds", lambda *_: False)
+    clock = iter((0, 5))
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(module.Refusal, match="trial_entry_not_ready"):
+        module.wait_trial_entry(chosen, approved)
+
+
+@pytest.mark.parametrize(("kind", "responds", "expected_calls"), [
+    ("workspace-entry-start", True, ["entry", "wait"]),
+    ("workspace-entry-start", False, ["entry", "wait"]),
+    ("workspace-entry-publish", True, ["workspace-entry-publish"]),
+    ("workspace-entry-unpublish", True, ["workspace-entry-unpublish"]),
+])
+def test_private_worker_probes_only_entry_start(tmp_path, monkeypatch, kind, responds, expected_calls):
+    module = payload()
+    source, value, plan = root_fixture(module, tmp_path, monkeypatch, kind)
+    record = module.execute("inspect", value, source, None)
+    record.update(state="dispatched", dispatch={"boot_id": module.boot_id()})
+    module.save(record)
+    request_id = value["request_id"]
+    invocation = "1" * 32
+    monkeypatch.setenv("INVOCATION_ID", invocation)
+    monkeypatch.setattr(module, "private_record", lambda rid, path: module.load(rid))
+    monkeypatch.setattr(module, "unit_state", lambda _: {"InvocationID": invocation, "MainPID": str(os.getpid())})
+    monkeypatch.setattr(module, "inspect_trial", lambda *args: plan)
+    calls = []
+
+    def apply(selection, phase, **_):
+        assert module.load(request_id)["state"] == "running"
+        calls.append(phase)
+
+    def wait(selection, proposal):
+        assert module.load(request_id)["state"] == "running" and proposal == plan
+        calls.append("wait")
+        if not responds:
+            raise module.Refusal("trial_entry_not_ready")
+
+    def publish(current, api):
+        assert module.load(request_id)["state"] == "running"
+        calls.append(current["proposal"]["kind"])
+
+    monkeypatch.setattr(module, "apply_units", apply)
+    monkeypatch.setattr(module, "wait_trial_entry", wait)
+    monkeypatch.setattr(module, "publication_worker", publish)
+    module.private_worker(request_id, module.artifact_path(value["artifact_sha256"]), None)
+    result = module.load(request_id)
+    assert calls == expected_calls
+    if responds:
+        assert result["state"] == "completed" and result["native_returncode"] == 0
+    else:
+        assert result["state"] == "failed_partial" and result["code"] == "trial_entry_not_ready"
+
+
+@pytest.mark.parametrize("kind", ["workspace-connector-start", "workspace-entry-start", "workspace-trial-remove"])
+def test_worker_rechecks_team_policy_before_trial_start(tmp_path, monkeypatch, kind):
+    module = payload()
+    source, value, plan = root_fixture(module, tmp_path, monkeypatch, kind)
+    selected = {**selection(), "account": module.TEAM, "home": module.TEAM_HOME}
+    value["selection"]["account"] = module.TEAM
+    plan["binding"]["selection"] = selected
+    monkeypatch.setattr(module, "derive_selection", lambda *_: selected)
+    monkeypatch.setattr(module, "native", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(module, "unit_state", lambda _: {"InvocationID": "1" * 32, "MainPID": str(os.getpid())})
+    monkeypatch.setenv("INVOCATION_ID", "1" * 32)
+    monkeypatch.setattr(module, "private_record", lambda rid, _: module.load(rid))
+    inspected = module.execute("inspect", value, source, None)
+    assert module.execute("apply", approval(value, inspected), source, None)["state"] == "dispatched"
+    events = []
+    def changed_policy():
+        events.append("policy")
+        raise module.Refusal("team_account_group")
+    monkeypatch.setattr(module, "team_policy", changed_policy)
+    monkeypatch.setattr(module, "inspect_trial", lambda *_: plan)
+    monkeypatch.setattr(module, "apply_units", lambda *_args, **_kwargs: events.append("units"))
+    module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
+    receipt = module.load(value["request_id"])
+    if kind == "workspace-trial-remove":
+        assert receipt["state"] == "completed" and events == ["units"]
+    else:
+        assert receipt["state"] == "failed_partial" and receipt["code"] == "team_account_group"
+        assert events == ["policy"]
+
+
 # The owner relay: two root-owned system units per account uid. Serve targets
 # the root-owned relay socket; the relay reaches the account listener as that account.
 
@@ -2090,10 +2328,10 @@ def test_the_worker_runs_the_relay_after_linger_and_a_plan_that_changed_refuses(
 
 def test_the_installers_serve_predicate_copy_is_the_leafs_own():
     import ast
-    leaf = SCRIPT.read_text().split("# BEGIN EMBEDDED PYTHON\n", 1)[1]
+    leaf = SOURCE.read_text()  # the release artifact test verifies these exact sealed bytes
     host = (ROOT / "claudlobby/preinstall/host-install-v1.sh").read_text()
     copied = host.split("# BEGIN LINUX SYSTEM SERVE PREDICATE\n", 1)[1].split("# END LINUX SYSTEM SERVE PREDICATE", 1)[0]
-    original = {node.name: ast.get_source_segment(leaf, node) for node in ast.parse(leaf.split("# END EMBEDDED PYTHON", 1)[0]).body
+    original = {node.name: ast.get_source_segment(leaf, node) for node in ast.parse(leaf).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
     for node in ast.parse(copied).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):

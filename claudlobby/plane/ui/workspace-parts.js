@@ -103,7 +103,10 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     epochs = 0, notice = null, noticeFor = null;
   // A saved browser entry can read parts on a setup-only session but never acts on setup.
   const acceptsParts = state => state === 'ready' || savedEntry && state === 'setup_only';
-  const ready = () => acceptsParts(client.snapshot().state);
+  const ready = () => {
+    const state = client.snapshot();
+    return !state.readOnly && acceptsParts(state.state);
+  };
   function wait(on) {
     clearTimeout(stopTimer); stopTimer = null; stopShown = false; waiting = on;
     if (on) stopTimer = setTimeout(() => { stopTimer = null; if (!disposed && waiting) { stopShown = true; onChange(); } }, STOP_AFTER_MS);
@@ -121,7 +124,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       if (state.epoch !== before.epoch) noOffer = false; // a new connection: the page is asked again
       if (current && (current.epoch !== state.epoch || !acceptsParts(state.state))) { current = null; dropSignin(); }
     }
-    if (acceptsParts(state.state) && readFor !== state.epoch) void read();
+    if (!state.readOnly && acceptsParts(state.state) && readFor !== state.epoch) void read();
   }
   async function read() {
     if (disposed || !ready() || typeof client.setupState !== 'function') return false;

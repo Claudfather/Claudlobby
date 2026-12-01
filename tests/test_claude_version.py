@@ -664,16 +664,22 @@ def test_no_other_script_reads_a_claude_version():
     lc = (LIB / "lib-common.sh").read_text()
     body = _shell_function("lib-common.sh", "measure_claude_version")
     assert len(read.findall(lc)) == len(read.findall(body)) > 0
-    py = [
-        p.relative_to(REPO)
-        for p in (REPO / "claudlobby").rglob("*.py")
-        # Runtime scripts are covered above and build copies of assets retain
-        # their source owners; this half checks the Python implementation package.
-        if p.relative_to(REPO / "claudlobby").parts[0] not in {"_runtime_scripts", "_resources"}
-        # Both entries parse Claudlobby's own --version option; neither reads
-        # the Claude binary's version. The stable launcher must route it too.
-        and '"--version"' in p.read_text() and p.name not in {"__main__.py", "installation.py"}
-    ]
+    package = REPO / "claudlobby"
+    py = []
+    for path in package.rglob("*.py"):
+        relative = path.relative_to(package)
+        if relative.parts[0] in {"_runtime_scripts", "_resources"}:
+            continue
+        # These entries parse Claudlobby's own option and route it through its launcher.
+        if path.name in {"__main__.py", "installation.py"}:
+            continue
+        source = path.read_text()
+        if relative == Path("preinstall/linux_system_payload.py"):
+            # The sealed Linux setup checks systemd and apt compatibility.
+            for argv in ('native([SYSTEMCTL, "--version"])', 'native(["/usr/bin/apt-get", "--version"])'):
+                source = source.replace(argv, "", 1)
+        if '"--version"' in source:
+            py.append(path.relative_to(REPO))
     assert py == [], py
 
 

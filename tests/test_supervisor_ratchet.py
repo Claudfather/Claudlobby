@@ -228,16 +228,18 @@ def test_preinstall_native_calls_have_one_fixed_root_exception():
 
 
 def test_fixed_root_exception_does_not_grow_into_bot_supervision():
-    path = REPO_DIR / "claudlobby/preinstall/linux-system-v1.sh"
+    path = REPO_DIR / "claudlobby/preinstall/linux_system_payload.py"
     if not path.exists():
         return  # before-export baseline predates the exception
     source = path.read_text()
+    trial = path.with_name("workspace_trial_units.py").read_text()
+    assert not re.search(r"\b(?:systemctl|systemd-run|loginctl|launchctl)\b", trial)
     # Occurrence ratchet, deliberately including comments like the bot ratchet.
     current = {name: source.count(f'"/usr/bin/{name}"') for name in ("systemctl", "systemd-run", "loginctl", "launchctl")}
     # The team account (16-02 C2): one fixed useradd, and no other account tool.
     current["/usr/sbin/useradd"] = source.count('"/usr/sbin/useradd"')
-    # Two more systemctl calls: the owner relay's daemon-reload and enable --now.
-    assert current == {"systemctl": 4, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
+    assert source.count("[SYSTEMCTL,") == 5
+    assert current == {"systemctl": 1, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
     tools = ("useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chage", "passwd",
              "chpasswd", "adduser", "deluser", "newusers")
     assert re.findall(r'"/usr/s?bin/(' + "|".join(tools) + r')"', source) == ["useradd"]

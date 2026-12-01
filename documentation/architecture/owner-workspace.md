@@ -116,6 +116,29 @@ and stages it directly on the selected host. Local owner approval precedes
 session issuance. Browser local-network consent and native Tailscale ingress
 require a check on a real device. [First-use workspace approval](owner-connected-read.md#first-use-workspace-approval-in-the-connected-document)
 
+## Reading through a workspace connector
+
+On a paired host with an approved website workspace and a bound recorder, the
+owner can grant a tagged Tailscale node access to Rooms and Tasks. In the host
+terminal, run the command below and confirm the displayed node, account and
+workspace.
+
+```sh
+claudlobby --root DATA_ROOT host owner allow-workspace-connector --node-id STABLE_NODE_ID
+```
+
+The host checks the peer's stable node ID through Tailscale WhoIs on its private
+Serve connection. Each read session also requires fresh signed proof for the
+account and workspace on the current binding. To extend a read session, the
+client supplies its current token as `replace_token` with the next signed
+assertion. The host retires that token as it issues the replacement. Other
+tabs retain their sessions. A grant on one host applies only to that host.
+
+Run `claudlobby --root DATA_ROOT host owner revoke-workspace-connector` to
+end connector access, including outstanding credentials. Replacing the node
+also retires its previous credentials. Sending messages, changing the team and
+managing the host still require the existing human access paths.
+
 ## Before the first team
 
 An assembled sealed release can explicitly prepare identity and owner authority
@@ -206,3 +229,13 @@ If ordinary owner authority was initialized after an interrupted bootstrap,
 inspect the recorder's identity and use
 `claudlobby --root DATA_ROOT host owner bind-source` before resuming the same
 activation. Resume never silently attests existing recorder data.
+
+### Separate read entry for an approved workspace
+
+The foreground command `claudlobby host owner serve-workspace-read-entry --config /absolute/entry.json --socket /absolute/entry.sock` starts the entry on a Unix socket in an existing owner-only directory. The approved TLS ingress must preserve the exact public Host. The entry runs on a separate tagged Tailscale node that the private computer has approved with `host owner allow-workspace-connector`. The private owner service verifies the actual tagged peer with native WhoIs.
+
+The owner-only JSON file uses mode `0600` and requires `issuer`, `subject`, `workspace_id`, `reference_id`, `revision`, `operational_origin`, `entry_origin`, `private_origin`, `host_uid`, and `binding_generation`. Set `private_origin` to the exact approved private Tailscale HTTPS origin and `binding_generation` to the current host binding. The entry verifies the signed website ticket against the saved reference and the website validates its current context when issuing the ticket. The host verifies its own binding before accepting a challenge or read.
+
+The exact Plane origin can preflight the canonical connected read routes. It presents its short-lived website ticket in `X-Claudlobby-Workspace-Access` and retains the host bearer in `Authorization` for routes that require a host session. The entry forwards challenge, issue, status, logout, and the canonical reads, including SSE. Session refresh uses a fresh website assertion with the existing `issue` replacement contract.
+
+When the read entry shares the owner's Linux computer, set the optional `connector_socket` in its private JSON configuration to the absolute LocalAPI socket of the separately approved, tagged daemon. Protect the socket's directory so only the intended local service identity and administrator can access it. The entry asks that daemon to dial the configured private host, then verifies the host's HTTPS certificate. A failed daemon dial stops the request.

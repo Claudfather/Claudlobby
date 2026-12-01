@@ -7,12 +7,11 @@
 # project. Your manager's check-in reads it to pick work and to know how that
 # work is allowed to close.
 #
-# YOU DO NOT NEED THIS FILE TO START. When it is absent, claudlobby DERIVES a
-# project per repo your bots declare in `scope.repos`, at tier `review`, and
-# labels the composed table as derived. Write this file when a project's real
-# closure bar is NOT "a reviewer looked at it" — that is the whole reason to
-# declare one. A declared file REPLACES the derivation wholesale (never a
-# merge), so list every project you want, not just the ones you are changing.
+# Without an explicit registry, Claudlobby derives a project at tier `review`
+# for each repository in bots' `scope.repos` and each directory they mount as
+# a project. The composed table is labeled as derived. Declare this file to
+# set project-specific completion requirements or metadata. A populated
+# projects.yaml supplies the entire registry, so list every project you want.
 #
 # Full reference: documentation/projects-yaml-schema.md (and
 # projects.yaml.example for a fuller worked set).

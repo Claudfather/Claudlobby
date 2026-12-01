@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, VerifiedReader
 from claudlobby.plane.owner_browser import COOKIE_NAME
+from claudlobby.plane.owner_connector import ConnectorPeer
 from claudlobby.plane.session_assertion import PURPOSE
 from claudlobby.plane.workspace_assertion import verify_workspace_assertion
 from tests.test_plane_owner_workspace_http import http, post as bootstrap_post, token as enrollment_token, OWNER, HOST, PLANE
@@ -885,3 +886,281 @@ def test_head_stream_preserves_canonical_get_query_validation(connected_http, qu
         assert head.status_code == get.status_code == 422
         assert head.headers["content-type"] == get.headers["content-type"]
         assert head.content == b""
+
+
+def connector_peer(http):
+    """Wire the tagged-peer verifier; return a synthetic peer and the owner's binding."""
+    app, access, _, _, _ = http
+    app.connected_reads.verify_connected_peer = app.verify_principal
+    return ConnectorPeer("nSyntheticConnector"), access.workspace().active_binding(OWNER)
+
+
+def granted_connector(http):
+    peer, binding = connector_peer(http)
+    http[1].connected().connector.replace(None, peer=peer, expected_binding=binding)
+    return peer, binding
+
+
+def test_connector_gets_only_fresh_signed_reads_on_its_exact_peer(connected_http):
+    app, access, identity, clock, _ = connected_http
+    connector = access.connected().connector
+    peer, binding = connector_peer(connected_http)
+
+    with TestClient(app, base_url=HOST) as client:
+        native = login(client, connected_http)["token"]
+        native_challenge = post(client, "challenge").json()
+        identity[0] = peer
+        assert post(client, "challenge").status_code == 403
+        connector.replace(None, peer=peer, expected_binding=binding)
+        assert client.get(PREFIX + "status", headers=headers(native)).status_code == 403
+        for claim in ("workspace_id", "sub"):
+            challenge = post(client, "challenge").json()
+            wrong = assertion(connected_http, challenge, **{claim: "00000000-0000-4000-8000-000000000001"})
+            assert post(client, "issue", {"nonce": challenge["nonce"], "assertion": wrong}).status_code == 403
+        crossed = {"nonce": native_challenge["nonce"], "assertion": assertion(connected_http, native_challenge)}
+        assert post(client, "issue", crossed).status_code == 403
+        challenge = post(client, "challenge").json()
+        proof = {"nonce": challenge["nonce"], "assertion": assertion(connected_http, challenge)}
+        identity[0] = OWNER
+        assert post(client, "issue", proof).status_code == 403
+        identity[0] = peer
+        issued = post(client, "issue", proof)
+        assert issued.status_code == 200, issued.text
+        assert post(client, "issue", proof).status_code == 403
+        ready = issued.json()
+        assert ready["state"] == "ready" and ready["session_mode"] == "website-read-only"
+        assert 0 < ready["expires_in"] <= 120
+        token = ready["token"]
+        assert client.get(PREFIX + "read/identities?fleet=data", headers=headers(token)).status_code == 200
+        assert client.get(PREFIX + "read/summary", headers={**headers(token), "Origin": HOST}).status_code == 403
+        assert post(client, "renew", token=token).status_code == 403
+        assert bootstrap_post(client, "challenge").status_code == 403
+        assert client.get("/api/tasks", headers={"Cookie": COOKIE_NAME + "=" + token}).status_code == 403
+        assert post(client, "setup/state", token=token).status_code == 403
+        assert post(client, "actions/context", token=token).status_code == 403
+        with pytest.raises(AccessDenied):
+            access.connected().authorize(token, peer, host_uid=binding.owner.host_uid, operational_origin=PLANE)
+
+        identity[0] = ConnectorPeer("nSyntheticOther")
+        for path in ("status", "read/summary"):
+            assert client.get(PREFIX + path, headers=headers(token)).status_code == 403
+        identity[0] = OWNER
+        assert client.get(PREFIX + "read/summary", headers=headers(token)).status_code == 403
+        identity[0] = peer
+        clock[0] += 120
+        assert client.get(PREFIX + "read/summary", headers=headers(token)).status_code == 403
+        clock[0] -= 120
+
+        pending = post(client, "challenge").json()
+        pending_proof = {"nonce": pending["nonce"], "assertion": assertion(connected_http, pending)}
+        old_grant = connector.status()
+        assert connector.replace(old_grant, peer=peer, expected_binding=binding) is False
+        assert connector.status() == old_grant
+        assert client.get(PREFIX + "read/summary", headers=headers(token)).status_code == 200
+        connector.replace(old_grant)
+        assert client.get(PREFIX + "read/summary", headers=headers(token)).status_code == 403
+        identity[0] = OWNER
+        assert client.get(PREFIX + "read/summary", headers=headers(native)).status_code == 200
+        identity[0] = peer
+        connector.replace(None, peer=peer, expected_binding=binding)
+        assert client.get(PREFIX + "read/summary", headers=headers(token)).status_code == 403
+        assert post(client, "issue", pending_proof).status_code == 403
+        new_token = login(client, connected_http)["token"]
+        access.workspace().revoke(expected_binding=binding, expected_owner=binding.owner)
+        assert client.get(PREFIX + "read/summary", headers=headers(new_token)).status_code == 403
+
+
+def test_connector_does_not_issue_or_report_setup_only_sessions(connected_http, monkeypatch):
+    from claudlobby.plane.owner_source import SourceUnavailable
+
+    app, access, identity, _, _ = connected_http
+    peer, _ = granted_connector(connected_http)
+    identity[0] = peer
+    with TestClient(app, base_url=HOST) as client:
+        token = login(client, connected_http)["token"]
+
+        def unavailable():
+            raise SourceUnavailable("source_unavailable")
+
+        monkeypatch.setattr(app.connected_reads, "_source", unavailable)
+        monkeypatch.setattr(app.connected_reads, "_setup_source", lambda: pytest.fail("connector reached setup source"))
+        assert client.get(PREFIX + "status", headers=headers(token)).status_code == 503
+        assert post(client, "challenge").status_code == 503
+
+
+def test_connector_grant_expires_when_the_same_owner_pairs_again(connected_http):
+    app, access, identity, _, _ = connected_http
+    peer, binding = granted_connector(connected_http)
+    identity[0] = peer
+    with TestClient(app, base_url=HOST) as client:
+        token = login(client, connected_http)["token"]
+        access.revoke_owner(expected_revision=binding.owner.revision)
+        challenge = access.begin_pairing(OWNER)
+        assert access.confirm_pairing(challenge.token, expected_principal=OWNER).revision > binding.owner.revision
+        assert client.get(PREFIX + "read/summary", headers=headers(token)).status_code == 403
+        assert post(client, "challenge").status_code == 403
+
+
+def test_connector_cli_confirmations_install_and_remove_exact_grant(connected_http, monkeypatch):
+    from tests.test_host_owner import call, terminal
+    from claudlobby.commands import host_owner
+
+    _, access, _, _, _ = connected_http
+    for name in host_owner._GENERATED:
+        monkeypatch.delenv(name, raising=False)
+    grant = access.connected().connector
+    terminal(monkeypatch, iter(["DECLINE\n"]))
+    assert call(access, "allow-workspace-connector", "--node-id", "nSyntheticConnector") != 0
+    assert grant.status() is None
+    preview = terminal(monkeypatch, iter(["ALLOW-WORKSPACE-CONNECTOR\n"]))
+    assert call(access, "allow-workspace-connector", "--node-id", "nSyntheticConnector") == 0
+    assert grant.status().peer.node_id == "nSyntheticConnector"
+    assert access.workspace().active_binding(OWNER).generation == grant.status().binding_generation
+    assert "nSyntheticConnector" in preview.getvalue()
+    terminal(monkeypatch, iter(["REVOKE-WORKSPACE-CONNECTOR\n"]))
+    assert call(access, "revoke-workspace-connector") == 0
+    assert grant.status() is None
+
+
+@pytest.mark.parametrize(("route", "checks"), [("challenge", 1), ("challenge", 2), ("status", 3), ("preflight", 1)])
+def test_connector_checks_recorder_host_at_each_exposure(connected_http, monkeypatch, route, checks):
+    app, access, identity, _, _ = connected_http
+    peer, binding = granted_connector(connected_http)
+    identity[0] = peer
+    with TestClient(app, base_url=HOST) as client:
+        token = login(client, connected_http)["token"]
+        sources = iter([binding.owner.host_uid] * (checks - 1) + ["host_" + "f" * 32])
+        monkeypatch.setattr(app.connected_reads, "_source", lambda: next(sources))
+        if route == "challenge":
+            response = post(client, "challenge")
+        elif route == "status":
+            response = client.get(PREFIX + "status", headers=headers(token))
+        else:
+            response = client.options(PREFIX + "read/summary", headers={**headers(),
+                "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization"})
+        assert response.status_code == 403
+        assert response.json() == {"state": "denied"}
+
+
+def test_connector_refuses_malformed_existing_credential_schema(connected_http):
+    app, access, identity, _, _ = connected_http
+    connector = access.connected().connector
+    peer, binding = granted_connector(connected_http)
+    old_grant = connector.status()
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("DROP TABLE connector_sessions")
+        conn.execute("CREATE TABLE connector_sessions(digest TEXT)")
+    with pytest.raises(AccessUnavailable):
+        connector.replace(old_grant, peer=peer, expected_binding=binding)
+    identity[0] = peer
+    with TestClient(app, base_url=HOST) as client:
+        assert post(client, "challenge").status_code == 503
+        identity[0] = OWNER
+        assert login(client, connected_http)["state"] == "ready"
+
+
+def test_connector_reissue_consumes_only_the_exact_predecessor(connected_http):
+    app, access, identity, _, _ = connected_http
+    peer, _ = granted_connector(connected_http)
+    with TestClient(app, base_url=HOST) as client:
+        native = login(client, connected_http)["token"]
+        identity[0] = peer
+        predecessor = login(client, connected_http)["token"]
+        other_tab = login(client, connected_http)["token"]
+        challenge = post(client, "challenge").json()
+        proof = {"nonce": challenge["nonce"], "assertion": assertion(connected_http, challenge)}
+        assert post(client, "issue", {**proof, "replace_token": native}).status_code == 403
+        issued = post(client, "issue", {**proof, "replace_token": predecessor})
+        assert issued.status_code == 200
+        successor = issued.json()["token"]
+        assert client.get(PREFIX + "read/summary", headers=headers(predecessor)).status_code == 403
+        assert client.get(PREFIX + "read/summary", headers=headers(other_tab)).status_code == 200
+        assert client.get(PREFIX + "read/summary", headers=headers(successor)).status_code == 200
+        assert post(client, "logout", token=successor).status_code == 200
+        assert client.get(PREFIX + "read/summary", headers=headers(successor)).status_code == 403
+        assert client.get(PREFIX + "read/summary", headers=headers(other_tab)).status_code == 200
+
+
+@pytest.mark.parametrize("decision", ["approve", "decline", "replaced", "binding_revoked"])
+def test_typed_connector_removal_obeys_exact_preview_and_consent(connected_http, decision):
+    from claudlobby.commands.owner_stdio import StdioRefused, _workspace_connector
+    from claudlobby.plane.owner_connector import ConnectorPeer
+    from tests.test_owner_stdio import admitted, read_frame, wire
+    from contextlib import ExitStack
+    import os
+    import select
+
+    app, access, identity, _, _ = connected_http
+    binding = access.workspace().active_binding(OWNER)
+    connector = access.connected().connector
+    peer = ConnectorPeer("nSyntheticConnector")
+    connector.replace(None, peer=peer, expected_binding=binding)
+    grant = connector.status()
+    workspace = {"issuer": binding.issuer, "subject": binding.subject, "workspace_id": binding.workspace_id}
+    for key, wrong_value in (("issuer", "https://wrong.example.test"),
+                             ("subject", "00000000-0000-4000-8000-000000000001"),
+                             ("workspace_id", "00000000-0000-4000-8000-000000000001")):
+        mismatch = {**workspace, key: wrong_value}
+        assert _workspace_connector(access, None, "status", mismatch) == {
+            "state": "workspace_connector_status", "connector": None}
+        assert _workspace_connector(access, None, "revoke", mismatch) == {"state": "workspace_connector_absent"}
+    status = _workspace_connector(access, None, "status", workspace)
+    assert status == {"state": "workspace_connector_status", "connector": {
+        "node_id": peer.node_id, "host_uid": binding.owner.host_uid,
+        "binding_revision": binding.revision, "binding_generation": binding.generation,
+        "grant_generation": grant.generation, "workspace": workspace,
+    }}
+    direct = access.open_session(OWNER)
+    if decision == "approve":
+        app.connected_reads.verify_connected_peer = app.verify_principal
+        identity[0] = peer
+        with TestClient(app, base_url=HOST) as host:
+            connector_token = login(host, connected_http)["token"]
+    with ExitStack() as stack:
+        inbound, client = os.pipe()
+        observer, outbound = os.pipe()
+        for fd in (inbound, client, observer, outbound):
+            stack.callback(os.close, fd)
+        channel, session = admitted((inbound, outbound, client, observer))
+        outcome = []
+
+        def revoke():
+            try:
+                outcome.append(_workspace_connector(access, channel, "revoke", workspace))
+            except StdioRefused as exc:
+                outcome.append(exc.code)
+
+        worker = threading.Thread(target=revoke, daemon=True)
+        worker.start()
+        assert select.select([observer], [], [], 2)[0], "connector consent proposal was not emitted"
+        proposal = read_frame(observer)
+        assert proposal["proposal"]["action"] == "revoke_workspace_connector"
+        assert proposal["proposal"]["scope"] == status["connector"]
+        assert connector.status() == grant
+        if decision == "replaced":
+            connector.replace(grant, peer=ConnectorPeer("nReplacement"), expected_binding=binding)
+        elif decision == "binding_revoked":
+            access.workspace().revoke(expected_binding=binding, expected_owner=binding.owner)
+        os.write(client, wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+            "proposal_id": proposal["proposal_id"], "digest": proposal["digest"], "approve": decision != "decline"}))
+        worker.join(2)
+        assert not worker.is_alive()
+    assert access.current_grant() == binding.owner
+    access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid)
+    if decision == "approve":
+        assert outcome == [{"state": "workspace_connector_revoked"}]
+        assert connector.status() is None
+        assert access.workspace().active_binding(OWNER) == binding
+        with pytest.raises(AccessDenied):
+            access.connected().authorize_reader(connector_token, peer,
+                host_uid=binding.owner.host_uid, operational_origin=PLANE)
+        assert _workspace_connector(access, None, "revoke", workspace) == {"state": "workspace_connector_absent"}
+    elif decision == "decline":
+        assert outcome == ["declined"] and connector.status() == grant
+    elif decision == "replaced":
+        assert outcome == ["workspace_connector_changed"]
+        assert connector.status().peer.node_id == "nReplacement"
+    else:
+        assert outcome == ["workspace_connector_changed"] and connector.status() == grant
+        assert _workspace_connector(access, None, "status", workspace) == {
+            "state": "workspace_connector_status", "connector": None}

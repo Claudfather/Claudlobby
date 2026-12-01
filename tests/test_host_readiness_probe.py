@@ -22,9 +22,10 @@ from tests.conftest import constructed_env
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "claudlobby/preinstall/host-readiness-probe.sh"
 LEAF = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
+LEAF_PYTHON = LEAF.with_name("linux_system_payload.py")
 # Read once: the leaf fixtures below patch pathlib reads while they run.
 PROBE_SOURCE = PROBE.read_text()
-LEAF_SOURCE = LEAF.read_text()
+LEAF_SOURCE = LEAF_PYTHON.read_text()
 TOOLS = ("python3", "git", "tailscale", "claude", "tmux", "jq", "systemctl", "launchctl")
 # The shipped probe runs these tools and reads these root files by fixed
 # absolute path. Fixtures run a copy with each one rewritten into the test's
@@ -769,8 +770,10 @@ def test_the_worst_case_stays_small_and_fast(host, tmp_path):
 
 def leaf_module():
     module = types.ModuleType("linux_system_leaf")
+    unit_source = LEAF_PYTHON.with_name("workspace_trial_units.py")
+    exec(compile(unit_source.read_bytes(), str(unit_source), "exec"), module.__dict__)
     body = leaf_body()
-    exec(compile(body, str(LEAF), "exec"), module.__dict__)
+    exec(compile(body, str(LEAF_PYTHON), "exec"), module.__dict__)
     return module
 
 
@@ -866,7 +869,7 @@ IMPORTS = ["import os", "import re", "import signal", "import stat", "import pwd
 
 
 def leaf_body():
-    return LEAF_SOURCE.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0]
+    return LEAF_SOURCE
 
 
 def team_check_block():
@@ -1213,7 +1216,7 @@ def test_the_team_check_is_the_leafs_own_byte_for_byte():
     assert value == "\n# BEGIN TEAM POLICY COPY\n" + block + "# END TEAM POLICY COPY\n"
     assert block.count("signal.alarm(4)") == 1
     # The leaf is unchanged by this copy and still under its limit.
-    assert len(LEAF_SOURCE.encode()) <= 77824
+    assert LEAF.stat().st_size <= 77824
 
 
 # Edits that would change what the copy checks while every definition still
@@ -1406,7 +1409,7 @@ def test_only_these_leaf_functions_name_the_team_account():
 def test_a_present_team_check_added_in_the_leaf_fails_the_pin(monkeypatch, old, new, test, message):
     assert LEAF_SOURCE.count(old) == 1
     drifted = LEAF_SOURCE.replace(old, new)
-    ast.parse(drifted.split("# BEGIN EMBEDDED PYTHON\n", 1)[1].split("# END EMBEDDED PYTHON\n", 1)[0])
+    ast.parse(drifted)
     monkeypatch.setitem(globals(), "LEAF_SOURCE", drifted)
     with pytest.raises(AssertionError, match=re.escape(message)):
         test()
@@ -1681,3 +1684,48 @@ def test_doubt_reads_null_unless_an_operation_is_uncertain(host, tmp_path, name)
 ], ids=["no-store", "empty-store", "only-planned", "only-finished", "a-state-never-written", "ingress-unknown"])
 def test_uncertain_over_the_whole_store(host, receipts, expected):
     assert host(passwd=[user("demo", 1000)], receipts=receipts)["uncertain"] is expected
+
+
+@pytest.mark.parametrize("kind", [
+    "workspace-connector-start", "workspace-entry-start", "workspace-trial-remove",
+    "workspace-entry-publish", "workspace-entry-unpublish",
+])
+def test_trial_receipts_do_not_leave_completed_work_uncertain(host, kind):
+    completed = receipt(kind=kind)
+    running = receipt(kind=kind, state="running")
+    planned = receipt(kind=kind, state="planned")
+    without_dispatch = json.loads(completed)
+    without_dispatch.pop("dispatch")
+    for data, expected in ((completed, False), (running, True), (planned, False),
+                           (canonical(without_dispatch), True)):
+        result = host(passwd=[user("demo", 1000)], receipts=[data])
+        assert result["uncertain"] is expected
+        assert result["prepared"] == []
+
+
+def test_exact_completed_absence_is_the_only_undispatched_withdrawal_settled_by_the_probe(
+    host, tmp_path, monkeypatch,
+):
+    from tests.test_linux_system_preinstall import approval, root_fixture
+
+    leaf = leaf_module()
+    source, request, proposal = root_fixture(leaf, tmp_path, monkeypatch, "workspace-entry-unpublish")
+    proposal.update(no_op=True, native_identity="a" * 64, target={"state": "absent"},
+                    disclosure="Workspace publication is already absent.")
+    planned = leaf.execute("inspect", request, source, None)
+    record = leaf.execute("apply", approval(request, planned), source, None)
+    assert record["effect"] == "none_workspace_publication_absent" and "dispatch" not in record
+    assert host(receipts=[canonical(record)])["uncertain"] is False
+    for invalid in (
+        {**record, "effect": "unspecified"},
+        {**record, "proposal": {**proposal, "no_op": False}},
+        {**record, "proposal": {**proposal, "target": {"state": "unknown"}}},
+        {**record, "dispatch": {"boot_id": BOOT, "submitted_at": 1700000001}},
+    ):
+        assert host(receipts=[canonical(invalid)])["uncertain"] in (None, True)
+    for forged in (
+        {**record, "unrelated": {"effect": record["effect"]}, "effect": "unspecified"},
+        {**record, "proposal": {**proposal, "shadow": {"kind": "workspace-entry-unpublish"}}},
+        {**record, "proposal": {**proposal, "shadow": {"kind": "unknown"}}},
+    ):
+        assert host(receipts=[canonical(forged)])["uncertain"] in (None, True)

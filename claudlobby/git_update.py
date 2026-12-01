@@ -470,13 +470,20 @@ def _require_quiet(record):
             raise UpdateError("quiet receipt differs from its frozen consumer identity")
 
 
+def _unique_update_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate update record field")
+    return fields
+
+
 def read_update(installation):
     """Source/environment-independent metadata read; creates no files or locks."""
     state = _plain(installation.data_root / "state")
     path = state / "update.json"
     try:
         _plain(path)
-        return _validate(installation, json.loads(path.read_bytes()))
+        return _validate(installation, json.loads(path.read_bytes(), object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError) as exc:
@@ -832,6 +839,8 @@ _STAGE_TIMEOUT = 1200
 _STAGE_POLL = 5
 #: The stages that work through units, and the progress field a finished one sets.
 _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
+_STAGES = {"authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish",
+           "restore"}
 
 
 def _interruption(exc, stage):
@@ -889,12 +898,18 @@ def _finished_units(store, stage):
         record = store.load()
     except UpdateError:
         return 0
+    progress = _unit_progress(record, stage)
+    return progress["done"] if progress else 0
+
+
+def _unit_progress(record, stage):
     consumers = record.get("consumers") if record is not None else None
-    if not isinstance(consumers, dict):
-        return 0
-    field = _STAGE_UNITS[stage]
-    return sum(isinstance(progress, dict) and progress.get(field) == "done" and "restore_error" not in progress
-               for progress in consumers.values())
+    field = _STAGE_UNITS.get(stage)
+    if not field or not isinstance(consumers, dict) or not consumers:
+        return None
+    done = sum(isinstance(row, dict) and row.get(field) == "done" and "restore_error" not in row
+               for row in consumers.values())
+    return {"done": done, "total": len(consumers)}
 
 
 def _run_stage(store, stage, command, **options):
@@ -929,7 +944,7 @@ def _run_stage(store, stage, command, **options):
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
-    if stage not in {"authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish", "restore"}:
+    if stage not in _STAGES:
         raise UpdateError("unknown application update stage")
     record = store.load()
     source = _plain(source if source is not None else store.installation.source)
@@ -2106,8 +2121,8 @@ def _run_native_update(installation):
 
 #: The record's collections that grow with the units and files an update touches. On one host with
 #: 136 units they made 1.56 MB of a 1.57 MB status (#2783), so `host update status` leaves them out
-#: unless it is given `--full`, and counts them instead. `health_errors` is one of them: it holds an
-#: error for each unit that reported one (#2915).
+#: unless it is given `--full`, and counts them instead. Compact `health_errors` also includes as
+#: much of the error map as can represent every failure within its budget.
 _BULKY = ("candidate_config", "consumers", "health_errors", "publication", "quiet", "scope")
 #: The member collections a compact status counts in the two of them that are not keyed by unit.
 _COUNTED = {"candidate_config": ("fleets", "owned_outputs", "units"), "publication": ("blobs", "rows")}
@@ -2138,6 +2153,43 @@ def _left_out(key, value):
     return row
 
 
+# The browser's final answer is capped at 8192 bytes. Its local child reply uses
+# a name-keyed map (including JSON null per name), so allow room for that encoding.
+_BROWSER_STATUS_BYTES = 32 * 1024
+_COMPACT_HEALTH_BYTES = 1024
+
+
+def browser_status(record):
+    """Only the fields used by the installer, including its aggregate unit progress."""
+    update = units = None
+    if record is not None:
+        update = {key: record[key] for key in ("phase", "target", "request_id", "maintenance",
+                  "job_dispatch", "job_clock", "job_outcome") if key in record}
+        if record.get("addition_scope") is not None:
+            update["addition_scope"] = {}
+        elif isinstance(record.get("initialization_scope"), dict):
+            update["initialization_scope"] = {"manifests": bool(record["initialization_scope"].get("manifests"))}
+        error = record.get("stage_error")
+        if error:
+            stage = error.get("stage") if isinstance(error, dict) else None
+            update["stage_error"] = {"stage": stage if isinstance(stage, str) and stage in _STAGES else "other"}
+        errors = record.get("health_errors", {} if record["phase"] != "done" else None)
+        if not isinstance(errors, dict):
+            raise UpdateError("unit health results unavailable; inspect host update status --full")
+        update["health_errors"] = dict.fromkeys(errors)
+        if isinstance(record.get("runtime_wait"), dict):
+            update["runtime_wait"] = {}
+        waits = record.get("runtime_waits")
+        latest = waits[-1] if isinstance(waits, list) and waits else None
+        if isinstance(latest, dict) and latest.get("outcome") == "refused":
+            update["runtime_waits"] = [{"outcome": "refused"}]
+        units = _unit_progress(record, record["phase"])
+    line = json.dumps({"read_only": True, "update": update, "units": units}, separators=(",", ":"))
+    if len(line) + 1 > _BROWSER_STATUS_BYTES:  # ASCII JSON plus the newline printed by the CLI
+        raise UpdateError("browser status exceeds its output limit; inspect host update status --full")
+    return line
+
+
 def status_view(record, *, action="status", written_at=None):
     """`host update status` without `--full` (#2783): the record less its bulky collections.
 
@@ -2151,6 +2203,19 @@ def status_view(record, *, action="status", written_at=None):
     update.update((key, record[key]) for key in sorted(record) if key not in update and key not in _BULKY)
     view = {"update": update, "record_written_at": written_at}
     omitted = {key: _left_out(key, record[key]) for key in _BULKY if key in record}
+    # Published installers consume only the inner update and treat absent errors
+    # as healthy. Keep small maps intact. A count cannot be mistaken for a
+    # complete map by those readers: they refuse it. Full diagnostics stay available.
+    errors = record.get("health_errors")
+    if isinstance(errors, dict):
+        compact_errors = errors
+        if omitted["health_errors"]["bytes"] > _COMPACT_HEALTH_BYTES:
+            compact_errors = dict.fromkeys(errors)
+            if len(json.dumps(compact_errors)) > _COMPACT_HEALTH_BYTES:
+                compact_errors = len(errors)
+        update["health_errors"] = compact_errors
+    elif record["phase"] == "done" or "health_errors" in record:
+        update["health_errors"] = "unknown"
     if omitted:
         view["omitted"] = omitted
         view["full_record"] = f"claudlobby host update {action} --full"
@@ -2202,6 +2267,7 @@ def main(argv=None):
     parser.add_argument("--expected-request", help=argparse.SUPPRESS)
     parser.add_argument("--full", action="store_true",
                         help="with status or recovery, print the whole record, each unit's progress included")
+    parser.add_argument("--browser-status", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if Path(args.root) != installation.data_root:
         raise UpdateError("updater data root differs from the recorded installation")
@@ -2209,11 +2275,16 @@ def main(argv=None):
         raise UpdateError("conversion preview requires apply --convert-sealed --prepare-only")
     if args.expected_request is not None and args.action != "continue":
         raise UpdateError("an expected request is accepted only by continue")
+    if args.browser_status and (args.action != "status" or args.full):
+        raise UpdateError("--browser-status applies only to status without --full")
     if args.full and args.action not in {"status", "recovery"}:
         raise UpdateError("--full applies only to read-only update inspection")
     if args.action in {"status", "recovery"}:
         if args.target is not None:
             raise UpdateError("read-only update inspection takes no target")
+        if args.browser_status:
+            print(browser_status(read_update(installation)))
+            return 0
         if not args.full:
             # Unsorted, so `phase` and `target` lead what a reader sees first (#2783).
             print(json.dumps(_status(installation, args.action)))
