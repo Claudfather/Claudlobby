@@ -3614,14 +3614,23 @@ TRIP_UNREAD = "the job ended before its browser's command line was read"
 
 
 def _cmdline(pid: int) -> Optional[List[str]]:
-    """A live process's argv from /proc, its empty words left out, or None when it
-    cannot be read. A process that rewrote its title reads as one word: the title,
-    its words joined by spaces."""
+    """A live process's argv from /proc, or None when it cannot be read. A process
+    that rewrote its title reads as one word: the title, its words joined by spaces."""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         return None
-    return [w.decode("utf-8", "surrogateescape") for w in raw.split(b"\0") if w] or None
+    return _cmdline_words(raw)
+
+
+def _cmdline_words(raw: bytes) -> Optional[List[str]]:
+    """The words of a /proc command line. The NULs that end it, or pad a rewritten
+    title, are dropped; every other word keeps its place, an empty one too (an empty
+    argv[0] stays word 0). None when no word is left."""
+    raw = raw.rstrip(b"\0")
+    if not raw:
+        return None
+    return [w.decode("utf-8", "surrogateescape") for w in raw.split(b"\0")]
 
 
 def _exe(pid: int) -> Optional[str]:

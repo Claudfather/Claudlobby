@@ -1586,3 +1586,25 @@ def test_the_stock_launcher_s_empty_extension_switches_do_not_stop_a_render(rs, 
     assert r.returncode == 0, r.stderr
     assert "stop" not in _record(rs)
     assert _stub_said(rs)["fetched"] == {f"http://127.0.0.1:{a}/": "200"}
+
+
+@pytest.mark.parametrize("raw, words", [
+    (b"chromium\0--headless\0http://x/\0", ["chromium", "--headless", "http://x/"]),
+    (b"\0--no-proxy-server\0--headless\0", ["", "--no-proxy-server", "--headless"]),
+    (b"chromium\0\0--headless\0", ["chromium", "", "--headless"]),
+    (b"/usr/lib/chromium/chromium --headless\0\0\0\0", ["/usr/lib/chromium/chromium --headless"]),
+    (b"", None),
+    (b"\0\0\0", None),
+])
+def test_a_command_line_keeps_each_word_in_its_place(raw, words):
+    """/proc ends a command line with a NUL, and a rewritten title may be padded with
+    more: those go, and every other word keeps its place, an empty one too."""
+    assert hs_page._cmdline_words(raw) == words
+
+
+def test_a_browser_named_with_an_empty_word_is_judged_from_its_first_switch():
+    composed = [*PROXY, PROXY_MAP]
+    trip = hs_page._Tripwire(["chromium", *composed, "http://127.0.0.1:8000/p"], 0.1)
+    raw = b"\0".join(w.encode() for w in ["", "--no-proxy-server", *composed]) + b"\0"
+    assert trip.judge(hs_page._cmdline_words(raw)) == (
+        "the browser runs with --no-proxy-server, which the render does not set")
