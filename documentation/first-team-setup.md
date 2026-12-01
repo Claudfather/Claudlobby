@@ -143,10 +143,11 @@ owner server normally before a later update so it does not retain a runtime read
 
 The host also supports a guided team card that explicitly includes messages.
 After a healthy Launch, the guided finish can authorize messages for that team
-and attempt the approved goal once on behalf of the computer's operator. On a
+and submit the approved goal on behalf of the computer's operator. On a
 supported Linux host the computer can start the finish. The setup page or
-operator terminal can also start it. If a send is attempted, the host retains
-the original request and reports its outcome. Sender submission, receiver
+operator terminal can also start it. The host uses one retained goal request.
+A later finish can resume that request while it is pending. Inspect the
+original receipt when the outcome is uncertain. Sender submission, receiver
 delivery and task creation each have their own evidence.
 
 The website must supply the sender name from the bound account for this card.
