@@ -4,6 +4,7 @@ import asyncio
 import os
 import socket
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
@@ -20,6 +21,7 @@ from tests.test_plane_workspace_assertion import profile
 SOURCE = "100.64.0.24"
 NODE = "nSyntheticConnector"
 TAG = observation.CONNECTOR_TAG
+SAVED_REFERENCE = str(UUID(int=1, version=4))
 
 
 @pytest.mark.parametrize("change", ["valid", "tag", "owner_tag", "source", "id", "same_daemon", "expired", "realm"])
@@ -69,6 +71,7 @@ def test_first_grant_requires_consent_and_rechecks_authority(connected_http, mon
     monkeypatch.setattr(observation, "observe_connector", observe)
     from claudlobby.commands import owner_read_entry
     monkeypatch.setattr(owner_read_entry, "derive_config", lambda *a, **kw: "fixture-config")
+    monkeypatch.setattr(owner_read_entry, "check_installed_config", lambda *_: None)
     monkeypatch.setattr(owner_read_entry, "persist_installed_config", lambda *_: None)
     proposals = []
     receipt = {"expires_at": int(connected_http[3][0]) + 100, "ticket_sha256": "a" * 64, "response": "A" * 43}
@@ -142,17 +145,17 @@ def test_local_socket_must_be_in_private_runtime_directory():
 
 
 @pytest.mark.parametrize("reference,ok", [
-    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": 1}, True),
-    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": True}, False),
-    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": 2**53}, False),
-    ({"id": "01234567-89ab-4def-a012-3456789abcde", "revision": 1, "path": "/tmp"}, False),
+    ({"id": SAVED_REFERENCE, "revision": 1}, True),
+    ({"id": SAVED_REFERENCE, "revision": True}, False),
+    ({"id": SAVED_REFERENCE, "revision": 2**53}, False),
+    ({"id": SAVED_REFERENCE, "revision": 1, "path": "/tmp"}, False),
     ({"id": "other", "revision": 1}, False), (None, False),
 ])
 def test_only_canonical_saved_reference_is_admitted(pipes, reference, ok):
     import time
     incoming, outgoing, client, _ = pipes
     channel = owner_stdio.OwnerStdio(incoming, outgoing)
-    uid = "01234567-89ab-4def-a012-3456789abcde"
+    uid = SAVED_REFERENCE
     workspace = {"issuer": "https://shell.example", "subject": uid, "workspace_id": uid}
     receipt = {"ticket_sha256": "a" * 64, "response": "A" * 43, "expires_at": int(time.time()) + 100}
     os.write(client, wire(start(channel.session_id, workspace=workspace, enrollment=receipt, reference=reference)))
