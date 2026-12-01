@@ -238,7 +238,10 @@ def test_fixed_root_exception_does_not_grow_into_bot_supervision():
     current = {name: source.count(f'"/usr/bin/{name}"') for name in ("systemctl", "systemd-run", "loginctl", "launchctl")}
     # The team account (16-02 C2): one fixed useradd, and no other account tool.
     current["/usr/sbin/useradd"] = source.count('"/usr/sbin/useradd"')
-    assert source.count("[SYSTEMCTL,") == 5
+    # show, --version, the trial's fixed manager effect, and the relay socket's
+    # activation: daemon-reload, enable --no-reload, daemon-reload, start, and
+    # disable --no-reload when the second check refuses (#3241).
+    assert source.count("[SYSTEMCTL,") == 8
     assert current == {"systemctl": 1, "systemd-run": 1, "loginctl": 1, "launchctl": 0, "/usr/sbin/useradd": 1}
     tools = ("useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chage", "passwd",
              "chpasswd", "adduser", "deluser", "newusers")
