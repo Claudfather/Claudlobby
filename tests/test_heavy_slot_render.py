@@ -428,6 +428,18 @@ def test_a_render_runs_in_its_own_scope_with_the_session_bus_cut(rs, user_scope)
 
 
 @needs_linux
+def test_a_render_s_job_runs_with_no_new_privs(rs, user_scope):
+    """Through the runner and a real scope, the keeper's flag reaches the job: it
+    reads its own NoNewPrivs as 1."""
+    if _flag_already_set():
+        pytest.skip("this test already runs with no_new_privs set, so the job's flag "
+                    "cannot show the keeper's")
+    r = _render(rs, "sh", "-c", 'grep "^NoNewPrivs:" /proc/self/status > "$STUB_DIR/flag"')
+    assert r.returncode == 0, r.stderr
+    assert (rs.tmp / "flag").read_text().split() == ["NoNewPrivs:", "1"]
+
+
+@needs_linux
 def test_through_a_pipe_an_open_gate_runs_the_job(rs, user_scope):
     """The pipe test's positive control: the same pipeline, the gate open."""
     env = {**rs.env, "W": str(WRAPPER)}

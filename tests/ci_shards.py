@@ -63,10 +63,10 @@ SKIP_CEILINGS = {
     # tests/test_git_native_entry.py reads a process's start from /proc. 150 from
     # #3213: two tests in tests/test_heavy_slot_render.py read the command a
     # render's scope is asked to start, through a systemd-run stand-in, and only
-    # a Linux host's render reaches systemd-run. 152: two more tests in that file
-    # read the flag a render's keeper sets with prctl, and start a browser under
-    # it, which only Linux has.
-    "supported (macos-latest, py3.11)": 152,
+    # a Linux host's render reaches systemd-run. 153 from #3242: three more tests
+    # in that file read the flag a render's keeper sets with prctl, one of them
+    # with a browser started under it, and only Linux has the flag.
+    "supported (macos-latest, py3.11)": 153,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests
