@@ -702,35 +702,37 @@ def test_first_grant_uses_the_existing_entry_config_and_redeems_a_signed_selecti
     receipt = {"ticket_sha256": hashlib.sha256(ticket.encode("ascii")).hexdigest(),
                "response": ENROLL_RESPONSE, "expires_at": int(connected_http[3][0]) + 120}
     approvals = []
-    staged_config = []
     def approve(action, scope, **_):
         approvals.append((action, scope))
 
-    def precommit():
-        staged_config.append(caller.derive_config(access, native, observed=observation.observe_connector(),
-            expected_binding=binding, expected_grant=None, reference_id=REF, revision=1))
-
-    channel = SimpleNamespace(approve=approve, check_cancel=precommit)
-    assert owner_stdio._workspace_connector(access, channel, "enroll", workspace,
-        enrollment=receipt) == {"state": "workspace_connector_enrollment_staged"}
+    selector = {"id": REF, "revision": 1}
+    channel = SimpleNamespace(approve=approve, check_cancel=lambda: None)
+    def enroll(reference=selector):
+        return owner_stdio._workspace_connector(access, channel, "enroll", workspace,
+            enrollment=receipt, reference=reference, profile=native)
+    (access.root / "state/owner").mkdir(mode=0o700)
+    assert enroll() == {"state": "workspace_connector_enrollment_staged"}
     assert len(approvals) == 1
     assert approvals[0][0] == "enable_workspace_connector_enrollment"
     assert approvals[0][1]["node_id"] == SERVICE
     assert connector.status().peer == peer
 
-    assert len(staged_config) == 1
-    config = staged_config[0]
+    document = access.root / "state/owner/workspace-read-entry.json"
+    config = caller.load_config(document)
     assert caller.derive_config(access, native, observed=selected, expected_binding=binding,
                                 expected_grant=connector.status(), reference_id=REF, revision=1) == config
     assert config.binding == f"{binding.owner.host_uid}:{binding.generation}:{binding.subject}:{binding.workspace_id}"
     assert config.private_origin == PRIVATE and config.ticket.entry_origin == PRIVATE + ":8443"
     assert config.connector_socket == str(observation.CONNECTOR_SOCKET)
     assert config.ticket.reference_id == REF and config.ticket.revision == 1
-    assert seen == [("/owner", "host.example.ts.net")] * 2
-    document = tmp_path / "entry.json"
-    document.write_text(json.dumps(caller.config_document(config)))
-    document.chmod(0o600)
-    assert caller.load_config(document) == config
+    assert seen == [("/owner", "host.example.ts.net")] * 3
+    inode = document.stat().st_ino
+    assert enroll() == {"state": "workspace_connector_enrollment_staged"}
+    assert approvals[-1][0] == "stage_workspace_connector_enrollment"
+    with pytest.raises(owner_stdio.StdioRefused, match="workspace_connector_changed"):
+        enroll({"id": str(uuid4()), "revision": 1})
+    assert len(approvals) == 2
+    assert document.stat().st_ino == inode and caller.load_config(document) == config
     assert ticket not in document.read_text()
     assert ENROLL_RESPONSE not in document.read_text()
 
@@ -776,7 +778,11 @@ def test_derive_entry_config_refuses_another_installed_host_or_connector(
     with pytest.raises(AccessDenied):
         caller.derive_config(access, native, observed=ConnectorObservation(ConnectorPeer("nUnrelated"), "100.64.0.25"),
                              expected_binding=binding, expected_grant=grant, reference_id=REF, revision=1)
-    installed["origin"] = "https://other.example.ts.net"
+    installed.update(enroll=False, origin=None)
+    with pytest.raises(AccessDenied, match="workspace_entry_listener_absent"):
+        caller.derive_config(access, native, observed=selected, expected_binding=binding,
+                             expected_grant=grant, reference_id=REF, revision=1)
+    installed.update(enroll=True, origin="https://other.example.ts.net")
     with pytest.raises(AccessDenied):
         caller.derive_config(access, native, observed=selected, expected_binding=binding,
                              expected_grant=grant, reference_id=REF, revision=1)
@@ -796,3 +802,45 @@ def test_derive_entry_config_refuses_binding_drift_during_native_status(
     with pytest.raises(AccessDenied):
         caller.derive_config(access, SimpleNamespace(origin=drift), observed=selected, expected_binding=binding,
                              expected_grant=grant, reference_id=REF, revision=1)
+
+
+def test_installed_config_recovers_interrupted_private_publication(entry, tmp_path):
+    import os
+    from claudlobby.commands import owner_read_entry as caller
+
+    directory = tmp_path / "state/owner"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / "workspace-read-entry.json"
+    pending = directory / ".workspace-read-entry.pending"
+    config = entry[1]
+    pending.write_text("partial")
+    pending.chmod(0o600)
+    caller.persist_installed_config(tmp_path, config)
+    assert caller.load_config(path) == config and not pending.exists()
+    os.link(path, pending)
+    caller.check_installed_config(tmp_path, config)
+    assert pending.exists()  # Read-only preflight leaves recovery to approved persistence.
+    caller.persist_installed_config(tmp_path, config)
+    assert caller.load_config(path) == config and not pending.exists()
+    other = replace(config, binding_generation=str(uuid4()))
+    with pytest.raises(ValueError, match="workspace_entry_config_changed"):
+        caller.persist_installed_config(tmp_path, other)
+    assert caller.load_config(path) == config
+
+
+def test_installed_config_preserves_fresh_owner_admission(entry, tmp_path):
+    from claudlobby.commands import owner_read_entry as caller
+    from claudlobby.plane.ids import ensure_host_uid
+    from claudlobby.plane.owner_access import OwnerAccess
+    from claudlobby.plane.owner_source import fresh_owner_setup
+
+    root = tmp_path / "fresh"
+    directory = root / "state/owner"
+    directory.mkdir(mode=0o700, parents=True)
+    ensure_host_uid(root / "state")
+    OwnerAccess.initialize(root, before_first_fleet=True)
+    fresh_owner_setup(root)
+
+    caller.persist_installed_config(root, entry[1])
+    assert caller.load_config(directory / "workspace-read-entry.json") == entry[1]
+    fresh_owner_setup(root)
