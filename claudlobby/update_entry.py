@@ -266,7 +266,9 @@ def main(argv=None):
             print(json.dumps({"directory": placement["directory"], "revision": snapshot["revision"]}))
             return 0
         if args.stage == "retire-render":
+            from .update_services import retire_native_parking
             _retire_completed_render(store)
+            retire_native_parking(store, store.load())
             return 0
         from .supervision_inventory import Adapter
         from . import update_operation

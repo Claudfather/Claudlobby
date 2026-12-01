@@ -98,8 +98,82 @@ def test_parks_exact_file_before_pause_and_restores_disabled_inactive(tmp_path, 
     assert store.record["consumers"][row["target"]]["restore"] == "done"
 
 
-def test_unknown_stop_is_observed_without_resending(tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_repeated_updates_park_the_same_regular_definition_independently(tmp_path, monkeypatch, legacy):
     row = intent(tmp_path)
+    declarations(monkeypatch, row)
+    key = row["target"]
+    native = Native()
+    previous_id = "00000000-0000-4000-8000-000000000001"
+    previous_row, = services.bind_native_parking(
+        [row], previous_id, frozen_scope=services.consumer_scope([row]) if legacy else None,
+    )
+    previous = Store(tmp_path, previous_row)
+    services.quiesce_consumer(previous, key, native)
+    services.restore_consumer(previous, key, native, {})
+    assert previous.record["consumers"][key]["restore"] == "done"
+    old_slot = services._park_path(previous, previous_row)
+
+    current_id = "00000000-0000-4000-8000-000000000002"
+    current_row, = services.bind_native_parking([row], current_id)
+    current = Store(tmp_path, current_row)
+    services.quiesce_consumer(current, key, native)
+    services.restore_consumer(current, key, native, {})
+    assert current.record["consumers"][key]["restore"] == "done"
+    assert services._park_path(current, current_row) != old_slot
+    assert old_slot.read_bytes() == Path(services._file(row)).read_bytes()
+
+
+def test_binding_reconstructs_finalized_scope_before_consumers_are_saved(tmp_path):
+    row = intent(tmp_path)
+    request_id = "00000000-0000-4000-8000-000000000001"
+    newly_bound = services.bind_native_parking([row], request_id)
+    assert newly_bound[0]["parking_request"] == request_id
+    frozen_scope = services.consumer_scope(newly_bound)
+    assert services.bind_native_parking([row], request_id, frozen_scope=frozen_scope) == newly_bound
+    legacy_scope = services.consumer_scope([row])
+    assert services.bind_native_parking([row], request_id, frozen_scope=legacy_scope) == [row]
+
+
+def test_retirement_preserves_pending_legacy_and_foreign_nodes(tmp_path, monkeypatch):
+    request_id = "00000000-0000-4000-8000-000000000001"
+    row = dict(intent(tmp_path), parking_request=request_id)
+    declarations(monkeypatch, row)
+    key = row["target"]
+    store, native = Store(tmp_path, row), Native()
+    store.record["request_id"] = request_id
+    services.quiesce_consumer(store, key, native)
+    parked = services._park_path(store, row)
+    before = parked.read_bytes()
+    services.retire_native_parking(store, store.record)
+    assert parked.read_bytes() == before
+
+    services.restore_consumer(store, key, native, {})
+    store.record.update(phase="done", health_errors={}, maintenance=False, config_committed=True)
+    legacy = services._park_path(store, {key: value for key, value in row.items() if key != "parking_request"})
+    legacy.write_bytes(before)
+    services.retire_native_parking(store, {key: value for key, value in store.record.items() if key != "consumers"})
+    assert legacy.read_bytes() == before
+
+    foreign = b"x" * len(before)
+    parked.write_bytes(foreign)
+    services.retire_native_parking(store, store.record)
+    assert parked.read_bytes() == foreign
+
+    parked.write_bytes(before)
+    store.record["stage_error"] = {"stage": "retire-render", "detail": "interrupted"}
+    services.retire_native_parking(store, store.record)
+    services.retire_native_parking(store, store.record)
+    assert not parked.exists()
+    assert legacy.read_bytes() == before
+    assert Path(services._file(row)).read_bytes() == before
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_unknown_stop_is_observed_without_resending(tmp_path, scoped):
+    row = intent(tmp_path)
+    if scoped:
+        row["parking_request"] = "00000000-0000-4000-8000-000000000001"
     store, native = Store(tmp_path, row), Native()
     native.fail_pause = True
     with pytest.raises(Exception):
