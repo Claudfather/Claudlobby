@@ -4,6 +4,7 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import json
 import os
+import pytest
 from pathlib import Path
 import socket
 import tempfile
@@ -286,3 +287,7 @@ def test_publish_and_remove_via_original_receipts(tmp_path, monkeypatch):
         native["TCP"]["8443"] = {"HTTPS": True}
         assert status(gone_req)["observation"]["publication_state"] == "unknown"
         assert status(req)["observation"]["publication_state"] == "unknown"
+
+        with pytest.raises(m.Refusal) as refused:
+            action("inspect", {**req, "request_id": str(uuid4())})
+        assert refused.value.code == "occupied_8443"

@@ -91,13 +91,17 @@ def test_once_only_foreground_lease(monkeypatch, scenario):
     monkeypatch.setattr(pub, "_pinned_listener", pinned)
     monkeypatch.setattr(pf, "inspect_workspace_entry", inspect)
     monkeypatch.setattr(pf, "native_connection", connection)
-    monkeypatch.setattr(pf, "_get", lambda endpoint, _: (
-        0 if scenario == "daemon" else generation, None,
-        approved.node if endpoint.startswith("status") else deepcopy(current)))
+    def read(endpoint, deadline):
+        if scenario == "expires":
+            now[0] += 0.2
+            assert now[0] < deadline
+        return (0 if scenario == "daemon" else generation, None,
+                approved.node if endpoint.startswith("status") else deepcopy(current))
+    monkeypatch.setattr(pf, "_get", read)
     monkeypatch.setattr(pf, "_node", lambda n: n)
     profile = lambda: not (scenario == "profile_changed" and records)
     with pytest.raises((pub.PublicationRefused, pf.PreflightRefused, TimeoutError)) if rejection else nullcontext():
-        pub.run_publication(pf, owner, approved, 1234, None, profile, record, 4, request_id)
+        pub.run_publication(pf, owner, approved, 1234, None, profile, record, 4.1, request_id)
     assert len(writes) <= 1
     assert "foreign" in current["Foreground"] and session not in current["Foreground"]
     assert current["Web"] == previous["Web"] and current["TCP"]["443"] == previous["TCP"]["443"]
