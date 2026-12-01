@@ -1268,7 +1268,7 @@ if os.environ.get("STUB_KILL_PROXY"):
                 pass
 with open(os.path.join(out, "stub.json"), "w") as f:
     json.dump(said, f)
-time.sleep(float(os.environ.get("STUB_SLEEP") or 0))
+time.sleep(float(os.environ.get("STUB_SLEEP") or 1))  # a render reads it before it ends
 """
 # the stub under the browser's own name, with `extra` switches before the composed ones
 LAUNCHER = '#!/bin/bash\nexec -a chromium "$STUB_CHROMIUM" -I "$STUB_DIR/stub.py" {extra} "$@"\n'
