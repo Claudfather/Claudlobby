@@ -7,12 +7,12 @@ from claudlobby.plane.owner_ingress import ServePrincipalVerifier
 from tests.test_plane_owner_connected_http import (
     PREFIX, assertion, connected_http, headers, post,
 )
+from tests.test_plane_owner_connector_first_grant import SOURCE
 from tests.test_plane_owner_workspace_http import HOST, OWNER, PLANE, http
 from tests.test_plane_workspace_assertion import profile
 
 MEMBER = 1002
 NODE = "nWorkspaceMember"
-SOURCE = "100.64.0.7"
 
 
 def ingress(fixture):
