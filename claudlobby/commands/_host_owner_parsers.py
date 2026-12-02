@@ -2,6 +2,7 @@
 
 from argparse import SUPPRESS
 from importlib import import_module
+from ipaddress import ip_address
 from pathlib import Path
 
 from ..command_result import execute
@@ -34,7 +35,7 @@ def register_host_owner(hosts):
         ("initialize-connected", "Prepare optional connected read-session storage (interactive)"),
         ("confirm-workspace", "Bind a verified workspace proposal at this terminal (interactive)"),
         ("revoke-workspace", "Revoke this host's workspace binding only (interactive)"),
-        ("allow-workspace-connector", "Approve one tagged peer for signed-in workspace reads (interactive)"),
+        ("allow-workspace-connector", "Approve one Tailscale peer for signed-in workspace reads (interactive)"),
         ("revoke-workspace-connector", "Revoke the retained workspace connector grant (interactive)"),
         ("initialize", "Prepare owner authority on an existing installation (interactive)"),
         ("bind-source", "Attest that this Plane database belongs to this installation (interactive)"),
@@ -47,7 +48,10 @@ def register_host_owner(hosts):
             route.add_argument("--entry-preflight", action="store_true",
                 help="Check whether this Linux computer can serve workspace reads")
         if action == "allow-workspace-connector":
-            route.add_argument("--node-id", required=True, help="Exact tagged connector Tailscale stable node ID")
+            identity = route.add_mutually_exclusive_group(required=True)
+            identity.add_argument("--node-id", help="Exact tagged connector Tailscale stable node ID")
+            identity.add_argument("--peer-address", type=ip_address,
+                                  help="Select a user node for the target's native identity check")
         if action == "initialize-connected":
             route.add_argument("--prepare-workspace", action="store_true",
                 help="Also prepare optional workspace storage, with both local confirmations")

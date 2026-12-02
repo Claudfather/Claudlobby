@@ -5,6 +5,7 @@ from .workspace_assertion import (AssertionRefused, AssertionUnavailable, _canon
                                   _canonical_32_bytes, _origin, _HOST, _KID, _public_keys)
 
 PURPOSE = "claudfather-workspace-host-session-v1"
+MEMBER_READ_PURPOSE = "claudfather-workspace-member-read-session-v1"
 _CLAIMS = frozenset({"iss", "sub", "workspace_id", "host_uid", "nonce", "operational_origin",
                      "binding_revision", "binding_generation", "aud", "purpose", "iat", "nbf", "exp", "jti"})
 
@@ -19,6 +20,7 @@ class ExpectedSessionAssertion:
     operational_origin: str
     binding_revision: int
     binding_generation: str
+    purpose: str = PURPOSE
 
 
 @dataclass(frozen=True)
@@ -31,7 +33,7 @@ class SessionAttestation:
 
 def verify_session_assertion(assertion, public_jwks, *, expected):
     """Maintained signature/time checking plus one fixed purpose/claim profile."""
-    if (type(expected) is not ExpectedSessionAssertion
+    if (type(expected) is not ExpectedSessionAssertion or expected.purpose not in (PURPOSE, MEMBER_READ_PURPOSE)
             or not _origin(expected.issuer, False) or not _origin(expected.operational_origin, False)
             or not isinstance(expected.host_uid, str) or not _HOST.fullmatch(expected.host_uid)
             or not _canonical_32_bytes(expected.nonce)
@@ -58,7 +60,7 @@ def verify_session_assertion(assertion, public_jwks, *, expected):
         claims = jwt.decode_complete(assertion, key, algorithms=["EdDSA"], issuer=expected.issuer,
             audience=f"urn:claudfather:host:{expected.host_uid}:workspace-read-session:v1",
             options={"require": sorted(_CLAIMS), "strict_aud": True}, leeway=5)["payload"]
-        if (set(claims) != _CLAIMS or claims["purpose"] != PURPOSE
+        if (set(claims) != _CLAIMS or claims["purpose"] != expected.purpose
                 or any(claims[k] != v for k, v in {
                     "sub": expected.subject, "workspace_id": expected.workspace_id,
                     "host_uid": expected.host_uid, "nonce": expected.nonce,

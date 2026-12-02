@@ -70,6 +70,14 @@ def observe_connector():
     return asyncio.run(_observe(dedicated, native))
 
 
+def observe_workspace_member(source):
+    """Observe an untagged peer through the Linux target's native daemon."""
+    if sys.platform != "linux":
+        raise AccessDenied("workspace_connector_identity_refused")
+    resolver = NativePrincipalResolver(tailscale_binary=_BINARY, tailscale_socket=_OWNER_SOCKET)
+    return asyncio.run(resolver.workspace_member(source))
+
+
 def _login_socket_identity():
     if sys.platform != "linux":
         raise AccessDenied("workspace_connector_identity_refused")

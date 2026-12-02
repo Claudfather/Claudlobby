@@ -38,8 +38,33 @@ class ConnectorPeer:
 
 
 @dataclass(frozen=True)
+class WorkspaceMemberPeer:
+    """Exact native user and node, for an explicitly approved read grant."""
+
+    subject: str
+    stable_node_id: str
+
+    def __post_init__(self):
+        if (type(self.subject) is not str or not re.fullmatch(r"[1-9][0-9]{0,18}", self.subject)
+                or int(self.subject) >= 2**63):
+            raise ValueError("invalid Tailscale user ID")
+        ConnectorPeer(self.stable_node_id)
+
+    @property
+    def node_id(self):
+        return f"member:{self.subject}:{self.stable_node_id}"
+
+
+BINDING_PRECONDITION = b"x-claudlobby-workspace-binding"
+
+
+def is_connector_peer(peer):
+    return type(peer) in (ConnectorPeer, WorkspaceMemberPeer)
+
+
+@dataclass(frozen=True)
 class ConnectorGrant:
-    peer: ConnectorPeer
+    peer: ConnectorPeer | WorkspaceMemberPeer
     binding_revision: int
     binding_generation: str
     generation: str
@@ -91,8 +116,15 @@ class OwnerConnector:
                 or not all(_canonical_uuid(row[key]) for key in ("binding_generation", "generation"))):
             raise AccessUnavailable()
         try:
-            return ConnectorGrant(ConnectorPeer(row["node_id"]), row["binding_revision"],
-                                  row["binding_generation"], row["generation"])
+            stored = row["node_id"]
+            if not isinstance(stored, str):
+                raise ValueError
+            if stored.startswith("member:"):
+                _, subject, node = stored.split(":")
+                peer = WorkspaceMemberPeer(subject, node)
+            else:
+                peer = ConnectorPeer(stored)
+            return ConnectorGrant(peer, row["binding_revision"], row["binding_generation"], row["generation"])
         except ValueError:
             raise AccessUnavailable() from None
 
@@ -101,7 +133,7 @@ class OwnerConnector:
 
     def _active_context(self, conn, peer):
         owner = self.access._grant(conn)
-        if type(peer) is not ConnectorPeer or owner is None or not owner.active or not self._present(conn):
+        if not is_connector_peer(peer) or owner is None or not owner.active or not self._present(conn):
             raise AccessDenied("connected_connector_denied")
         grant = self._grant(conn)
         if grant is None or grant.peer != peer:
@@ -211,7 +243,7 @@ class OwnerConnector:
                     (binding.revision, binding.generation)):
                 raise AccessDenied("connected_connector_denied")
         if peer is not None:
-            if type(peer) is not ConnectorPeer or expected_binding is None:
+            if not is_connector_peer(peer) or expected_binding is None:
                 raise AccessDenied("connected_connector_denied")
             if (expected_grant is not None and
                     (expected_grant.peer, expected_grant.binding_revision, expected_grant.binding_generation)
