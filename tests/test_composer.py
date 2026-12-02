@@ -6424,6 +6424,13 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     )
     assert "include the checklist in the reply" in prose
     assert "at most 16,384 bytes" in prose
+    assert "use native `Read` on the exact reviewed path in the approved project mount" in prose
+    assert "It does not enforce project containment" in prose
+    assert "Go directly from native `Read` to this command" in prose
+    assert "without a Bash, Python, or other shell preflight" in prose
+    assert "wait for `recording: committed` before completing the assignment" in prose
+    assert "keep the original request UUID" in prose
+    assert "Do not send a substitute while recording is uncertain" in prose
     assert "new request UUID distinct from the acknowledgement" in prose
     assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
     if bot_id == "lead":
