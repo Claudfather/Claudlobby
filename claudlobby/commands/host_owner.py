@@ -666,17 +666,29 @@ def _workspace_connector(args, store, terminal):
         _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
         connector.replace(previous)
         return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
-    try:
-        peer = ConnectorPeer(args.node_id)
-    except ValueError as exc:
-        raise CommandFailure("invalid_argument", str(exc)) from exc
+    member = args.peer_address is not None
+    if not member:
+        try:
+            peer = ConnectorPeer(args.node_id)
+        except ValueError as exc:
+            raise CommandFailure("invalid_argument", str(exc)) from exc
+        identity = {"node_id": peer.node_id}
+        label = "tagged Tailscale connector"
+    else:
+        from ..plane.owner_connector_observation import observe_workspace_member
+
+        peer = observe_workspace_member(args.peer_address)
+        identity = {"tailscale_user_id": peer.subject, "node_id": peer.stable_node_id}
+        label = "observed Tailscale member node"
     binding = store.workspace().active_binding(_active_owner(store).principal)
-    _say(terminal, "Approve this exact tagged Tailscale connector for signed-in workspace reads.\n")
-    _say(terminal, json.dumps({"node_id": peer.node_id, "host_uid": binding.owner.host_uid,
+    _say(terminal, f"Approve this exact {label} for signed-in workspace reads.\n")
+    _say(terminal, json.dumps({**identity, "host_uid": binding.owner.host_uid,
         "issuer": binding.issuer, "account": binding.subject, "workspace": binding.workspace_id,
         "binding_revision": binding.revision, "binding_generation": binding.generation},
         ensure_ascii=True) + "\n")
     _approve(terminal, "ALLOW-WORKSPACE-CONNECTOR")
+    if member and observe_workspace_member(args.peer_address) != peer:
+        raise AccessDenied("connected_connector_denied")
     changed = connector.replace(previous, peer=peer, expected_binding=binding)
     line = ("Workspace connector approved for signed-in reads." if changed
             else "Workspace connector already approved for signed-in reads.")
