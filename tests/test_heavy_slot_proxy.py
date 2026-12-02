@@ -316,16 +316,16 @@ def test_a_connection_past_the_limit_is_answered_at_once_and_closed(pages, start
     page, _ = pages
     proxy = start(f"http://127.0.0.1:{_port(page)}")
     proxy.ready()
-    held = [socket.create_connection(("127.0.0.1", proxy.port), timeout=15) for _ in range(64)]
+    open_conns = [socket.create_connection(("127.0.0.1", proxy.port), timeout=15) for _ in range(64)]
     try:
         time.sleep(0.5)  # every one accepted before the next
         answer = _exchange(proxy.port, b"")
         assert answer.startswith(b"HTTP/1.1 503 ")
         # the 64 are still served
-        held[0].sendall(f"GET http://127.0.0.1:{_port(page)}/ HTTP/1.1\r\n\r\n".encode())
-        assert held[0].recv(65536).startswith(b"HTTP/1.0 200") or page.seen
+        open_conns[0].sendall(f"GET http://127.0.0.1:{_port(page)}/ HTTP/1.1\r\n\r\n".encode())
+        assert open_conns[0].recv(65536).startswith(b"HTTP/1.0 200") or page.seen
     finally:
-        for s in held:
+        for s in open_conns:
             s.close()
     end = proxy.end()
     assert end["over_cap"] == 1
