@@ -313,3 +313,28 @@ def test_local_lifecycle_uses_supported_socket_operations_and_checks_before_disp
     calls.clear()
     provider.change_carrier(current, operation="withdraw", before_dispatch=mark)
     assert calls == ["dispatch", ("POST", "logout", 204, None)]
+
+
+@pytest.mark.parametrize(("operation", "selection", "accepted"), [
+    ("login", {"attachment_lifecycle": {"operation": "clear-trial"}}, True),
+    ("status", {"attachment_lifecycle": {"operation": "clear-trial"}}, False),
+    ("status", {"attachment_inspect": True}, False),
+    ("status", {"target_inspect": True}, True),
+    ("login", {"target_inspect": True}, False),
+    ("login", {"attachment_inspect": True, "attachment_lifecycle": {"operation": "clear-trial"}}, False),
+])
+def test_combined_guide_keeps_inspection_and_withdrawal_in_their_own_operation(
+    carrier, pipes, operation, selection, accepted,
+):
+    from claudlobby.commands.owner_stdio import OwnerStdio
+
+    _, _, workspace, _, _, _, _ = carrier
+    incoming, outgoing, client, _ = pipes
+    channel = OwnerStdio(incoming, outgoing)
+    packet = start(channel.session_id, workspace=workspace, **selection)
+    os.write(client, wire(packet))
+    if accepted:
+        assert channel.start(connector=operation) == packet
+    else:
+        with pytest.raises(StdioRefused):
+            channel.start(connector=operation)

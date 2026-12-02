@@ -225,7 +225,7 @@ class OwnerStdio:
                 keys |= {"attachment_id", "attachment_generation"}
             if set(lifecycle) != keys or any(not _canonical_uuid(lifecycle[k]) for k in keys - {"operation"}):
                 raise StdioRefused()
-        if "attachment_inspect" in value and (value["attachment_inspect"] is not True or "attachment" in value):
+        if "attachment_inspect" in value and value["attachment_inspect"] is not True:
             raise StdioRefused()
         if "attachment" in value:
             attachment = value["attachment"]
