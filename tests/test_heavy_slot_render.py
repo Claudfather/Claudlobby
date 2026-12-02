@@ -40,6 +40,7 @@ EX_TEMPFAIL = 75
 EX_STOPPED = 79
 
 needs_linux = pytest.mark.skipif(not LINUX, reason="a render runs in a systemd user scope: Linux only")
+browser_needs_linux = pytest.mark.skipif(not LINUX, reason="a plain run starts a browser on Linux only")
 
 # `cross MEM_MIB LOAD1 LOAD5`: what a job runs to move the injected readings
 # across a line. Each file is replaced whole, so a reading is never half written.
@@ -1076,6 +1077,7 @@ def test_the_scope_is_asked_to_start_the_composed_command(rs):
     assert _record(rs)["proxy"]["origins"] == ["http://127.0.0.1:8000", "http://127.0.0.2:8001"]
 
 
+@browser_needs_linux
 def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     """The hook sends a browser command typed in Bash through plain run, and it is
     held to its page there as a render is."""
@@ -1085,7 +1087,7 @@ def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     assert r.returncode == 0, r.stderr
     given = (rs.tmp / "browser-argv").read_text().splitlines()
     host = _proxy_host(given)
-    assert (host.startswith("127.") and host != "127.0.0.1") if LINUX else host == "127.0.0.1", host
+    assert host.startswith("127.") and host != "127.0.0.1", host
     assert ["chromium", *given] == hs_page.compose_render(argv, None, _proxy_port(given), host)[0]
     (acquired,) = _of(rs, "heavy_slot_acquired")
     assert acquired["reach"] == "page-origin"
@@ -1096,6 +1098,55 @@ def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     assert given[0] == "--version" and _switches(given, "--host-resolver-rules") == [PAGE_MAP]
     assert "--no-proxy-server" in given
     assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-origin", "no-host"]
+
+
+class _Reached(Exception):
+    """A stub's sign that a plain run went on past the point under test."""
+
+
+def _reached(*_args, **_kwargs):
+    raise _Reached
+
+
+@pytest.mark.parametrize("program", [
+    "chromium",
+    "google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+])
+def test_a_plain_run_off_linux_refuses_a_browser_and_names_it(monkeypatch, capsys, program):
+    """On a host that is not Linux (macOS, stubbed here), a plain run refuses a
+    browser at exit 2, a version read too, naming it, before any proxy or slot."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(hs_page, "_RenderProxy", _reached)
+    monkeypatch.setattr(hs_page, "slot_dir", _reached)
+    name = program.rsplit("/", 1)[-1]
+    for argv in ([program, "--headless", "--screenshot=out.png", "https://127.0.0.1:8443/"],
+                 ["timeout", "60", program, "https://127.0.0.1:8443/"],
+                 [program, "--version"]):
+        assert hs_page.cmd_run(["--", *argv]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith(f"heavy-slot: NOT RUN: `{name}` is a browser, and a plain run "
+                              "starts a browser on Linux only"), err
+        assert err.rstrip().endswith("(this host: darwin)"), err
+
+
+def test_a_plain_run_on_linux_takes_a_browser_on_to_its_page_s_proxy(monkeypatch, capsys):
+    """The same browser on Linux goes on to the proxy that keeps it to its page."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(hs_page, "_RenderProxy", _reached)
+    with pytest.raises(_Reached):
+        hs_page.cmd_run(["--", "chromium", "--headless", "--screenshot=out.png",
+                         "https://127.0.0.1:8443/"])
+    assert "is a browser" not in capsys.readouterr().err
+
+
+def test_a_plain_run_off_linux_still_takes_a_job_that_is_not_a_browser(monkeypatch, capsys):
+    """Off Linux the refusal is a browser's alone: a pytest run goes on to the slot."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(hs_page, "slot_dir", _reached)
+    with pytest.raises(_Reached):
+        hs_page.cmd_run(["--", "pytest", "-q"])
+    assert "is a browser" not in capsys.readouterr().err
 
 
 # --- what a render's processes may gain -------------------------------------------
@@ -1341,6 +1392,7 @@ def _stub_said(rs, where: Path = None) -> dict:
     return json.loads(((where or rs.tmp) / "stub.json").read_text())
 
 
+@browser_needs_linux
 def test_a_render_reaches_its_page_s_origin_and_names_each_origin_it_refused(rs, pages):
     (a, b), (page, other) = pages
     _browser(rs)
@@ -1362,6 +1414,7 @@ def test_a_render_reaches_its_page_s_origin_and_names_each_origin_it_refused(rs,
     assert rec["proxy"]["origins"] == [f"http://127.0.0.1:{a}"]
 
 
+@browser_needs_linux
 def test_a_render_s_browser_runs_without_the_caller_s_proxy_settings(rs, pages):
     (a, _), _ = pages
     _browser(rs)
@@ -1377,6 +1430,7 @@ def test_a_render_s_browser_runs_without_the_caller_s_proxy_settings(rs, pages):
         assert said["socket_fds"] == []
 
 
+@browser_needs_linux
 def test_two_renders_at_once_each_reach_only_their_own_page(rs, pages):
     (a, b), _ = pages
     (rs.state / "slots").write_text("2\n")
@@ -1397,6 +1451,7 @@ def test_two_renders_at_once_each_reach_only_their_own_page(rs, pages):
         assert f"refused 1 origin(s): http://127.0.0.1:{theirs} (1)." in err, err
 
 
+@browser_needs_linux
 def test_an_allow_admits_its_one_origin_and_a_bare_host_its_two(rs, pages):
     (a, b), (_, other) = pages
     _browser(rs)
@@ -1414,6 +1469,7 @@ def test_an_allow_admits_its_one_origin_and_a_bare_host_its_two(rs, pages):
     assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-origin+allow"] * 2
 
 
+@browser_needs_linux
 @pytest.mark.parametrize("folder, name", [
     ("etc/chromium/policies/managed", "policy.json"),
     ("etc/opt/chrome/policies/managed", "any-name"),
@@ -1438,6 +1494,7 @@ def test_a_page_render_does_not_run_beside_a_managed_browser_policy(rs, pages, f
     assert r.returncode == 0, r.stderr
 
 
+@browser_needs_linux
 @pytest.mark.parametrize("page, extra, said", [
     ("http://nonexistent-host.invalid/", {}, "nonexistent-host.invalid could not be looked up"),
     ("http://127.0.0.1:{a}/", {"HEAVY_SLOT_PROXY_DELAY_S": "8"},

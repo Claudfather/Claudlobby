@@ -75,7 +75,9 @@ runs a headless render through its render profile:
     page: it runs as before, says so on stderr, and its record and
     ``heavy_slot_acquired`` row carry ``reach: open``. A browser that plain
     ``run`` runs, as the hook sends a browser command there, is held to its page
-    the same way. The render starts only inside the host's render start line, read
+    the same way, on Linux; on any other host a plain ``run`` refuses a browser at
+    exit 2, naming it, with nothing started, as a render is refused there. The
+    render starts only inside the host's render start line, read
     in this process before the slot is asked for (MemAvailable at or above
     4820 MiB, the 1-minute load under 16, no stop line crossed); a closed one
     refuses at exit 75 with nothing started and no ticket taken. With the slot
@@ -2905,6 +2907,7 @@ PROXY_HEAD_MAX = 32768  # bytes in a request head
 PROXY_HEADERS_MAX = 100  # header lines in a request head
 PROXY_BUFFER = 65536  # bytes buffered for each direction of a connection
 PROXY_REFUSED_NAMED = 32  # refused origins named in the report; more are counted
+PROXY_TIMINGS_KEPT = 4096  # open times kept for the 95th percentile; every open is counted
 PROXY_AS_MIB = 256  # the proxy's address space, capped on Linux only (macOS does not
 #                     enforce RLIMIT_AS)
 # The environment a browser reads proxy settings from
@@ -3025,7 +3028,9 @@ class _ProxyServer:
         self.refused: dict = {}
         self.failed: dict = {}
         self.refused_more = self.malformed = self.over_cap = 0
-        self.connect_ms: List[float] = []  # each upstream's open, from its request head
+        self.connects = 0  # upstreams opened
+        self.connect_ms_max: Optional[float] = None
+        self.connect_ms: List[float] = []  # the first PROXY_TIMINGS_KEPT opens, in ms
         self.largest = (0, 0.0)  # the most bytes one upstream sent, and over how long
 
     def say(self, msg: dict) -> None:
@@ -3068,9 +3073,10 @@ class _ProxyServer:
     def counts(self) -> dict:
         ms = sorted(self.connect_ms)
         size, took = self.largest
-        hop = {"connects": len(ms),
+        top = self.connect_ms_max
+        hop = {"connects": self.connects,
                "connect_ms_p95": round(ms[max(0, -(-len(ms) * 95 // 100) - 1)], 3) if ms else None,
-               "connect_ms_max": round(ms[-1], 3) if ms else None,
+               "connect_ms_max": round(top, 3) if top is not None else None,
                "largest_bytes": size,
                "largest_mb_s": round(size / took / 1e6, 3) if size and took > 0 else None}
         return {"reached": self.reached, "refused": self.refused, "failed": self.failed,
@@ -3319,6 +3325,16 @@ class _ProxyServer:
             up.close()
         self.answer(conn, 502)
 
+    def timed(self, ms: float) -> None:
+        """An upstream's open, `ms` after its request head: counted, kept as the
+        largest when it is, and kept for the 95th percentile while fewer than
+        PROXY_TIMINGS_KEPT are."""
+        self.connects += 1
+        if self.connect_ms_max is None or ms > self.connect_ms_max:
+            self.connect_ms_max = ms
+        if len(self.connect_ms) < PROXY_TIMINGS_KEPT:
+            self.connect_ms.append(ms)
+
     def connected(self, conn: _Conn) -> None:
         if conn.up.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
             self.drop_up(conn)
@@ -3326,7 +3342,7 @@ class _ProxyServer:
             return
         conn.state = "open"
         conn.last = conn.opened = time.monotonic()
-        self.connect_ms.append((conn.opened - conn.asked) * 1000)
+        self.timed((conn.opened - conn.asked) * 1000)
         self.reached[conn.key] = self.reached.get(conn.key, 0) + 1
         if conn.tunnel:
             conn.u2c += _TUNNEL_OPEN
@@ -4497,7 +4513,15 @@ def cmd_run(args: List[str]) -> int:
         return 2
     shape = _shape_argv(argv)
     lines = start = reach = proxy = None
-    if profile == "render" or _classify(_toks(argv), lenient=True) == "chromium":
+    browser = _classify(_toks(argv), lenient=True) == "chromium"
+    if browser and profile is None and not sys.platform.startswith("linux"):
+        # A plain run starts a browser on Linux only, as a render runs on Linux only.
+        name = _base(_strip_runners(_toks(argv))[0])
+        print(f"heavy-slot: NOT RUN: `{name}` is a browser, and a plain run starts a browser "
+              f"on Linux only, as a render runs on Linux only (this host: {sys.platform})",
+              file=sys.stderr)
+        return 2
+    if profile == "render" or browser:
         # A render, or a browser the hook sent through plain run: held to its page.
         try:
             if len(allows) > 1:

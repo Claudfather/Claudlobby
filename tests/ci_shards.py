@@ -68,8 +68,10 @@ SKIP_CEILINGS = {
     # with a browser started under it, and only Linux has the flag. 184 from
     # #3221: thirty-one tests of a render's proxy read /proc, the kernel's
     # parent-death signal or the address-space limit (RLIMIT_AS), or start a
-    # render's scope, and only Linux has them.
-    "supported (macos-latest, py3.11)": 184,
+    # render's scope, and only Linux has them. 194: a plain run starts a browser
+    # on Linux only, so the ten cases that run a browser through plain run in
+    # tests/test_heavy_slot_render.py run there alone.
+    "supported (macos-latest, py3.11)": 194,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests
