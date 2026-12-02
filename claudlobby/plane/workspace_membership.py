@@ -166,10 +166,12 @@ async def native_membership(resolver, expected_node, socket_path):
 class AttachmentIntrospection:
     """Check current attachment at the fixed HTTPS website issuer."""
 
+    path = INTROSPECTION_PATH
+
     def __init__(self, issuer, *, transport=None):
         if not _origin(issuer, False):
             raise ValueError("invalid workspace membership issuer")
-        self._url = issuer + INTROSPECTION_PATH
+        self._url = issuer + self.path
         self._transport = transport
 
     async def _head(self, ticket):
@@ -202,7 +204,7 @@ class WorkspaceMembership:
     """
 
     def __init__(self, attachment, *, tailscale_binary, daemon_socket, stable_node,
-                 keys=None, introspection=None, resolver=None):
+                 keys=None, introspection=None, resolver=None, require_current_carrier=None):
         stable = ConnectorPeer(stable_node)
         if type(attachment) is not Attachment or not Path(daemon_socket).is_absolute():
             raise ValueError("invalid configured workspace membership receiver")
@@ -215,10 +217,13 @@ class WorkspaceMembership:
         self._resolver = resolver if resolver is not None else NativePrincipalResolver(
             tailscale_binary=tailscale_binary, tailscale_socket=self.daemon_socket)
         self._active = 0
+        self._require_current_carrier = require_current_carrier
 
     async def _read(self, ticket):
         expires = _verify(ticket, await self._keys.get(ticket), self.attachment)
         await self._introspect(ticket)
+        if self._require_current_carrier is not None:
+            await self._require_current_carrier()
         peers = await native_membership(self._resolver, self._node, self.daemon_socket)
         await self._introspect(ticket)
         if time.time() >= expires:
