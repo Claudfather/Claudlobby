@@ -9,6 +9,7 @@ from .workspace_assertion import (
 
 PURPOSE = "claudfather-workspace-entry-read-v1"
 ENROLLMENT_PURPOSE = "claudfather-workspace-entry-enroll-v1"
+TARGET_ENROLLMENT_PURPOSE = "claudfather-workspace-target-enroll-v1"
 ATTACHMENT_PURPOSE = "claudfather-workspace-attachment-enroll-v1"
 ENROLLMENT_PATH = "/api/workspace-entry/enrollment"
 ENROLLMENT_LIFETIME = 120
@@ -107,7 +108,7 @@ def _verify_claims(ticket, public_jwks, fixed_claims, lifetime):
 
     keys = _public_keys(public_jwks, jwt)
     purpose = fixed_claims["purpose"]
-    enrollment = purpose in (ENROLLMENT_PURPOSE, ATTACHMENT_PURPOSE)
+    enrollment = purpose in (ENROLLMENT_PURPOSE, ATTACHMENT_PURPOSE, TARGET_ENROLLMENT_PURPOSE)
     claims_set = set(fixed_claims) | set(_TIMES) | {"jti"}
     if purpose != ATTACHMENT_PURPOSE:
         claims_set.add("context_generation")
@@ -127,7 +128,7 @@ def _verify_claims(ticket, public_jwks, fixed_claims, lifetime):
             audience=fixed_claims["aud"], issuer=fixed_claims["iss"],
             options={"require": sorted(claims_set), "strict_aud": True})["payload"]
         if (set(claims) != claims_set or any(claims[name] != value for name, value in fixed_claims.items())
-                or "revision" in claims and type(claims["revision"]) is not int
+                or any(name in claims and type(claims[name]) is not int for name in ("revision", "binding_revision"))
                 or not all(_canonical_uuid(claims[name]) for name in ("jti", "context_generation")
                            if name in claims)
                 or not all(type(claims[name]) is int and 0 < claims[name] < 2**53 for name in _TIMES)

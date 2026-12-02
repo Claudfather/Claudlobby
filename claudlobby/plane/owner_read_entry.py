@@ -430,6 +430,7 @@ class AttachmentReadEntry:
         from .owner_connector_observation import observe_connector
         from .owner_ingress import _NAMESPACE
         from .owner_server import OwnerServerConfigurationError, _private_directory
+        from .owner_target_receipt import redeem_target_receipt, requested_target_receipt, verify_target_receipt
         from .workspace_entry_assertion import verify_attachment_ticket
 
         if scope["type"] != "http":
@@ -445,29 +446,38 @@ class AttachmentReadEntry:
             if not ticket or not 1 <= len(ticket) <= 8192:
                 raise AccessDenied()
             await asyncio.wait_for(_require_empty_body(receive), timeout=2)
-            proof = verify_attachment_ticket(ticket, await self.keys.get(ticket), expected=self.config.ticket)
+            keys = await self.keys.get(ticket)
+            target = requested_target_receipt(ticket)
+            proof = None if target else verify_attachment_ticket(ticket, keys, expected=self.config.ticket)
             directory = self.root / "state/workspace-attachment"
             if directory.resolve() != directory:
                 raise AccessDenied()
             _private_directory(directory)
             record = _json(directory / "receipt.json")
-            if (record["binding"]["workspace"] != asdict(self.config.ticket)
-                    or record["expires_at"] != proof.expires_at
+            if record["binding"]["workspace"] != asdict(self.config.ticket):
+                raise AccessDenied()
+            if not target and (record["expires_at"] != proof.expires_at
                     or not hmac.compare_digest(record["ticket_sha256"], hashlib.sha256(ticket.encode("ascii")).hexdigest())):
                 raise AccessDenied()
-            user, node = await asyncio.wait_for(asyncio.to_thread(observe_connector, carrier=True), timeout=5)
-            if (user, node) != (record["binding"]["native_user_id"], record["binding"]["stable_node_id"]):
+            member = (record["binding"]["native_user_id"], record["binding"]["stable_node_id"])
+            claims = verify_target_receipt(ticket, keys, self.config.ticket, member) if target else None
+            if await asyncio.wait_for(asyncio.to_thread(observe_connector, carrier=True), timeout=5) != member:
                 raise AccessDenied()
-            data = _verified_enrollment_response(json.dumps({"response": record["response"]}), proof.response_sha256)
-            member = json.dumps([_NAMESPACE, user, node], separators=(",", ":"))
-            data["native_peer_sha256"] = hashlib.sha256(member.encode("ascii")).hexdigest()
-            if time.time() >= proof.expires_at:
+            if target:
+                data = await asyncio.wait_for(redeem_target_receipt(self.config, ticket, claims), timeout=8)
+                expires_at = claims["exp"]
+            else:
+                data = _verified_enrollment_response(json.dumps({"response": record["response"]}), proof.response_sha256)
+                native = json.dumps([_NAMESPACE, *member], separators=(",", ":"))
+                data["native_peer_sha256"] = hashlib.sha256(native.encode("ascii")).hexdigest()
+                expires_at = proof.expires_at
+            if time.time() >= expires_at:
                 raise AccessDenied()
         except (AccessDenied, AssertionRefused, InvalidRequest, OwnerServerConfigurationError,
                 StdioRefused, OSError, TypeError, ValueError, KeyError):
             await JSONResponse({"state": "denied"}, 403, headers=headers)(scope, receive, send)
             return
-        except (AccessUnavailable, AssertionUnavailable, asyncio.TimeoutError):
+        except (AccessUnavailable, AssertionUnavailable, httpx.HTTPError, asyncio.TimeoutError):
             await JSONResponse({"state": "unavailable"}, 503, headers=headers)(scope, receive, send)
             return
         await JSONResponse(data, 200, headers=headers)(scope, receive, send)
