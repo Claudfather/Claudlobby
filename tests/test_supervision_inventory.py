@@ -41,6 +41,60 @@ def test_spawn_scheduled_projection_is_binding_only_for_explicit_restore(tmp_pat
     assert inventory._darwin_print(observed, "gui/501/fixture", restore_pending=True)["ActiveState"] == "activating"
 
 
+@pytest.mark.parametrize("fault", [None, "missing-service", "foreign-service", "wrong-trigger"])
+def test_added_timer_restore_observes_its_real_service_binding(tmp_path, monkeypatch, fault):
+    import base64
+    import hashlib
+    from types import SimpleNamespace
+    from claudlobby import update_services as services
+
+    obs = Observations(tmp_path)
+    service = obs.add("alpha.watch.service", "fleet")
+    timer = obs.add("alpha.watch.timer", "fleet", service=service.name)
+    declaration = obs.declarations[-1]
+    timer.chmod(declaration.source.stat().st_mode & 0o777)
+    content = declaration.source.read_bytes()
+    row = {"target": timer.name, "manager": "Linux", "scheduled": True,
+           "bot_binding": None, "enroll": True, "enabled": True,
+           "destination": str(timer), "declaration": {
+               "source": str(declaration.source), "working_directory": str(declaration.working_directory),
+               "environment": list(declaration.environment)},
+           "candidate": {"sha256": hashlib.sha256(content).hexdigest(),
+                         "mode": declaration.source.stat().st_mode & 0o777,
+                         "content": {"base64": base64.b64encode(content).decode()}}}
+    # Resume the native failure point: files published, service restored,
+    # timer not yet started. Inventory and ownership are the real implementation.
+    progress = {"restore": "files"}
+    record = {"consumers": {service.name: {"restore": "done", "intent": {
+        "manager": "Linux", "scheduled": True}}, timer.name: progress}}
+    saved = []
+    store = SimpleNamespace(save=lambda value: saved.append(value))
+    monkeypatch.setattr(services, "current_git_declarations", lambda *_: tuple(obs.declarations))
+    if fault == "missing-service":
+        service.unlink()
+    elif fault == "foreign-service":
+        service.write_bytes(service.read_bytes().replace(str(obs.root).encode(), b"/foreign"))
+    elif fault == "wrong-trigger":
+        obs.properties[timer.name]["Triggers"] = "foreign.service"
+
+    def runner(command, **kwargs):
+        if command[5] in {"svc_activation_reload", "svc_activation_start", "svc_inventory_state"}:
+            obs.calls.append((command[5], command[6:]))
+            return subprocess.CompletedProcess(command, 0, "enabled loaded active", "")
+        return obs.runner(command, **kwargs)
+
+    adapter = Adapter(obs.package, runner=runner)
+    if fault:
+        with pytest.raises(InventoryError):
+            services._restore_added(store, record, progress, row, adapter, {"data_root": str(obs.root)})
+        assert not any(name == "svc_activation_start" for name, _ in obs.calls)
+    else:
+        services._restore_added(store, record, progress, row, adapter, {"data_root": str(obs.root)})
+        assert progress["restore"] == "done" and saved
+        assert {args[0] for name, args in obs.calls if name == "svc_inventory_properties"} == {
+            service.name, timer.name}
+
+
 def test_nonstandard_apple_xml_remains_raw_and_classifies_foreign(tmp_path, monkeypatch):
     raw = _apple_xml()
     obs = Observations(tmp_path)
@@ -890,10 +944,11 @@ def test_selected_adapter_catalog_uses_recording_native_functions(tmp_path):
     package = source_package()
     prologue = f'''
 uname() {{ printf 'Linux\\n'; }}
-systemd-analyze() {{ printf '%s\\n' {shlex.quote(str(tmp_path))}; }}
+systemd-analyze() {{ return 98; }}
 systemctl() {{
     printf '%s\\n' "$*" >> {shlex.quote(str(trace))}
     case "$2" in
+        show) printf '%s\\n' {shlex.quote(str(tmp_path))} ;;
         list-unit-files) printf 'worker.service enabled enabled\\n' ;;
         list-units) printf 'worker.service loaded active running Fixture\\n' ;;
         *) return 99 ;;
@@ -909,10 +964,52 @@ systemctl() {{
     assert adapter.read("svc_inventory_catalog") == (
         f"manager\tLinux\ndirectory\t{tmp_path}\ninstalled\tworker.service\nloaded\tworker.service\n")
     assert trace.read_text().splitlines() == [
+        "--user show --property=UnitPath --value",
         "--user list-unit-files --no-legend --no-pager --plain",
         "--user list-units --all --no-legend --no-pager --plain"]
     with pytest.raises(InventoryError, match="unsupported"):
         adapter.call("arbitrary_shell")
+
+
+@pytest.mark.parametrize("xdg", [None, "/usr/share:/var/lib/snapd/desktop"])
+def test_linux_catalog_uses_running_manager_paths_not_caller_xdg(tmp_path, monkeypatch, xdg):
+    if xdg is None:
+        monkeypatch.delenv("XDG_DATA_DIRS", raising=False)
+    else:
+        monkeypatch.setenv("XDG_DATA_DIRS", xdg)
+    prologue = r'''
+uname() { printf 'Linux\n'; }
+systemd-analyze() { printf '/caller/%s\n' "${XDG_DATA_DIRS:-scrubbed}"; }
+systemctl() {
+    case "$2" in
+        show) printf '/manager/config /manager/data\n' ;;
+        list-unit-files|list-units) : ;;
+        *) return 99 ;;
+    esac
+}
+'''
+    def recording(command, **kwargs):
+        command[2] = prologue + command[2]
+        return subprocess.run(command, **kwargs)
+    assert Adapter(source_package(), runner=recording).read("svc_inventory_catalog") == (
+        "manager\tLinux\ndirectory\t/manager/config\ndirectory\t/manager/data\n")
+
+
+@pytest.mark.parametrize("value,rc", [
+    ("", 0), ("relative", 0), ("/valid relative", 0),
+    ("/valid\n/other", 0), ("/valid\t/other", 0),
+    (r"/escaped\x20path", 0), ("/valid", 1),
+])
+def test_linux_catalog_refuses_unavailable_or_malformed_manager_paths(tmp_path, value, rc):
+    prologue = f'''
+uname() {{ printf 'Linux\\n'; }}
+systemctl() {{ [ "$2" = show ] || return 99; printf '%s' {shlex.quote(value)}; return {rc}; }}
+'''
+    def recording(command, **kwargs):
+        command[2] = prologue + command[2]
+        return subprocess.run(command, **kwargs)
+    with pytest.raises(InventoryError, match="svc_inventory_catalog failed"):
+        Adapter(source_package(), runner=recording).read("svc_inventory_catalog")
 
 
 def test_linux_catalog_keeps_escaped_services_but_skips_non_consumers(tmp_path):
@@ -1140,3 +1237,88 @@ def test_native_ignore_missing_working_directory_never_uses_callers_cwd(tmp_path
         else:
             with pytest.raises(InventoryError, match="owned consumer|working directory"):
                 obs.collect().require_complete()
+
+
+@pytest.mark.parametrize("policy", ["false-gui-0", "false-gui-1", "true-system", "missing", "duplicate", "nested", "malformed", "unknown",
+                                    "keepalive-gui", "keepalive-abandon", "keepalive-unknown", "keepalive-duplicate",
+                                    "keepalive-no-program", "keepalive-missing"])
+def test_job_stop_effective_launchd_child_policy_uses_captured_properties_only(tmp_path, policy):
+    from claudlobby.job_operations import darwin_native_children_owned
+    capture = json.loads((FIXTURES / "launchctl-job-child-policy-native.json").read_text())
+    target = "gui/501/fixture"
+    source = {"Label": "fixture", "ProgramArguments": ["/bin/true"],
+              "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
+    if policy.startswith("keepalive"):
+        source["KeepAlive"] = True
+    observed = observed_print(target, source, tmp_path / "fixture.plist", active=policy.startswith("keepalive"))
+    value = capture["false_gui"][int(policy[-1])] if policy.startswith("false-gui") else capture["true_system"]
+    if policy.startswith("keepalive"):
+        # Exact top-level properties from the native recorder capture, 2026-11-13.
+        # Keep only its grammar; native labels, paths and process IDs stay private.
+        value = "keepalive | runatload | inferred program"
+        if policy == "keepalive-abandon":
+            value += " | abandon process group"
+        elif policy == "keepalive-unknown":
+            value += " | unfamiliar child policy"
+        elif policy == "keepalive-duplicate":
+            value += " | keepalive"
+        elif policy == "keepalive-no-program":
+            value = "keepalive | runatload"
+    observed = observed.replace("\tproperties = <redacted>", "\tproperties = " + value)
+    if policy in {"missing", "keepalive-missing"}:
+        observed = observed.replace("\tproperties = " + value + "\n", "")
+    if policy == "duplicate":
+        observed = observed.replace("\tproperties = " + value, ("\tproperties = " + value + "\n") * 2)
+    if policy == "nested":
+        observed = observed.replace("\tproperties = " + value, "\tproperties = {\n\t\tproperties = inferred program\n\t}")
+    if policy == "malformed":
+        observed = observed.replace(value, "runatload||inferred program")
+    if policy == "unknown":
+        observed = observed.replace(value, "inferred program | unfamiliar child policy")
+    if policy == "duplicate":
+        with pytest.raises(InventoryError):
+            darwin_native_children_owned(observed, target)
+    else:
+        assert darwin_native_children_owned(observed, target) is (policy.startswith("false-gui") or policy == "keepalive-gui")
+
+
+@pytest.mark.parametrize("policy", ["oneshot", "keepalive", "abandon", "keepalive-abandon"])
+def test_darwin_job_child_policy_imports_exact_source_in_isolated_child(tmp_path, policy):
+    """A managed dependency-only interpreter has no editable core .pth file."""
+    import sysconfig
+    import venv
+    from tests.conftest import constructed_env
+
+    environment = tmp_path / "dependencies"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(environment)
+    python = environment / "bin/python"
+    site = Path(subprocess.check_output([str(python), "-I", "-c",
+        "import sysconfig;print(sysconfig.get_path('purelib'))"], text=True).strip())
+    for entry in Path(sysconfig.get_path("purelib")).iterdir():
+        if entry.suffix == ".pth" or entry.name.startswith(("claudlobby", "__editable__")):
+            continue
+        (site / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    absent = subprocess.run([str(python), "-I", "-c", "import claudlobby"], capture_output=True)
+    assert absent.returncode != 0 and b"No module named 'claudlobby'" in absent.stderr
+    target = "gui/501/fixture"
+    source = {"Label": "fixture", "ProgramArguments": ["/bin/true"],
+              "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
+    observed = observed_print(target, source, tmp_path / "fixture.plist", active=False)
+    capture = json.loads((FIXTURES / "launchctl-job-child-policy-native.json").read_text())
+    properties = capture["true_system"] if policy == "abandon" else capture["false_gui"][0]
+    if policy.startswith("keepalive"):
+        # Live recorder property grammar, retained 2026-11-13; no native identifiers.
+        properties = "keepalive | runatload | inferred program"
+        if policy == "keepalive-abandon":
+            properties += " | abandon process group"
+    observed = observed.replace("\tproperties = <redacted>", "\tproperties = " + properties)
+    frame = tmp_path / "native-frame"; frame.write_text(observed)
+    native = source_package().native
+    result = subprocess.run(["/bin/bash", "-c",
+        'set -euo pipefail; . "$1/supervisor.sh"; _OS=Darwin; '
+        'frame="$2"; launchctl() { cat "$frame"; }; '
+        '_svc_job_child_policy "$3"',
+        "policy-test", str(native), str(frame), target],
+        env=constructed_env(CLAUDLOBBY_NATIVE_PYTHON=str(python)), capture_output=True, text=True)
+    assert result.returncode == (3 if "abandon" in policy else 0), result.stderr
+    assert "ModuleNotFoundError" not in result.stderr

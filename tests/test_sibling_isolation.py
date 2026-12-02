@@ -10,9 +10,11 @@ belt-and-braces on a control with no track record, not a dependency chain.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -131,35 +133,184 @@ class TestProductionCallShape:
     it the production way and asserts on the RESOLVED PATH, not just the effect.
     """
 
-    def test_one_arg_with_no_config_dir_writes_the_live_config(self, tmp_path):
-        """Default population: every shared-account bot.
-
-        `$HOME/.claude/.config.json` is where Claude Code keeps `projects[]` when
-        `CLAUDE_CONFIG_DIR` is unset — measured: it carries trust entries for
-        scratch dirs from other bots' live sessions today, while
-        `$HOME/.claude.json` holds 29 trust-flagged projects frozen at the
-        installed binary's own date and has not been written in 16 days.
-        """
+    @pytest.mark.parametrize("explicit", [False, True], ids=["default", "explicit"])
+    @pytest.mark.parametrize("existing", [
+        pytest.param((), id="fresh"),
+        pytest.param(("current",), id="current-only"),
+        pytest.param(("legacy",), id="legacy-only"),
+        pytest.param(("current", "legacy"), id="both"),
+        pytest.param(("current", "legacy-empty"), id="empty-legacy-with-current"),
+    ])
+    def test_one_arg_writes_the_native_config(self, tmp_path, existing, explicit):
         home = tmp_path / "home"
         home.mkdir()
-        _run_seed("/bots/alpha", home=str(home))
-        live = home / ".claude" / ".config.json"
-        assert live.is_file(), f"nothing written; tree was {list(home.rglob('*'))}"
-        data = json.loads(live.read_text())
-        assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
-        # The two paths that LOOK right and are read by nothing.
-        assert not (home / ".claude" / ".claude.json").exists()
-        assert not (home / ".claude.json").exists()
+        profile = tmp_path / "named profile" if explicit else home / ".claude"
+        current = (profile if explicit else home) / ".claude.json"
+        legacy = profile / ".config.json"
+        for name, path in (("current", current), ("legacy", legacy)):
+            if name in existing:
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps({"hasCompletedOnboarding": True, "theme": name}))
+                path.chmod(0o600)
+        if "legacy-empty" in existing:
+            legacy.parent.mkdir(exist_ok=True)
+            legacy.touch(mode=0o600)
+        selected, other = (legacy, current) if "legacy" in existing else (current, legacy)
+        before = other.read_bytes() if other.exists() else None
 
-    def test_one_arg_with_config_dir_set_writes_that_dir(self, tmp_path):
-        """The other branch, also measured: an isolated config dir gets
-        `.claude.json` — claude creates exactly that filename there, unseeded."""
-        cfg = tmp_path / "cfg"
-        cfg.mkdir()
-        _run_seed("/bots/beta", config_dir=str(cfg))
-        data = json.loads((cfg / ".claude.json").read_text())
-        assert data["projects"]["/bots/beta"]["hasTrustDialogAccepted"] is True
-        assert not (cfg / ".config.json").exists()
+        result = _run_seed("/bots/alpha", home=str(home), config_dir=str(profile) if explicit else None)
+
+        assert result.returncode == 0, result.stderr
+        data = json.loads(selected.read_text())
+        assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
+        if existing:
+            assert data["hasCompletedOnboarding"] is True
+            assert data["theme"] == ("legacy" if selected == legacy else "current")
+        assert (other.read_bytes() if other.exists() else None) == before
+        assert not (home / ".claude" / ".claude.json").exists()
+        if explicit:
+            assert list(home.iterdir()) == []
+
+    @pytest.mark.parametrize(("mode", "uses_current"), [
+        (0o600, False), (0o402, False), (0o400, True),
+    ])
+    def test_empty_legacy_without_current_uses_native_write_bits(self, tmp_path, mode, uses_current):
+        legacy = tmp_path / ".claude" / ".config.json"
+        legacy.parent.mkdir()
+        legacy.touch()
+        legacy.chmod(mode)
+
+        result = _run_seed("/bots/alpha", home=str(tmp_path))
+
+        assert result.returncode == 0, result.stderr
+        current = tmp_path / ".claude.json"
+        selected = current if uses_current else legacy
+        assert json.loads(selected.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
+        if uses_current:
+            assert legacy.read_bytes() == b""
+        else:
+            assert not current.exists()
+
+    def test_explicit_writable_empty_pair_seeds_current(self, tmp_path):
+        profile = tmp_path / "profile"
+        profile.mkdir()
+        current = profile / ".claude.json"
+        legacy = profile / ".config.json"
+        for path in (current, legacy):
+            path.touch(mode=0o600)
+
+        result = _run_seed("/bots/alpha", home=str(tmp_path), config_dir=str(profile))
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(current.read_text())["projects"]["/bots/alpha"]["hasTrustDialogAccepted"]
+        assert legacy.read_bytes() == b""
+
+    @pytest.mark.parametrize("existing_lock", [False, True])
+    def test_concurrent_trust_seeds_share_a_regular_lock(self, tmp_path, existing_lock):
+        lock = tmp_path / ".claude.json.lock"
+        if existing_lock:
+            lock.write_bytes(b"existing lock contents")
+        projects = [f"/bots/project-{i}" for i in range(4)]
+
+        with ThreadPoolExecutor(max_workers=len(projects)) as pool:
+            results = list(pool.map(lambda path: _run_seed(path, home=str(tmp_path)), projects))
+
+        assert all(result.returncode == 0 for result in results)
+        saved = json.loads((tmp_path / ".claude.json").read_text())["projects"]
+        assert {path for path in saved if saved[path]["hasTrustDialogAccepted"]} == set(projects)
+        assert lock.read_bytes() == (b"existing lock contents" if existing_lock else b"")
+
+    def test_trust_respects_a_held_kernel_lock_and_the_native_wait_budget(self, tmp_path):
+        lock = tmp_path / ".claude.json.lock"
+        lock.write_bytes(b"reserved")
+        env = dict(os.environ, HOME=str(tmp_path))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        script = f'. "{LIB}/lib-common.sh"; _FLOCK_BIN=; WITH_LOCK_WAIT_S=0; seed_workspace_trust "/bots/alpha"'
+
+        with lock.open("r+b") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, timeout=5)
+
+        assert result.returncode == 0, result.stderr
+        assert b"could not acquire" in result.stderr
+        assert not (tmp_path / ".claude.json").exists()
+        assert lock.read_bytes() == b"reserved"
+
+    @pytest.mark.parametrize("kind", ["directory", "symlink", "hardlink"])
+    def test_default_trust_skips_an_unusable_lock(self, tmp_path, kind):
+        config = tmp_path / ".claude.json"
+        config.write_bytes(b'{"theme":"dark"}')
+        lock = tmp_path / ".claude.json.lock"
+        if kind == "directory":
+            lock.mkdir()
+        else:
+            other = tmp_path / "other-lock"
+            other.touch()
+            if kind == "symlink":
+                lock.symlink_to(other)
+            else:
+                lock.hardlink_to(other)
+
+        result = _run_seed("/bots/alpha", home=str(tmp_path))
+
+        assert result.returncode == 0, result.stderr
+        assert config.read_bytes() == b'{"theme":"dark"}'
+
+    @pytest.mark.parametrize("suffix", ["", "/", "///"])
+    def test_explicit_linked_profile_is_left_alone(self, tmp_path, suffix):
+        home = tmp_path / "home"
+        home.mkdir()
+        target = tmp_path / "other profile"
+        target.mkdir()
+        profile = tmp_path / "linked profile"
+        profile.symlink_to(target, target_is_directory=True)
+
+        result = _run_seed("/bots/alpha", home=str(home), config_dir=str(profile) + suffix)
+
+        assert result.returncode == 0, result.stderr
+        assert list(target.iterdir()) == []
+        assert list(home.iterdir()) == []
+
+    @pytest.mark.parametrize("has_legacy", [False, True])
+    def test_linked_default_profile_only_seeds_an_unredirected_current_file(self, tmp_path, has_legacy):
+        home = tmp_path / "home"
+        profile = tmp_path / "dotfiles"
+        home.mkdir()
+        profile.mkdir()
+        (home / ".claude").symlink_to(profile, target_is_directory=True)
+        current = home / ".claude.json"
+        saved = '{"hasCompletedOnboarding":true}'
+        current.write_text(saved)
+        legacy = profile / ".config.json"
+        if has_legacy:
+            legacy.write_text(saved)
+
+        result = _run_seed("/bots/alpha", home=str(home))
+
+        assert result.returncode == 0, result.stderr
+        if has_legacy:
+            assert current.read_text() == legacy.read_text() == saved
+        else:
+            assert not legacy.exists()
+            data = json.loads(current.read_text())
+            assert data["hasCompletedOnboarding"] is True
+            assert data["projects"]["/bots/alpha"]["hasTrustDialogAccepted"] is True
+
+    def test_default_trust_leaves_a_redirected_config_alone(self, tmp_path):
+        target = tmp_path / "other" / "config.json"
+        target.parent.mkdir()
+        target.write_text('{"theme":"dark"}')
+        home = tmp_path / "home"
+        home.mkdir()
+        config = home / ".claude.json"
+        config.symlink_to(target)
+
+        result = _run_seed("/bots/alpha", home=str(home))
+
+        assert result.returncode == 0, result.stderr
+        assert config.is_symlink()
+        assert target.read_text() == '{"theme":"dark"}'
+        assert not (home / ".claude").exists()
 
     def test_start_bot_calls_it_with_exactly_one_argument(self):
         """Pin the call site itself.
@@ -285,7 +436,7 @@ class TestTheHarnessItselfTakesProductionShape:
         assert "ARGC=1" in out, out
         assert "ARG2=UNSET" in out, out
         assert "CCD=UNSET" in out, out
-        assert f"RESOLVED={home}/.claude/.config.json" in out, out
+        assert f"RESOLVED={home}/.claude.json" in out, out
 
     def test_the_harness_script_carries_exactly_one_argument(self):
         """Pin the constructed command, not its effect.
@@ -309,35 +460,3 @@ class TestTheHarnessItselfTakesProductionShape:
         assert len(call) == 1, call
         body = call[0].split("seed_workspace_trust", 1)[1].split("||")[0].strip()
         assert body.count('"') == 2 and body == '"$BOT_DIR"', body
-
-
-class TestLivePathWasDeterminedByLiveness:
-    """HOW the live config path was determined, pinned — because the dead file
-    wins every other heuristic.
-
-    Three candidates existed; two look right:
-
-      $HOME/.claude.json          102KB, 29 projects, 13 bot dirs — mtime 2026-08-05
-      $HOME/.claude/.config.json   70KB, 14 projects,  4 bot dirs — mtime 2026-08-21
-      $HOME/.claude/.claude.json  ABSENT
-
-    The STALE one is bigger, has more projects, and has more bot-dir entries. A
-    reader reasoning "the authoritative config is the fuller one" lands on the
-    dead file — which is what happened twice before this landed. **Only recency
-    discriminates, and only if you look at it.**
-    """
-
-    def test_the_resolver_returns_neither_decoy(self, tmp_path):
-        home = tmp_path / "home"
-        home.mkdir()
-        env = dict(os.environ)
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        env["HOME"] = str(home)
-        out = subprocess.run(
-            ["bash", "-c", f'. "{LIB}/lib-common.sh"; claude_config_json'],
-            capture_output=True, text=True, env=env,
-        ).stdout.strip()
-        assert out == f"{home}/.claude/.config.json"
-        # The two that look right and are read by nothing.
-        assert out != f"{home}/.claude.json"
-        assert out != f"{home}/.claude/.claude.json"

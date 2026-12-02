@@ -2756,7 +2756,7 @@ The root `CLAUDE.md` had grown to 168k characters, past Claude Code's 150k warni
 ### Changed — main integration for the unified CLI (#1747, #1989)
 
 The aggregate incorporates main through `dd789c52` without restoring retired
-entrypoints. The [port evidence](documentation/plans/2026-09-30-unified-cli-main-integration.md)
+entrypoints. The [port evidence](https://github.com/Claudfather/Claudlobby/blob/c4682f7ace169ae69b2337eaabdfcbc12e64001e/documentation/plans/2026-09-30-unified-cli-main-integration.md)
 records the current owners and tests for the upstream fixes listed below;
 older changelog entries describe their original implementation, not additional
 supported commands. In particular, `fleet reports submit` is explicitly unlinked,

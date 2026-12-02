@@ -1,5 +1,6 @@
 // The same renderer consumes either native host reads or an admitted workspace.
 import { createConnectedWorkspace, MAX_WORKSPACE_CONTEXT_BYTES } from "./connected-workspace.js";
+import { createBrowserOwnerTransport } from "./browser-owner-transport.js";
 
 const contextElement = globalThis.document?.getElementById('workspace-document-context');
 let context;
@@ -9,11 +10,19 @@ if (contextElement) {
   contextElement.remove();
 }
 // Invalid connected metadata must never fall back to unauthenticated host reads.
-const connected = contextElement ? createConnectedWorkspace({documentContext:context}) : null;
+const query = new URLSearchParams(globalThis.location?.search || '');
+const selection = query.getAll('owner_transport');
+const browser = selection.length ? createBrowserOwnerTransport({documentContext:context,selection}) : null;
+const connected = contextElement || browser ? createConnectedWorkspace({documentContext:context,
+  ...(browser ? {fetch:browser.fetch,onRetire:browser.dispose,
+    savedEntry:query.getAll('saved_workspace').join(',') === '1'} : {})}) : null;
+export const readOnlyWorkspaceEntry = connected?.readOnlyWorkspaceEntry === true;
 export const mountSessionControls = connected?.mountSessionControls;
 export const dispose = connected?.dispose;
 export const roomLabel = connected?.roomLabel;
 export const retryOverview = connected?.retryOverview;
+export const taskReturnScope = connected?.taskReturnScope;
+export const checkTaskReturnScope = connected?.checkTaskReturnScope;
 export const interactionContext = connected?.interactionContext;
 export const nudgeContext = connected?.nudgeContext;
 export const feedbackContext = connected?.feedbackContext;

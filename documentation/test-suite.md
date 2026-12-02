@@ -93,6 +93,7 @@ exactly one CI lane, chosen by its markers (pinned by `tests/test_ci_lanes.py`).
 request, `test.yml` runs `-m "not quarantine and not harness"` on each supported platform, Linux
 with Python 3.10 and macOS with Python 3.11, in shards (below); a `harness` job runs the
 validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 and on macOS;
+the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
 job runs the shards' selection on Linux with Python 3.11, on push to main only. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
@@ -104,6 +105,28 @@ stops matching deselects nothing and says so nowhere. The suite still runs every
 and `pytest -m "not quarantine and not harness"` mirrors the required lanes. A quarantined test
 that shows up in your before/after name diff is a known flake, so rerun it on both arms before
 attributing it.
+
+**A ready docs-only PR skips macOS.** The workflow checks the complete diff from the PR's
+merge base to its head against the same paths as the rollout check
+(`documentation/**`, `README.md`, `CHANGELOG.md` and
+`changelog.d/**`). Both paths of a rename count. Any change outside those paths, an empty diff,
+or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR, and pushes to
+main always run macOS. Cold-host validation still applies to changes to onboarding commands.
+
+Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
+it ready starts a fresh run that checks whether macOS is needed. An unlabeled draft skips its
+macOS shards and harness. Whenever the macOS lane skips, its gate is shown as
+`matrix.macos-ci-not-selected`. The check name `supported (macos-latest, py3.11)` is reserved
+for the gate that evaluates the shards. See [supported-platform testing](testing-platforms.md)
+for how the check name interacts with branch rules.
+
+The `macos-on-draft` label requests macOS on any PR. Use it when you want macOS coverage on a
+docs-only PR or on a long-lived draft that other PRs merge into. A fresh workflow event, such as
+a push, picks up label changes. Re-running an older run uses its original draft flag and labels
+and can cancel a newer run in the same concurrency group. When you merge a PR whose run is still
+going, cancel the PR run to free its macOS slots. A full run needs all five of the account's
+slots. When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
+(2026-11-21).
 
 **CI's shards.** Each supported platform's suite runs in `TEST_SPLITS` shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4` and the same for macOS, and pytest-split

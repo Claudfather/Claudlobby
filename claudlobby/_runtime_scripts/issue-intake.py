@@ -35,6 +35,25 @@ BOTS
     that files issues as an App lists that account in ISSUE_INTAKE_TRUSTED_AUTHORS.
     Any spelling matches: `NAME[bot]` (REST), `app/NAME` (gh issue list).
 
+MERGED REFERENCES (`list --json ...,mergedReferences`)
+    Named among the --json fields, `mergedReferences` gives each kept issue the
+    merged pull requests that cross-reference it, closing or not, as
+    {number, mergedAt, url}, oldest merge first. Only a pull request whose
+    repository GitHub reports under the --repo owner, in upper or lower case,
+    is listed: a merged pull request under another owner is not this
+    project's work, so another owner's reference is dropped on its owner
+    alone, before its other fields are checked. The intake computes the
+    field, since `gh issue list` has no such field: one GraphQL query reads the
+    timelines of up to 50 kept issues at a time, and an issue with more than
+    100 cross-references reads the rest in later queries, up to 10 pages. An
+    issue with more pages than that, or with a reference that is not another
+    owner's and is not in the shape the query asks for, gets null in place of
+    the list, is read no further and is named on stderr: whether work merged
+    under it is unknown, not none. The other issues are listed as usual. An
+    open pull request, or one closed without merging, is not listed. A listed
+    pull request is where to look, not proof that the issue is done: it can
+    name the issue without taking its work.
+
 `quote`
     Prints one issue's title and body between two lines that share a random id:
 
@@ -49,10 +68,14 @@ BOTS
 EXIT
     0  answered: `list` prints a JSON array of the kept issues (possibly empty),
        each naming its author by login only, and one stderr line per skipped
-       issue; `quote` prints the block.
+       issue and per issue whose `mergedReferences` is null; `quote` prints the
+       block.
     2  usage error; nothing was read.
-    3  the issue read failed or returned something unreadable, or the intake hit
-       an error: no answer, and stdout is empty. Never read as "no issues".
+    3  the issue read failed or was not a list of issues; the merged-reference
+       read asked for failed, or its reply was not in the shape of its query (a
+       missing issue, or a next page without a cursor or with the one it was
+       asked with); or the intake hit an error: no answer, and stdout is empty.
+       Never read as "no issues".
 """
 
 import argparse
@@ -72,6 +95,18 @@ EDIT_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,"
     "name:$name){issue(number:$number){lastEditedAt}}}"
 )
+MERGED = "mergedReferences"
+REFS_PER_QUERY = 50
+REFS_PAGES_PER_ISSUE = 10
+REFS_QUERY = (
+    "query($owner:String!,$name:String!,%s){repository(owner:$owner,name:$name){%s}}"
+)
+REFS_ISSUE = (
+    "i%(k)d:issue(number:$n%(k)d){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],"
+    "first:100,after:$c%(k)d){pageInfo{hasNextPage endCursor}"
+    "nodes{...on CrossReferencedEvent{source{...on PullRequest{number url mergedAt "
+    "repository{owner{login}}}}}}}}"
+)
 
 
 class Usage(Exception):
@@ -88,6 +123,13 @@ def gh(*args):
     except (OSError, subprocess.SubprocessError):
         return 127, ""
     return proc.returncode, proc.stdout
+
+
+def graphql(repo, query, *variables):
+    """gh api graphql for REPO: its owner and name go in as $owner and $name."""
+    owner, name = repo.split("/", 1)
+    return gh("api", "graphql", "-f", "query=" + query, "-F", "owner=" + owner,
+              "-F", "name=" + name, *variables)
 
 
 def canon(login):
@@ -210,19 +252,7 @@ def label_vouches(repo, number, label, roles):
         return False, "label time unreadable"
     if any(e.get("event") == "renamed" for e in events[applied[-1] + 1 :]):
         return False, "title changed after %s was applied" % label
-    owner, name = repo.split("/", 1)
-    rc, out = gh(
-        "api",
-        "graphql",
-        "-f",
-        "query=" + EDIT_QUERY,
-        "-F",
-        "owner=" + owner,
-        "-F",
-        "name=" + name,
-        "-F",
-        "number=%s" % number,
-    )
+    rc, out = graphql(repo, EDIT_QUERY, "-F", "number=%s" % number)
     if rc != 0:
         return False, "last edit unreadable"
     try:
@@ -240,6 +270,84 @@ def label_vouches(repo, number, label, roles):
     return True, "%s applied by %s" % (label, actor)
 
 
+def merged_pull(source, owner):
+    """A timeline source as `mergedReferences` lists it when it is a merged pull request
+    in a repository of OWNER (in lower case), else None: an issue ({}, since the fragment
+    reads pull requests only), another owner's pull request, or one not merged. The owner
+    is checked first, so nothing else in another owner's pull request is checked. Raises
+    ValueError, KeyError or TypeError for any other source not in the shape the query
+    asks for."""
+    if source == {}:
+        return None
+    login = source["repository"]["owner"]["login"]
+    if not isinstance(login, str):
+        raise ValueError
+    if login.lower() != owner:  # not this project's work
+        return None
+    if source["mergedAt"] is None:
+        return None
+    if not (isinstance(source["number"], int) and isinstance(source["url"], str)
+            and instant(source["mergedAt"])):
+        raise ValueError
+    return {key: source[key] for key in ("number", "mergedAt", "url")}
+
+
+def merged_references(repo, numbers):
+    """(refs, unreadable, None), or (None, None, why) for a read that failed or a reply
+    not in the shape of its query. refs maps each number to its merged pull requests, or
+    to None when its references cannot be read (MERGED REFERENCES says when), and
+    unreadable says why for each None; such an issue is read no further. One GraphQL
+    query reads REFS_PER_QUERY issues; an issue whose timeline has another page goes back
+    in the queue with its cursor."""
+    owner = repo.split("/", 1)[0].lower()
+    found = {number: {} for number in numbers}
+    unreadable = {}
+    pending = [(number, None, 1) for number in numbers]  # (issue, cursor, which page it reads)
+    while pending:
+        page, pending = pending[:REFS_PER_QUERY], pending[REFS_PER_QUERY:]
+        query = REFS_QUERY % (
+            ",".join("$n%d:Int!,$c%d:String" % (k, k) for k in range(len(page))),
+            " ".join(REFS_ISSUE % {"k": k} for k in range(len(page))),
+        )
+        variables = []
+        for k, (number, cursor, _) in enumerate(page):
+            variables += ["-F", "n%d=%d" % (k, number)]
+            if cursor:
+                variables += ["-f", "c%d=%s" % (k, cursor)]
+        rc, out = graphql(repo, query, *variables)
+        if rc != 0:
+            return None, None, "failed (gh exit %d)" % rc
+        try:
+            reply = json.loads(out)["data"]["repository"]
+            for k, (number, cursor, nth) in enumerate(page):
+                timeline = reply["i%d" % k]["timelineItems"]
+                for node in timeline["nodes"]:
+                    try:
+                        pull = merged_pull(node["source"], owner)
+                    except (ValueError, KeyError, TypeError):
+                        unreadable[number] = "a cross-reference not in the expected shape"
+                        break
+                    if pull:
+                        found[number][pull["url"]] = pull
+                if number in unreadable or not timeline["pageInfo"]["hasNextPage"]:
+                    continue
+                if nth >= REFS_PAGES_PER_ISSUE:
+                    unreadable[number] = "more than %d pages of cross-references" % (
+                        REFS_PAGES_PER_ISSUE)
+                    continue
+                after = timeline["pageInfo"]["endCursor"]
+                if not isinstance(after, str) or after in ("", cursor):
+                    raise ValueError
+                pending.append((number, after, nth + 1))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None, None, "was not the expected shape"
+    return {
+        number: None if number in unreadable else
+        sorted(refs.values(), key=lambda ref: (instant(ref["mergedAt"]), ref["url"]))
+        for number, refs in found.items()
+    }, unreadable, None
+
+
 def shown(row):
     """A kept issue as `list` prints it: its author by login only. A profile name is
     free text its account can change at any time, outside any edit history."""
@@ -254,7 +362,8 @@ def listed_authors(flag_values):
 def run_list(args):
     if not FIELDS.match(args.json):
         raise Usage("--json takes comma-separated field names")
-    fields = sorted(set(args.json.split(",")) | {"number", "author", "labels"})
+    asked = set(args.json.split(","))
+    fields = sorted((asked - {MERGED}) | {"number", "author", "labels"})
     call = [
         "issue",
         "list",
@@ -309,6 +418,17 @@ def run_list(args):
                 continue
             reason += "; " + label_why
         skipped.append((number, reason))
+    unreadable = {}
+    if MERGED in asked:
+        refs, unreadable, why = merged_references(args.repo, [row.get("number") for row in kept])
+        if refs is None:
+            print(
+                "issue-intake: refused: the merged-reference read for %s %s" % (args.repo, why),
+                file=sys.stderr,
+            )
+            return 3
+        for row in kept:
+            row[MERGED] = refs[row.get("number")]
     print(json.dumps([shown(row) for row in kept]))
     print(
         "issue-intake: kept %d of %d %s issue(s) in %s"
@@ -317,6 +437,9 @@ def run_list(args):
     )
     for number, reason in skipped:
         print("issue-intake: skipped #%s: %s" % (number, reason), file=sys.stderr)
+    for number, reason in unreadable.items():
+        print("issue-intake: %s of #%s unreadable: %s" % (MERGED, number, reason),
+              file=sys.stderr)
     return 0
 
 

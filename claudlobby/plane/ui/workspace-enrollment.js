@@ -3,7 +3,7 @@ const keys = (value, fields) => value && typeof value === 'object' && !Array.isA
   && Object.keys(value).sort().join() === [...fields].sort().join();
 const hostID = value => typeof value === 'string' && value.length === 37 && /^host_[0-9a-f]{32}$/.test(value);
 const nonceID = value => typeof value === 'string' && value.length === 43 && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
-const jwt = value => typeof value === 'string' && value.length <= 8192 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
+export const jwt = value => typeof value === 'string' && value.length <= 8192 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
 
 export function createWorkspaceEnrollment({reference, issuer, operationalOrigin, currentContext,
   obtainAssertion, fetch = globalThis.fetch.bind(globalThis), now = () => Date.now() / 1000,

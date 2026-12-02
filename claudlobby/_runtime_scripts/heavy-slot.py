@@ -53,9 +53,29 @@ runs a headless render through its render profile:
     and the job's largest PSS (``job_pss_mib_high``). A figure none of whose
     readings succeeded is left out, never 0.
 
-``run --profile render -- ARGV``
-    A headless browser render, which plain ``run`` refuses: a render is a
-    script (#2039). It starts only inside the host's render start line, read
+``run --profile render [--allow-host ORIGIN] -- ARGV``
+    A headless browser render, kept to its page's own origin (scheme, host and
+    port). The profile starts the browser itself: ARGV runs a Chromium-family
+    browser (behind timeout, env, nice and the like) with one page among its
+    arguments. The profile adds the switches that turn the browser's background
+    networking off, whatever the caller passed, and points every connection the
+    browser makes at a proxy the runner starts for the run and ends with it (a
+    child process, `_proxy`), which admits the page's origin and refuses every
+    other, another port of the page's own host included; the browser resolves no
+    host name itself. ``--allow-host ORIGIN`` admits one more origin, for that run
+    only: scheme://host[:port] admits that origin alone, and a bare host its two
+    default origins, https://HOST:443 and http://HOST:80. The proxy must be ready
+    within 5 s of the slot's take, or the render is refused at exit 2 with the
+    slot let go. The record and the ``heavy_slot_released`` row name each origin
+    the proxy refused (``refused``), with counts. A file, data: or about:blank
+    page reaches no host, and so does a browser run with no page (a version read):
+    neither gets a proxy. A run whose page it cannot tell is refused at exit 2 with
+    nothing started, and so is a page render on a host where a managed browser
+    policy is set. A script starts a browser of its own, so it is not kept to a
+    page: it runs as before, says so on stderr, and its record and
+    ``heavy_slot_acquired`` row carry ``reach: open``. A browser that plain
+    ``run`` runs, as the hook sends a browser command there, is held to its page
+    the same way. The render starts only inside the host's render start line, read
     in this process before the slot is asked for (MemAvailable at or above
     4820 MiB, the 1-minute load under 16, no stop line crossed); a closed one
     refuses at exit 75 with nothing started and no ticket taken. With the slot
@@ -67,11 +87,17 @@ runs a headless render through its render profile:
     scope's keeper, the process systemd-run starts in the scope, holds the
     kernel's parent-death signal, so a runner killed outright (SIGKILL) still
     takes its render with it, and records the kill as the runner would. The
-    record and the events say how the run ended (done, refused or killed) and
-    what it measured. After a kill no render starts for 30 minutes, and two
-    kills in one local day hold renders until someone lifts the hold: the
-    runner refuses both itself, from the render record (exit 75 for the 30
-    minutes, 2 for a hold). Linux only.
+    keeper first sets the kernel's no_new_privs flag on itself, so nothing it
+    starts, the job included, gains privileges through a setuid or setgid
+    program or a file's capabilities. The record and the events say how the
+    run ended (done, refused or killed) and what it measured. A render also
+    stops when its proxy ends early (line ``proxy``), and when the browser's
+    own command line does not carry the proxy the profile composed, or the job
+    ends before that line could be read (line ``reach``). After a kill no
+    render starts for 30 minutes, and two kills in one local day hold renders
+    until someone lifts the hold: the runner refuses both itself, from the
+    render record (exit 75 for the 30 minutes, 2 for a hold). A stop on line
+    ``proxy`` or ``reach`` is not a kill to that rule. Linux only.
 
 ``lift-hold --by NAME [--reason TEXT]``
     Lifts a render hold. Only the fleet's manager, or the operator from a
@@ -110,8 +136,11 @@ profile's record of kills and hold lifts, one JSON object per line; a file it
 cannot read refuses every render too. The environment's HEAVY_SLOT_TICKET_IDLE_S overrides
 TICKET_IDLE_S for the process that reads it. Test seams: HEAVY_SLOT_DIR,
 HEAVY_SLOT_EVENTS_FILE, HEAVY_SLOT_BOOT_ID, HEAVY_SLOT_PROC (a directory
-standing in for /proc's meminfo and loadavg), and HEAVY_SLOT_VM_STAT (a command
-run in place of vm_stat where that directory holds no meminfo).
+standing in for /proc's meminfo and loadavg), HEAVY_SLOT_VM_STAT (a command
+run in place of vm_stat where that directory holds no meminfo),
+HEAVY_SLOT_POLICY_ROOT (a directory standing in for / where the managed browser
+policy is looked for) and HEAVY_SLOT_PROXY_DELAY_S (a wait a page render's proxy
+takes before its lookup).
 
 Stdlib only, Python 3.9 (the system python3 on the estate's macOS hosts).
 """
@@ -121,10 +150,13 @@ from __future__ import annotations
 import calendar
 import errno
 import fcntl
+import ipaddress
 import json
 import os
 import re
+import secrets
 import select
+import selectors
 import shlex
 import shutil
 import signal
@@ -132,6 +164,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -1833,6 +1866,366 @@ def run_lines(d: Path) -> Tuple[dict, str]:
     return lines, source
 
 
+# --- what a render reaches ------------------------------------------------------
+# A render checks one page, and it reaches only that page's own origin: its scheme,
+# host and port. The profile starts the browser itself, so it composes the browser's
+# command line: it reads the page from the browser's arguments, adds RENDER_QUIET and
+# RENDER_DISABLED_FEATURES whatever the caller passed, and points every connection
+# the browser makes at a proxy the runner starts for the run (see "a page render's
+# proxy" below), which admits the page's origin and refuses every other, another
+# port on the page's own host included. One explicit allow per run admits more
+# (`--allow-host ORIGIN`): an origin, scheme://host[:port], admits that origin
+# alone, and a bare host its two default origins, https://HOST:443 and
+# http://HOST:80. The browser resolves no name itself: every host but the proxy's
+# own address is mapped to nothing. A file, data: or about:blank page reaches no
+# host, and so does a browser run that opens no page (a version read): it gets no
+# proxy, and every host is mapped to nothing. A run whose page it cannot tell (two
+# pages, a word that is not a full URL, a host in a form it cannot name exactly) is
+# refused, never run open, and so is a page render on a host where a managed
+# browser policy is set. A script starts a browser of its own, which the profile
+# cannot compose: it is not kept to a page, so it runs as before, says so on stderr
+# and is recorded as reach "open".
+#
+# A switch the profile sets with a value is the profile's: a caller's copy is
+# dropped, never merely outranked. Chromium keeps the last copy of a repeated switch
+# (base/command_line.cc, AppendSwitchNative), but a launcher script may reorder the
+# command line (Debian's chromium wrapper moves every switch before the page to the
+# end), so the last copy is not always the profile's. The caller's own disabled
+# features are kept, merged into the profile's one --disable-features, and a feature
+# the caller enables stays off where the profile disables it: Chromium applies the
+# disables first (base/feature_list.cc, InitFromCommandLine).
+#
+# Sources: Chromium's own switch definitions at its 147.0.7727.101 tag, and the list
+# of Chrome switches kept for tools (chrome-launcher, docs/chrome-flags-for-tools.md,
+# "the tools list" below). A build that lacks one of these switches or features
+# ignores it, as Chromium ignores any switch or feature name it does not know.
+RENDER_QUIET = (
+    # several subsystems that make requests in the background
+    # (chrome/common/chrome_switches.cc): among them extension updates, Safe
+    # Browsing, the upgrade detector, Translate and UMA (the tools list)
+    "--disable-background-networking",
+    # updates to the components listed at chrome://components after startup
+    "--disable-component-update",
+    # sync to a Google account
+    "--disable-sync",
+    # sign-in to the browser, and with it the account reconcilor's requests
+    # (chrome/browser/signin/account_consistency_mode_manager.cc)
+    "--allow-browser-signin=false",
+    # metrics are recorded and the report dropped, never sent
+    # (components/metrics/metrics_switches.cc)
+    "--metrics-recording-only",
+    # Domain Reliability Monitoring, which uploads its reports to Google
+    "--disable-domain-reliability",
+    # client-side phishing detection
+    "--disable-client-side-phishing-detection",
+    # every extension, with its updates and its own requests, and the built-in
+    # ones with background pages, which --disable-extensions does not reach
+    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",
+    # default apps installed on first run, the first-run tasks and the
+    # default-browser check (chrome_switches.cc)
+    "--disable-default-apps",
+    "--no-first-run",
+    "--no-default-browser-check",
+    # crash dump collection
+    "--disable-breakpad",
+    # the field trials of the testing config (components/variations)
+    "--disable-field-trial-config",
+    # hyperlink auditing pings (chrome_switches.cc)
+    "--no-pings",
+    # direct connections only, whatever proxy switch or environment the caller
+    # set: it overrides every other proxy switch (chrome_switches.cc). A render
+    # that reaches no host keeps it; a page render's browser connects through its
+    # run's proxy instead, and compose_render puts the proxy's switches in its place.
+    "--no-proxy-server",
+    # WebRTC sends no UDP but through a proxy, and there is none: an ICE server
+    # named by its address never meets the map. A browser reads the first
+    # (chrome/common/chrome_switches.cc), a shell built on content alone the
+    # second (content/public/common/content_switches.cc).
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+# Features that reach a server or the local network on their own (the tools list):
+# the autofill server, the certificate transparency component, Cast discovery over
+# DIAL and the media router, the feed on the new tab page, the optimization guide
+# and Translate; and three a browser starts at startup, read in Chromium 147's own
+# source: AI Mode's eligibility check (components/omnibox/browser), the network
+# time fetch (components/network_time) and the preconnect to the default search
+# engine (chrome/browser/navigation_predictor).
+RENDER_DISABLED_FEATURES = (
+    "AimEnabled", "AutofillServerCommunication", "CertificateTransparencyComponentUpdater",
+    "DialMediaRouteProvider", "InterestFeedContentSuggestions", "MediaRouter",
+    "NetworkTimeServiceQuerying", "OptimizationHints", "PreconnectToSearch", "Translate",
+)
+# What a host is mapped to so that it reaches nothing: Chromium 147 fails a host
+# mapped to it as not resolved, before any lookup (net/dns/mapped_host_resolver.cc).
+RENDER_NO_HOST = "^NOTFOUND"
+# The switches the profile sets: a caller's copy is dropped. host-rules is the
+# deprecated alias of host-resolver-rules and does the same
+# (services/network/public/cpp/network_switches.cc). Chromium reads no-proxy-server,
+# then proxy-pac-url, then proxy-auto-detect, then proxy-server, and the first one
+# given decides (chrome/browser/prefs/chrome_command_line_pref_store.cc).
+_RENDER_OWNED = ("host-resolver-rules", "host-rules", "disable-features",
+                 "webrtc-ip-handling-policy", "force-webrtc-ip-handling-policy",
+                 "allow-browser-signin",
+                 "proxy-server", "proxy-bypass-list", "proxy-pac-url", "proxy-auto-detect",
+                 "no-proxy-server")
+# Where a page render's proxy listens off Linux, and then the one host the browser may
+# resolve; on Linux the runner picks the address for each run (_render_proxy_host).
+RENDER_PROXY_HOST = "127.0.0.1"
+# The proxy rule that sends loopback hosts through the proxy too: Chromium sends
+# them direct unless the rules say <-loopback>
+# (net/proxy_resolution/proxy_host_matching_rules.cc).
+RENDER_PROXY_LOOPBACK = "<-loopback>"
+_DEFAULT_PORT = {"https": 443, "http": 80}
+Origin = Tuple[str, str, int]  # (scheme, host, port), the host as _render_host names it
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+# The only map the profile hands the browser. Chromium drops a rule it cannot parse
+# and logs it (net/base/host_mapping_rules.cc), so a map that does not match this
+# would let the render run open: it is refused instead.
+_RENDER_MAP = re.compile(r"MAP \* \^NOTFOUND(?:, EXCLUDE [0-9a-z.:-]+)*\Z")
+
+
+class RenderRefused(Exception):
+    """A render the profile cannot hold to its page: it is refused, never run open.
+    `why` names the kind for the plane (runner, pages, page, host, allow), which
+    never carries an argument."""
+
+    def __init__(self, why: str, message: str):
+        super().__init__(message)
+        self.why = why
+
+
+def _render_host(text: str, what: str) -> str:
+    """text as the browser compares a host: a lowercase DNS name, or an IP address
+    (IPv4 dotted, IPv6 bare and compressed). Any other form is refused, since a
+    host the map cannot name exactly leaves a guess to decide what is reached."""
+    host = text.lower()
+    ip = None
+    if "%" not in host:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+    if ip is not None:
+        if ip.version == 4 or ip.ipv4_mapped is None:
+            return ip.compressed
+    else:
+        labels = host.split(".")
+        if (len(host) <= 253 and all(_HOST_LABEL.match(label) for label in labels)
+                and not labels[-1].isdigit()):
+            return host
+    raise RenderRefused("host", f"{what} {text!r} is not a host the profile can name "
+                        "exactly: a name of lowercase letters, digits, hyphens and dots, or an "
+                        "IPv4 or IPv6 address")
+
+
+def _render_page(word: str) -> Optional[Origin]:
+    """The origin a page reaches, its port its scheme's default when the URL names
+    none, or None for a page that reaches none: a file (a file: URL, or an absolute
+    path, which the browser opens as one), a data: page or about:blank. Any other
+    word is refused: the browser would guess what a bare name or a relative path
+    means, and another scheme names no host to hold to."""
+    if word.startswith("/"):
+        return None
+    scheme, colon, _ = word.partition(":")
+    scheme = scheme.lower()
+    if scheme == "data" and colon or word.lower() == "about:blank":
+        return None
+    if not colon or scheme not in ("http", "https", "file"):
+        raise RenderRefused("page", f"{word!r} is not a page the profile can hold to a host: "
+                            "give it as an https://, http:// or file:// URL, a data: URL, "
+                            "about:blank, or a file by its absolute path")
+    try:
+        parts = urllib.parse.urlsplit(word)
+        host, port = parts.hostname, parts.port
+    except ValueError as e:
+        raise RenderRefused("page", f"the page's URL has a host or a port the profile cannot "
+                            f"read: {e}")
+    if scheme == "file":
+        if parts.netloc not in ("", "localhost"):
+            raise RenderRefused("page", "a file: URL that names another host is not a file "
+                                "page on this host")
+        return None
+    if any(c.isspace() or ord(c) < 0x20 or c == "\\" for c in word):
+        raise RenderRefused("page", "the page's URL holds a space, a control character or a "
+                            "backslash, which the browser and the profile could read apart")
+    if "@" in parts.netloc:
+        raise RenderRefused("page", "the page's URL carries a user name or a password; give "
+                            "it without")
+    if not host:
+        raise RenderRefused("page", "the page's URL names no host")
+    if port == 0:
+        raise RenderRefused("page", "the page's URL names port 0")
+    return scheme, _render_host(host, "the page's host"), port or _DEFAULT_PORT[scheme]
+
+
+def _render_allow(text: str) -> List[Origin]:
+    """The origins `--allow-host` admits. An origin, scheme://host[:port] with an
+    http or https scheme, admits that origin alone, its port its scheme's default
+    when it names none. A bare host, the form that named a host before origins,
+    admits its two default origins, https://HOST:443 and http://HOST:80, and no
+    other port. Any other form is refused: another scheme, a path, a query, a
+    fragment, a user name or a password, port 0, or a port after a bare host."""
+    if "://" not in text:
+        host = _render_host(text, "--allow-host")
+        return [("https", host, 443), ("http", host, 80)]
+    if any(c.isspace() or ord(c) < 0x20 or c == "\\" for c in text):
+        raise RenderRefused("allow", "--allow-host holds a space, a control character or a "
+                            "backslash")
+    try:
+        parts = urllib.parse.urlsplit(text)
+        port = parts.port
+    except ValueError as e:
+        raise RenderRefused("allow", f"--allow-host has a host or a port the profile cannot "
+                            f"read: {e}")
+    scheme = parts.scheme.lower()
+    if scheme not in _DEFAULT_PORT:
+        raise RenderRefused("allow", "--allow-host takes an origin, https://HOST[:PORT] or "
+                            "http://HOST[:PORT], or a bare host")
+    if "@" in parts.netloc:
+        raise RenderRefused("allow", "--allow-host carries a user name or a password; give the "
+                            "origin without")
+    if parts.path not in ("", "/") or "?" in text or "#" in text:
+        raise RenderRefused("allow", "--allow-host names an origin: a scheme, a host and a port, "
+                            "with no path, query or fragment")
+    if not parts.hostname:
+        raise RenderRefused("allow", "--allow-host names no host")
+    if port == 0:
+        raise RenderRefused("allow", "--allow-host names port 0")
+    return [(scheme, _render_host(parts.hostname, "--allow-host"), port or _DEFAULT_PORT[scheme])]
+
+
+def _url_host(host: str) -> str:
+    """A host as a URL or an authority writes it: an IPv6 address in brackets."""
+    return f"[{host}]" if ":" in host else host
+
+
+def _origin_text(o: Origin) -> str:
+    return f"{o[0]}://{_url_host(o[1])}:{o[2]}"
+
+
+def _switch_name(word: str) -> str:
+    """A Chromium switch's name: past its prefix, -- or - (base/command_line.cc reads
+    the longer first), up to its =."""
+    return (word[2:] if word.startswith("--") else word[1:]).split("=", 1)[0]
+
+
+def _is_switch(word: str) -> bool:
+    return word.startswith("-") and word != "-"
+
+
+def compose_render(argv: List[str], allow: Optional[str] = None, port: Optional[int] = None,
+                   host: str = RENDER_PROXY_HOST) -> Tuple[List[str], str, List[str], List[Origin]]:
+    """(the argv the render runs, what it reaches, the names of the caller's switches
+    it dropped, the origins its proxy admits). A Chromium-family browser, behind any
+    runner the classifier strips (timeout, env, nice, ...), with at most one page
+    among its arguments, is kept to that page's origin: "page-origin", or
+    "page-origin+allow" when the allow admits more, every connection going to the
+    run's proxy at `host`:`port`; or "no-host" for a page that reaches none or no page at
+    all, which gets no proxy and resolves no host. Anything else is a script, which
+    starts a browser of its own: it runs as given, "open". RenderRefused when a
+    browser's page cannot be told, or for an allow the run cannot use."""
+    toks = _toks(argv)
+    run = _strip_runners(toks)
+    at = len(toks) - len(run)
+    if not run or _base(run[0]) not in _CHROMIUM:
+        if allow is not None:
+            raise RenderRefused("allow", "a script starts a browser of its own, which the "
+                                "profile does not hold to a page, so it takes no "
+                                "--allow-host")
+        return list(argv), "open", [], []
+    if any(_base(t) == "xargs" for t in toks[:at]):
+        raise RenderRefused("runner", "under xargs the browser takes words from its input, so "
+                            "the profile cannot read the page")
+    head, words = argv[:at + 1], argv[at + 1:]
+    end = words.index("--") if "--" in words else len(words)
+    pages = [w for w in words[:end] if not _is_switch(w)] + words[end + 1:]
+    if len(pages) > 1:
+        raise RenderRefused("pages", f"the browser is given {len(pages)} pages, and a render "
+                            "checks one. A switch takes its value after = (--user-data-dir=DIR): "
+                            "a word of its own is a page")
+    page = _render_page(pages[0]) if pages else None
+    origins: List[Origin] = [] if page is None else [page]
+    if allow is not None:
+        if page is None:
+            raise RenderRefused("allow", "a file, data: or about:blank page, or no page at all, "
+                                "reaches no host, so it takes no --allow-host")
+        origins += [o for o in _render_allow(allow) if o not in origins]
+    proxy: List[str] = []
+    rules = f"MAP * {RENDER_NO_HOST}"
+    if origins:
+        if not isinstance(port, int) or not 0 < port < 65536:
+            raise ValueError("a page render connects through its proxy: give the proxy's port")
+        proxy = [f"--proxy-server=http://{host}:{port}",
+                 f"--proxy-bypass-list={RENDER_PROXY_LOOPBACK}"]
+        rules += f", EXCLUDE {host}"
+    if not _RENDER_MAP.match(rules):
+        raise RenderRefused("host", "the host map would not parse, and the browser drops a rule "
+                            "it cannot parse")
+    kept: List[str] = []
+    dropped: List[str] = []
+    features: List[str] = []
+    for w in words[:end]:
+        name = _switch_name(w) if _is_switch(w) else None
+        if name == "disable-features":
+            features += [f for f in w.partition("=")[2].split(",") if f and f not in features]
+        elif name in _RENDER_OWNED:
+            dropped.append(name)
+        else:
+            kept.append(w)
+    given = {_switch_name(w) for w in kept if _is_switch(w)}
+    quiet = [f for f in RENDER_QUIET if ("=" in f or _switch_name(f) not in given)
+             and not (proxy and f == "--no-proxy-server")]
+    features += [f for f in RENDER_DISABLED_FEATURES if f not in features]
+    reach = ("no-host" if not origins else
+             "page-origin+allow" if len(origins) > 1 else "page-origin")
+    return (head + kept + quiet + proxy + [f"--disable-features={','.join(features)}",
+                                           f"--host-resolver-rules={rules}"] + words[end:],
+            reach, sorted(set(dropped)), origins)
+
+
+# A managed browser policy outranks every switch on a command line
+# (components/prefs/pref_value_store.h), so a page render does not run on a host
+# where one is set: a file of any name in a managed policy folder of a
+# Chromium-family browser (Linux), or a managed preferences file for one (macOS).
+_POLICY_FOLDERS = ("etc/chromium/policies/managed", "etc/chromium-browser/policies/managed",
+                   "etc/opt/chrome/policies/managed",
+                   "etc/opt/chrome_for_testing/policies/managed",
+                   "etc/opt/edge/policies/managed", "etc/brave/policies/managed")
+_POLICY_PLISTS = ("com.google.Chrome.plist", "org.chromium.Chromium.plist",
+                  "com.google.chrome.for.testing.plist", "com.microsoft.Edge.plist",
+                  "com.brave.Browser.plist")
+
+
+def _policy_refusal() -> Optional[str]:
+    """Why a page render may not run here, or None: a managed browser policy is
+    set. A folder this user cannot read is one the browser, which runs as this
+    user, cannot read either. HEAVY_SLOT_POLICY_ROOT stands in for / (a test seam)."""
+    root = Path(os.environ.get("HEAVY_SLOT_POLICY_ROOT") or "/")
+    for folder in _POLICY_FOLDERS:
+        d = root / folder
+        try:
+            names = os.listdir(d)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+        except OSError as e:
+            return f"{d} cannot be read: {e.strerror or e}"
+        if names:
+            return f"{d} holds {len(names)} managed browser policy file(s)"
+    managed = root / "Library" / "Managed Preferences"
+    try:
+        import pwd
+        user = pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        user = os.environ.get("USER") or ""
+    for d in ((managed, managed / user) if user else (managed,)):
+        for name in _POLICY_PLISTS:
+            if (d / name).exists():
+                return f"{d / name} is a managed browser policy"
+    return None
+
+
 # The retry rule (the host's render rule; its owner ruled 2026-10-19 that the
 # runner enforces it). After a render is killed, whatever killed it (a stop line,
 # the time limit, a signal, or its keeper when the runner died), no render starts
@@ -1845,6 +2238,11 @@ def run_lines(d: Path) -> Tuple[dict, str]:
 RENDER_RECORD_FILE = "render-record"
 RENDER_RETRY_S = 30 * 60
 RENDER_HOLD_KILLS = 2
+# A render stopped because its run's own proxy ended (line "proxy"), or because its
+# browser's own command line does not carry the proxy the runner composed (line
+# "reach"), was not stopped for what it drew from the host: neither is a kill to the
+# rule.
+RULE_EXEMPT = ("proxy", "reach")
 
 
 class RecordError(Exception):
@@ -1957,8 +2355,9 @@ def render_rule(d: Path, n: int, now: float) -> dict:
     known = {k.get("unit") for k in kills}
     for _, _, rec in probe(d, n, extra=True):
         released = _epoch(rec, "released")
+        stop = rec.get("stop") if isinstance(rec.get("stop"), dict) else {}
         if (rec.get("profile") == "render" and rec.get("ended") == "killed" and released
-                and rec.get("unit") not in known):
+                and rec.get("unit") not in known and stop.get("line") not in RULE_EXEMPT):
             kills.append(_kill_entry(rec, released, "slot record"))
     kills.sort(key=lambda k: k["epoch"])
     lifts = [e["epoch"] for e in entries if e["kind"] == "lift"]
@@ -2140,6 +2539,18 @@ def _arm_parent_death(signum: int) -> bool:
         import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
         return libc.prctl(1, int(signum), 0, 0, 0) == 0  # 1 is PR_SET_PDEATHSIG
+    except (ImportError, OSError, AttributeError):
+        return False
+
+
+def _set_no_new_privs() -> bool:
+    """PR_SET_NO_NEW_PRIVS: from now on no exec by this process, or by anything
+    it starts, gains privileges: setuid and setgid bits and file capabilities
+    no longer apply. Every child inherits the flag, and nothing can clear it."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(38, 1, 0, 0, 0) == 0  # 38 is PR_SET_NO_NEW_PRIVS
     except (ImportError, OSError, AttributeError):
         return False
 
@@ -2464,12 +2875,925 @@ def _stop(child, group: _Group, grace_s: float) -> Tuple[bool, List[int]]:
             return True, left
 
 
+# --- a page render's proxy -----------------------------------------------------
+# A page render's browser makes every connection through one proxy, which its runner
+# starts for the run and ends with it: `_proxy`, a child process of the runner, never
+# a unit, serving a socket the runner opened on the loopback address before it
+# composed the browser. The proxy admits the run's origins and refuses every other.
+# A CONNECT (https, or a WebSocket) names a host and a port: it is admitted when an
+# origin of the run has that host and port, and is named "tunnel HOST:PORT". A
+# request in absolute form (plain http) names its origin: it is admitted when the
+# run has that origin, and goes on with its Host from its own URL and with
+# Connection: close, so its connection carries that one request to that one origin.
+# The upstream is fixed by the first request: a later one on the same connection
+# closes it, counted as refused when it names another origin. It tells its runner
+# it is ready once its hosts are looked up. One selector loop serves every
+# connection, PROXY_CONNECTIONS at once at most, each closed after PROXY_IDLE_S
+# without a byte either way or PROXY_TOTAL_S in all. A refusal is an empty 403, a
+# request it cannot read an empty 400. It writes no
+# request line or header anywhere: it reports to its runner an origin it refused, at
+# that origin's first refusal (PROXY_REFUSED_NAMED of them, a host named only in the
+# form _render_host accepts, any other counted as malformed), and its counts at its
+# end. It ends when its runner closes its control pipe, or dies (the kernel's
+# parent-death signal, and a check of its parent once that is armed).
+PROXY_READY_S = 5.0  # its hosts looked up and its runner told, or the render is refused
+PROXY_CONNECTIONS = 64  # connections at once: one more is answered 503 and closed
+PROXY_IDLE_S = 120.0  # a connection with no byte either way for this long is closed
+PROXY_TOTAL_S = 1800.0  # and any connection after this long
+PROXY_LINE_MAX = 8192  # bytes in one line of a request head
+PROXY_HEAD_MAX = 32768  # bytes in a request head
+PROXY_HEADERS_MAX = 100  # header lines in a request head
+PROXY_BUFFER = 65536  # bytes buffered for each direction of a connection
+PROXY_REFUSED_NAMED = 32  # refused origins named in the report; more are counted
+PROXY_AS_MIB = 256  # the proxy's address space, capped on Linux only (macOS does not
+#                     enforce RLIMIT_AS)
+# The environment a browser reads proxy settings from
+# (net/proxy_resolution/proxy_config_service_linux.cc): a page render's job runs
+# without these, in either case.
+_PROXY_ENV = frozenset(("http_proxy", "https_proxy", "all_proxy", "no_proxy", "auto_proxy",
+                        "ftp_proxy", "socks_server", "socks_version"))
+_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
+_METHOD = re.compile(r"[A-Z]{1,20}\Z")
+_ANSWER = {
+    400: b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    403: b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    502: b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    503: b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+}
+_TUNNEL_OPEN = b"HTTP/1.1 200 Connection established\r\n\r\n"
+# Headers about the connection to the proxy, which an absolute-form request does not
+# pass on: it gets its Host from its own URL and Connection: close.
+_HOP_HEADERS = frozenset(("connection", "proxy-connection", "keep-alive", "proxy-authorization",
+                          "proxy-authenticate", "te", "trailer", "upgrade", "host"))
+
+
+def _proxy_env(env: dict) -> dict:
+    """env without the variables a browser reads proxy settings from."""
+    return {k: v for k, v in env.items() if k.lower() not in _PROXY_ENV}
+
+
+def _proxy_authority(text: str) -> Optional[Tuple[str, int]]:
+    """(host, port) from an authority a client sent the proxy, in its one strict
+    form: a host _render_host names exactly (an IPv6 address in brackets), a
+    colon, and a port of 1 to 65535 with no leading zero. None for any other."""
+    if text.startswith("["):
+        close = text.find("]")
+        if close < 0 or text[close + 1:close + 2] != ":":
+            return None
+        host, port = text[1:close], text[close + 2:]
+        if ":" not in host:
+            return None
+    else:
+        host, colon, port = text.rpartition(":")
+        if not colon or ":" in host:
+            return None
+    if not (port.isascii() and port.isdigit() and len(port) <= 5 and port[0] != "0"
+            and int(port) <= 65535):
+        return None
+    try:
+        return _render_host(host, "a host"), int(port)
+    except RenderRefused:
+        return None
+
+
+def _proxy_target(target: str) -> Optional[Tuple[str, int, str]]:
+    """(host, port, path) from an absolute-form target, http:// only, the port 80
+    when it names none; None for any other form."""
+    if not target.startswith("http://"):
+        return None
+    rest = target[7:]
+    cut = min([i for i in (rest.find("/"), rest.find("?")) if i >= 0] or [len(rest)])
+    authority, path = rest[:cut], rest[cut:]
+    if not authority or "@" in authority or "#" in path:
+        return None
+    if not path.startswith("/"):
+        path = "/" + path
+    if not ("]:" in authority if authority.startswith("[") else ":" in authority):
+        authority += ":80"
+    got = _proxy_authority(authority)
+    return None if got is None else (got[0], got[1], path)
+
+
+def _origin_from_text(text: str) -> Origin:
+    """An origin as _origin_text writes it; ValueError for any other text."""
+    scheme, sep, rest = text.partition("://")
+    got = _proxy_authority(rest) if sep and scheme in _DEFAULT_PORT else None
+    if got is None:
+        raise ValueError(text)
+    return scheme, got[0], got[1]
+
+
+class _ProxyEnd(Exception):
+    """The proxy was told to end."""
+
+
+class _Conn:
+    """One client connection to the proxy and, once it is admitted, its upstream."""
+
+    def __init__(self, client: socket.socket, now: float):
+        self.client = client
+        self.up: Optional[socket.socket] = None
+        self.head = b""
+        self.c2u = bytearray()
+        self.u2c = bytearray()
+        self.state = "head"  # head, connecting, open, answering (then closed), closed
+        self.born = self.last = now
+        self.addrs: List[tuple] = []
+        self.asked = self.opened = 0.0  # when its head was read whole, when its upstream opened
+        self.down = 0  # bytes from its upstream
+        self.key: Optional[str] = None
+        self.tunnel = False
+        self.body = 0  # absolute form: request body bytes still to pass on
+        self.client_eof = self.up_eof = self.up_shut = False
+        self.events: dict = {}  # socket: the events the selector holds for it
+
+
+class _ProxyServer:
+    """The proxy's one loop, its addresses and its counts."""
+
+    def __init__(self, listener: socket.socket, report_fd: int, control_fd: int,
+                 origins: List[Origin], idle_s: float, total_s: float):
+        self.listener, self.report_fd, self.control_fd = listener, report_fd, control_fd
+        self.origins = origins
+        self.tunnels = {(h, p) for _, h, p in origins}
+        self.plain = {(h, p) for scheme, h, p in origins if scheme == "http"}
+        self.idle_s, self.total_s = idle_s, total_s
+        self.addresses: dict = {}
+        self.sel = selectors.DefaultSelector()
+        self.live: List[_Conn] = []
+        self.reached: dict = {}
+        self.refused: dict = {}
+        self.failed: dict = {}
+        self.refused_more = self.malformed = self.over_cap = 0
+        self.connect_ms: List[float] = []  # each upstream's open, from its request head
+        self.largest = (0, 0.0)  # the most bytes one upstream sent, and over how long
+
+    def say(self, msg: dict) -> None:
+        try:
+            os.write(self.report_fd, (json.dumps(msg, sort_keys=True) + "\n").encode())
+        except OSError:
+            pass
+
+    def look_up(self) -> Optional[str]:
+        """Each origin's addresses, looked up once: None, else why not."""
+        for _, host, port in self.origins:
+            if (host, port) in self.addresses:
+                continue
+            try:
+                literal = ipaddress.ip_address(host)
+            except ValueError:
+                literal = None
+            if literal is not None:
+                family = socket.AF_INET6 if literal.version == 6 else socket.AF_INET
+                self.addresses[(host, port)] = [(family, (host, port))]
+                continue
+            try:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except (OSError, UnicodeError) as e:
+                return f"{host} could not be looked up: {getattr(e, 'strerror', None) or e}"
+            found: List[tuple] = []
+            for family, _, _, _, addr in infos:
+                if family in (socket.AF_INET, socket.AF_INET6) and (family, addr) not in found:
+                    found.append((family, addr))
+            if not found:
+                return f"{host} has no IPv4 or IPv6 address"
+            self.addresses[(host, port)] = found
+        return None
+
+    def ready(self) -> dict:
+        return {"origins": [_origin_text(o) for o in self.origins],
+                "addresses": {f"{_url_host(h)}:{p}": [a[1][0] for a in found]
+                              for (h, p), found in self.addresses.items()}}
+
+    def counts(self) -> dict:
+        ms = sorted(self.connect_ms)
+        size, took = self.largest
+        hop = {"connects": len(ms),
+               "connect_ms_p95": round(ms[max(0, -(-len(ms) * 95 // 100) - 1)], 3) if ms else None,
+               "connect_ms_max": round(ms[-1], 3) if ms else None,
+               "largest_bytes": size,
+               "largest_mb_s": round(size / took / 1e6, 3) if size and took > 0 else None}
+        return {"reached": self.reached, "refused": self.refused, "failed": self.failed,
+                "refused_more": self.refused_more, "malformed": self.malformed,
+                "over_cap": self.over_cap, "hop": hop}
+
+    def serve(self) -> None:
+        self.listener.setblocking(False)
+        self.sel.register(self.listener, selectors.EVENT_READ, "listen")
+        self.sel.register(self.control_fd, selectors.EVENT_READ, "control")
+        while True:
+            for key, events in self.sel.select(1.0):
+                if key.data == "listen":
+                    self.accept()
+                    continue
+                if key.data == "control":
+                    try:
+                        if os.read(self.control_fd, 4096):
+                            continue
+                    except OSError:
+                        pass
+                    raise _ProxyEnd()
+                conn, side = key.data
+                if conn.state == "closed":
+                    continue
+                try:
+                    self.step(conn, side, events)
+                except OSError:
+                    self.close(conn)
+                self.arm(conn)
+            now = time.monotonic()
+            for conn in list(self.live):
+                if now - conn.last > self.idle_s or now - conn.born > self.total_s:
+                    self.close(conn)
+
+    def accept(self) -> None:
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            client.setblocking(False)
+            if len(self.live) >= PROXY_CONNECTIONS:
+                self.over_cap += 1
+                try:
+                    client.send(_ANSWER[503])
+                except OSError:
+                    pass
+                client.close()
+                continue
+            conn = _Conn(client, time.monotonic())
+            self.live.append(conn)
+            self.arm(conn)
+
+    def step(self, conn: _Conn, side: str, events: int) -> None:
+        if side == "u" and conn.state == "connecting":
+            self.connected(conn)
+            return
+        if events & selectors.EVENT_READ:
+            if side == "c":
+                self.read_client(conn)
+            else:
+                self.read_up(conn)
+        if conn.state in ("closed", "connecting") or not events & selectors.EVENT_WRITE:
+            pass
+        elif side == "c":
+            self.send(conn, conn.client, conn.u2c)
+            if conn.state == "answering" and not conn.u2c:
+                self.close(conn)
+        elif conn.up is not None:
+            self.send(conn, conn.up, conn.c2u)
+        if conn.state == "open":
+            if conn.up_eof and not conn.u2c:
+                self.close(conn)
+            elif conn.client_eof and not conn.c2u and not conn.up_shut:
+                conn.up.shutdown(socket.SHUT_WR)
+                conn.up_shut = True
+
+    def send(self, conn: _Conn, sock: socket.socket, buf: bytearray) -> None:
+        try:
+            sent = sock.send(buf)
+        except (BlockingIOError, InterruptedError):
+            return
+        if sent:
+            del buf[:sent]
+            conn.last = time.monotonic()
+
+    def read_client(self, conn: _Conn) -> None:
+        if conn.state == "head":
+            data = conn.client.recv(PROXY_BUFFER)
+            if not data:
+                self.close(conn)
+                return
+            conn.last = time.monotonic()
+            conn.head += data
+            end = conn.head.find(b"\r\n\r\n")
+            if end < 0:
+                if (len(conn.head) > PROXY_HEAD_MAX
+                        or (b"\r\n" not in conn.head and len(conn.head) > PROXY_LINE_MAX)):
+                    self.answer(conn, 400)
+                return
+            head, rest = conn.head[:end], conn.head[end + 4:]
+            conn.head = b""
+            if len(head) > PROXY_HEAD_MAX:
+                self.answer(conn, 400)
+                return
+            self.on_head(conn, head, rest)
+            return
+        data = conn.client.recv(max(1, PROXY_BUFFER - len(conn.c2u)))
+        if not data:
+            conn.client_eof = True
+            return
+        conn.last = time.monotonic()
+        if conn.tunnel:
+            conn.c2u += data
+            return
+        body, more = data[:conn.body], data[conn.body:]
+        conn.c2u += body
+        conn.body -= len(body)
+        if more:
+            self.second(conn, more)
+
+    def read_up(self, conn: _Conn) -> None:
+        data = conn.up.recv(max(1, PROXY_BUFFER - len(conn.u2c)))
+        if not data:
+            conn.up_eof = True
+            return
+        conn.last = time.monotonic()
+        conn.down += len(data)
+        conn.u2c += data
+
+    def on_head(self, conn: _Conn, head: bytes, rest: bytes) -> None:
+        """A request head, read whole: admitted, refused, or not read."""
+        conn.asked = time.monotonic()
+        lines = head.split(b"\r\n")
+        if len(lines) - 1 > PROXY_HEADERS_MAX or any(len(x) > PROXY_LINE_MAX for x in lines):
+            return self.answer(conn, 400)
+        try:
+            text = head.decode("ascii")
+        except UnicodeDecodeError:
+            return self.answer(conn, 400)
+        if any((ord(c) < 0x20 and c not in "\r\n\t") or ord(c) == 0x7F for c in text):
+            return self.answer(conn, 400)
+        request, *fields = text.split("\r\n")
+        words = request.split(" ")
+        if (len(words) != 3 or not _METHOD.match(words[0])
+                or words[2] not in ("HTTP/1.1", "HTTP/1.0")):
+            return self.answer(conn, 400)
+        method, target, version = words
+        headers = []
+        for field in fields:
+            name, colon, value = field.partition(":")
+            if not colon or not _TOKEN.match(name):
+                return self.answer(conn, 400)
+            headers.append((name, value.strip(" \t")))
+        if method == "CONNECT":
+            got = _proxy_authority(target)
+            if got is None:
+                return self.answer(conn, 400)
+            conn.key = f"tunnel {_url_host(got[0])}:{got[1]}"
+            if got not in self.tunnels:
+                return self.answer(conn, 403)
+            conn.tunnel = True
+            conn.c2u += rest
+            return self.connect(conn, got)
+        found = _proxy_target(target)
+        if found is None:
+            return self.answer(conn, 400)
+        host, port, path = found
+        conn.key = f"http://{_url_host(host)}:{port}"
+        if (host, port) not in self.plain:
+            return self.answer(conn, 403)
+        names = [n.lower() for n, _ in headers]
+        lengths = {v for n, v in headers if n.lower() == "content-length"}
+        if ("transfer-encoding" in names or len(lengths) > 1
+                or any(not (v.isascii() and v.isdigit()) or len(v) > 15 for v in lengths)):
+            return self.answer(conn, 400)
+        size = int(lengths.pop()) if lengths else 0
+        out = [f"{method} {path} {version}",
+               f"Host: {_url_host(host)}" + ("" if port == 80 else f":{port}")]
+        out += [f"{n}: {v}" for n, v in headers if n.lower() not in _HOP_HEADERS]
+        out.append("Connection: close")
+        conn.c2u += ("\r\n".join(out) + "\r\n\r\n").encode("ascii")
+        body, more = rest[:size], rest[size:]
+        conn.c2u += body
+        conn.body = size - len(body)
+        if more:
+            return self.second(conn, more)
+        self.connect(conn, (host, port))
+
+    def second(self, conn: _Conn, data: bytes) -> None:
+        """Bytes past the one request an absolute-form connection carries: the
+        connection closes, and a second request that names another origin is
+        counted as refused."""
+        words = data.split(b"\r\n", 1)[0][:PROXY_LINE_MAX].decode("ascii", "replace").split(" ")
+        key = None
+        if len(words) == 3 and words[0] == "CONNECT":
+            got = _proxy_authority(words[1])
+            key = got and f"tunnel {_url_host(got[0])}:{got[1]}"
+        elif len(words) == 3:
+            found = _proxy_target(words[1])
+            key = found and f"http://{_url_host(found[0])}:{found[1]}"
+        if not key:
+            self.malformed += 1
+        elif key != conn.key:
+            self.refuse(key)
+        self.close(conn)
+
+    def refuse(self, key: str) -> None:
+        if key in self.refused:
+            self.refused[key] += 1
+        elif len(self.refused) < PROXY_REFUSED_NAMED:
+            self.refused[key] = 1
+            self.say({"refused": key})
+        else:
+            self.refused_more += 1
+
+    def answer(self, conn: _Conn, code: int) -> None:
+        """An empty answer, then the connection closes: 403 counts its origin as
+        refused, 400 its request as malformed, and 502 its origin as not reached."""
+        if code == 403:
+            self.refuse(conn.key)
+        elif code == 400:
+            self.malformed += 1
+        elif code == 502:
+            self.failed[conn.key] = self.failed.get(conn.key, 0) + 1
+        if conn.up is not None:
+            self.drop_up(conn)
+        conn.u2c = bytearray(_ANSWER[code])
+        conn.c2u = bytearray()
+        conn.state = "answering"
+
+    def connect(self, conn: _Conn, where: Tuple[str, int]) -> None:
+        conn.addrs = list(self.addresses.get(where, []))
+        conn.state = "connecting"
+        self.next_address(conn)
+
+    def next_address(self, conn: _Conn) -> None:
+        while conn.addrs:
+            family, addr = conn.addrs.pop(0)
+            up = socket.socket(family, socket.SOCK_STREAM)
+            up.setblocking(False)
+            if up.connect_ex(addr) in (0, errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EAGAIN):
+                conn.up = up
+                return
+            up.close()
+        self.answer(conn, 502)
+
+    def connected(self, conn: _Conn) -> None:
+        if conn.up.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+            self.drop_up(conn)
+            self.next_address(conn)
+            return
+        conn.state = "open"
+        conn.last = conn.opened = time.monotonic()
+        self.connect_ms.append((conn.opened - conn.asked) * 1000)
+        self.reached[conn.key] = self.reached.get(conn.key, 0) + 1
+        if conn.tunnel:
+            conn.u2c += _TUNNEL_OPEN
+
+    def arm(self, conn: _Conn) -> None:
+        """The events each of its sockets waits for, as its state stands."""
+        if conn.state == "closed":
+            return
+        client = up = 0
+        if conn.state == "head":
+            client = selectors.EVENT_READ
+        elif conn.state == "answering":
+            client = selectors.EVENT_WRITE
+        else:
+            if not conn.client_eof and len(conn.c2u) < PROXY_BUFFER:
+                client |= selectors.EVENT_READ
+            if conn.u2c:
+                client |= selectors.EVENT_WRITE
+            if conn.state == "connecting":
+                up = selectors.EVENT_WRITE
+            else:
+                if not conn.up_eof and len(conn.u2c) < PROXY_BUFFER:
+                    up |= selectors.EVENT_READ
+                if conn.c2u:
+                    up |= selectors.EVENT_WRITE
+        self.want(conn, conn.client, client, "c")
+        if conn.up is not None:
+            self.want(conn, conn.up, up, "u")
+
+    def want(self, conn: _Conn, sock: socket.socket, events: int, side: str) -> None:
+        had = conn.events.get(sock, 0)
+        if events == had:
+            return
+        if not events:
+            self.sel.unregister(sock)
+        elif not had:
+            self.sel.register(sock, events, (conn, side))
+        else:
+            self.sel.modify(sock, events, (conn, side))
+        conn.events[sock] = events
+
+    def drop_up(self, conn: _Conn) -> None:
+        if conn.events.pop(conn.up, 0):
+            self.sel.unregister(conn.up)
+        conn.up.close()
+        conn.up = None
+
+    def close(self, conn: _Conn) -> None:
+        if conn.opened and conn.down > self.largest[0]:
+            self.largest = (conn.down, time.monotonic() - conn.opened)
+        for sock in (conn.client, conn.up):
+            if sock is None:
+                continue
+            if conn.events.pop(sock, 0):
+                try:
+                    self.sel.unregister(sock)
+                except (KeyError, ValueError):
+                    pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+        conn.state = "closed"
+        if conn in self.live:
+            self.live.remove(conn)
+
+
+def cmd_proxy(args: List[str]) -> int:
+    """`_proxy LISTEN_FD REPORT_FD CONTROL_FD RUNNER_PID [--idle-s=S] [--total-s=S] --
+    ORIGIN...`: a page render's proxy, the render profile's own step, never run by
+    hand. It looks each origin's host up, says it is ready on REPORT_FD, serves the
+    socket listening on LISTEN_FD until CONTROL_FD reads its end, then reports its
+    counts. Each ORIGIN is scheme://host:port."""
+    try:
+        listen_fd, report_fd, control_fd, runner = (int(a) for a in args[:4])
+        cut = args.index("--")
+        idle_s, total_s = PROXY_IDLE_S, PROXY_TOTAL_S
+        for opt in args[4:cut]:
+            name, eq, value = opt.partition("=")
+            if name == "--idle-s" and eq:
+                idle_s = float(value)
+            elif name == "--total-s" and eq:
+                total_s = float(value)
+            else:
+                raise ValueError(opt)
+        origins = [_origin_from_text(t) for t in args[cut + 1:]]
+        if not origins or not idle_s > 0 or not total_s > 0:
+            raise ValueError("no origin, or a time that is not above 0")
+    except (ValueError, IndexError):
+        print("heavy-slot: _proxy is the render profile's own step; run "
+              "`heavy-slot.py run --profile render -- chromium ... URL`", file=sys.stderr)
+        return 2
+    server = _ProxyServer(socket.socket(fileno=listen_fd), report_fd, control_fd, origins,
+                          idle_s, total_s)
+    if sys.platform.startswith("linux"):
+        if not _arm_parent_death(signal.SIGKILL):
+            server.say({"error": "the kernel's parent-death signal could not be armed"})
+            return 125
+        try:
+            import resource
+            cap = PROXY_AS_MIB * 1024 * 1024
+            hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+            cap = cap if hard == resource.RLIM_INFINITY else min(cap, hard)
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        except (ImportError, ValueError, OSError) as e:
+            server.say({"error": f"the proxy's address space could not be capped: {e}"})
+            return 125
+    if os.getppid() != runner:  # its runner died before the signal was armed
+        return 125
+
+    def end(_signum, _frame):
+        raise _ProxyEnd()
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, end)
+    try:
+        delay = os.environ.get("HEAVY_SLOT_PROXY_DELAY_S")  # test seam: a slow lookup
+        if delay:
+            time.sleep(float(delay))
+        why = server.look_up()
+        if why:
+            server.say({"error": why})
+            return 3
+        server.say({"ready": server.ready()})
+        server.serve()
+    except _ProxyEnd:
+        pass
+    server.say({"end": server.counts()})
+    return 0
+
+
+def _tcp_listeners(text: str) -> set:
+    """The IPv4 addresses that listening TCP sockets are bound to, from /proc/net/tcp."""
+    found = set()
+    for line in text.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 3 and fields[3] == "0A" and ":" in fields[1]:
+            try:
+                found.add(socket.inet_ntoa(int(fields[1].split(":")[0], 16).to_bytes(4, sys.byteorder)))
+            except (ValueError, OverflowError):
+                continue
+    return found
+
+
+def _render_proxy_host(tcp: str = "/proc/net/tcp") -> str:
+    """Where a page render's proxy listens. On Linux, a loopback address picked for the
+    run: never 127.0.0.1, and none that a listening TCP socket is bound to. Elsewhere,
+    RENDER_PROXY_HOST."""
+    if not sys.platform.startswith("linux"):
+        return RENDER_PROXY_HOST
+    try:
+        taken = _tcp_listeners(Path(tcp).read_text())
+    except OSError:
+        taken = set()
+    for _ in range(64):
+        host = "127.{}.{}.{}".format(secrets.randbelow(256), secrets.randbelow(256),
+                                     1 + secrets.randbelow(254))
+        if host != "127.0.0.1" and host not in taken:
+            return host
+    raise RenderRefused("runner", "no loopback address without a listener was free for the "
+                        "render's proxy")
+
+
+class _RenderProxy:
+    """A page render's proxy from its runner's side: the socket the browser is
+    composed with, the child that serves it once the slot is taken, and what that
+    child reported."""
+
+    def __init__(self, host: str = RENDER_PROXY_HOST):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self.sock.bind((host, 0))
+            self.sock.listen(PROXY_CONNECTIONS)
+        except OSError:
+            self.sock.close()
+            raise
+        self.host: str = host
+        self.port: int = self.sock.getsockname()[1]
+        self.origins: List[Origin] = []
+        self.proc: Optional[subprocess.Popen] = None
+        self.rd: Optional[int] = None
+        self.ctl: Optional[int] = None
+        self.buf = b""
+        self.ready: Optional[dict] = None
+        self.error: Optional[str] = None
+        self.named: List[str] = []  # refused origins, in the order of their first refusal
+        self.counts: Optional[dict] = None
+        self.ended = False  # its report pipe has closed
+
+    def take(self, chunk: bytes) -> None:
+        self.buf += chunk
+        while b"\n" in self.buf:
+            line, self.buf = self.buf.split(b"\n", 1)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            if isinstance(msg.get("ready"), dict):
+                self.ready = msg["ready"]
+            if isinstance(msg.get("error"), str):
+                self.error = msg["error"][:COMMAND_CAP]
+            refused = msg.get("refused")
+            if isinstance(refused, str) and refused[:COMMAND_CAP] not in self.named:
+                self.named.append(refused[:COMMAND_CAP])
+            if isinstance(msg.get("end"), dict):
+                self.counts = msg["end"]
+
+    def read(self) -> None:
+        """What the proxy said since; its report pipe's end marks it ended."""
+        try:
+            chunk = os.read(self.rd, 65536)
+        except OSError:
+            chunk = b""
+        if chunk:
+            self.take(chunk)
+        else:
+            self.ended = True
+
+    def start(self) -> Optional[str]:
+        """Start the proxy and wait for it to say it is ready: None once it has,
+        else why not, with the proxy ended."""
+        rd, wr = os.pipe()
+        crd, cwr = os.pipe()
+        cmd = [sys.executable, "-I", str(Path(__file__).resolve()), "_proxy",
+               str(self.sock.fileno()), str(wr), str(crd), str(os.getpid()), "--",
+               *[_origin_text(o) for o in self.origins]]
+        try:
+            self.proc = subprocess.Popen(cmd, pass_fds=(self.sock.fileno(), wr, crd),
+                                         stdin=subprocess.DEVNULL, start_new_session=True,
+                                         preexec_fn=_parent_death_hook(signal.SIGKILL))
+        except OSError as e:
+            os.close(rd)
+            os.close(cwr)
+            return f"the render's proxy could not start: {e.strerror or e}"
+        finally:
+            os.close(wr)
+            os.close(crd)
+            self.sock.close()  # the proxy's from here
+        self.rd, self.ctl = rd, cwr
+        deadline = time.monotonic() + PROXY_READY_S
+        while self.ready is None and self.error is None and not self.ended:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([rd], [], [], left)[0]:
+                self.error = f"the render's proxy was not ready within {PROXY_READY_S:g} s"
+                break
+            self.read()
+        if self.ready is None:
+            why = self.error or "the render's proxy ended before it was ready"
+            self.stop()
+            return why
+        return None
+
+    def stop(self) -> None:
+        """End the proxy: close its control pipe, which it reads as its end, wait
+        KILL_WAIT_S, kill it if it is still there, and read what it said last."""
+        if self.ctl is not None:
+            os.close(self.ctl)
+            self.ctl = None
+        if self.proc is not None and self.proc.returncode is None:
+            try:
+                self.proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        if self.rd is not None:
+            while not self.ended and select.select([self.rd], [], [], 0)[0]:
+                self.read()
+            os.close(self.rd)
+            self.rd = None
+        self.close()
+
+    def close(self) -> None:
+        """Close the socket, for a proxy that never started."""
+        self.sock.close()
+
+    def record(self) -> dict:
+        """What the render's record and its release row carry: each refused origin
+        with its count, the origins reached, and the counts of refusals past the
+        named ones, of requests the proxy could not read, and of connections past
+        its limit; "unknown" for a count a proxy that ended early never sent."""
+        c = self.counts if isinstance(self.counts, dict) else {}
+        refused = c.get("refused") if isinstance(c.get("refused"), dict) else {}
+        reached = c.get("reached") if isinstance(c.get("reached"), dict) else {}
+        out: dict = {"refused": [f"{k} ({refused.get(k, '?')})" for k in self.named],
+                     "reached": [f"{str(k)[:COMMAND_CAP]} ({v})" for k, v in sorted(reached.items())]}
+        for key in ("refused_more", "malformed", "over_cap"):
+            out[key] = c[key] if isinstance(c.get(key), int) else "unknown"
+        if isinstance(c.get("hop"), dict):
+            out["hop"] = c["hop"]
+        return out
+
+    def line(self) -> Optional[str]:
+        """The stderr line that names what the render refused, or None."""
+        rec = self.record()
+        if not rec["refused"] and rec["refused_more"] in (0, "unknown"):
+            return None
+        more = rec["refused_more"]
+        return (f"heavy-slot: the render refused {len(rec['refused'])} origin(s): "
+                + ", ".join(rec["refused"])
+                + (f", and {more} refusal(s) of origins past those" if more not in (0, "unknown")
+                   else "") + ".")
+
+
+# --- the browser's own command line ----------------------------------------------
+# Once a page render's job starts, the runner reads the command line of each process
+# of the job that is a browser and no browser's child (no --type=): the job's own,
+# once a wrapper script has replaced itself with the browser, and any that a runner
+# in front started. Its proxy, its proxy rules and its map must be the profile's,
+# and none of the switches in _BROWSER_SWITCHES_OFF may be there; else the render
+# stops (line "reach"), naming the switch, never its value. It reads every
+# TRIP_FAST_S for TRIP_WINDOW_S, then every poll_s. A shell (a wrapper script not yet
+# replaced by the browser), a runner in front of the browser (timeout, env, nice, ...)
+# or a command line it cannot read is "not yet", and only a line whose program is a
+# browser counts as read; with no browser read by the end of the window, the render
+# stops. Linux only: it reads /proc.
+TRIP_FAST_S = 0.25
+TRIP_WINDOW_S = 3.0
+_BROWSER_BINARIES = frozenset(_CHROMIUM | {"msedge", "microsoft-edge", "microsoft-edge-stable",
+                                           "brave", "brave-browser", "chromium-bin"})
+_BROWSER_SWITCHES_OFF = ("no-proxy-server", "proxy-pac-url", "proxy-auto-detect",
+                         "load-extension", "disable-extensions-except")
+_BROWSER_SWITCHES_OURS = ("proxy-server", "proxy-bypass-list", "host-resolver-rules",
+                          "host-rules")
+# the three a page render's browser is composed with: each must be on its line
+_BROWSER_SWITCHES_COMPOSED = ("proxy-server", "proxy-bypass-list", "host-resolver-rules")
+# each loads no extension with an empty list (Debian's chromium launcher adds one, empty)
+_BROWSER_SWITCHES_EMPTY_INERT = ("load-extension", "disable-extensions-except")
+# The runners _strip_runners passes over: in front of a browser, each one's command
+# line carries the browser's switches.
+_TRIP_RUNNERS = frozenset(("env", "timeout", "nice", "ionice", "stdbuf", "time", "nohup",
+                           "xvfb-run", "uv", "poetry", "pipenv", "pdm", "hatch", "flock"))
+TRIP_UNREAD = "the job ended ({}) before its browser's command line was read"
+
+
+def _job_status(code) -> str:
+    """How a job ended, as a stop's reading names it: its exit status, or its signal."""
+    return f"signal {-code}" if isinstance(code, int) and code < 0 else f"exit {code}"
+
+
+def _cmdline(pid: int) -> Optional[List[str]]:
+    """A live process's argv from /proc, or None when it cannot be read. A process
+    that rewrote its title reads as one word: the title, its words joined by spaces."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    return _cmdline_words(raw)
+
+
+def _cmdline_words(raw: bytes) -> Optional[List[str]]:
+    """The words of a /proc command line. The NULs that end it, or pad a rewritten
+    title, are dropped; every other word keeps its place, an empty one too (an empty
+    argv[0] stays word 0). None when no word is left."""
+    raw = raw.rstrip(b"\0")
+    if not raw:
+        return None
+    return [w.decode("utf-8", "surrogateescape") for w in raw.split(b"\0")]
+
+
+def _exe(pid: int) -> Optional[str]:
+    """The file name of a live process's executable, or None when it cannot be read."""
+    try:
+        target = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+    if target.endswith(" (deleted)"):
+        target = target[:-len(" (deleted)")]
+    return os.path.basename(target)
+
+
+def _spaced(args: List[str]) -> Optional[str]:
+    """The title of a process whose command line reads as one word holding spaces."""
+    return args[0] if len(args) == 1 and " " in args[0] else None
+
+
+def _in_title(title: str, word: Optional[str]) -> bool:
+    """Whether a rewritten title holds word whole, between spaces or at an end."""
+    return word is not None and f" {word} " in f" {title} "
+
+
+class _Tripwire:
+    """A page render's read of its browser's own command line."""
+
+    def __init__(self, argv: List[str], poll_s: float):
+        self.ours = {_switch_name(w): w for w in argv
+                     if _is_switch(w) and _switch_name(w) in _BROWSER_SWITCHES_OURS}
+        self.poll_s = poll_s
+        self.began: Optional[float] = None
+        self.due: Optional[float] = None
+        self.judged = False
+
+    def start(self, now: float) -> None:
+        self.began = self.due = now
+
+    def check(self, pids: List[int], now: float) -> Optional[str]:
+        """None while the job's browser runs as composed, or is not yet read inside
+        the window; else the stop's reading."""
+        found = False
+        for pid in pids:
+            args = _cmdline(pid)
+            if not args:
+                continue
+            title = _spaced(args)
+            words = title.split(" ") if title is not None else args
+            first, exe = os.path.basename(words[0]), _exe(pid)
+            # a program is told by its executable, by its first word only when the
+            # executable cannot be read
+            prog = exe if exe is not None else first
+            if prog in _SHELLS or prog in _TRIP_RUNNERS:
+                continue
+            if any(a.startswith("--type=") for a in words):
+                continue
+            ours = self.ours.get("proxy-server")
+            carried = _in_title(title, ours) if title is not None else ours in args
+            if prog not in _BROWSER_BINARIES and first not in _BROWSER_BINARIES and not carried:
+                continue
+            said = self.judge(args)
+            if said is not None:
+                return said
+            found = found or prog in _BROWSER_BINARIES  # only a browser's own line counts
+        if found:
+            self.judged = True
+        elif not self.judged and now - self.began >= TRIP_WINDOW_S:
+            return (f"no browser command line could be read within {TRIP_WINDOW_S:g} s of the "
+                    "job's start")
+        self.due = now + (TRIP_FAST_S if now - self.began < TRIP_WINDOW_S else self.poll_s)
+        return None
+
+    def judge(self, args: List[str]) -> Optional[str]:
+        """The stop's reading for a browser's command line, or None when it runs as
+        composed. A rewritten title is read word by word, past a -- too: a switch of
+        the off list by its word, each of the render's own by its whole text."""
+        title = _spaced(args)
+        seen: dict = {}
+        for word in (title.split(" ") if title is not None else args)[1:]:
+            if word == "--" and title is None:
+                break  # in a title a -- may belong to a value: the words after it are read
+            if not _is_switch(word):
+                continue
+            name = _switch_name(word)
+            if name in _BROWSER_SWITCHES_OFF:
+                if name in _BROWSER_SWITCHES_EMPTY_INERT and word.partition("=")[2] == "":
+                    continue
+                return f"the browser runs with --{name}, which the render does not set"
+            if name in _BROWSER_SWITCHES_OURS:
+                seen[name] = seen.get(name, 0) + 1
+                if title is None and word != self.ours.get(name):
+                    return f"the browser runs with a --{name} the render did not set"
+        for name, count in seen.items():
+            if count > 1 or (title is not None and not _in_title(title, self.ours.get(name))):
+                return f"the browser runs with a --{name} the render did not set"
+        for name in _BROWSER_SWITCHES_COMPOSED:
+            if name not in seen:
+                return f"the browser runs without the render's --{name}"
+        return None
+
+
 class _Render:
     """One render after its slot is taken: its record, its scope and keeper,
     what the keeper reported, the readings, and why it stopped, if it did."""
 
-    def __init__(self, record: dict, fd: int, lines: dict, start: dict):
+    def __init__(self, record: dict, fd: int, lines: dict, start: dict,
+                 proxy: Optional[_RenderProxy] = None, trip: Optional[_Tripwire] = None):
         self.record, self.fd, self.lines = record, fd, lines
+        self.proxy, self.trip = proxy, trip
         self.scope = _Scope(record["unit"])
         self.keeper: Optional[subprocess.Popen] = None
         self.report: dict = {}
@@ -2521,10 +3845,11 @@ class _Render:
         p["load5_high"] = max(p["load5_high"], r["load5"])
         p["readings"] += 1
 
-    def watch(self, argv: List[str], signals: List[int]) -> None:
+    def watch(self, argv: List[str], signals: List[int], env: Optional[dict] = None) -> None:
         """Start the scope and its keeper, and watch until the job ends or
-        something stops it (self.stop)."""
-        lines, scope = self.lines, self.scope
+        something stops it (self.stop): with a page render's proxy, also its
+        report pipe, which closes when it ends, and the browser's own command line."""
+        lines, scope, proxy, trip = self.lines, self.scope, self.proxy, self.trip
         rd, wr = os.pipe()
         cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={scope.unit}",
                f"--property=RuntimeMaxSec={int(lines['max_minutes'] * 60) + SCOPE_GRACE_S}",
@@ -2533,7 +3858,8 @@ class _Render:
         try:
             # its own session: a signal meant for the caller's group reaches this runner,
             # which ends the render itself, and never the render behind its back
-            self.keeper = subprocess.Popen(cmd, pass_fds=(wr, self.fd), start_new_session=True)
+            self.keeper = subprocess.Popen(cmd, pass_fds=(wr, self.fd), start_new_session=True,
+                                           env=env)
         except OSError as e:
             os.close(rd)
             self.stop = ("scope", f"systemd-run could not start: {e.strerror or e}")
@@ -2546,18 +3872,36 @@ class _Render:
                 if signals:
                     self.stop = ("signal", f"the runner was sent {signal.Signals(signals[0]).name}")
                     return
-                wait = max(0.0, next_read - time.monotonic()) if scope.cgroup else 0.1
-                if select.select([rd], [], [], wait)[0]:
+                now = time.monotonic()
+                wait = max(0.0, next_read - now) if scope.cgroup else 0.1
+                if trip is not None and trip.due is not None:
+                    wait = min(wait, max(0.0, trip.due - now))
+                ready = select.select([rd] if proxy is None else [rd, proxy.rd], [], [], wait)[0]
+                if rd in ready:
                     chunk = os.read(rd, 65536)
                     if not chunk:
                         return  # the keeper has ended
                     self.take(chunk)
+                    if trip is not None and trip.due is None and "pid" in self.report:
+                        trip.start(time.monotonic())
+                    continue
+                if proxy is not None and proxy.rd in ready:
+                    proxy.read()
+                    if proxy.ended:
+                        self.stop = ("proxy", "the render's proxy ended before the render did")
                     continue
                 now = time.monotonic()
                 if scope.cgroup is None:
                     if now - began > SCOPE_START_S:
                         self.stop = ("scope", f"no scope after {SCOPE_START_S:g} s")
                     continue
+                if trip is not None and trip.due is not None and now >= trip.due:
+                    scoped, live = scope.members()
+                    job = [pid for pid in (scoped or []) if pid != self.keeper.pid] + live
+                    said = trip.check(job, now)
+                    if said is not None:
+                        self.stop = ("reach", said)
+                        return
                 if now < next_read:
                     continue
                 next_read = now + lines["poll_s"]
@@ -2604,6 +3948,9 @@ class _Render:
                                           "before its keeper reported a scope")
                 else:
                     self.stop = ("keeper", "the scope's keeper ended before its job did")
+        if (self.stop is None and self.trip is not None and not self.trip.judged
+                and "pid" in report and "exit" in report):
+            self.stop = ("reach", TRIP_UNREAD.format(_job_status(report["exit"])))
         if scope.cgroup is not None:
             if self.stop is None:  # done: anything still in the scope was left behind
                 scoped, live = scope.members()
@@ -2691,10 +4038,30 @@ def _render_admission(shape: str):
     return EX_TEMPFAIL
 
 
+def _start_proxy(proxy: _RenderProxy, fd: int, shape: str, profile: Optional[str]
+                 ) -> Optional[int]:
+    """Start a page render's proxy once its slot is taken: None once it is ready,
+    else the exit code, with the slot let go and the refusal printed and on the
+    plane."""
+    failed = proxy.start()
+    if failed is None:
+        return None
+    os.close(fd)
+    refused = {"where": "proxy", "shape": shape, "why": "host"}
+    if profile:
+        refused["profile"] = profile
+    _emit("heavy_slot_refused", refused)
+    print(f"heavy-slot: NOT RUN: {failed}. A page render starts only once its proxy has looked "
+          "its hosts up and is ready; the slot is let go.", file=sys.stderr)
+    return 2
+
+
 def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, tool: str,
-                argv: List[str], lines: dict, start: dict) -> int:
-    """A render, from its slot taken to its release: the record, the scope and
-    its watch, and the end, recorded in the slot's file and on the plane."""
+                argv: List[str], lines: dict, start: dict, reach: Optional[str] = None,
+                proxy: Optional[_RenderProxy] = None) -> int:
+    """A render, from its slot taken to its release: the record, the proxy of a
+    page render, the scope and its watch, and the end, recorded in the slot's file
+    and on the plane."""
     signals: List[int] = []
 
     def on_signal(signum, _frame):
@@ -2709,22 +4076,32 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
     if refused is not None:
         os.close(fd)
         return refused
+    trip = None
+    if proxy is not None:
+        failed = _start_proxy(proxy, fd, shape, "render")
+        if failed is not None:
+            return failed
+        trip = _Tripwire(argv, lines["poll_s"])
     boot = boot_id()
     _report_unreleased(fd, slot, boot)
     started = time.time()
     record = _held_record(slot, n, shape, tool, boot, started, _waited_s(mine, read, started))
     record.update(profile="render", unit=_scope_unit(record["fleet"], record["bot"], started),
-                  cgroup=None, lines=lines, start=start)
+                  cgroup=None, lines=lines, start=start, reach=reach)
+    if proxy is not None:
+        record["proxy"] = proxy.ready
     _write(fd, record)
     acquired = _acquired(slot, n, shape, record, mine, why, started)
-    acquired.update(profile="render", unit=record["unit"], readings=start)
+    acquired.update(profile="render", unit=record["unit"], readings=start, reach=reach)
     _emit("heavy_slot_acquired", acquired)
-    render = _Render(record, fd, lines, start)
+    render = _Render(record, fd, lines, start, proxy, trip)
     if signals:
         render.stop = ("signal", f"the runner was sent {signal.Signals(signals[0]).name}")
     else:
-        render.watch(argv, signals)
+        render.watch(argv, signals, None if proxy is None else _proxy_env(os.environ))
     ended, status = render.end()
+    if proxy is not None:
+        proxy.stop()
     if signals:  # it ends as the signal it was sent, so the record says what the caller sees
         status = 128 + signals[0]
     done = time.time()
@@ -2736,9 +4113,13 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
         record["stop"] = {"line": render.stop[0], "reading": render.stop[1]}
     if render.still_running != []:
         record["still_running"] = render.still_running or "unknown"
+    if proxy is not None:
+        record.update(proxy.record())
     _write(fd, record)
     hold = None
-    if ended == "killed":  # in the render record before the slot is let go
+    # A stop the run's own proxy caused is the runner's fault, not a render kill.
+    counted = ended == "killed" and render.stop[0] not in RULE_EXEMPT
+    if counted:  # in the render record before the slot is let go
         failed = _record_render(d, _kill_entry(record, done, "runner"))
         if failed:
             print(f"heavy-slot: the kill is not in the render record: {failed}. The retry rule "
@@ -2762,12 +4143,14 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
     released = {"slot": slot, "shape": shape, "exit": status, "started_at": record["started_at"],
                 "duration_s": record["duration_s"], "profile": "render", "unit": record["unit"],
                 "ended": ended, "peak": render.peak}
-    for key in ("stop", "waited_s"):
+    for key in ("stop", "waited_s", "refused", "refused_more", "malformed", "over_cap"):
         if key in record:
             released[key] = record[key]
     _emit("heavy_slot_released", released)
+    if proxy is not None and proxy.line():
+        print(proxy.line(), file=sys.stderr)
     line = _render_line(ended, status, record)
-    if ended == "killed":
+    if counted:
         line += (f" Renders are now on hold: {_hold_text(hold)}." if hold is not None else
                  f" No render starts before {_clock(done + RENDER_RETRY_S)}, "
                  f"{RENDER_RETRY_S // 60} minutes after a kill (#2221).")
@@ -2781,13 +4164,15 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
 def cmd_keep(args: List[str]) -> int:
     """`_keep UNIT REPORT_FD SLOT_FD RUNNER_PID -- ARGV`: the render scope's
     keeper, the process systemd-run starts inside the scope (the render profile's
-    own step, never run by hand). It arms the kernel's parent-death signal,
-    reports its scope to the runner, starts the job with the session bus cut, and
-    reports how the job ended. If the runner dies first, however it died, the
-    kernel sends this process SIGTERM: it kills the job, records the kill where
-    the runner would have (the slot's file, the render record and the plane), and
-    kills the whole scope, itself included: a render never outlives its
-    watchdog."""
+    own step, never run by hand). It first sets the kernel's no_new_privs flag
+    on itself, so nothing it starts gains privileges through a setuid or setgid
+    program or a file's capabilities. Then it arms the kernel's parent-death
+    signal, reports its scope to the runner, starts the job with the session bus
+    cut, and reports how the job ended. If the runner dies first, however it
+    died, the kernel sends this process SIGTERM: it kills the job, records the
+    kill where the runner would have (the slot's file, the render record and the
+    plane), and kills the whole scope, itself included: a render never outlives
+    its watchdog."""
     try:
         unit, report_fd, slot_fd, runner = args[0], int(args[1]), int(args[2]), int(args[3])
         if args[4] != "--" or not args[5:]:
@@ -2865,6 +4250,8 @@ def cmd_keep(args: List[str]) -> int:
         _emit("heavy_slot_stopped", dict(common, line="runner", reading=stop["reading"],
                                          hold=hold is not None), wait=True)
         released = dict(common, exit=EX_STOPPED, ended="killed", stop=stop)
+        if rec.get("proxy"):  # the proxy died with the runner, and its counts with it
+            released["refused"] = "unknown"
         start = rec.get("start")
         if isinstance(start, dict) and isinstance(start.get("mem_available_mib"), int):
             # the runner held its readings after the start; the record keeps the start (#1645)
@@ -2883,6 +4270,10 @@ def cmd_keep(args: List[str]) -> int:
         finally:
             kill_scope()
 
+    if not _set_no_new_privs():
+        say({"error": "the kernel's no_new_privs flag could not be set, so a setuid "
+                      "program the render ran could gain privileges"})
+        return 125
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, on_signal)
     if not _arm_parent_death(signal.SIGTERM):
@@ -3009,19 +4400,49 @@ def _parent_death_hook(signum: int):
     return lambda: _arm_parent_death(signum)
 
 
-def _watch(child, group: _Group, watch: _StopWatch, lines: dict):
+def _watch(child, group: _Group, watch: _StopWatch, lines: dict,
+           proxy: Optional[_RenderProxy] = None, trip: Optional[_Tripwire] = None):
     """Wait for a plain run's job, reading the host's free memory every poll_s
     (the first reading at once), and the job's PSS once the stop has decided on
-    that reading, so a slow PSS read never delays a stop. (its exit status,
-    None) when it ended on its own; (its exit status, or -1 if it never reaped,
-    and (whether SIGKILL was needed, the pids still alive)) when the stop line
-    held and stopped it."""
+    that reading, so a slow PSS read never delays a stop; for a page render's
+    browser, also its proxy's report pipe, which closes when the proxy ends, and
+    the browser's own command line. (its exit status, None) when it ended on its
+    own; (its exit status, or -1 if it never reaped, and (the stop's line, its
+    reading, whether SIGKILL was needed, the pids still alive)) when something
+    stopped it: the memory stop (stop_mib), the proxy's end (proxy), or the
+    browser's command line (reach)."""
     next_read = time.monotonic()
+    if trip is not None:
+        trip.start(next_read)
     while True:
-        try:
-            return child.wait(timeout=max(0.0, next_read - time.monotonic())), None
-        except subprocess.TimeoutExpired:
-            pass
+        now = time.monotonic()
+        wait = max(0.0, next_read - now)
+        if trip is not None and trip.due is not None:
+            wait = min(wait, max(0.0, trip.due - now))
+        if proxy is None:
+            try:
+                return child.wait(timeout=wait), None
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            if child.poll() is not None:
+                return _ended(child, group, lines, trip)
+            if select.select([proxy.rd], [], [], min(wait, 0.2))[0]:
+                proxy.read()
+                if proxy.ended:
+                    return _stopped(child, group, lines, "proxy",
+                                    "the run's proxy ended before its browser did")
+                continue
+            if child.poll() is not None:
+                return _ended(child, group, lines, trip)
+        now = time.monotonic()
+        if trip is not None and trip.due is not None and now >= trip.due:
+            members, live = group.walk()
+            said = trip.check(members + live, now)
+            if said is not None:
+                return _stopped(child, group, lines, "reach", said)
+        if now < next_read:
+            continue
         try:
             mib = _mem_available_mib()
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -3029,27 +4450,102 @@ def _watch(child, group: _Group, watch: _StopWatch, lines: dict):
         members, live = group.walk()
         next_read = time.monotonic() + lines["poll_s"]
         if watch.take(mib):
-            stop = _stop(child, group, lines["grace_s"])
-            return (-1 if child.returncode is None else child.returncode), stop
+            return _stopped(child, group, lines, "stop_mib", watch.reading())
         _note_pss(watch.peak, _pss_mib(members + live))  # after the decision (#1645)
+
+
+def _ended(child, group: _Group, lines: dict, trip: Optional[_Tripwire]):
+    """A plain run's job that ended on its own, as _watch returns it: a page render's
+    job whose browser was never read ends on line reach, the reading naming the job's
+    own exit."""
+    if trip is not None and not trip.judged:
+        return _stopped(child, group, lines, "reach",
+                        TRIP_UNREAD.format(_job_status(child.returncode)))
+    return child.returncode, None
+
+
+def _stopped(child, group: _Group, lines: dict, line: str, reading: str):
+    """Stop a plain run's job for `line`, as _watch returns it."""
+    sigkill, still = _stop(child, group, lines["grace_s"])
+    return (-1 if child.returncode is None else child.returncode), (line, reading, sigkill, still)
 
 
 def cmd_run(args: List[str]) -> int:
     profile = None
-    if args[:1] == ["--profile"]:
-        profile, args = (args[1] if len(args) > 1 else ""), args[2:]
-    elif args[:1] and args[0].startswith("--profile="):
-        profile, args = args[0].split("=", 1)[1], args[1:]
+    allows: List[str] = []
+    while args and args[0] != "--":
+        word = args[0]
+        if word in ("--profile", "--allow-host"):
+            value, args = (args[1] if len(args) > 1 else ""), args[2:]
+        elif word.startswith(("--profile=", "--allow-host=")):
+            word, value = word.split("=", 1)
+            args = args[1:]
+        else:
+            break
+        if word == "--profile":
+            profile = value
+        else:
+            allows.append(value)
     argv = args[1:] if args[:1] == ["--"] else args
     if not argv:
-        print("usage: heavy-slot.py run [--profile render] -- COMMAND [ARGS...]", file=sys.stderr)
+        print("usage: heavy-slot.py run [--profile render] [--allow-host ORIGIN] -- COMMAND "
+              "[ARGS...]", file=sys.stderr)
         return 2
     if profile not in (None, "render"):
         print(f"heavy-slot: unknown profile {profile!r}: the one profile is `render` (#2221)",
               file=sys.stderr)
         return 2
     shape = _shape_argv(argv)
-    lines = start = None
+    lines = start = reach = proxy = None
+    if profile == "render" or _classify(_toks(argv), lenient=True) == "chromium":
+        # A render, or a browser the hook sent through plain run: held to its page.
+        try:
+            if len(allows) > 1:
+                raise RenderRefused("allow", "a render takes one --allow-host, for the one origin "
+                                    "its page needs besides its own")
+            host = _render_proxy_host()
+            try:
+                proxy = _RenderProxy(host)
+            except OSError as e:
+                raise RenderRefused("runner", "the render's proxy could not listen on "
+                                    f"{host}: {e.strerror or e}")
+            argv, reach, dropped, origins = compose_render(argv, allows[0] if allows else None,
+                                                           proxy.port, proxy.host)
+            policy = _policy_refusal() if origins else None
+            if policy:
+                raise RenderRefused("policy", f"{policy}, and a page render does not run on a "
+                                    "host where a managed browser policy is set")
+        except RenderRefused as e:
+            if proxy is not None:
+                proxy.close()
+            refused = {"where": "page", "shape": shape, "why": e.why}
+            if profile:
+                refused["profile"] = profile
+            _emit("heavy_slot_refused", refused)
+            print(f"heavy-slot: NOT RUN: {e}. A render reaches only its page's origin, so a run "
+                  "that cannot be kept to it is refused, never run open.", file=sys.stderr)
+            return 2
+        if origins:
+            proxy.origins = origins
+        else:
+            proxy.close()
+            proxy = None
+        if dropped:
+            print(f"heavy-slot: the render sets --{', --'.join(dropped)} itself, so the copy "
+                  "given was dropped", file=sys.stderr)
+        if allows and "://" not in allows[0]:
+            print(f"heavy-slot: --allow-host {allows[0]} is a bare host, so it admits two "
+                  "origins, https on port 443 and http on port 80; give an origin, "
+                  "https://HOST[:PORT] or http://HOST[:PORT], to admit that one alone",
+                  file=sys.stderr)
+        if reach == "open":
+            print("heavy-slot: a script starts a browser of its own, which the render profile "
+                  "does not hold to its page: this render reaches any host its page asks "
+                  "for (reach: open)", file=sys.stderr)
+    elif allows:
+        print("heavy-slot: --allow-host is for a render: `heavy-slot.py run --profile render "
+              "--allow-host ORIGIN -- chromium ... URL`", file=sys.stderr)
+        return 2
     if profile == "render":
         admitted = _render_admission(shape)
         if isinstance(admitted, int):
@@ -3073,11 +4569,14 @@ def cmd_run(args: List[str]) -> int:
     tool = _tool(argv)
     got, slots, mine, order, why, read = _decide(d, n, tool, take=True)
     if got is None:
+        if proxy is not None:
+            proxy.close()
         print(_refuse(d, "wrapper", shape, n, slots, mine, order, why, profile), file=sys.stderr)
         return EX_TEMPFAIL
     slot, fd = got
     if profile == "render":
-        return _render_run(slot, fd, n, mine, why, read, shape, tool, argv, lines, start)
+        return _render_run(slot, fd, n, mine, why, read, shape, tool, argv, lines, start, reach,
+                           proxy)
     # From here the wrapper holds the slot, so a signal must reach the job and
     # the release must still be written. The handler goes in NOW: installed
     # after the job started, it left a window in which a TERM killed the
@@ -3104,13 +4603,26 @@ def cmd_run(args: List[str]) -> int:
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, forward)
+    trip = None
+    if proxy is not None:
+        failed = _start_proxy(proxy, fd, shape, None)
+        if failed is not None:
+            return failed
+        if Path("/proc/self/cmdline").exists():
+            trip = _Tripwire(argv, stop_lines["poll_s"])
     boot = boot_id()
     _report_unreleased(fd, slot, boot)
     started = time.time()
     record = _held_record(slot, n, shape, tool, boot, started, _waited_s(mine, read, started))
     record.update(lines=stop_lines, lines_from=lines_from)
+    if reach:
+        record["reach"] = reach
+    if proxy is not None:
+        record["proxy"] = proxy.ready
     _write(fd, record)
     acquired = _acquired(slot, n, shape, record, mine, why, started)
+    if reach:
+        acquired["reach"] = reach
     off = stop_lines["stop"] == "off"
     if off:  # said on every run: nothing stops this one, which is still read (#1645)
         acquired["stop"] = "off"
@@ -3126,7 +4638,8 @@ def cmd_run(args: List[str]) -> int:
     watch = group = outcome = None  # outcome: how the stop line ended the job, if it did
     try:
         child = subprocess.Popen(argv, start_new_session=True,
-                                 preexec_fn=_parent_death_hook(signal.SIGTERM))
+                                 preexec_fn=_parent_death_hook(signal.SIGTERM),
+                                 env=None if proxy is None else _proxy_env(os.environ))
     except FileNotFoundError:
         print(f"heavy-slot: {argv[0]}: command not found", file=sys.stderr)
         rc = 127
@@ -3137,7 +4650,9 @@ def cmd_run(args: List[str]) -> int:
         for signum in pending:
             send(signum)
         group, watch = _Group(child.pid), _StopWatch(stop_lines)
-        rc, outcome = _watch(child, group, watch, stop_lines)
+        rc, outcome = _watch(child, group, watch, stop_lines, proxy, trip)
+    if proxy is not None:
+        proxy.stop()
     stopped = outcome is not None
     status = EX_STOPPED if stopped else rc if rc >= 0 else 128 - rc
     ended = time.time()
@@ -3151,9 +4666,13 @@ def cmd_run(args: List[str]) -> int:
     if watch is not None:  # every run that started: what it drew (#1645)
         record.update(peak=watch.peak, escapees=len(group.escapees))
         released["peak"] = watch.peak
+    if proxy is not None:
+        record.update(proxy.record())
+        released.update({k: record[k] for k in ("refused", "refused_more", "malformed",
+                                                "over_cap")})
     if stopped:
-        stop = {"line": "stop_mib", "reading": watch.reading()}
-        sigkill, still = outcome
+        line, reading, sigkill, still = outcome
+        stop = {"line": line, "reading": reading}
         record.update(stop=stop, sigkill=sigkill)
         if still:
             record["still_running"] = still
@@ -3162,14 +4681,16 @@ def cmd_run(args: List[str]) -> int:
     os.close(fd)
     if stopped:
         _emit("heavy_slot_stopped", {
-            "slot": slot, "shape": shape, "line": "stop_mib", "reading": stop["reading"],
+            "slot": slot, "shape": shape, "line": line, "reading": stop["reading"],
             "peak": watch.peak, "escapees": len(group.escapees), "sigkill": sigkill,
             "still_running": still, "exit": EX_STOPPED, "started_at": record["started_at"],
             "duration_s": record["duration_s"], "grace_s": stop_lines["grace_s"]})
     _emit("heavy_slot_released", released)
+    if proxy is not None and proxy.line():
+        print(proxy.line(), file=sys.stderr)
     if stopped:
         left = len(group.escapees)
-        print(f"heavy-slot: run STOPPED after {_duration(ended - started)} (stop_mib): "
+        print(f"heavy-slot: run STOPPED after {_duration(ended - started)} ({line}): "
               f"{stop['reading']}. SIGTERM went to its process group"
               + (f" and {left} process(es) that left it" if left else "")
               + (f"; SIGKILL followed after {stop_lines['grace_s']:g} s" if sigkill
@@ -3178,7 +4699,8 @@ def cmd_run(args: List[str]) -> int:
               + ". Exit 79 (#2221).", file=sys.stderr)
         return EX_STOPPED
     if rc < 0:  # killed by a signal: end the same way, as a shell would report it
-        signal.signal(-rc, signal.SIG_DFL)
+        if rc != -signal.SIGKILL:  # SIGKILL's action is always the default and cannot be set
+            signal.signal(-rc, signal.SIG_DFL)
         os.kill(os.getpid(), -rc)
     return status
 
@@ -3345,8 +4867,9 @@ def cmd_status(args: List[str]) -> int:
 
 def main(argv: List[str]) -> int:
     if not argv:
-        print("usage: heavy-slot.py hook | run [--profile render] -- COMMAND... | status [--json] "
-              "| lift-hold --by NAME [--reason TEXT]", file=sys.stderr)
+        print("usage: heavy-slot.py hook | run [--profile render] [--allow-host ORIGIN] -- "
+              "COMMAND... | status [--json] | lift-hold --by NAME [--reason TEXT]",
+              file=sys.stderr)
         return 2
     verb, rest = argv[0], argv[1:]
     try:
@@ -3356,6 +4879,8 @@ def main(argv: List[str]) -> int:
             return cmd_run(rest)
         if verb == "_keep":
             return cmd_keep(rest)
+        if verb == "_proxy":
+            return cmd_proxy(rest)
         if verb == "status":
             return cmd_status(rest)
         if verb == "lift-hold":

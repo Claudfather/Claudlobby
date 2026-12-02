@@ -1,10 +1,8 @@
 # claudlobby
 
-Compositor for agent-CLI fleets — Claude Code today, Codex through the execution adapter (#2149). Transforms `fleet.yaml` + `library/` into runnable bot directories with isolated identities, MCP servers, skills, and systemd/launchd supervision.
+Composes and supervises agent-CLI fleets. Each fleet runs on one Linux or macOS host. Claude Code execution ships today. Codex execution awaits its adapter (#2149).
 
-**North star:** Trivial to run a fleet of distinct, cooperating bots on cheap hardware — and to point that fleet at a goal (fleets know the mission they serve, pick work that advances it, and close it at each project's declared rigor).
-
-**What that is for:** specialist agent teams that take on the work a team of people would otherwise do. Such a team **communicates in plain terms to the human while keeping the rigor behind it intact** — simplified for the reader, never simplified in the doing (`library/principles/simple-outside-rigorous-inside.md`). It works toward a business goal with enough autonomy to parallelize its own workstreams and fill its own idle time, and sustains that over days rather than a session. **Long-running is the precondition for the rest**: a fleet that cannot survive a restart with its context intact cannot hold a goal. Tracked as #974.
+**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. See [the mission, approval gates and proposed roadmap](PROJECT_MISSION.md).
 
 **New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the clone-to-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
 
@@ -30,6 +28,8 @@ What claudlobby is beside clauDNA and Claudron, and what `library/skills/` and `
 
 The architecture diagram, how the compositor reads `fleet.yaml`, bot supervision and the canonical task, assignment, message and report commands are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
 
+Claudlobby owns host authority, records and the operational Plane UI. The optional website owns accounts and navigation. [Website boundary](documentation/architecture/website-boundary.md)
+
 The template `claude.md.j2` owns all top-level structure — library files supply slot content.
 
 ### Key concepts
@@ -41,7 +41,7 @@ The other key concepts (expertise, skills, guardrails, protocols, plugins and vo
 
 ### Runtime model
 
-**Changing a running fleet:** read timing, not file type, determines when a change reaches a bot (#1310). `CLAUDE.md`, `bot.conf` and `.mcp.json` are read at session start; changes wait for restart. Skills, hooks and runtime scripts are read on demand; publication reaches running bots immediately. Composed permissions apply at the next tool call. Validate in an independent installation before publication; see [fleet-update-lifecycle](documentation/fleet-update-lifecycle.md).
+**Changing a running fleet.** Managed Git updates stop affected consumers before publishing shared files. Sessions read `CLAUDE.md`, `bot.conf` and `.mcp.json` at startup. Installed skills are copied from the library, and hooks and scripts can be read on demand. Validate in an independent installation before publication. [Fleet update lifecycle](documentation/fleet-update-lifecycle.md)
 
 **Defaults (ruled 2026-09-07):** a job or door is **ON by default** unless it *deletes data, spends money, mutates operator source, sends outbound to people at scale, or has no deployment gate*. The registry is the list: `claudlobby/switches.py` gives each opt-in's reason, and `claudlobby host doctor --switches` prints the live table and the line that arms each. A door turned off no-ops **loudly**.
 
@@ -150,6 +150,19 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `public-write-guard.sh` — PreToolUse hook: refuses a GitHub-bound write that would put a term from the host's list into a public repository (opt-in)
 - `public-write-guard.py` — the decision half of `public-write-guard.sh`
 
+## Preinstall boundary
+
+`claudlobby/preinstall/linux-system-v1.sh` is the sole root-native exception to the
+bot `supervisor.sh` door: a pinned standalone stdlib bundle cannot execute an
+ordinary-user installation as root. Its fixed Ubuntu24 apt/system-manager/linger
+operations, its one fixed `/usr/sbin/useradd` call that creates the team account
+`claudlobby` (run once, before apt, with a uid the bundle computes itself), and native
+Serve CAS operations use root-owned immutable proposals and mutable retained state receipts;
+it never imports user code, supervises bots, or changes or removes any other account.
+Native/cold qualification remains open. The existing bot/lifecycle adapter policy is
+unchanged. Tests fence this exception, `useradd` included, in
+`tests/test_supervisor_ratchet.py`.
+
 ## Repository Hygiene — MANDATORY
 
 ### What goes in git (shared, reusable, generalized)
@@ -233,7 +246,7 @@ Each library category has its own format. Check the category's `README.md` for s
 4. Apply the reviewed commit with `host update apply FULL_COMMIT`; inspect status and behavior. First installation follows the getting-started guide.
 5. Commit to a branch, PR, review
 
-**Before writing or trusting a test, read [`documentation/test-suite.md`](documentation/test-suite.md).** Never test from a live fleet root; run unsandboxed; the suite can go red, so compare two separately prepared exports (before, after) on failing test **names**, the **counts** line and the **exit code**; never pipe pytest into grep; quarantine a flaky test (`@pytest.mark.quarantine(issue=<N>)`), never deselect it.
+**Before writing or trusting a test, read [`documentation/test-suite.md`](documentation/test-suite.md).** Never test from a live fleet root; run unsandboxed; the suite can go red, so compare two separately prepared exports (before, after) on failing test **names**, the **counts** line and the **exit code**; never pipe pytest into grep; quarantine a flaky test (`@pytest.mark.quarantine(issue=<N>)`), never deselect it. Open a pull request as a draft while you iterate: a draft runs the Linux lanes only, and marking it ready for review starts the run that adds macOS.
 
 ### Adding or modifying claudlobby/_runtime_scripts/ scripts
 

@@ -143,16 +143,18 @@ delivery, and delivery is not worker acceptance. Retain a distinct request UUID
 for each operation and inspect recording and notification separately.
 
 ```bash
-# Manager: admit, assign, then deliver the exact assignment from a UTF-8 file.
+# Manager: admit, assign, then deliver the exact assignment.
 claudlobby --json task admit --title "Implement X" --request-id ADMIT_UUID
 claudlobby --json task assign TASK_ID --bot WORKER --request-id ASSIGN_UUID
-claudlobby --json assignment deliver ASSIGNMENT_ID --file INSTRUCTIONS_FILE --request-id DELIVER_UUID
+claudlobby --json assignment deliver ASSIGNMENT_ID --text 'Implement the rate limit' --request-id DELIVER_UUID
 
 # Worker: accept, then report against that current assignment.
 claudlobby --json assignment accept ASSIGNMENT_ID --request-id ACCEPT_UUID
 claudlobby --json assignment progress ASSIGNMENT_ID --summary "Refactoring auth" --percent 40 --request-id PROGRESS_UUID
 claudlobby --json assignment complete ASSIGNMENT_ID --summary "Rate limit landed" --pr https://github.com/org/api/pull/87 --pr-role authored --request-id COMPLETE_UUID
 ```
+
+Use `--file INSTRUCTIONS_FILE` for instructions already in a UTF-8 file.
 
 A blocker that leaves the worker owning the assignment uses `assignment
 block --reason`; a worker yielding it uses `assignment return --reason`.
@@ -171,6 +173,36 @@ ID in `data.resolved_from_prefix`. One that names several returns
 resolves none. One that names nothing is `not_found` only after that search; a
 shorter prefix is `invalid_argument`. Every mutation, and a reply's parent,
 still takes the full ID: copy it from the read's result before acting on it.
+
+`message list` uses the same visibility as `message show`. A bot sees messages
+it sent or received, including across fleets. An operator selects a fleet and
+sees messages recorded for it or involving one of its bots.
+
+```bash
+# See who received task requests from the manager over the last 72 hours.
+claudlobby --fleet example --json message list --since 72h --from manager --kind task_request
+
+# From the manager's bot context, check its inbound messages since the box was last empty.
+claudlobby --json message list --since 30m --to manager
+```
+
+Use an ISO timestamp with an offset for exact bounds. `--since` is inclusive,
+`--until` is exclusive and defaults to the first page's query time. The window
+is at most seven days. A bare bot name resolves in the selected fleet, and
+`FLEET/BOT` or `bot:FLEET/BOT` names a bot in a specific fleet. Rows in
+`data.items` carry metadata only. They sort newest first, breaking timestamp
+ties by message ID. Continue with `data.next_cursor` and the same window and
+filters until the cursor is null.
+
+`receipt_observation` distinguishes a committed receipt (`received`), staged
+proof (`pending`), unavailable evidence (`unavailable`), an observable
+recipient with no matching receipt (`missing`), and a recipient with no
+receipt history (`no_history`). A human destination has `not_applicable`.
+`received_at` is the recorded receiver timestamp when present. Check
+`integrity_verdict` for byte-level delivery confirmation. Delivery-state
+filtering would need a way to evaluate receipt
+and queue evidence across all matching rows before taking a page. This read
+observes delivery for the returned page.
 
 Read reports with `claudlobby --json fleet reports list`, optionally filtering
 with `--bot`, `--status`, or `--since RFC3339_CUTOFF`. The cutoff must be a

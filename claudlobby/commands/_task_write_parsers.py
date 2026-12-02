@@ -138,7 +138,9 @@ def register_task_write_subparsers(task_children, assignment_children):
     delivering = _route(assignment_children, "deliver", "assignment.deliver",
                         "Deliver a recorded assignment to its current worker")
     delivering.add_argument("assignment_id", metavar="ASSIGNMENT_ID")
-    delivering.add_argument("--file", required=True, metavar="FILE")
+    content = delivering.add_mutually_exclusive_group(required=True)
+    content.add_argument("--text", metavar="TEXT", help="Assignment instructions as one argument")
+    content.add_argument("--file", metavar="FILE", help="Read assignment instructions from a UTF-8 file")
     delivering.add_argument("--retry-uncertain", action="store_true")
 
     rescheduling = _route(assignment_children, "reschedule", "assignment.reschedule",
@@ -150,10 +152,17 @@ def register_task_write_subparsers(task_children, assignment_children):
     rescheduling.add_argument("--by", metavar="ACTOR", help="Provenance, never caller authority")
 
     for verb in ("progress", "block", "return", "complete", "fail"):
+        help_text = ("Complete the whole task and notify the fleet manager" if verb == "complete"
+                     else "Record a linked report, then notify the fleet manager")
+        description = (_PROGRESS_HELP if verb == "progress" else
+                       "Closes the whole task, not only this assignment. If implementation or review "
+                       "is an intermediate step, report assignment progress and let the manager "
+                       "reassign the same open task. Complete only after the reviewed outcome is verified."
+                       if verb == "complete" else None)
         reporting = _route(assignment_children, verb, "assignment." + verb,
-                           "Record a linked report, then notify the fleet manager",
-                           description=_PROGRESS_HELP if verb == "progress" else None)
+                           help_text, description=description)
         reporting.add_argument("assignment_id", metavar="ASSIGNMENT_ID")
         reporting.add_argument("--summary" if verb in ("progress", "complete") else "--reason",
                                required=True, metavar="TEXT")
+        reporting.add_argument("--retry-uncertain", action="store_true")
         add_report_flags(reporting)
