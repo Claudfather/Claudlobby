@@ -25,6 +25,7 @@ from .owner_workspace_jwks import WorkspaceKeyset
 from .workspace_assertion import (
     AssertionRefused, AssertionUnavailable, _HOST, _canonical_32_bytes, _canonical_uuid, _origin, _unique_object,
 )
+from .workspace_membership import PATH as MEMBERSHIP_PATH, WorkspaceMembership
 from .workspace_entry_assertion import (
     ENROLLMENT_PATH, ExpectedEntryTicket, verify_entry_enrollment_ticket, verify_entry_ticket,
 )
@@ -186,8 +187,11 @@ def _verified_enrollment_response(body, expected_sha256):
 class WorkspaceReadEntry:
     """Authenticate each request before HTTPS relay to the one configured host."""
 
-    def __init__(self, config, *, upstream_transport=None):
+    def __init__(self, config, *, upstream_transport=None, membership=None):
         self.config = config
+        if membership is not None:
+            self._check_membership(config, membership)
+        self._membership = membership
         self.keys = WorkspaceKeyset(config.ticket.issuer)
         self.authority = urlsplit(config.ticket.entry_origin).netloc
         if config.connector_socket is not None and upstream_transport is None:
@@ -197,6 +201,19 @@ class WorkspaceReadEntry:
             transport=upstream_transport, timeout=httpx.Timeout(15, connect=3),
             limits=httpx.Limits(max_connections=12, max_keepalive_connections=0))
         self._active = {False: 0, True: 0}
+
+    @staticmethod
+    def _check_membership(config, membership):
+        # An independently verified local attachment must bind to this
+        # listener's own workspace, owner, origins and dedicated daemon.
+        ticket = config.ticket
+        if (type(membership) is not WorkspaceMembership or config.connector_socket is None
+                or membership.daemon_socket != Path(config.connector_socket)):
+            raise ValueError("workspace membership does not match the configured read entry")
+        attached = membership.attachment
+        if (attached.issuer, attached.subject, attached.workspace_id, attached.service_origin) != (
+                ticket.issuer, ticket.subject, ticket.workspace_id, ticket.entry_origin):
+            raise ValueError("workspace membership does not match the configured read entry")
 
     async def _lifespan(self, receive, send):
         message = await receive()
@@ -340,6 +357,12 @@ class WorkspaceReadEntry:
             await send({"type": "websocket.close", "code": 1008})
             return
         if scope["type"] != "http":
+            return
+        if scope["path"] == MEMBERSHIP_PATH:
+            if self._membership is None:
+                await Response(status_code=404, headers={"Cache-Control": "private, no-store"})(scope, receive, send)
+            else:
+                await self._membership(scope, receive, send)
             return
         if scope["method"] == "HEAD":
             downstream = send
