@@ -12,8 +12,8 @@ files, not the full POSIX env-var grammar. Helpers:
   - refuse_unsafe_destination(path) → refuse a symlink or non-regular file
                                before any private write
 
-Lives in its own module so __main__ (migration env writer) and validator
-(env-presence checker) can both import without circularity.
+Lives in its own module so the commands, compositor, and validator can
+share .env handling without circular imports.
 
 Output contract: format_file produces shell-safe output suitable for
 `source file` or `set -a; . file; set +a`. Values are single-quoted via

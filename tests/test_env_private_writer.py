@@ -13,7 +13,6 @@ import pytest
 
 from claudlobby import dotenv
 from claudlobby.command_result import CommandFailure
-from claudlobby.commands import env_migrate
 from claudlobby.commands.setup import _sync_parent, _write_config
 from claudlobby import composer
 from claudlobby.composer import EnvVar, _scaffold_env_merge
@@ -24,15 +23,6 @@ def _paths(tmp_path: Path):
         root=tmp_path,
         fleet_dir=tmp_path / "fleet",
         bot_runtime=lambda name: tmp_path / "runtime" / name,
-    )
-
-
-def _migrate(tmp_path: Path, fleet_vars=None, bot_vars=None):
-    (tmp_path / "fleet").mkdir(exist_ok=True)
-    return env_migrate._apply_env_migration(
-        SimpleNamespace(name="example"), _paths(tmp_path), Path("/home/alice/old"),
-        fleet_vars if fleet_vars is not None else {"API_TOKEN": "fleet-secret"},
-        bot_vars if bot_vars is not None else {"worker": {"BOT_TOKEN": "bot-secret"}},
     )
 
 
@@ -155,68 +145,6 @@ def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_p
     assert list(tmp_path.iterdir()) == [destination]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
     assert len(warnings) == 1 and str(destination) in warnings[0].getMessage()
-
-
-def test_migration_writes_private_files_atomically(tmp_path, monkeypatch):
-    (tmp_path / "runtime" / "worker").mkdir(parents=True)
-    events = _spy_writes(monkeypatch)
-    assert _migrate(tmp_path) == 0
-    assert _replaced_modes(events) == [0o600, 0o600]
-    for env in (tmp_path / "fleet" / ".env", tmp_path / "runtime" / "worker" / ".env"):
-        assert stat.S_IMODE(env.stat().st_mode) == 0o600
-        _assert_private_temp(events, env)
-    assert "fleet-secret" in (tmp_path / "fleet" / ".env").read_text()
-    assert [p.name for p in (tmp_path / "fleet").iterdir()] == [".env"]
-
-
-def test_migration_keeps_unrelated_keys_and_migrated_value_wins(tmp_path):
-    bot = tmp_path / "runtime" / "worker"
-    bot.mkdir(parents=True)
-    (bot / ".env").write_text("export BOT_TOKEN=mine\nexport OTHER=keep\n")
-    _migrate(tmp_path, fleet_vars={})
-    values = dotenv.read(bot / ".env")
-    assert values["BOT_TOKEN"] == "bot-secret" and values["OTHER"] == "keep"
-
-
-def test_migration_skips_bot_without_runtime_folder(tmp_path):
-    assert _migrate(tmp_path) == 0
-    assert not (tmp_path / "runtime").exists()
-
-
-def test_migration_refuses_symlink_and_writes_nothing(tmp_path):
-    bot = tmp_path / "runtime" / "worker"
-    bot.mkdir(parents=True)
-    target = tmp_path / "elsewhere"
-    target.write_text("untouched")
-    (bot / ".env").symlink_to(target)
-    with pytest.raises(CommandFailure):
-        _migrate(tmp_path)
-    assert target.read_text() == "untouched"
-    assert (bot / ".env").is_symlink()
-    assert not (tmp_path / "fleet" / ".env").exists()
-
-
-def test_migration_refuses_directory_at_destination(tmp_path):
-    (tmp_path / "fleet").mkdir()
-    (tmp_path / "fleet" / ".env").mkdir()
-    with pytest.raises(CommandFailure):
-        _migrate(tmp_path, bot_vars={})
-    assert (tmp_path / "fleet" / ".env").is_dir()
-
-
-def test_failed_migration_write_leaves_old_file_whole(tmp_path, monkeypatch):
-    bot = tmp_path / "runtime" / "worker"
-    bot.mkdir(parents=True)
-    (bot / ".env").write_text("export KEEP=1\n")
-
-    def boom(*a, **k):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(os, "replace", boom)
-    with pytest.raises(OSError):
-        _migrate(tmp_path, fleet_vars={})
-    assert (bot / ".env").read_text() == "export KEEP=1\n"
-    assert [p.name for p in bot.iterdir()] == [".env"]
 
 
 def _stub():
