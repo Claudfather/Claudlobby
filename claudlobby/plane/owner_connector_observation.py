@@ -4,8 +4,9 @@ import asyncio
 from contextlib import contextmanager
 import http.client
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import ip_address
+import hashlib
 from pathlib import Path
 import os
 import re
@@ -125,7 +126,7 @@ class CarrierStatus:
     node: str | None
     expired: bool
     tagged: bool
-    pending: bool
+    pending_approval_sha256: str | None = field(repr=False)
     hostname: str
 
 
@@ -153,8 +154,10 @@ async def _carrier_status(dedicated, identity):
             raise AccessDenied("workspace_connector_identity_refused")
     if type(node.get("Expired", False)) is not bool:
         raise AccessDenied("workspace_connector_identity_refused")
+    tagged = live_tags == [CONNECTOR_TAG] or prefs.get("AdvertiseTags") == [CONNECTOR_TAG]
+    pending_approval = hashlib.sha256(url.encode("ascii")).hexdigest() if url else None
     return CarrierStatus(identity, state, str(user) if stable else None, stable or None, node.get("Expired", False),
-        live_tags == [CONNECTOR_TAG] or prefs.get("AdvertiseTags") == [CONNECTOR_TAG], bool(url), prefs.get("Hostname", ""))
+                         tagged, pending_approval, prefs.get("Hostname", ""))
 
 
 def carrier_status():

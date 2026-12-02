@@ -221,14 +221,14 @@ def test_withdraw_only_the_retained_native_member(carrier, monkeypatch):
     guide.prepare_attachment(root, channel, workspace, proof(), profile)
     store = SimpleNamespace(root=root, path=root / "absent-owner-database")
     selector = {"attachment_id": policy.attachment_id, "attachment_generation": policy.attachment_generation}
-    observed = [provider.CarrierStatus((1, 2, 3), "Stopped", *member, False, False, False, "claudlobby-workspace-connector")]
+    observed = [provider.CarrierStatus((1, 2, 3), "Stopped", *member, False, False, None, "claudlobby-workspace-connector")]
     monkeypatch.setattr(provider, "carrier_status", lambda: observed[0])
     monkeypatch.setattr(workspace_entry_preflight, "inspect_workspace_entry", lambda *_, **__: "same")
     def change(expected, *, operation, before_dispatch):
         assert expected == observed[0]
         before_dispatch()
         effects.append(operation)
-        observed[0] = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, False, False, expected.hostname)
+        observed[0] = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, False, None, expected.hostname)
         return observed[0]
     monkeypatch.setattr(provider, "change_carrier", change)
     from dataclasses import replace
@@ -260,7 +260,7 @@ def test_pending_tag_only_clears_with_exact_consent_and_keeps_unknown_receipt(ca
     binding = SimpleNamespace(generation=str(uuid4()))
     connector = SimpleNamespace(status=lambda: None, current=lambda *_, **__: (binding, None))
     store = SimpleNamespace(root=root, path=owner_database, connected=lambda: SimpleNamespace(connector=connector))
-    pending = provider.CarrierStatus((1, 2, 3), "NeedsMachineAuth", None, None, False, True, True,
+    pending = provider.CarrierStatus((1, 2, 3), "NeedsMachineAuth", None, None, False, True, "a" * 64,
                                      "claudlobby-workspace-connector")
     monkeypatch.setattr(provider, "carrier_status", lambda: pending)
     monkeypatch.setattr(workspace_entry_preflight, "inspect_workspace_entry", lambda *_, **__: "same")
@@ -288,7 +288,7 @@ def test_local_lifecycle_uses_supported_socket_operations_and_checks_before_disp
     from claudlobby.plane import owner_connector_observation as provider
     from claudlobby.plane.owner_access import AccessDenied
 
-    current = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, True, True,
+    current = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, True, "a" * 64,
                                      "claudlobby-workspace-connector")
     def observe():
         return current
@@ -338,3 +338,38 @@ def test_combined_guide_keeps_inspection_and_withdrawal_in_their_own_operation(
     else:
         with pytest.raises(StdioRefused):
             channel.start(connector=operation)
+
+
+def test_clear_trial_refuses_a_replaced_pending_provider_approval(carrier, monkeypatch):
+    import asyncio
+    from claudlobby.plane import owner_connector_observation as provider, workspace_entry_preflight
+    from claudlobby.plane.owner_ingress import _CONTROL_URL
+
+    root, directory, workspace, profile, _, _, _ = carrier
+    owner_database = root / "fixture-owner"
+    owner_database.touch()
+    binding = SimpleNamespace(generation=str(uuid4()))
+    connector = SimpleNamespace(status=lambda: None, current=lambda *_, **__: (binding, None))
+    store = SimpleNamespace(root=root, path=owner_database, connected=lambda: SimpleNamespace(connector=connector))
+    approval = ["https://login.tailscale.com/a/first"]
+
+    async def command(verb, *_):
+        if verb == "debug":
+            return {"ControlURL": _CONTROL_URL, "AdvertiseTags": [provider.CONNECTOR_TAG],
+                    "Hostname": "claudlobby-workspace-connector"}
+        return {"BackendState": "NeedsLogin", "AuthURL": approval[0]}
+
+    monkeypatch.setattr(provider, "carrier_status", lambda: asyncio.run(
+        provider._carrier_status(SimpleNamespace(_command=command), (1, 2, 3))))
+    monkeypatch.setattr(workspace_entry_preflight, "inspect_workspace_entry", lambda *_, **__: "same")
+
+    def approve(action, scope):
+        assert action == "clear_ungranted_workspace_connector"
+        assert set(scope) == {*workspace, "entry_origin", "binding_generation"}
+        approval[0] = "https://login.tailscale.com/a/replacement"
+
+    monkeypatch.setattr(provider, "change_carrier", lambda *_, **__: pytest.fail("replacement must not be cleared"))
+    channel = SimpleNamespace(approve=approve, check_cancel=lambda: None)
+    with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
+        guide.carrier_lifecycle(store, channel, workspace, {"operation": "clear-trial"}, profile)
+    assert not (directory / "withdrawal.json").exists()

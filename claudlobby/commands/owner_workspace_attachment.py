@@ -181,7 +181,7 @@ def _durable_unlink(path):
 
 
 def _cleared(result):
-    return (not result.node and not result.tagged and not result.pending
+    return (not result.node and not result.tagged and not result.pending_approval_sha256
             and result.state in ("NeedsLogin", "NoState"))
 
 
@@ -198,12 +198,13 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
     claim = directory / "claim.json"
     dispatched = directory / "withdrawal.json"
     action = selection["operation"]
+    unavailable = "workspace_attachment_unavailable"
     try:
         if profile.runtime is not None or directory.resolve() != directory:
-            raise AccessDenied()
+            raise AccessDenied(unavailable)
         issuer, plane, entry = _carrier_origins(profile)
         if issuer != workspace["issuer"]:
-            raise AccessDenied()
+            raise AccessDenied(unavailable)
         directory.mkdir(mode=0o700, exist_ok=True)
         parent = _private_directory(directory)
         with _listener_lease(receipt, parent):
@@ -223,33 +224,33 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
                          "attachment_generation": selection["attachment_generation"],
                          "operational_origin": plane, "entry_origin": entry}
                 if type(recorded) is not dict or not all(recorded.get(key) == value for key, value in match.items()):
-                    raise AccessDenied()
+                    raise AccessDenied(unavailable)
                 expected = ExpectedAttachment(**recorded)
                 old = retained["binding"]
                 if (old["workspace"] != recorded or load_config(config) !=
                         AttachmentEntryConfig(expected, str(CONNECTOR_SOCKET))):
-                    raise AccessDenied()
+                    raise AccessDenied(unavailable)
                 return expected, old["native_user_id"], old["stable_node_id"]
 
             def require_same(condition, observation):
                 if (_private_directory(directory) != parent or _carrier_origins(profile) != (issuer, plane, entry)
                         or os.path.lexists(pending) or retained_grant() or condition() != observation):
-                    raise AccessDenied()
+                    raise AccessDenied(unavailable)
 
             if action == "clear-trial":
                 def ungranted():
                     if any(os.path.lexists(path) for path in (receipt, claim, config, dispatched)):
-                        raise AccessDenied()
+                        raise AccessDenied(unavailable)
                     if not os.path.lexists(store.path):
-                        raise AccessDenied()
+                        raise AccessDenied(unavailable)
                     binding, grant = store.connected().connector.current(workspace, include_ungranted=True)
                     if binding is None or grant is not None:
-                        raise AccessDenied()
+                        raise AccessDenied(unavailable)
                     observed = carrier_status()
-                    if (observed.node or not observed.tagged or not observed.pending
+                    if (observed.node or not observed.tagged or not observed.pending_approval_sha256
                             or observed.state not in ("NeedsLogin", "NeedsMachineAuth")
                             or observed.hostname != "claudlobby-workspace-connector"):
-                        raise AccessDenied()
+                        raise AccessDenied(unavailable)
                     return binding, observed, unpublished()
 
                 original = ungranted()
@@ -271,7 +272,7 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
             expected, user, node = old
             native = carrier_status()
             if native.tagged or (native.user, native.node) != (user, node):
-                raise AccessDenied()
+                raise AccessDenied(unavailable)
             publication = unpublished()
             scope = {**workspace, "attachment_id": expected.attachment_id,
                      "attachment_generation": expected.attachment_generation, "entry_origin": entry,
@@ -281,7 +282,7 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
             require_same(lambda: (exact_old_binding(), carrier_status()), (old, native))
             def mark_dispatch():
                 if retained_grant() or unpublished() != publication:
-                    raise AccessDenied()
+                    raise AccessDenied(unavailable)
                 _persist(dispatched, {"operation": action, **scope})
 
             result = change_carrier(native, operation=action, before_dispatch=mark_dispatch)
@@ -296,4 +297,4 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
             OSError, TypeError, ValueError, KeyError):
         if os.path.lexists(dispatched):
             raise StdioRefused("workspace_attachment_withdrawal_unknown") from None
-        raise StdioRefused("workspace_attachment_unavailable") from None
+        raise StdioRefused(unavailable) from None
