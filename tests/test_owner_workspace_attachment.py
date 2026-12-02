@@ -200,3 +200,9 @@ def test_inspection_returns_only_native_candidate_and_starts_nothing(carrier, mo
     assert guide.inspect_attachment(workspace, profile) == {
         "state": "workspace_attachment_candidate", "origin": policy.entry_origin}
     assert not (root / "state/workspace-attachment").exists()
+
+
+def test_attachment_inspection_refuses_a_different_issuer(carrier):
+    _, _, workspace, profile, _, _, _ = carrier
+    with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
+        guide.inspect_attachment({**workspace, "issuer": "https://other.example.test"}, profile)
