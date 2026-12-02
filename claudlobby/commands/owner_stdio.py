@@ -27,7 +27,8 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider",
-    "start_workspace_attachment_login", "seal_workspace_attachment", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
+    "start_workspace_attachment_login", "seal_workspace_attachment",
+    "withdraw_workspace_attachment", "resume_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -154,7 +155,7 @@ class OwnerStdio:
             if kind == "start" and "enrollment" in fields and "reference" in value:
                 fields |= {"reference"}
             if kind == "start" and self._attachment_login:
-                fields |= {"attachment", "attachment_inspect"} & value.keys()
+                fields |= {"attachment", "attachment_inspect", "attachment_lifecycle"} & value.keys()
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
             if kind == "start" and "update_record" in self._extra.get("start", ()) and "link_claude" in value:
@@ -206,6 +207,17 @@ class OwnerStdio:
                     or set(workspace) != {"issuer", "subject", "workspace_id"}
                     or not _origin(workspace["issuer"], False)
                     or not all(_canonical_uuid(workspace[key]) for key in ("subject", "workspace_id"))):
+                raise StdioRefused()
+        if len({"attachment", "attachment_inspect", "attachment_lifecycle"} & value.keys()) > 1:
+            raise StdioRefused()
+        if "attachment_lifecycle" in value:
+            lifecycle = value["attachment_lifecycle"]
+            if type(lifecycle) is not dict or lifecycle.get("operation") not in ("resume", "withdraw", "clear-trial"):
+                raise StdioRefused()
+            keys = {"operation"}
+            if lifecycle["operation"] != "clear-trial":
+                keys |= {"attachment_id", "attachment_generation"}
+            if set(lifecycle) != keys or any(not _canonical_uuid(lifecycle[k]) for k in keys - {"operation"}):
                 raise StdioRefused()
         if "attachment_inspect" in value and (value["attachment_inspect"] is not True or "attachment" in value):
             raise StdioRefused()
@@ -584,6 +596,12 @@ def dispatch(args):
                 raise StdioRefused("owner_ssh_source_refused") from None
         with profile.environment(), interrupted():
             store = OwnerAccess(paths.root)
+            if connector_operation == "login" and "attachment_lifecycle" in request:
+                from .owner_workspace_attachment import carrier_lifecycle
+
+                channel.emit("result", **carrier_lifecycle(store, channel, request["workspace"],
+                    request["attachment_lifecycle"], profile))
+                return 0
             if connector_operation == "login" and request.get("attachment_inspect"):
                 from .owner_workspace_attachment import inspect_attachment
 
