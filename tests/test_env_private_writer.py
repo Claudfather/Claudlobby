@@ -37,13 +37,13 @@ def _migrate(tmp_path: Path, fleet_vars=None, bot_vars=None):
 
 
 def _spy_writes(monkeypatch):
-    """Record each fsync of a regular file, each chmod and each replace, in order.
+    """Record each fsync of a regular file, each fchmod and each replace, in order.
 
     A file is named by (st_dev, st_ino), so the temp file can be followed through
     its rename to the file it became: a rename keeps the inode.
     """
     events: list[tuple] = []
-    real_fsync, real_chmod, real_replace = os.fsync, os.chmod, os.replace
+    real_fsync, real_fchmod, real_replace = os.fsync, os.fchmod, os.replace
 
     def fsync(fd):
         info = os.fstat(fd)
@@ -51,10 +51,10 @@ def _spy_writes(monkeypatch):
             events.append(("fsync", (info.st_dev, info.st_ino), stat.S_IMODE(info.st_mode)))
         return real_fsync(fd)
 
-    def chmod(path, mode, *a, **k):
-        info = os.stat(path)
-        events.append(("chmod", (info.st_dev, info.st_ino), mode))
-        return real_chmod(path, mode, *a, **k)
+    def fchmod(fd, mode):
+        info = os.fstat(fd)
+        events.append(("fchmod", (info.st_dev, info.st_ino), stat.S_IMODE(info.st_mode)))
+        return real_fchmod(fd, mode)
 
     def replace(src, dst, *a, **k):
         info = os.stat(src)
@@ -62,7 +62,7 @@ def _spy_writes(monkeypatch):
         return real_replace(src, dst, *a, **k)
 
     monkeypatch.setattr(os, "fsync", fsync)
-    monkeypatch.setattr(os, "chmod", chmod)
+    monkeypatch.setattr(os, "fchmod", fchmod)
     monkeypatch.setattr(os, "replace", replace)
     return events
 
@@ -72,12 +72,12 @@ def _replaced_modes(events):
 
 
 def _assert_private_temp(events, destination: Path):
-    """The temp file that became ``destination`` had no group or other bits at its fsync,
-    before its chmod, and was renamed from the destination's own folder as .env.tmp-*."""
+    """The temp file was private before fchmod and synced with its final mode before rename."""
     info = destination.stat()
     own = [event for event in events if event[1] == (info.st_dev, info.st_ino)]
-    assert [event[0] for event in own][:3] == ["fsync", "chmod", "replace"]
+    assert [event[0] for event in own][:3] == ["fchmod", "fsync", "replace"]
     assert own[0][2] & 0o077 == 0
+    assert own[1][2] == own[2][2] == stat.S_IMODE(info.st_mode)
     source, target = own[2][3], own[2][4]
     assert source.parent == target.parent == destination.parent
     assert source.name.startswith(".env.tmp-")
@@ -126,6 +126,35 @@ def test_folder_sync_failure_after_rename_warns_and_keeps_new_file(tmp_path, mon
     assert [p.name for p in tmp_path.iterdir()] == [".env"]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
     assert len(warnings) == 1 and str(env) in warnings[0].getMessage()
+
+
+def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_path, monkeypatch, caplog):
+    destination = tmp_path / "fleet.yaml"
+    content = b"fleet: {}\n"
+    real_fsync = os.fsync
+    real_link = os.link
+    linked = []
+
+    def link(source, target):
+        real_link(source, target)
+        linked.append(target)
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            assert linked == [destination]
+            assert destination.read_bytes() == content
+            raise OSError(errno.EIO, "folder sync failed")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "fsync", fsync)
+    with caplog.at_level(logging.WARNING, logger="claudlobby.dotenv"):
+        dotenv._write_config(destination, content, replace=False)
+    assert destination.read_bytes() == content
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+    assert list(tmp_path.iterdir()) == [destination]
+    warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and str(destination) in warnings[0].getMessage()
 
 
 def test_migration_writes_private_files_atomically(tmp_path, monkeypatch):

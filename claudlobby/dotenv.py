@@ -114,8 +114,9 @@ def _kept_mode(destination: Path) -> int:
 def _write_config(destination: Path, content: bytes, *, replace: bool, prefix: str = ".fleet-yaml-") -> None:
     """Write ``content`` to ``destination`` from a temp file in its folder, 0600 from the first byte.
 
-    Before the rename the temp file takes ``_kept_mode(destination)``. A folder fsync that
-    fails once the new file is in place is a warning, not an error: the file is live.
+    The writer sets ``_kept_mode(destination)`` before syncing the temp file's content and
+    metadata. A folder fsync that fails after the rename or link logs a warning because
+    the destination already names the new file.
     """
     fd, name = tempfile.mkstemp(prefix=prefix, dir=destination.parent)
     temporary = Path(name)
@@ -123,8 +124,8 @@ def _write_config(destination: Path, content: bytes, *, replace: bool, prefix: s
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
             stream.flush()
+            os.fchmod(stream.fileno(), _kept_mode(destination))
             os.fsync(stream.fileno())
-        os.chmod(temporary, _kept_mode(destination))
         if replace:
             os.replace(temporary, destination)
         else:
