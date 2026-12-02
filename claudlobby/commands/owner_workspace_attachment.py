@@ -186,7 +186,7 @@ def _cleared(result):
 
 
 def carrier_lifecycle(store, channel, workspace, selection, profile):
-    """Retire only this carrier grant, or wake its existing provider profile."""
+    """Retire only this carrier or its ungranted pending predecessor."""
     from ..plane.owner_connector_observation import CONNECTOR_SOCKET, carrier_status, change_carrier
     from ..plane.owner_read_entry import AttachmentEntryConfig
     from ..plane.workspace_entry_preflight import PreflightRefused, inspect_workspace_entry
@@ -271,25 +271,12 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
             expected, user, node = old
             native = carrier_status()
             if native.tagged or (native.user, native.node) != (user, node):
-                if action == "resume" and not native.tagged and native.state == "NeedsLogin" and not native.node:
-                    return {"state": "workspace_attachment_renewal_required"}
                 raise AccessDenied()
-            if action == "resume":
-                if native.expired or native.state == "NeedsLogin":
-                    return {"state": "workspace_attachment_renewal_required"}
-                if native.state == "Running":
-                    if observe_connector(carrier=True) != (user, node):
-                        raise AccessDenied()
-                    return {"state": "workspace_attachment_connected"}
-                if native.state in ("Starting", "NeedsMachineAuth"):
-                    return {"state": "workspace_attachment_login_pending"}
-                if native.state != "Stopped":
-                    raise AccessDenied()
-            publication = unpublished() if action == "withdraw" else None
+            publication = unpublished()
             scope = {**workspace, "attachment_id": expected.attachment_id,
                      "attachment_generation": expected.attachment_generation, "entry_origin": entry,
                      "operational_origin": plane, "native_user_id": user, "stable_node_id": node}
-            channel.approve("withdraw_workspace_attachment" if action == "withdraw" else "resume_workspace_attachment", scope)
+            channel.approve("withdraw_workspace_attachment", scope)
             channel.check_cancel()
             require_same(lambda: (exact_old_binding(), carrier_status()), (old, native))
             def mark_dispatch():
@@ -297,16 +284,7 @@ def carrier_lifecycle(store, channel, workspace, selection, profile):
                     raise AccessDenied()
                 _persist(dispatched, {"operation": action, **scope})
 
-            result = change_carrier(native, operation=action,
-                before_dispatch=mark_dispatch if action == "withdraw" else None)
-            if action == "resume":
-                if result.expired or result.state == "NeedsLogin":
-                    return {"state": "workspace_attachment_renewal_required"}
-                if (result.user, result.node) != (user, node) or result.tagged:
-                    raise AccessDenied()
-                if result.state == "Running" and observe_connector(carrier=True) == (user, node):
-                    return {"state": "workspace_attachment_connected"}
-                return {"state": "workspace_attachment_login_pending"}
+            result = change_carrier(native, operation=action, before_dispatch=mark_dispatch)
             if not _cleared(result):
                 raise StdioRefused("workspace_attachment_withdrawal_unknown")
             if exact_old_binding() != old:

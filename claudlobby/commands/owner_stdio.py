@@ -28,7 +28,7 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider",
     "start_workspace_attachment_login", "seal_workspace_attachment",
-    "withdraw_workspace_attachment", "resume_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
+    "withdraw_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -212,7 +212,7 @@ class OwnerStdio:
             raise StdioRefused()
         if "attachment_lifecycle" in value:
             lifecycle = value["attachment_lifecycle"]
-            if type(lifecycle) is not dict or lifecycle.get("operation") not in ("resume", "withdraw", "clear-trial"):
+            if type(lifecycle) is not dict or lifecycle.get("operation") not in ("withdraw", "clear-trial"):
                 raise StdioRefused()
             keys = {"operation"}
             if lifecycle["operation"] != "clear-trial":

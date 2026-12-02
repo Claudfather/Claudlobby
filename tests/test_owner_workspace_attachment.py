@@ -202,7 +202,7 @@ def test_inspection_returns_only_native_candidate_and_starts_nothing(carrier, mo
     assert not (root / "state/workspace-attachment").exists()
 
 
-def test_reconnect_and_withdraw_only_the_retained_native_member(carrier, monkeypatch):
+def test_withdraw_only_the_retained_native_member(carrier, monkeypatch):
     from claudlobby.plane import owner_connector_observation as provider
     from claudlobby.plane import workspace_entry_preflight
 
@@ -220,38 +220,25 @@ def test_reconnect_and_withdraw_only_the_retained_native_member(carrier, monkeyp
     monkeypatch.setattr(workspace_entry_preflight, "inspect_workspace_entry", lambda *_, **__: "same")
     def change(expected, *, operation, before_dispatch):
         assert expected == observed[0]
-        if before_dispatch is not None:
-            before_dispatch()
+        before_dispatch()
         effects.append(operation)
-        observed[0] = provider.CarrierStatus(
-            (1, 2, 3), "Running" if operation == "resume" else "NeedsLogin",
-            *(member if operation == "resume" else (None, None)), False, False, False, expected.hostname,
-        )
+        observed[0] = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, False, False, expected.hostname)
         return observed[0]
     monkeypatch.setattr(provider, "change_carrier", change)
-    assert guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "resume"}, profile) == {
-        "state": "workspace_attachment_connected"}
-    assert guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "resume"}, profile) == {
-        "state": "workspace_attachment_connected"}
-    assert effects == ["resume"]
     from dataclasses import replace
     healthy = observed[0]
     for unrelated in (replace(healthy, tagged=True), replace(healthy, node="nUnrelated")):
         observed[0] = unrelated
         with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
             guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "withdraw"}, profile)
-    observed[0] = replace(healthy, expired=True)
-    assert guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "resume"}, profile) == {
-        "state": "workspace_attachment_renewal_required"}
     observed[0] = healthy
     with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
         guide.carrier_lifecycle(store, channel, workspace, {**selector, "attachment_generation": str(uuid4()),
                                 "operation": "withdraw"}, profile)
     assert guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "withdraw"}, profile) == {
         "state": "workspace_attachment_withdrawn"}
-    assert effects == ["resume", "withdraw"]
-    assert [action for action, _ in approvals] == ["seal_workspace_attachment", "resume_workspace_attachment",
-                                                       "withdraw_workspace_attachment"]
+    assert effects == ["withdraw"]
+    assert [action for action, _ in approvals] == ["seal_workspace_attachment", "withdraw_workspace_attachment"]
     assert not (directory / "receipt.json").exists()
     assert not (root / "state/owner/workspace-read-entry.json").exists()
 
@@ -320,6 +307,3 @@ def test_local_lifecycle_uses_supported_socket_operations_and_checks_before_disp
     calls.clear()
     provider.change_carrier(current, operation="withdraw", before_dispatch=mark)
     assert calls == ["dispatch", ("POST", "logout", 204, None)]
-    calls.clear()
-    provider.change_carrier(current, operation="resume")
-    assert calls == [("PATCH", "prefs", 200, {"WantRunning": True, "WantRunningSet": True})]

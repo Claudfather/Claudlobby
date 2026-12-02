@@ -185,9 +185,7 @@ def change_carrier(expected, *, operation, before_dispatch=None):
     """Use only the already-authenticated dedicated daemon socket."""
     if carrier_status() != expected:
         raise AccessDenied("workspace_connector_changed")
-    if operation == "resume":
-        _carrier_request(expected, "PATCH", "prefs", 200, {"WantRunning": True, "WantRunningSet": True})
-    elif operation == "withdraw":
+    if operation == "withdraw":
         _carrier_request(expected, "POST", "logout", 204, before_dispatch=before_dispatch)
     elif operation == "clear-trial":
         # Switching from the disposable unsigned profile cancels pending
