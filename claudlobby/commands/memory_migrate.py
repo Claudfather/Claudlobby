@@ -6,6 +6,7 @@ import logging
 import shutil
 from pathlib import Path
 
+from ..command_result import CommandFailure
 from ._helpers import _load_fleet_or_exit, _resolve_paths
 
 log = logging.getLogger("claudlobby")
@@ -13,6 +14,18 @@ log = logging.getLogger("claudlobby")
 
 def cmd_memory_migrate(args) -> int:
     """Migrate memory files from an existing bot setup to claudlobby per-bot memory dirs."""
+    bot_map: dict[str, str] = {}
+    for pair in args.map or []:
+        src, separator, dst = pair.partition(":")
+        src, dst = src.strip(), dst.strip()
+        if not separator or not src or not dst:
+            raise CommandFailure(
+                "invalid_argument", "invalid argument: --map expects source-pattern:bot-name",
+                data={"mode": "apply" if args.apply else "preview", "converter": "memory",
+                      "backup_path": None, "diagnostics": [], "failure_count": 0},
+            )
+        bot_map[src] = dst
+
     paths = _resolve_paths(args)
     fleet, _md = _load_fleet_or_exit(paths)
     claude_projects = Path.home() / ".claude" / "projects"
@@ -20,14 +33,6 @@ def cmd_memory_migrate(args) -> int:
     if not claude_projects.is_dir():
         log.error("no ~/.claude/projects/ directory found")
         return 1
-
-    # Build a mapping of source memory dirs → fleet bot names
-    # The user provides --map pairs like "<source-pattern>:<bot-name>" or we auto-detect
-    bot_map: dict[str, str] = {}
-    if args.map:
-        for pair in args.map:
-            src, dst = pair.split(":", 1)
-            bot_map[src.strip()] = dst.strip()
 
     # Scan ~/.claude/projects/ for memory dirs
     migrated = 0
