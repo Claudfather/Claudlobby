@@ -1589,7 +1589,7 @@ def test_a_browser_line_that_reads_as_one_spaced_word_is_still_judged(rs, pages,
 @needs_linux
 def test_a_spaced_line_as_composed_with_the_stock_launcher_s_empty_switches_runs(rs, pages):
     (a, _), _ = pages
-    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
                           'exec -a "/usr/lib/chromium/chromium --load-extension= '
                           '--disable-extensions-except= $*" "$STUB_DIR/real/chromium" < <(sleep 2)\n')
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
@@ -1600,7 +1600,7 @@ def test_a_spaced_line_as_composed_with_the_stock_launcher_s_empty_switches_runs
 @needs_linux
 def test_a_process_whose_executable_is_a_browser_is_read_whatever_it_calls_itself(rs, pages):
     (a, _), _ = pages
-    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
                           'exec -a "renamed --headless" "$STUB_DIR/real/chromium" < <(sleep 30)\n')
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
     assert r.returncode == EX_STOPPED, r.stderr
@@ -1675,7 +1675,7 @@ def test_a_browser_that_calls_itself_sh_is_judged_by_its_executable(rs, pages):
     """A shell is told by its executable, so a browser started under the name sh is read
     at once, not taken for a wrapper script until the window ends."""
     (a, _), _ = pages
-    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
                           'exec -a sh "$STUB_DIR/real/chromium" < <(sleep 30)\n')
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
     assert r.returncode == EX_STOPPED, r.stderr
@@ -1689,7 +1689,7 @@ def test_a_runner_s_line_does_not_count_as_its_browser_s(rs, pages):
     read as a shell is, not yet: a program behind it that is no browser leaves the
     render's browser unread, and the window rule stops the render."""
     (a, _), _ = pages
-    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/renamed"\n'
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/renamed"\n'
                           'exec "$STUB_DIR/real/renamed" < <(sleep 8)\n')
     r = _plain(rs, "--", "timeout", "30", "chromium", f"http://127.0.0.1:{a}/")
     assert r.returncode == EX_STOPPED, r.stderr
@@ -1707,7 +1707,7 @@ def test_an_extension_switch_with_a_list_stops_a_render(rs, pages, switch, form)
     if form == "argv":
         _browser(rs, switch)
     else:
-        _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp /bin/cat "$STUB_DIR/real/chromium"\n'
+        _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
                               f'exec -a "/usr/lib/chromium/chromium $* {switch}" "$STUB_DIR/real/chromium" '
                               '< <(sleep 30)\n')
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="30")
