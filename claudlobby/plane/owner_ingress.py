@@ -272,6 +272,16 @@ class NativePrincipalResolver:
             raise AccessDenied("owner_identity_source_refused")
         return await self._bounded(lambda: self._admit(source))
 
+    async def user_node(self, source):
+        def classify(whois, address):
+            principal = _human(whois, address)
+            try:
+                return principal.subject, ConnectorPeer(whois["Node"].get("StableID"))
+            except ValueError:
+                raise AccessDenied("owner_identity_not_connector") from None
+
+        return await self._bounded(lambda: self._admit(source, classify))
+
     async def workspace_member(self, source):
         if not isinstance(source, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
             raise AccessDenied("owner_identity_source_refused")

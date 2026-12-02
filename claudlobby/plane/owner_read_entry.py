@@ -1,6 +1,6 @@
 """Separate website-authenticated read entry for one approved private host."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import asyncio
 import base64
 import hashlib
@@ -16,7 +16,7 @@ import anyio
 import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from .owner_access import AccessDenied
+from .owner_access import AccessDenied, AccessUnavailable
 from .owner_connected_http import (
     BINDING_PRECONDITION, ENROLLMENT_ACTION, PREFIX, ConnectedReadHTTP, _token, _validate_issue_payload,
 )
@@ -25,6 +25,7 @@ from .owner_workspace_jwks import WorkspaceKeyset
 from .workspace_assertion import (
     AssertionRefused, AssertionUnavailable, _HOST, _canonical_32_bytes, _canonical_uuid, _origin, _unique_object,
 )
+from .workspace_membership import PATH as MEMBERSHIP_PATH, Attachment, WorkspaceMembership
 from .workspace_entry_assertion import (
     ENROLLMENT_PATH, ExpectedEntryTicket, verify_entry_enrollment_ticket, verify_entry_ticket,
 )
@@ -183,13 +184,88 @@ def _verified_enrollment_response(body, expected_sha256):
     return {"response": response}
 
 
-class WorkspaceReadEntry:
+class WorkspaceReadAdmission:
+    _allows_enrollment = False
+    _membership = None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            await self._lifespan(receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            return
+        if scope["path"] == MEMBERSHIP_PATH:
+            if self._membership is None:
+                await Response(status_code=404, headers={"Cache-Control": "private, no-store"})(scope, receive, send)
+            else:
+                await self._membership(scope, receive, send)
+            return
+        if scope["method"] == "HEAD":
+            downstream = send
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    message = {**message, "body": b""}
+                await downstream(message)
+        headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+                   "Vary": "Origin", "X-Content-Type-Options": "nosniff"}
+        enrollment = self._allows_enrollment and scope["path"] == ENROLLMENT_PATH
+        origin = self.issuer if enrollment else self.operational_origin
+        try:
+            if (_header(scope, b"host") != self.authority
+                    or _header(scope, b"origin") != origin
+                    or _header(scope, b"cookie") is not None
+                    or _header(scope, BINDING_PRECONDITION) is not None):
+                raise AccessDenied("workspace_entry_denied")
+            if not enrollment:
+                headers["Access-Control-Allow-Origin"] = origin
+            ticket = _header(scope, TICKET_HEADER)
+            preflight = not enrollment and scope["method"] == "OPTIONS"
+            if preflight:
+                if ticket is not None or _header(scope, b"authorization") is not None:
+                    raise AccessDenied("workspace_entry_denied")
+            elif (not ticket or len(ticket) > 8192
+                  or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", ticket)):
+                raise AccessDenied("workspace_entry_denied")
+            route = _enrollment_route(scope) if enrollment else _route(scope)
+            if preflight:
+                headers["Vary"] += ", Access-Control-Request-Method, Access-Control-Request-Headers"
+                await Response(status_code=204, headers={**headers, **route.forwarded_headers})(scope, receive, send)
+                return
+            if self._active[route.stream] >= (4 if route.stream else 8):
+                raise AssertionUnavailable()
+            self._active[route.stream] += 1
+            try:
+                await self._serve(scope, receive, send, route, headers, ticket, enrollment)
+            finally:
+                self._active[route.stream] -= 1
+        except (AccessDenied, AssertionRefused):
+            body, status = {"state": "denied"}, 403
+        except InvalidRequest:
+            body, status = {"state": "invalid_request"}, 400
+        except (AssertionUnavailable, httpx.HTTPError, TimeoutError, asyncio.TimeoutError):
+            body, status = {"state": "unavailable"}, 503
+        else:
+            return
+        await JSONResponse(body, status, headers=headers)(scope, receive, send)
+
+
+class WorkspaceReadEntry(WorkspaceReadAdmission):
     """Authenticate each request before HTTPS relay to the one configured host."""
 
-    def __init__(self, config, *, upstream_transport=None):
+    _allows_enrollment = True
+
+    def __init__(self, config, *, upstream_transport=None, membership=None):
         self.config = config
+        if membership is not None:
+            self._check_membership(config, membership)
+        self._membership = membership
         self.keys = WorkspaceKeyset(config.ticket.issuer)
         self.authority = urlsplit(config.ticket.entry_origin).netloc
+        self.issuer = config.ticket.issuer
+        self.operational_origin = config.ticket.operational_origin
         if config.connector_socket is not None and upstream_transport is None:
             from .owner_entry_dial import ConnectorTransport
             upstream_transport = ConnectorTransport(config.connector_socket, config.private_origin)
@@ -197,6 +273,19 @@ class WorkspaceReadEntry:
             transport=upstream_transport, timeout=httpx.Timeout(15, connect=3),
             limits=httpx.Limits(max_connections=12, max_keepalive_connections=0))
         self._active = {False: 0, True: 0}
+
+    @staticmethod
+    def _check_membership(config, membership):
+        # An independently verified local attachment must bind to this
+        # listener's own workspace, owner, origins and dedicated daemon.
+        ticket = config.ticket
+        if (type(membership) is not WorkspaceMembership or config.connector_socket is None
+                or membership.daemon_socket != Path(config.connector_socket)):
+            raise ValueError("workspace membership does not match the configured read entry")
+        attached = membership.attachment
+        if (attached.issuer, attached.subject, attached.workspace_id, attached.service_origin) != (
+                ticket.issuer, ticket.subject, ticket.workspace_id, ticket.entry_origin):
+            raise ValueError("workspace membership does not match the configured read entry")
 
     async def _lifespan(self, receive, send):
         message = await receive()
@@ -229,7 +318,8 @@ class WorkspaceReadEntry:
             if len(pending) > _MAX_DATA_BYTES:
                 return
 
-    async def _relay(self, scope, receive, send, route, response_headers, ticket_deadline, *, enrollment=None):
+    async def _relay(self, scope, receive, send, route, response_headers, ticket_deadline, *,
+                     enrollment=None, check_current=None, binding_revision=None):
         forwarded = route.forwarded_headers
         forwarded.update({"Origin": self.config.ticket.operational_origin,
             "Accept-Encoding": "identity", BINDING_PRECONDITION.decode(): self.config.binding})
@@ -309,6 +399,15 @@ class WorkspaceReadEntry:
                             if len(body) + len(chunk) > limit:
                                 raise AssertionUnavailable()
                             body.extend(chunk)
+                        if binding_revision is not None and route.action in {"challenge", "issue", "status"}:
+                            try:
+                                result = json.loads(body, object_pairs_hook=_unique_object)
+                                context = result if route.action == "challenge" else result["session_context"]
+                                observed = context["binding_revision"]
+                            except (KeyError, TypeError, ValueError, RecursionError):
+                                raise AssertionUnavailable() from None
+                            if type(observed) is not int or observed != binding_revision:
+                                raise AssertionRefused()
                         if enrollment is not None:
                             outgoing = JSONResponse(_verified_enrollment_response(body, enrollment.response_sha256),
                                 headers=response_headers)
@@ -316,6 +415,8 @@ class WorkspaceReadEntry:
                             outgoing = Response(bytes(body), expected_status, media_type=mime, headers=response_headers)
                         del body
             ticket_deadline.require_live()
+            if check_current is not None:
+                await check_current()
             await outgoing(scope, receive, send_live)
         except (AssertionRefused, TimeoutError, asyncio.TimeoutError):
             if not started:
@@ -332,70 +433,159 @@ class WorkspaceReadEntry:
                 with anyio.move_on_after(2, shield=True):
                     await response.aclose()
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "lifespan":
-            await self._lifespan(receive, send)
+    async def _serve(self, scope, receive, send, route, headers, ticket, enrollment):
+        keys = await self.keys.get(ticket)
+        admitted_at, wall_at_admission = monotonic(), time.time()
+        proof = None
+        if enrollment:
+            attested = verify_entry_enrollment_ticket(ticket, keys, expected=self.config.ticket)
+            expires_at = attested.expires_at
+            proof = _EnrollmentExchange(hashlib.sha256(ticket.encode("ascii")).hexdigest(),
+                attested.response_sha256)
+        else:
+            expires_at = verify_entry_ticket(ticket, keys, expected=self.config.ticket)
+        deadline = _TicketDeadline(expires_at, admitted_at + (expires_at - wall_at_admission))
+        await self._relay(scope, receive, send, route, headers, deadline, enrollment=proof)
+
+
+@dataclass(frozen=True)
+class AttachmentEntryConfig:
+    ticket: "ExpectedAttachment"
+    connector_socket: str
+
+    def __post_init__(self):
+        from .owner_connector_observation import CONNECTOR_SOCKET
+        from .workspace_entry_assertion import ExpectedAttachment
+
+        if type(self.ticket) is not ExpectedAttachment or self.connector_socket != str(CONNECTOR_SOCKET):
+            raise ValueError("invalid workspace attachment entry")
+
+
+class AttachmentReadEntry:
+    """Serve enrollment receipts and scoped reads through one attached listener."""
+
+    def __init__(self, config, root):
+        from .attachment_target_read import AttachmentTargetRead
+
+        self.config = config
+        self.root = root
+        self.authority = urlsplit(config.ticket.entry_origin).netloc
+        self.keys = WorkspaceKeyset(config.ticket.issuer)
+        ticket = config.ticket
+        self.attachment = Attachment(ticket.issuer, ticket.subject, ticket.workspace_id,
+                                     ticket.attachment_id, ticket.attachment_generation, ticket.entry_origin)
+        self._target_reads = AttachmentTargetRead(
+            self.attachment, ticket.operational_origin, config.connector_socket,
+            require_current_carrier=self._require_current_carrier)
+        self._membership = None
+
+    def _attachment_record(self):
+        from ..commands.owner_workspace_attachment import _json
+        from ..commands.owner_stdio import StdioRefused
+        from .owner_server import OwnerServerConfigurationError, _private_directory
+
+        try:
+            directory = self.root / "state/workspace-attachment"
+            if directory.resolve() != directory:
+                raise AccessDenied("workspace_attachment_denied")
+            _private_directory(directory)
+            record = _json(directory / "receipt.json")
+            if record["binding"]["workspace"] != asdict(self.config.ticket):
+                raise AccessDenied("workspace_attachment_denied")
+            return record
+        except (OwnerServerConfigurationError, StdioRefused, OSError, TypeError, ValueError, KeyError):
+            raise AccessDenied("workspace_attachment_denied") from None
+
+    async def _current_member(self, record):
+        from .owner_connector_observation import observe_connector
+
+        try:
+            binding = record["binding"]
+            expected = (binding["native_user_id"], binding["stable_node_id"])
+        except (KeyError, TypeError):
+            raise AccessDenied("workspace_attachment_denied") from None
+        try:
+            observed = await asyncio.wait_for(asyncio.to_thread(observe_connector, carrier=True), timeout=5)
+        except OSError:
+            raise AccessUnavailable("workspace_attachment_unavailable") from None
+        if observed != expected:
+            raise AccessDenied("workspace_attachment_denied")
+        return observed
+
+    async def _require_current_carrier(self):
+        try:
+            await self._current_member(self._attachment_record())
+        except TimeoutError:
+            raise AccessUnavailable("workspace_attachment_unavailable") from None
+
+    async def _serve_membership(self, scope, receive, send):
+        from .owner_connector_observation import _BINARY
+
+        # The immutable receipt selects the node. The signed request is
+        # checked before the receiver re-observes the persisted carrier.
+        try:
+            node = self._attachment_record()["binding"]["stable_node_id"]
+            if self._membership is None:
+                self._membership = WorkspaceMembership(
+                    self.attachment, tailscale_binary=_BINARY, daemon_socket=self.config.connector_socket,
+                    stable_node=node, require_current_carrier=self._require_current_carrier)
+        except (AccessDenied, TypeError, KeyError, ValueError):
+            await JSONResponse({"state": "denied"}, 403, headers={"Cache-Control": "private, no-store"})(scope, receive, send)
             return
-        if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": 1008})
+        await self._membership(scope, receive, send)
+
+    async def __call__(self, scope, receive, send):
+        from .owner_ingress import _NAMESPACE
+        from .owner_target_receipt import redeem_target_receipt, requested_target_receipt, verify_target_receipt
+        from .workspace_entry_assertion import verify_attachment_ticket
+
+        if scope["type"] in {"lifespan", "websocket"}:
+            await self._target_reads(scope, receive, send)
             return
         if scope["type"] != "http":
             return
-        if scope["method"] == "HEAD":
-            downstream = send
-            async def send(message):
-                if message["type"] == "http.response.body":
-                    message = {**message, "body": b""}
-                await downstream(message)
-        headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
-                   "Vary": "Origin", "X-Content-Type-Options": "nosniff"}
-        enrollment = scope["path"] == ENROLLMENT_PATH
-        origin = self.config.ticket.issuer if enrollment else self.config.ticket.operational_origin
-        try:
-            if (_header(scope, b"host") != self.authority
-                    or _header(scope, b"origin") != origin
-                    or _header(scope, b"cookie") is not None
-                    or _header(scope, BINDING_PRECONDITION) is not None):
-                raise AccessDenied("workspace_entry_denied")
-            if not enrollment:
-                headers["Access-Control-Allow-Origin"] = origin
-            ticket = _header(scope, TICKET_HEADER)
-            preflight = not enrollment and scope["method"] == "OPTIONS"
-            if preflight:
-                if ticket is not None or _header(scope, b"authorization") is not None:
-                    raise AccessDenied("workspace_entry_denied")
-            elif (not ticket or len(ticket) > 8192
-                  or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", ticket)):
-                raise AccessDenied("workspace_entry_denied")
-            route = _enrollment_route(scope) if enrollment else _route(scope)
-            if preflight:
-                headers["Vary"] += ", Access-Control-Request-Method, Access-Control-Request-Headers"
-                await Response(status_code=204, headers={**headers, **route.forwarded_headers})(scope, receive, send)
-                return
-            if self._active[route.stream] >= (4 if route.stream else 8):
-                raise AssertionUnavailable()
-            self._active[route.stream] += 1
-            try:
-                keys = await self.keys.get(ticket)
-                admitted_at, wall_at_admission = monotonic(), time.time()
-                proof = None
-                if enrollment:
-                    attested = verify_entry_enrollment_ticket(ticket, keys, expected=self.config.ticket)
-                    expires_at = attested.expires_at
-                    proof = _EnrollmentExchange(hashlib.sha256(ticket.encode("ascii")).hexdigest(),
-                        attested.response_sha256)
-                else:
-                    expires_at = verify_entry_ticket(ticket, keys, expected=self.config.ticket)
-                deadline = _TicketDeadline(expires_at, admitted_at + (expires_at - wall_at_admission))
-                await self._relay(scope, receive, send, route, headers, deadline, enrollment=proof)
-            finally:
-                self._active[route.stream] -= 1
-        except (AccessDenied, AssertionRefused):
-            body, status = {"state": "denied"}, 403
-        except InvalidRequest:
-            body, status = {"state": "invalid_request"}, 400
-        except (AssertionUnavailable, httpx.HTTPError, TimeoutError, asyncio.TimeoutError):
-            body, status = {"state": "unavailable"}, 503
-        else:
+        if scope["path"].startswith(PREFIX):
+            await self._target_reads(scope, receive, send)
             return
-        await JSONResponse(body, status, headers=headers)(scope, receive, send)
+        if scope["path"] == MEMBERSHIP_PATH:
+            await self._serve_membership(scope, receive, send)
+            return
+        headers = {"Cache-Control": "private, no-store"}
+        try:
+            if (scope["path"] != ENROLLMENT_PATH or _header(scope, b"host") != self.authority
+                    or _header(scope, b"origin") != self.config.ticket.issuer
+                    or _header(scope, b"cookie") is not None):
+                raise AccessDenied("workspace_attachment_denied")
+            _enrollment_route(scope)
+            ticket = _header(scope, TICKET_HEADER)
+            if not ticket or not 1 <= len(ticket) <= 8192:
+                raise AccessDenied("workspace_attachment_denied")
+            await asyncio.wait_for(_require_empty_body(receive), timeout=2)
+            keys = await self.keys.get(ticket)
+            target = requested_target_receipt(ticket)
+            proof = None if target else verify_attachment_ticket(ticket, keys, expected=self.config.ticket)
+            record = self._attachment_record()
+            binding = record["binding"]
+            member = (binding["native_user_id"], binding["stable_node_id"])
+            if not target and (record["expires_at"] != proof.expires_at
+                    or not hmac.compare_digest(record["ticket_sha256"], hashlib.sha256(ticket.encode("ascii")).hexdigest())):
+                raise AccessDenied("workspace_attachment_denied")
+            claims = verify_target_receipt(ticket, keys, self.config.ticket, member) if target else None
+            await self._current_member(record)
+            if target:
+                data = await asyncio.wait_for(redeem_target_receipt(self.config, ticket, claims), timeout=8)
+                expires_at = claims["exp"]
+            else:
+                data = _verified_enrollment_response(json.dumps({"response": record["response"]}), proof.response_sha256)
+                native = json.dumps([_NAMESPACE, *member], separators=(",", ":"))
+                data["native_peer_sha256"] = hashlib.sha256(native.encode("ascii")).hexdigest()
+                expires_at = proof.expires_at
+            if time.time() >= expires_at:
+                raise AccessDenied("workspace_attachment_denied")
+        except (AccessDenied, AssertionRefused, InvalidRequest, OSError, TypeError, ValueError, KeyError):
+            await JSONResponse({"state": "denied"}, 403, headers=headers)(scope, receive, send)
+            return
+        except (AccessUnavailable, AssertionUnavailable, httpx.HTTPError, asyncio.TimeoutError):
+            await JSONResponse({"state": "unavailable"}, 503, headers=headers)(scope, receive, send)
+            return
+        await JSONResponse(data, 200, headers=headers)(scope, receive, send)
