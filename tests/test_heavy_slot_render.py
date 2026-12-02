@@ -849,6 +849,27 @@ def test_the_profile_s_switches_hold_whatever_the_caller_passes():
     assert "--enable-features=MediaRouter" in out
 
 
+def test_the_browser_s_own_startup_requests_are_turned_off():
+    """Chromium 147 starts requests of its own at startup: the network time, AI
+    Mode's eligibility check, a preconnect to the default search engine and the
+    account reconcilor's account list. A render's browser starts with each off."""
+    out, _, dropped = _composed("chromium", "--headless", "--dump-dom",
+                                "http://127.0.0.1:8000/p")
+    assert dropped == []
+    (features,) = _switches(out, "--disable-features")
+    names = features.split("=", 1)[1].split(",")
+    for name in ("NetworkTimeServiceQuerying", "AimEnabled", "PreconnectToSearch"):
+        assert names.count(name) == 1, name
+    assert _switches(out, "--allow-browser-signin") == ["--allow-browser-signin=false"]
+
+
+def test_a_caller_s_browser_sign_in_switch_is_dropped():
+    out, _, dropped = _composed("chromium", "--allow-browser-signin=true",
+                                "https://example.com/")
+    assert dropped == ["allow-browser-signin"]
+    assert _switches(out, "--allow-browser-signin") == ["--allow-browser-signin=false"]
+
+
 def test_the_profile_s_switches_go_before_a_switch_terminator():
     out, _, _ = _composed("chromium", "--headless", "--", "https://example.com/")
     assert out[-2:] == ["--", "https://example.com/"]

@@ -1908,6 +1908,9 @@ RENDER_QUIET = (
     "--disable-component-update",
     # sync to a Google account
     "--disable-sync",
+    # sign-in to the browser, and with it the account reconcilor's requests
+    # (chrome/browser/signin/account_consistency_mode_manager.cc)
+    "--allow-browser-signin=false",
     # metrics are recorded and the report dropped, never sent
     # (components/metrics/metrics_switches.cc)
     "--metrics-recording-only",
@@ -1945,11 +1948,14 @@ RENDER_QUIET = (
 # Features that reach a server or the local network on their own (the tools list):
 # the autofill server, the certificate transparency component, Cast discovery over
 # DIAL and the media router, the feed on the new tab page, the optimization guide
-# and Translate.
+# and Translate; and three a browser starts at startup, read in Chromium 147's own
+# source: AI Mode's eligibility check (components/omnibox/browser), the network
+# time fetch (components/network_time) and the preconnect to the default search
+# engine (chrome/browser/navigation_predictor).
 RENDER_DISABLED_FEATURES = (
-    "AutofillServerCommunication", "CertificateTransparencyComponentUpdater",
+    "AimEnabled", "AutofillServerCommunication", "CertificateTransparencyComponentUpdater",
     "DialMediaRouteProvider", "InterestFeedContentSuggestions", "MediaRouter",
-    "OptimizationHints", "Translate",
+    "NetworkTimeServiceQuerying", "OptimizationHints", "PreconnectToSearch", "Translate",
 )
 # What a host is mapped to so that it reaches nothing: Chromium 147 fails a host
 # mapped to it as not resolved, before any lookup (net/dns/mapped_host_resolver.cc).
@@ -1961,6 +1967,7 @@ RENDER_NO_HOST = "^NOTFOUND"
 # given decides (chrome/browser/prefs/chrome_command_line_pref_store.cc).
 _RENDER_OWNED = ("host-resolver-rules", "host-rules", "disable-features",
                  "webrtc-ip-handling-policy", "force-webrtc-ip-handling-policy",
+                 "allow-browser-signin",
                  "proxy-server", "proxy-bypass-list", "proxy-pac-url", "proxy-auto-detect",
                  "no-proxy-server")
 # Where a page render's proxy listens off Linux, and then the one host the browser may
