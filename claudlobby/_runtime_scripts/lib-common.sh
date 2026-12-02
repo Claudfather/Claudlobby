@@ -82,14 +82,9 @@ detect_os() {
 detect_os
 
 # --- Supervisor adapter -------------------------------------------------
-# claudlobby/_runtime_scripts/supervisor.sh: five verbs (svc_is_registered, svc_state, svc_kick,
-# svc_enroll, svc_disenroll — each with a systemd spelling and a launchd
-# spelling), plus svc_unit_name, the shared label resolver.
-# Sourced here, immediately after detect_os, so every verb can read $_OS
-# without re-deriving it (#1573 boot admission, task 6). No call site
-# migrates onto these verbs in this PR — the file exists, is sourced, and is
-# fenced by tests/test_supervisor_ratchet.py against new direct
-# `systemctl`/`launchctl` calls anywhere else in lib/.
+# Source the native adapter immediately after detect_os so its verbs can
+# read $_OS without re-deriving it. tests/test_supervisor_ratchet.py fences
+# new direct `systemctl`/`launchctl` calls outside the adapter.
 #
 # Resolved from THIS file's own location, not $CLAUDLOBBY_ROOT: many hermetic
 # tests/*.sh suites export a throwaway CLAUDLOBBY_ROOT (an empty temp dir,
