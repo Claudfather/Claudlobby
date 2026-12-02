@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { taskPermissionSummary } from '../claudlobby/plane/ui/permission-panel.js';
 
 const source = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
 
 test('room focus keeps whole threads for exact source-qualified participants and clears to the full room',()=>{
-  const c={$:()=>null};
+  const c={$:()=>null,roomMessages:new Map(),closeRoomInfo(){},roomControls(){}};
   runInNewContext(source.slice(source.indexOf('let conversationFocus ='),source.indexOf('// Plain-language transmission'))+'\nthis.focus=(bot,other="")=>{conversationFocus={bot,other};};',c);
   const bot='north::bot:team/worker',lead='north::bot:team/lead';
   const related={key:'task',messages:[{sender_alias:bot,recipient_alias:lead},{sender_alias:lead,recipient_alias:'north::bot:team/reviewer'}]};
@@ -27,13 +28,14 @@ test('Rooms and Tasks switch existing main panels while keeping the composer mou
   assert.ok(html.indexOf('id="fleet-tabs"')>html.indexOf('id="rail-fleet"'));
   assert.ok(html.indexOf('id="fleet-tabs"')<html.indexOf('id="rail-channel"'));
   assert.match(html,/<details id="computers-details"/);assert.doesNotMatch(html,/workspace-intro/);
-  const nodes=new Map(),c={currentView:'channel',workLoop:null,agentDirectoryVisible:()=>false,closeEquipment(){},clearInterval(){},gridTimer:null,trustTimer:null,
+  const nodes=new Map(),observations=[],c={syncRoomProof(){observations.push(this);}, currentView:'channel',workLoop:null,agentDirectoryVisible:()=>false,closeEquipment(){},clearInterval(){},gridTimer:null,trustTimer:null,
     $:id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,value:''});return nodes.get(id);},document:{body:{classList:{toggle(){}}},querySelectorAll:()=>[]}};
-  runInNewContext(source.slice(source.indexOf('function setView('),source.indexOf('let trustTimer =')),c);
+  runInNewContext(source.slice(source.indexOf('function setRoomOptions('),source.indexOf('let trustTimer =')),c);
   c.setView('tasks');assert.equal(nodes.get('channel').hidden,true);assert.equal(nodes.get('rail-right').hidden,false);
   assert.equal(nodes.get('room-focus').hidden,true);c.$('work-loop');assert.equal(nodes.get('work-loop').hidden,false);
   c.setView('channel');assert.equal(nodes.get('channel').hidden,false);assert.equal(nodes.get('rail-right').hidden,true);
   assert.equal(nodes.get('work-loop').hidden,false);
+  assert.equal(observations.length,1,'re-entering a room rechecks evidence before revealing existing personal rows');
 });
 
 test('roster message entry names the exact bot and remains disabled until existing grant admission',()=>{
@@ -68,23 +70,60 @@ test('connected directory separates recorded activity from live evidence and ope
   c.openAgentTeam(b.uid);c.rosterIdentities.get(a.uid).fleet_uid='changed';c.openAgentTeam(a.uid);
   c.sessionPaused=true;c.openAgentTeam(a.uid);assert.equal(opened.length,0);
 });
-const panel = await import(`data:text/javascript;base64,${Buffer.from(await readFile(new URL('../claudlobby/plane/ui/panel-state.js', import.meta.url), 'utf8')).toString('base64')}`);
+const panelSource = await readFile(new URL('../claudlobby/plane/ui/panel-state.js', import.meta.url), 'utf8');
+const panel = await import(`data:text/javascript;base64,${Buffer.from(panelSource).toString('base64')}`);
 // Execute the real channel renderer, stopping before unrelated page mounting.
 const rendering = source.slice(0, source.indexOf('// WHY a card needs you')).replace(/^import .*;\n/gm, '');
 assert.ok(rendering.includes('function threadArticle('));
-const channel = { children: [], querySelectorAll() { return this.children; },
-  replaceChildren(fragment) { this.children = fragment.children; } };
+const channel = { children: [], clientHeight:200, scrollHeight:500, scrollTop:0,
+  get firstElementChild() { return this.children[0] || null; },
+  querySelectorAll() { return this.children; },
+  contains(node) { return this.children.includes(node); },
+  focus() { roomDocument.activeElement=this; },
+  insertBefore(row, next) {
+    row.remove();
+    this.children.splice(next === null ? this.children.length : this.children.indexOf(next), 0, row);
+  },
+  replaceChildren(fragment) { this.children = fragment?.children || []; } };
 const workLoop = await readFile(new URL('../claudlobby/plane/ui/work-loop.js', import.meta.url), 'utf8');
 const controller = workLoop.replaceAll('from "./action-state.js"', `from "${new URL('../claudlobby/plane/ui/action-state.js', import.meta.url)}"`)
   .replaceAll('from "./permission-panel.js"', `from "${new URL('../claudlobby/plane/ui/permission-panel.js', import.meta.url)}"`)
   .replaceAll('from "./panel-state.js"', `from "${new URL('../claudlobby/plane/ui/panel-state.js', import.meta.url)}"`);
 const {conversationTaskLink} = await import(`data:text/javascript;base64,${Buffer.from(controller).toString('base64')}`);
 const recipients = new Map(), inspected = [];
-const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, renderChannel, checkinArticle, pause(value) { sessionPaused=value; }})`, {
-  rosterIdentities: recipients, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
-  URL, ...panel, conversationTaskLink, renderState() { return false; }, currentFleet: 'example', document: {
-    documentElement: { style: { setProperty() {} } },
-    createElement() { const disclosure = {open:false}; return { dataset: {}, messages: [], buttons: [],
+const infoTechnical = {open:false};
+let infoSelection = null;
+const info = {
+  open:false, showModal() { this.open=true; },
+  close() { this.open=false; api.roomInfoClosed(); },
+};
+const infoBody = {
+  _html:'',
+  set innerHTML(value) { this._html=value; infoTechnical.open=false; },
+  get innerHTML() { return this._html; },
+  querySelector(selector) { return selector === "details" ? infoTechnical : null; },
+  contains() { return false; },
+  replaceChildren() { this._html=""; },
+};
+const infoClose = {focus() { roomDocument.activeElement=this; }};
+const historyNav = {textContent:""}, historyTitle = {textContent:""}, historyStatus = {textContent:""};
+const latestButton = {id:"room-latest"}, latestStatus = {textContent:""};
+let resizeChannel;
+let viewerProof = null, renderStateForRoom = () => false;
+const roomHumans = new Map(), roomPeers = new Map(), selectedPeers = [];
+const roomDocument = {
+  activeElement:null, documentElement:{style:{setProperty(){}}},
+  getElementById(id) {return {"room-message-info":info,"room-message-info-body":infoBody,"room-message-info-close":infoClose,
+    "room-latest":latestButton,"room-latest-status":latestStatus,"room-history-view":historyNav,"room-type":historyTitle,"room-history-status":historyStatus,"focus-overlay":{hidden:true}}[id] || channel;},
+  querySelector(selector) { return selector === "dialog[open]" && info.open ? info : null; },
+  getSelection() {return infoSelection;},
+
+    createElement() {
+      const disclosure = {open:false}, trigger = {focus() { roomDocument.activeElement=this; }};
+      return { dataset: {}, messages: [], buttons: [],
+      get nextElementSibling() { return channel.children[channel.children.indexOf(this)+1] || null; },
+      contains(node) { return node === this; },
+      remove() { const i=channel.children.indexOf(this); if(i>=0) channel.children.splice(i,1); },
       set innerHTML(value) {
         this.html = value;
         disclosure.open = value.includes('<details open>');
@@ -96,12 +135,28 @@ const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, renderC
         });
       },
       get innerHTML() { return this.html || ''; },
-      querySelector(selector) { return selector === 'details' ? disclosure : null; },
+      querySelector(selector) {
+        return selector === 'details' ? disclosure : selector === '[data-message-info]' ? trigger : null;
+      },
       querySelectorAll(selector) { return selector === '.msg[data-msg-id]' ? this.messages : selector === '[data-checkin-bot]' ? this.buttons : []; },
     }; },
-    getElementById() { return channel; },
     createDocumentFragment() { return { children: [], appendChild(node) { this.children.push(node); } }; },
-  },
+};
+const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
+  openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
+  syncRoomProof, view(value) { currentView=value; }, focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
+  rosterIdentities: recipients, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
+  URL, ResizeObserver: class { constructor(resized) { resizeChannel=resized; } observe() {} },
+  ...panel, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
+  currentFleet: 'example', currentView:'channel', document: roomDocument,
+  roomHumans, activeRoom:()=> 'example',
+  rosterMessageRecipient(uid) { return roomPeers.get(uid) || null; },
+  workLoop:{messageHistoryContext:()=>viewerProof,
+    selectMessageRecipient(peer, options) {
+      selectedPeers.push({uid:peer.uid,focus:options?.focus});
+      return api.activateRoomRecipient({id:peer.uid,scope:viewerProof.scope});
+    }},
+
 });
 const wi = `wi_${'1'.repeat(32)}`, msg = `msg_${'2'.repeat(32)}`;
 const wire = value => JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -124,6 +179,9 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   const document={activeElement:null,documentElement:{style:{setProperty(){}}}};
   class Node {
     constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.hidden=false;this._html='';}
+    get firstElementChild(){return this.children[0]||null;}
+    get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+    insertBefore(node,next){node.remove();node.parent=this;this.children.splice(next===null?this.children.length:this.children.indexOf(next),0,node);}
     get isConnected(){return this===channel || !!this.parent?.isConnected;}
     contains(node){return node===this || this.children.some(c=>c.contains?.(node));}
     get innerHTML(){return this._html;}
@@ -237,14 +295,156 @@ test('only validated task owner metadata enables a main-channel opener, never th
     assert.doesNotMatch(html({...qualified,task_link:{...qualified.task_link,[field]:'foreign::'+t.task_link[field]}}),/data-task-open/);
 });
 
-test('a task-owner metadata change replaces a keyed main-channel card even without newer messages', () => {
-  const t=thread();api.renderChannel({data:{threads:[t]}});const original=channel.children[0];
-  assert.doesNotMatch(original.innerHTML,/data-task-open/);
+function infoEvent(row, {keyboard=false,otherControl=false}={}) {
+  return {target:{closest(selector) {
+    if (selector === '.room-message') return row;
+    if (selector === '[data-room-peer]') return null;
+    if (selector === '[data-message-info]') return keyboard ? row.querySelector(selector) : null;
+    return otherControl ? {} : null;
+  }}};
+}
+test('shared message info supports the keyboard trigger, current receipts and validated task links', () => {
+  const t=thread(), envelope={state:'ok',data:{threads:[t]}};
+  api.focus({bot:'',other:''});
+  api.renderChannel(envelope);
+  const row=channel.children[0];
+  assert.match(row.innerHTML,/type="button" data-message-info/);
+  assert.match(row.innerHTML,/aria-label="Message info from reviewer to lead"/);
+  assert.doesNotMatch(row.innerHTML,/Message details|Technical details|data-task-open/);
+  api.openRoomInfo(infoEvent(row,{keyboard:true}));
+  assert.equal(info.open,true);
+  assert.equal(roomDocument.activeElement,infoClose);
+  assert.match(infoBody.innerHTML,/From[\s\S]*reviewer[\s\S]*To[\s\S]*lead/);
+  assert.doesNotMatch(infoBody.innerHTML,/data-task-open/);
+  assert.equal(infoTechnical.open,false);
+  infoTechnical.open=true;
   t.task_link={task_id:wi,fleet:'owner-team',fleet_uid:'fleet_'+'4'.repeat(32),host_uid:'host_'+'5'.repeat(32)};
-  api.renderChannel({data:{threads:[t]}});const linked=channel.children[0];
-  assert.notEqual(linked,original);assert.match(linked.innerHTML,/data-task-fleet="owner-team"/);
-  api.renderChannel({data:{threads:[t]}});assert.equal(channel.children[0],linked);
-  t.task_link=null;api.renderChannel({data:{threads:[t]}});assert.doesNotMatch(channel.children[0].innerHTML,/data-task-open/);
+  t.messages[0].delivery='delivered';
+  api.renderChannel(envelope);
+  assert.match(infoBody.innerHTML,/The lead received this update request/);
+  assert.match(infoBody.innerHTML,/data-task-fleet="owner-team"/);
+  assert.match(infoBody.innerHTML,/aria-label="View task: Review fixture"/);
+  assert.equal(infoTechnical.open,true);
+  api.closeRoomInfo();
+  assert.equal(info.open,false);
+  assert.equal(roomDocument.activeElement,channel.children[0].querySelector('[data-message-info]'));
+  api.openRoomInfo(infoEvent(channel.children[0]));
+  api.renderChannel({state:'ok',data:{threads:[]}});
+  assert.equal(info.open,false,'a row outside the current scope cannot remain on the page');
+  assert.equal(infoBody.innerHTML,'');
+});
+
+test('pointer message info does not intercept selected text or other controls', () => {
+  api.renderChannel({state:'ok',data:{threads:[thread()]}});
+  const row=channel.children[0];
+  infoSelection={isCollapsed:false,containsNode:node=>node===row};
+  api.openRoomInfo(infoEvent(row));
+  assert.equal(info.open,false);
+  infoSelection=null;
+  api.openRoomInfo(infoEvent(row,{otherControl:true}));
+  assert.equal(info.open,false,'Show more and links keep their own click');
+  api.openRoomInfo(infoEvent(row));
+  assert.equal(info.open,true);
+  info.close();
+  assert.equal(roomDocument.activeElement,row.querySelector('[data-message-info]'));
+});
+
+test('personal history follows the granted viewer UID and exact peer in both directions without including handoffs', () => {
+  const viewer = 'actor_'+'a'.repeat(32), stranger = 'actor_'+'b'.repeat(32), bot = 'actor_'+'c'.repeat(32);
+  const reviewer = 'actor_'+'d'.repeat(32);
+  roomHumans.set(viewer,{uid:viewer,alias:'human:operator'});
+  roomHumans.set(stranger,{uid:stranger,alias:'human:other'});
+  const engineer = {uid:bot,alias:'bot:example/engineer',short:'Engineer',fleet:'example'};
+  const peer = {uid:reviewer,alias:'bot:example/reviewer',short:'Reviewer',fleet:'example'};
+  roomPeers.set(bot,engineer); recipients.set(bot,engineer);
+  roomPeers.set(reviewer,peer); recipients.set(reviewer,peer);
+  const scope={workspace:'test',host:'host_'+'e'.repeat(32),fleet:'example',viewer:'viewer-grant'};
+  viewerProof = {viewerActorUid:viewer,scope};
+  const rec = (msg_id, ingest_seq, sender_alias, recipient_alias, sender_short, recipient_short) => ({
+    msg_id,ingest_seq,sender_alias,recipient_alias,sender_short,recipient_short,
+    body_words:msg_id,message_class:'chat',tx:[],
+  });
+  const records = [
+    rec('first',1,'human:operator',engineer.alias,'Chris','Engineer'),
+    rec('reply',2,engineer.alias,'human:operator','Engineer','Chris'),
+    rec('wrong-human',3,'human:other',engineer.alias,'Chris','Engineer'),
+    rec('handoff',4,engineer.alias,peer.alias,'Engineer','Reviewer'),
+    rec('another-personal',5,peer.alias,'human:operator','Reviewer','Chris'),
+    rec('other-source',6,'north::human:operator','north::bot:example/engineer','Chris','Engineer'),
+  ];
+  const envelope={state:'ok',data:{threads:[{key:'target',messages:records.slice(0,5)},
+    {key:'north::target',messages:[records[5]]}]}};
+  const keys = () => channel.children.map(row=>row.dataset.msgId).filter(Boolean);
+  renderStateForRoom=panel.renderState;
+  api.renderChannel({state:'ok',data:{threads:[]}});
+  assert.equal(api.activateRoomRecipient({id:bot,scope}),true);
+  assert.match(channel.children[0].textContent,/No direct messages/,'an already healthy empty team jumps directly to empty personal history');
+  api.selectPersonalHistory();
+  renderStateForRoom=()=>false;
+  api.renderChannel(envelope);
+  assert.ok(keys().includes('handoff'));
+  assert.equal(api.activateRoomRecipient({id:bot,scope}),true);
+  assert.deepEqual(keys(),['first','reply']);
+  assert.equal(historyTitle.textContent,'Chat with Engineer');
+  renderStateForRoom=panel.renderState;
+  api.renderChannel({state:'ok',data:{threads:[]}});
+  assert.deepEqual(keys(),[]);
+  assert.match(channel.children[0].textContent,/No direct messages/);
+  assert.equal(historyStatus.textContent,'');
+  renderStateForRoom=()=>false;
+  api.renderChannel(envelope);
+  assert.deepEqual(keys(),['first','reply']);
+  const row = channel.children[0];
+  api.openRoomInfo(infoEvent(row,{keyboard:true}));
+  const escape={key:'Escape',preventDefault(){this.defaultPrevented=true;}};
+  api.personalHistoryEscape(escape);
+  assert.equal(escape.defaultPrevented,undefined,'overlays own their Escape');
+  info.close();
+  api.personalHistoryEscape(escape);
+  assert.equal(escape.defaultPrevented,true);
+  assert.ok(keys().includes('handoff'));
+  api.activateRoomRecipient({id:bot,scope});
+  api.view('tasks');
+  api.activateRoomRecipient({id:reviewer,scope});
+  api.view('channel');
+  assert.equal(historyTitle.textContent,'Team chat','an explicit task shortcut to another recipient retires the old DM');
+  assert.match(channel.children.find(row=>row.dataset.msgId==='handoff').innerHTML,/data-room-peer/);
+  const handoff=channel.children.find(row=>row.dataset.msgId==='handoff');
+  api.openRoomInfo({target:{closest:selector=>selector==='.room-message' ? handoff
+    : selector==='[data-room-peer]' ? {dataset:{roomPeer:reviewer}} : null}});
+  assert.equal(info.open,false);
+  assert.deepEqual(keys(),['another-personal']);
+  assert.equal(selectedPeers.at(-1).uid,reviewer);
+  assert.equal(selectedPeers.at(-1).focus,false);
+  viewerProof={viewerActorUid:viewer,scope:{...scope,viewer:'renewed-grant'},recipientIds:[bot]};
+  api.syncRoomProof();
+  assert.equal(historyTitle.textContent,'Team chat','a changed grant cannot leave the old recipient over a reset composer');
+  assert.ok(keys().includes('handoff'));
+  viewerProof={viewerActorUid:viewer,scope,recipientIds:[bot,reviewer]};
+  api.selectPersonalHistory();
+  assert.deepEqual(keys(),['first','reply','another-personal']);
+  assert.equal(historyNav.textContent,'Team chat');
+  roomHumans.delete(viewer);
+  api.syncRoomProof();
+  assert.deepEqual(keys(),[],'a roster refresh that retires the viewer clears existing personal rows');
+  roomHumans.set(viewer,{uid:viewer,alias:'human:operator'});
+  api.syncRoomProof();
+  assert.deepEqual(keys(),['first','reply','another-personal'],'a current viewer from a new roster read restores only the verified view');
+  viewerProof={viewerActorUid:stranger,scope};
+  api.syncRoomProof();
+  assert.deepEqual(keys(),[],'the other Chris cannot take over an existing personal view');
+  viewerProof={viewerActorUid:viewer,scope};
+  api.renderChannel(envelope);
+  assert.deepEqual(keys(),['first','reply','another-personal']);
+  api.resetConversationFocus();
+  viewerProof=null;
+  assert.deepEqual(keys(),[],'a paused session retires personal rows immediately without waiting for a read');
+  assert.equal(historyTitle.textContent,'Team chat');
+  api.selectPersonalHistory();
+  api.renderChannel(envelope);
+  assert.match(historyStatus.textContent,/couldn’t verify/);
+  assert.ok(keys().includes('handoff'),'the user explicitly returned to Team chat');
+  roomHumans.clear();roomPeers.clear();recipients.clear();viewerProof=null;
 });
 
 test('genuine paired nudge renders authored reason, accurate purpose and full raw machinery', () => {
@@ -255,6 +455,21 @@ test('genuine paired nudge renders authored reason, accurate purpose and full ra
   assert.match(rendered, /<details><summary>Technical detail/);
   assert.ok(rendered.includes(panel.esc(t.messages[0].body)));
   assert.match(rendered, new RegExp(msg));
+});
+
+test('a room heading keeps whole characters from the first message', () => {
+  const prefix = 'x'.repeat(99);
+  for (const [character, tail] of [['👩🏽‍💻', ' details'], ['e\u0301', ' details'], ['界', ' details'], ['👩🏽‍💻', '']]) {
+    const body = prefix + character + tail;
+    const t = thread();
+    t.title = t.work_item_id = null;
+    t.task_events = [];
+    Object.assign(t.messages[0], {emitter: 'human', message_class: 'chat', work_item_id: null, body, body_words: body});
+    const rendered = html(t);
+    const heading = prefix + character + (tail ? '…' : '');
+    assert.ok(rendered.includes(`class="t-title">${heading}</span>`));
+    assert.ok(rendered.includes(body));
+  }
 });
 
 test('an assigned task uses its exact original assignment link and a plain title fallback', () => {
@@ -292,37 +507,78 @@ test('failed transmission remains a visible failure and receiver proof takes pre
   }
 });
 
-test('receipt-only refresh updates the card, then reuses it when evidence is unchanged', () => {
-  const t = thread();
-  const otherMsg = `msg_${'3'.repeat(32)}`;
-  t.messages.push({ ...t.messages[0], msg_id: otherMsg });
+test('receipt-only refresh replaces only the affected message', () => {
+  const t = thread(), otherMsg = `msg_${'3'.repeat(32)}`;
+  t.messages[0].ingest_seq = 4;
+  t.messages.push({ ...t.messages[0], msg_id: otherMsg, ingest_seq: 5 });
   api.renderChannel({ data: { threads: [t] } });
-  const first = channel.children[0];
-  const disclosure = (article, id) => article.querySelectorAll('.msg[data-msg-id]')
-    .find(message => message.dataset.msgId === id).querySelector('details');
-  disclosure(first, msg).open = true;
+  const [first, next] = channel.children;
   assert.match(first.innerHTML, /Delivery to the lead is unconfirmed/);
   api.renderChannel({ data: { threads: [t] } });
   assert.equal(channel.children[0], first);
   t.messages[0].delivery = 'delivered';
   t.messages[0].delivery_state = 'confirmed by receiver';
-  t.messages.reverse(); // Open state follows message identity, not row position.
+  t.messages.reverse();
   api.renderChannel({ data: { threads: [t] } });
-  const confirmed = channel.children[0];
+  const [confirmed, retained] = channel.children;
   assert.notEqual(confirmed, first);
-  assert.equal(confirmed.dataset.seq, first.dataset.seq);
-  assert.equal(disclosure(confirmed, msg).open, true);
-  assert.equal(disclosure(confirmed, otherMsg).open, false);
+  assert.equal(retained, next);
   assert.match(confirmed.innerHTML, /The lead received this update request/);
   api.renderChannel({ data: { threads: [t] } });
   assert.equal(channel.children[0], confirmed);
-  disclosure(confirmed, msg).open = false;
-  const changed = t.messages.find(message => message.msg_id === msg);
-  changed.delivery = null; changed.delivery_state = null;
-  changed.tx[0].event = 'failed';
-  api.renderChannel({ data: { threads: [t] } });
-  assert.match(channel.children[0].innerHTML, /failed to reach the lead/);
-  assert.equal(disclosure(channel.children[0], msg).open, false);
+});
+
+test('Rooms interleaves messages and exact task records in source order without jumping a reader', () => {
+  const handoff = thread(), assignment = 'as_'+'a'.repeat(32);
+  handoff.task_link = {task_id:wi,fleet:'example',fleet_uid:'fleet_'+'4'.repeat(32),host_uid:'host_'+'5'.repeat(32)};
+  handoff.terminal = 'completed';
+  const first = {...handoff.messages[0], msg_id:'first', ingest_seq:1, message_class:'chat',
+    sender_alias:'human:sample', sender_short:'Sample', recipient_short:'Lead', body_words:'First question'};
+  const handoffMessage = {...first,msg_id:'handoff',ingest_seq:3,sender_alias:'bot:example/lead',
+    sender_short:'Lead',recipient_short:'Engineer',body_words:'Implement the change'};
+  const reply = {...first,msg_id:'reply',ingest_seq:5,sender_alias:'bot:example/engineer',
+    sender_short:'Engineer',recipient_short:'Reviewer',body_words:'Please review'};
+  handoff.messages = [handoffMessage,reply];
+  handoff.task_events = [
+    {event:'completed',work_item_id:wi,assignment_id:assignment,ingest_seq:6},
+    {event:'accepted',work_item_id:wi,assignment_id:assignment,ingest_seq:4},
+    {event:'accepted',work_item_id:wi,assignment_id:assignment,ingest_seq:7},
+    {event:'assigned',work_item_id:wi,assignment_id:assignment,ingest_seq:2},
+    {event:'completed',work_item_id:wi,assignment_id:assignment,ingest_seq:8},
+  ];
+  const conversation = {key:'only-chat',messages:[first]};
+  channel.children = [];
+  api.focus({bot:'',other:''});
+  api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
+  assert.deepEqual(channel.children.map(row=>row.dataset.key),['message:first','message:handoff','task::4','message:reply','task::6']);
+  assert.equal(channel.scrollTop,channel.scrollHeight,'initial view at the latest record');
+  assert.match(channel.children[0].innerHTML,/Sample.*[\s\S]*Human.*[\s\S]*→ Lead/);
+  assert.match(channel.children[1].innerHTML,/Lead.*[\s\S]*→ Engineer/);
+  assert.match(channel.children[2].innerHTML,/Task accepted/);
+  assert.match(channel.children[4].innerHTML,/Task completed/);
+  const original = channel.children[0];
+  // Shrinking history after the dock hydrates should follow, even when a
+  // refresh paints before the resize callback has a chance to run.
+  channel.clientHeight = 140;
+  channel.scrollTop = 300;
+  latestButton.onclick();
+  channel.scrollTop = 360;
+  channel.onscroll();
+  channel.clientHeight = 92;
+  api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
+  assert.equal(channel.scrollTop,channel.scrollHeight,'hydrated dock keeps the latest record visible');
+  channel.scrollTop = 55;
+  channel.onscroll();
+  conversation.messages.push({...first,msg_id:'new',ingest_seq:9,recipient_short:null});
+  api.renderChannel({state:'ok',data:{threads:[handoff,conversation]}});
+  assert.equal(channel.children[0],original);
+  assert.equal(channel.scrollTop,55);
+  resizeChannel();
+  assert.equal(channel.scrollTop,55,'late resizing does not move a reader who scrolled back');
+  assert.match(channel.children.at(-1).innerHTML,/Recipient not recorded/);
+  api.focus({bot:'bot:example/lead',other:''});
+  assert.ok(api.roomEntries([handoff]).every(entry=>!entry.event),'actor filter does not attribute task events');
+  api.focus({bot:'',other:''});
 });
 
 test('maximum bounded escaped reason stays readable, malformed string boundaries stay literal', () => {
@@ -589,11 +845,29 @@ test('unavailable report content does not become status or evidence, legacy rema
 });
 
 
+test('the attention section distinguishes a paused task from a question for the reader', async () => {
+  const shell = await readFile(new URL('../claudlobby/plane/ui/index.html', import.meta.url), 'utf8');
+  assert.match(shell, /<h2>Needs attention <span id="attn-count"/);
+  const reasons = source.slice(source.indexOf('const WHY ='), source.indexOf('// An OUTSTANDING nudge'));
+  const describe = runInNewContext(reasons + '\nattentionWhy', {...panel, ago: () => '5m ago'});
+  const blocked = {attention: true, attention_reason: ['blocked_waiting']};
+  const paused = describe(blocked);
+  assert.match(paused, /Work paused — <small>/);
+  assert.match(paused, /Open the task to read the latest update\./);
+  assert.doesNotMatch(paused, /waiting on you|claudlobby --/);
+  assert.match(describe({...blocked, attention_since: '2026-01-01T00:00:00Z'}), /Work paused 5m ago/);
+  const overdue = describe({...blocked, attention_reason: ['overdue', 'blocked_waiting'],
+    attention_since: '2026-01-01T00:00:00Z'});
+  assert.match(overdue, /Work paused — <small>/);
+  const asked = describe({attention: true, attention_reason: ['escalated'], attention_question: 'Which step needs review?'});
+  assert.match(asked, /needs you: Which step needs review\?/);
+});
+
 test('permission attention opens the existing task and clears after a fresh decided read', () => {
   const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
   const nodes = Object.fromEntries(['attention', 'tasks', 'attn-count'].map(id => [id, {innerHTML: '', hidden: false}]));
   const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
-    ...panel, renderState: () => false, document: {
+    ...panel, taskPermissionSummary, renderState: () => false, document: {
       getElementById: id => nodes[id], documentElement: {style: {setProperty() {}}},
     },
   });
@@ -601,9 +875,15 @@ test('permission attention opens the existing task and clears after a fresh deci
     attention: true, attention_reason: ['permission_pending'], permission_pending: 2};
   board.renderTasks({data: {tasks: [row]}});
   assert.match(nodes.attention.innerHTML, /2 permission requests need review/);
+  assert.match(nodes.attention.innerHTML, /open the task for its status/);
   assert.match(nodes.attention.innerHTML, /data-task-open="workshop::wi_/);
   assert.match(nodes.attention.innerHTML, /data-task-fleet="web"/);
   assert.equal(nodes['attn-count'].textContent, 1);
+  board.renderTasks({data: {tasks: [{...row, permission_incomplete: true,
+    attention_reason: ['permission_pending', 'permission_unavailable']}]}});
+  assert.match(nodes.attention.innerHTML, /At least 2 permission requests need review\. Permission history is incomplete/i);
+  assert.equal((nodes.attention.innerHTML.match(/permission history is incomplete/gi) || []).length, 1);
+  assert.equal((nodes.attention.innerHTML.match(/open the task/gi) || []).length, 1);
   board.renderTasks({data: {tasks: [{...row, attention_reason: ['permission_unavailable'], permission_pending: 0}]}});
   assert.match(nodes.attention.innerHTML, /permission history is incomplete/);
   assert.doesNotMatch(nodes.attention.innerHTML, /no tasks need attention/);
@@ -612,7 +892,7 @@ test('permission attention opens the existing task and clears after a fresh deci
   assert.doesNotMatch(nodes.tasks.innerHTML, /permission requests need review/);
 });
 
-test('task-specific partial coverage cannot become a clear empty board and preserves readable task rows', () => {
+function taskCardHarness() {
   const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
   const nodes = Object.fromEntries(['attention', 'tasks', 'attn-count'].map(id => [id, {innerHTML: '', hidden: false}]));
   const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
@@ -620,6 +900,30 @@ test('task-specific partial coverage cannot become a clear empty board and prese
       getElementById: id => nodes[id], documentElement: {style: {setProperty() {}}},
     },
   });
+  return {board, nodes};
+}
+
+test('task card titles keep whole characters at the 160-character boundary', () => {
+  const {board, nodes} = taskCardHarness();
+  const first = '<note> ' + 'a'.repeat(152) + '👩🏽‍💻';
+  for (const tail of ['', ' details']) {
+    const row = {task_id:wi, fleet:'example', title:first + tail, state:'queued', resolved:true, attention:false};
+    board.renderTasks({state:'ok', data:{tasks:[row], issue_count:0, truncated:false}});
+    assert.ok(nodes.tasks.innerHTML.includes('>' + panel.esc(first) + (tail ? '…' : '') + '</button>'));
+  }
+});
+
+test('without a segmenter plain headings stay short and Unicode and full results are preserved', () => {
+  const legacy = runInNewContext(panelSource.replace(/^export /gm, '') + '\n({clip, graphemePrefix})', {Intl:{}});
+  const plain = 'a'.repeat(160);
+  assert.equal(legacy.clip(plain + ' tail', 160), plain + '…');
+  const joined = 'a'.repeat(99) + '👩🏽‍💻 résumé';
+  assert.equal(legacy.clip(joined, 100), joined);
+  assert.equal(legacy.graphemePrefix(plain + ' tail', 160), plain + ' tail');
+});
+
+test('task-specific partial coverage cannot become a clear empty board and preserves readable task rows', () => {
+  const {board, nodes} = taskCardHarness();
   // Other endpoints can remain healthy; this envelope alone defines task coverage.
   const env = {state:'ok',data:{tasks:[],issue_count:0,truncated:false,
     coverage:{total:2,reachable:1,partial:true}}};
@@ -652,17 +956,23 @@ test('older task browsing survives polls, deduplicates qualified rows and refres
   const boardSource=source.slice(source.indexOf('// WHY a card needs you'),source.indexOf('function railRow('));
   const row=(id,title)=>({task_id:id,fleet:'north / web',title,state:'queued',attention:false,current_assignment:null,assignment_count:0});
   const env=(tasks,cursor,next,window='same')=>({state:'ok',data:{tasks,issue_count:0,truncated:!!next,task_page:{version:1,cursor,next_cursor:next,window}}});
-  const recent=env([row('north::'+wi,'Recent')],null,'older');let calls=0,refreshes=0;
+  const recent=env([row('north::'+wi,'Recent')],null,'older');let calls=0,refreshes=0,returnBoard=null;
   const board=runInNewContext(`${rendering}\n${boardSource}\n({renderTasks,loadOlderTasks,acceptTaskPoll,refreshTaskHistory})`,{...panel,document,
+    workLoop:{updateTaskReturn(value){returnBoard=value;},clearTaskReturn(){returnBoard=null;}},
     sessionPaused:false,sessionEpoch:1,currentFleet:'all',fleetQuery:()=>'',refreshBoards(){refreshes++;},
     async jget(url){calls++;assert.equal(url,'/api/tasks?cursor=older');return env([row('north::'+wi,'Repeated'),row('south::'+wi,'Older peer')],'older',null);}});
   board.renderTasks(recent);assert.equal(nodes['task-load-older'].hidden,false);
+  assert.match(nodes['task-history-count'].textContent,/^1 task loaded\./);
   await board.loadOlderTasks();assert.equal(calls,1);
+  assert.match(nodes['task-history-count'].textContent,/^2 tasks loaded\./);
   assert.match(nodes.tasks.innerHTML,/Recent/);assert.match(nodes.tasks.innerHTML,/Older peer/);assert.doesNotMatch(nodes.tasks.innerHTML,/Repeated/);
+  assert.deepEqual(Array.from(returnBoard.data.tasks, task => task.title), ['Recent','Older peer']);
+  const loaded = returnBoard;
   board.acceptTaskPoll(env([row('north::new','Polled')],null,'newer'),true);
+  assert.equal(returnBoard,loaded);
   assert.match(nodes.tasks.innerHTML,/Older peer/);assert.doesNotMatch(nodes.tasks.innerHTML,/Polled/);
   assert.match(nodes['task-history-count'].textContent,/Browsing loaded history/);
-  board.refreshTaskHistory();assert.equal(refreshes,1);assert.doesNotMatch(nodes.tasks.innerHTML,/Older peer/);
+  board.refreshTaskHistory();assert.equal(refreshes,1);assert.equal(returnBoard,null);assert.doesNotMatch(nodes.tasks.innerHTML,/Older peer/);
   board.renderTasks(recent);await board.loadOlderTasks();board.acceptTaskPoll(env([row('north::new','New admission')],null,null,'changed'),true);
   assert.doesNotMatch(nodes.tasks.innerHTML,/Older peer/);assert.match(nodes.tasks.innerHTML,/New admission/);
 });
@@ -682,9 +992,18 @@ test('task filters use exact assignees locally, preserve warning/count truth and
   assignee.value=board.taskAssigneeKey(row);assignee.onchange();
   assert.match(nodes.attention.innerHTML,/North active/);assert.doesNotMatch(nodes.attention.innerHTML,/South active/);
   assert.match(nodes.tasks.innerHTML,/North result/);assert.equal(nodes['attn-count'].textContent,2);
-  assert.match(nodes['task-filter-count'].textContent,/2 of 3 loaded task records/);assert.match(nodes['task-filter-count'].textContent,/Attention count is unfiltered/);
+  assert.match(nodes['task-filter-count'].textContent,/2 of 3 loaded task records/);assert.match(nodes['task-filter-count'].textContent,/Filters don’t change the attention count for loaded tasks/);
+  env.data.task_page = {version:1, next_cursor:'older'};
+  board.renderTasks(env);
+  assert.doesNotMatch(nodes['task-filter-count'].textContent,/Choose Load older work/);
   assert.match(nodes.attention.innerHTML,/2\/3 sources|Showing the newest 200/);assert.match(nodes.attention.innerHTML,/task-history issue/);
   status.value='blocked';status.onchange();
+  assert.match(nodes['task-filter-count'].textContent,/0 of 3 match\. Choose Load older work/);
+  for (const page of [{version:1, next_cursor:null}, {version:2, next_cursor:'older'}]) {
+    env.data.task_page = page;
+    board.renderTasks(env);
+    assert.doesNotMatch(nodes['task-filter-count'].textContent,/Choose Load older work/);
+  }
   assert.match(nodes.attention.innerHTML,/no matching recorded tasks/);assert.match(nodes.tasks.innerHTML,/no matching recorded tasks/);
   assert.doesNotMatch(nodes.attention.innerHTML,/no tasks need attention/);
   const selected=assignee.value;env.data.tasks=[peer];board.renderTasks(env);
@@ -701,39 +1020,169 @@ test('task filters use exact assignees locally, preserve warning/count truth and
   assert.equal(assignee.value,'');assert.equal(status.value,'');assert.equal(assignee.disabled,true);
 });
 
-for (const change of ['same', 'lane', 'removed', 'source', 'unavailable', 'hidden', 'disabled', 'elsewhere', 'modal'])
-test(`task board refresh preserves exact keyboard position without stealing focus: ${change}`, () => {
+test('objective progress uses recorded membership in one team and stays honest about the loaded window', () => {
+  const ids = ['attention', 'tasks', 'attn-count', 'task-filter-status', 'task-filter-assignee', 'task-filter-reset',
+    'task-filter-count', 'task-objective-filter', 'task-filter-objective', 'task-objective-progress'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {innerHTML:'', value:'', hidden:true}]));
+  const document = {activeElement:null, getElementById:id => nodes[id], documentElement:{style:{setProperty(){}}}};
+  const fleet = {alias:'north / web', uid:'north::web-uid'};
+  const otherFleet = {alias:'south / web', uid:'south::web-uid'};
+  let room = 'all';
+  const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
+  const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
+    ...panel, document, fleets:[fleet, otherFleet], activeRoom:() => room,
+  });
+  const completed = {task_id:'north::done', fleet:fleet.alias, fleet_uid:fleet.uid,
+    project_key:'shared', workstream_id:'release', title:'Finished work', state:'completed', resolved:true};
+  const decision = {...completed, task_id:'north::ask', title:'A recorded decision', state:'active', attention:true,
+    attention_reason:['escalated']};
+  const blocked = {...decision, task_id:'north::blocked', title:'Waiting on a blocker', workstream_id:'next',
+    attention_reason:['blocked_waiting']};
+  const foreign = {...decision, task_id:'south::ask', fleet:otherFleet.alias, fleet_uid:otherFleet.uid, title:'Other computer'};
+  const stale = {...decision, task_id:'north::stale', fleet_uid:'north::old-uid', title:'Old identity for the same alias'};
+  const env = {state:'ok', data:{tasks:[completed,decision,blocked,foreign,stale], truncated:true,
+    task_page:{version:1,next_cursor:'older'}, coverage:{total:2,reachable:1,partial:true}}};
+  const filter = nodes['task-filter-objective'], progress = nodes['task-objective-progress'];
+  board.renderTasks(env);
+  assert.equal(nodes['task-objective-filter'].hidden, true);
+
+  room = fleet.alias;
+  board.renderTasks(env);
+  assert.equal(nodes['task-objective-filter'].hidden, false);
+  filter.value = JSON.stringify(['project','shared']);
+  filter.onchange();
+  assert.match(progress.textContent, /3 loaded tasks.*1 completed.*1 awaiting a decision.*1 blocked/i);
+  assert.match(progress.textContent, /incomplete/i);
+  assert.match(nodes.attention.innerHTML, /A recorded decision|Waiting on a blocker/);
+  assert.doesNotMatch(nodes.attention.innerHTML, /Other computer|Old identity for the same alias/);
+
+  filter.value = JSON.stringify(['workstream','release']);
+  filter.onchange();
+  assert.match(progress.textContent, /2 loaded tasks.*1 completed.*1 awaiting a decision.*0 blocked/i);
+  assert.doesNotMatch(nodes.attention.innerHTML, /Waiting on a blocker/);
+  board.renderTasks({state:'unavailable'});
+  assert.equal(progress.hidden, true);
+
+  room = otherFleet.alias;
+  board.renderTasks(env);
+  assert.equal(filter.value,'');
+  assert.equal(progress.hidden,true);
+});
+
+test('review and decisions shows resolved results and recorded asks within the selected objective', () => {
+  const ids = ['attention', 'tasks', 'attn-count', 'task-filter-status', 'task-filter-assignee', 'task-filter-reset',
+    'task-filter-count', 'task-objective-filter', 'task-filter-objective', 'task-objective-progress'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {innerHTML:'', value:'', hidden:true}]));
+  const document = {activeElement:null, getElementById:id => nodes[id], documentElement:{style:{setProperty(){}}}};
+  const team = {alias:'Workshop / Web app', uid:'north::web'};
+  const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
+  const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
+    ...panel, document, taskPermissionSummary, fleets:[team], activeRoom:() => team.alias,
+  });
+  const base = {fleet:team.alias, fleet_uid:team.uid, project_key:'signup', resolved:true};
+  const tasks = [
+    {...base, task_id:'done', title:'Recorded result', state:'completed'},
+    {...base, task_id:'ask', title:'Audience choice', state:'active', attention:true, attention_reason:['escalated']},
+    {...base, task_id:'permission', title:'Requested access', state:'active', attention:true,
+      attention_reason:['permission_pending'], permission_pending:1},
+    {...base, task_id:'blocked', title:'Routine blocker', state:'blocked', attention:true, attention_reason:['blocked_waiting']},
+    {...base, task_id:'incomplete', title:'Access state unavailable', state:'active', attention:true,
+      attention_reason:['permission_unavailable'], permission_incomplete:true},
+    {...base, task_id:'ambiguous', title:'Unresolved result', state:'completed', resolved:false},
+    {...base, task_id:'other-project', title:'Other project result', state:'completed', project_key:'billing'},
+    {...base, task_id:'other-computer', title:'Other computer result', state:'completed', fleet_uid:'south::web'},
+  ];
+  board.renderTasks({state:'ok',data:{tasks}});
+  const objective = nodes['task-filter-objective'], status = nodes['task-filter-status'];
+  objective.value = JSON.stringify(['project','signup']);
+  objective.onchange();
+  status.value = 'review';
+  status.onchange();
+  assert.match(nodes.tasks.innerHTML, /Recorded result/);
+  assert.match(nodes.attention.innerHTML, /Audience choice/);
+  assert.match(nodes.attention.innerHTML, /Requested access/);
+  assert.doesNotMatch(nodes.tasks.innerHTML + nodes.attention.innerHTML,
+    /Routine blocker|Access state unavailable|Unresolved result|Other project result|Other computer result/);
+  assert.match(nodes['task-filter-count'].textContent, /3 of 8 loaded task records match/);
+});
+
+const visibleText = html => html.replace(/<[^>]*>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+function taskBoardFocusHarness(change) {
+  let room = 'all';
   const document = {activeElement:null, documentElement:{style:{setProperty(){}}}};
   const body = {}; document.activeElement = body;
   const nodes = Object.fromEntries(['attention','tasks','attn-count'].map(id => [id, {
     children:[], hidden:false, isConnected:true,
-    contains(node) { return this.children.includes(node); },
+    contains(node) { return this === node || this.children.some(button => button === node || button.summary === node); },
     closest() { return this.hidden ? this : null; },
     focus() { if (!this.hidden) document.activeElement=this; },
-    querySelectorAll() { return this.children; },
+    querySelectorAll(selector) {
+      return selector === '[data-task-open]' ? this.children : this.children.filter(button => button.record.open).map(button => button.summary);
+    },
     set innerHTML(value) {
-      for (const child of this.children) { child.isConnected=false; if (document.activeElement===child) document.activeElement=body; }
-      this.children=[...value.matchAll(/data-task-open="([^"]+)" data-task-fleet="([^"]*)"/g)].map(match => ({
-        dataset:{taskOpen:match[1],taskFleet:match[2]}, isConnected:true,hidden:false,disabled:false,
-        closest:() => this.hidden ? this : null,
-        focus() { if (this.isConnected && !this.hidden && !this.disabled) document.activeElement=this; },
-      }));
+      for (const button of this.children) {
+        button.isConnected = false;
+        if (document.activeElement === button || document.activeElement === button.summary) document.activeElement = body;
+      }
+      const records = [...value.matchAll(/<details class="task-record"( open)?><summary data-task-record="([^"]+)"/g)];
+      this.children=[...value.matchAll(/data-task-open="([^"]+)" data-task-fleet="([^"]*)"/g)].map((match, index) => {
+        const card = {querySelector: () => button.summary};
+        const record = {open: Boolean(records[index][1])};
+        const button = {
+          dataset:{taskOpen:match[1],taskFleet:match[2]}, isConnected:true,hidden:false,disabled:false,
+          closest:() => this.hidden ? this : null, parentElement:card,
+          focus() { if (this.isConnected && !this.hidden && !this.disabled) document.activeElement=this; },
+          record,
+          summary:{
+            dataset:{taskRecord: visibleText(records[index][2])},
+            parentElement:record,
+            focus() { document.activeElement=this; },
+          },
+        };
+        return button;
+      });
       if (change==='disabled') for (const child of this.children) child.disabled=true;
     },
   }]));
   document.getElementById=id=>nodes[id];
   const boardSource=source.slice(source.indexOf('// WHY a card needs you'),source.indexOf('function railRow('));
-  const board=runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`,{...panel,document});
+  const syncRoom=source.slice(source.indexOf('function syncWorkRoom()'),source.indexOf('function activeRoom()'));
+  const board=runInNewContext(`${rendering}\n${boardSource}\n${syncRoom}\n({renderTasks,acceptTaskPoll,resetTaskFilters,syncWorkRoom,snapshot:()=>taskSnapshot})`, {
+    ...panel, document, workRoom:room, activeRoom:()=>room, workLoop:{setRoom(){}},
+    showLoading() { nodes.tasks.innerHTML = ""; nodes.attention.innerHTML = ""; },
+  });
   const row={task_id:'north::'+wi,fleet:'north / web',title:'Review release',state:'queued',attention:false};
   const env=tasks=>({state:'ok',data:{tasks}});
   board.renderTasks(env([row]));
+  return {board, document, nodes, env, row, selectRoom: value => { room = value; }};
+}
+
+for (const change of ['same', 'lane', 'removed', 'source', 'unavailable', 'hidden', 'disabled', 'elsewhere', 'modal',
+    'record-open', 'record-lane', 'record-closed', 'record-peer', 'record-reset', 'record-unavailable', 'record-elsewhere'])
+test(`task board refresh preserves exact keyboard position without stealing focus: ${change}`, () => {
+  const watchRecord = change.startsWith('record');
+  const {board, document, nodes, env, row} = taskBoardFocusHarness(change);
   const original=nodes.tasks.children[0]; original.disabled=false;original.focus();
+  if (watchRecord) { original.record.open = change !== 'record-closed'; original.summary.focus(); }
   const outside={id:change==='modal'?'task-detail-close':'work-body'};
-  if (['elsewhere','modal'].includes(change)) document.activeElement=outside;
+  if (['elsewhere','modal','record-elsewhere'].includes(change)) document.activeElement=outside;
+  if (change === 'record-reset') { board.resetTaskFilters(); assert.equal(original.record.open, false); }
   if (change==='hidden') nodes.tasks.hidden=true;
   const peer={...row,task_id:change==='source'?'south::'+wi:row.task_id,fleet:'south / web'};
-  board.renderTasks(change==='unavailable'?{state:'unavailable'}:env(['removed','source'].includes(change)?[peer]
-    : [peer,{...row,attention:change==='lane'}]));
+  board.renderTasks(['unavailable','record-unavailable'].includes(change)?{state:'unavailable'}:env(['removed','source','record-peer'].includes(change)?[peer]
+    : [peer,{...row,attention:['lane','record-lane'].includes(change)}]));
+  if (watchRecord) {
+    const buttons = [...nodes.attention.children, ...nodes.tasks.children];
+    const matching = buttons.find(button => button.dataset.taskFleet === row.fleet);
+    const other = buttons.find(button => button.dataset.taskFleet === peer.fleet);
+    if (other) assert.equal(other.record.open,false);
+    if (matching) assert.equal(matching.record.open,!['record-closed','record-reset'].includes(change));
+    const expected = change === 'record-elsewhere' ? outside : ['record-peer','record-reset','record-unavailable'].includes(change) ? nodes.tasks : matching.summary;
+    assert.equal(document.activeElement,expected);
+    return;
+  }
   if (['elsewhere','modal'].includes(change)) assert.equal(document.activeElement,outside);
   else if (['removed','source','unavailable','disabled'].includes(change)) {
     assert.equal(document.activeElement,nodes.tasks); assert.equal(nodes.tasks.tabIndex,-1);
@@ -743,4 +1192,182 @@ test(`task board refresh preserves exact keyboard position without stealing focu
     assert.notEqual(document.activeElement,original);
     assert.equal(document.activeElement.dataset.taskFleet,row.fleet);
   }
+});
+
+for (const outcome of ['returns', 'initially-unavailable', 'refused', 'focus-moved', 'room-changed', 'session-paused'])
+test(`a task record whose source is still checking: ${outcome}`, () => {
+  const {board, document, nodes, row, selectRoom} = taskBoardFocusHarness();
+  const peer = {...row, task_id:'south::' + wi, fleet:'south / web'};
+  const reply = (tasks, status, state = 'ok') => ({state, data:{tasks,
+    sources:[{key:'north',state:status}, {key:'south',state:'ok'}]}});
+  const opened = nodes.tasks.children[0];
+  opened.record.open = true;
+  opened.summary.focus();
+  const read = {};
+  board.acceptTaskPoll(outcome === 'initially-unavailable' ? reply([], 'checking', 'unavailable') : reply([peer], 'checking'), false, read);
+  assert.ok(!nodes.tasks.children.some(button => button.dataset.taskOpen === row.task_id));
+  assert.equal(document.activeElement, nodes.tasks);
+  const outside = {id:'new-focus'};
+  if (outcome === 'focus-moved') document.activeElement = outside;
+  if (outcome === 'room-changed') {
+    selectRoom('another room');
+    assert.equal(board.syncWorkRoom(), true);
+    assert.equal(board.snapshot(), null, 'an implicit room change retires the filter snapshot');
+  }
+  if (outcome === 'session-paused') board.resetTaskFilters();
+  if (outcome === 'refused') {
+    board.acceptTaskPoll(reply([peer], 'denied'), true, read);
+    assert.equal(nodes.tasks.children[0].record.open,false);
+  }
+  board.acceptTaskPoll(reply([row, peer], 'ok'), true, read);
+  const [restored, other] = nodes.tasks.children;
+  assert.equal(other.record.open, false);
+  assert.equal(restored.record.open, ['returns','initially-unavailable','focus-moved'].includes(outcome));
+  const expected = outcome === 'focus-moved' ? outside : restored.record.open ? restored.summary : nodes.tasks;
+  assert.equal(document.activeElement,expected);
+});
+
+// Merge gate (document 03): once a team is ready the frame shows this connected view, so every bot-written field it
+// draws must stay plain text. Each field carries markup; the rendered tag sequence must match a render of ordinary
+// words, no img, a, form or input is made from it, and its literal text is visible.
+const HOSTILE = '<img src=x onerror=1><a href="https://example.invalid">link</a><form><input></form>';
+const tagSequence = html => [...html.matchAll(/<\/?([a-zA-Z][\w-]*)/g)].map(m => m[0].toLowerCase());
+async function renderWorkingView(value) {
+  const made = [], byId = new Map();
+  class El {
+    constructor(tag = 'div', id = '') { this.tagName = tag.toUpperCase(); this.id = id; this.children = []; this.dataset = {}; this.attributes = {};
+      this.style = {setProperty(){}}; this.classList = {toggle(){}, add(){}, remove(){}, contains: () => false};
+      this.hidden = false; this.disabled = false; this.value = ''; this._html = ''; this._text = ''; this.isConnected = true; made.push(this); }
+    set innerHTML(v) { this._html = String(v); this._text = ''; this.children = []; } get innerHTML() { return this._html; }
+    set textContent(v) { this._text = String(v); this._html = ''; this.children = []; } get textContent() { return this._text; }
+    querySelectorAll() { return []; } querySelector() { return null; } addEventListener() {} removeEventListener() {}
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() { return this.parent?.children[this.parent.children.indexOf(this)+1] || null; }
+    contains(node) { return node === this || this.children.some(child => child.contains(node)); }
+    remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this),1); this.parent=null; }
+    insertBefore(row,next) { row.remove(); row.parent=this; this.children.splice(next===null ? this.children.length : this.children.indexOf(next),0,row); }
+    append(...nodes) { for (const n of nodes) this.children.push(...(n.tagName === '#FRAGMENT' ? n.children : [n])); }
+    appendChild(n) { this.append(n); return n; } replaceChildren(...n) { this.children = []; this._html = ''; this.append(...n); }
+    after() {} focus() {} scrollIntoView() {} closest() { return null; }
+    showModal() { this.open=true; } close() { this.open=false; }
+    setAttribute(k, v) { this.attributes[k] = String(v); } getAttribute(k) { return this.attributes[k] ?? null; } removeAttribute(k) { delete this.attributes[k]; }
+  }
+  const document = {activeElement: null, documentElement: new El('html'), body: new El('body'), querySelectorAll: () => [], addEventListener() {},
+    getElementById: id => { if (!byId.has(id)) byId.set(id, new El('div', id)); return byId.get(id); },
+    createElement: tag => new El(tag), createDocumentFragment: () => new El('#fragment')};
+  const at = '2026-01-01T00:00:00Z', team = 'north / team', teamUid = 'north::fleet_' + 'b'.repeat(32);
+  const lead = {uid: 'north::actor_' + 'a'.repeat(32), alias: 'north::bot:team/lead', short: value('bot name'), fleet: team, kind: 'actor', last_seen: at, provisional: false};
+  const presence = {state: 'ok', data: {sources: [{key: 'north', state: 'ok', sampler_available: true, provenance: {checked_at: at}}], bots: [{alias: lead.alias, live: 'up', presence: 'working'}]}};
+  const display = await import(new URL('../claudlobby/plane/ui/workspace-display.js', import.meta.url));
+  const tail = source.slice(source.indexOf('function activeRoom()'), source.indexOf('const ownerSession'))
+    + source.slice(source.indexOf('function roomBotPanel('));
+  const view = runInNewContext(`${source.slice(0, source.indexOf('let trustTimer =')).replace(/^import .*;\n/gm, '')}\n${tail}\n`
+    + '({renderFleet,renderChannel,renderTasks,renderHeader,renderSummary,renderOverview,renderFleetTabs,renderAgentDirectory,openRoomBot,pushDebugRow,openRoomInfo,roomInfoClosed,'
+    + 'use(f,c){fleets=f;currentFleet=c;}})', {...panel, ...display, document, URL, Date, conversationTaskLink,
+    jget: async () => presence, createEventSource() {}, interactionApi: {dispose() {}}, localStorage: {getItem: () => null, setItem() {}},
+    workLoop: {canSelectMessageRecipient: () => false, selectMessageRecipient: () => false}, refreshEquipmentAction() {}, inspectBot() {},
+    setTimeout, clearTimeout, setInterval() {}, clearInterval() {}});
+  view.use([{alias: team, uid: teamUid, display_label: value('team name'), bots: 1, source_state: 'ok', connection_state: 'ready'}], team);
+  const message = (id, fields) => ({msg_id: `north::msg_${id.repeat(32)}`, message_class: 'chat', emitter: 'claudlobby.v1', command_type: null,
+    sender_alias: lead.alias, recipient_alias: 'human:owner', work_item_id: null, assignment_id: null, ingest_seq: 1, truncated: 0,
+    occurred_at: at, delivery: 'unconfirmed', delivery_state: null, tx: [], ...fields});
+  const markup = [], snapshot = () => markup.push(made.map(el => el._html).join('\n'), made.map(el => panel.esc(el._text)).join('\n'));
+  view.renderFleet({state: 'ok', data: {identities: [lead]}});
+  view.renderFleetTabs();
+  view.renderChannel({state: 'ok', data: {sources: [{key: 'north', state: 'ok'}], checkins_state: 'ok', threads: [
+    {key: 't1', work_item_id: null, title: 'Chat', latest_seq: 1, repo: null, task_events: [], messages: [message('4', {
+      sender_short: value('sender'), recipient_short: value('recipient'), body: value('raw body'), body_words: value('message body'),
+      delivery_state: value('delivery'), ingest_seq: value('message seq')})]},
+    {key: 't4', work_item_id: null, title: null, latest_seq: 4, task_events: [], messages: [message('6', {sender_short: 'lead', recipient_short: 'owner',
+      body: null, body_words: null, body_bytes: value('body bytes')})]},
+    {key: 't2', work_item_id: null, title: null, latest_seq: 2, task_events: [], messages: [message('5', {sender_short: 'lead', recipient_short: 'owner',
+      body: value('first line'), body_words: null, report: {state: 'captured', status: 'progress', percent: null, pr_role: 'authored',
+        pr_url: value('pr link'), artifacts: [value('artifact')], issues: [value('issue link')]}})]},
+    thread(value('nudge reason'))],
+    checkins: [{actor_uid: lead.uid, actor_alias: lead.alias, actor_short: value('checkin bot'), fleet: team, action: 'ask',
+      reason: value('checkin reason'), rationale: value('rationale'), occurred_at: at}]}});
+  for (const row of byId.get('channel').children.filter(row=>row.dataset.msgId)) {
+    view.openRoomInfo({target:{closest:selector=>selector==='.room-message' ? row : null}});
+    snapshot();
+    byId.get('room-message-info').close();
+    view.roomInfoClosed();
+  }
+  view.renderTasks({state: 'ok', data: {issue_count: value('issue count'), truncated: true, limit: value('task limit'), tasks: [{task_id: 'north::wi_' + '3'.repeat(32), fleet: team, title: value('task title'),
+    state: 'active', attention: true, attention_reason: ['escalated', 'nudged'], attention_question: value('question'), attention_by: value('asked by'),
+    attention_since: at, attention_act_reason: value('act reason'), nudged_at: at, nudged_by: value('nudged by'),
+    current_assignment: {assignee_short: value('assignee'), assignee_uid: lead.uid, expected_by: null, dispatch_message_id: 'm'},
+    delivery: {integrity: value('integrity')}, last_event: {event: value('last event'), occurred_at: at}, assignment_count: 1,
+    resolved: false, issues: [{code: value('issue code'), blocking: true}]}]}});
+  view.renderHeader({state: 'ok', data: {totals: {fleets: 1, bots: value('header bots'), working: value('working'), attention: value('need you'),
+    overdue: value('overdue'), provisional: value('unconfirmed'), live_poll: value('header poll'), recorder_gaps: [{label: value('recorder gap')}]},
+    coverage: {partial: true, reachable: value('reachable'), total: value('total')}, fleets: []}});
+  view.renderSummary({data: {coverage: {reachable: 1, total: 1}, sources: [{label: value('summary source'), state: 'ok', summary: {daemon_serving: true}, provenance: {}}]}});
+  const card = {alias: team, uid: teamUid, display_label: value('team name'), capture: value('capture'), open: value('open'),
+    attention: value('attention'), overdue: value('team overdue'), bots: value('team bots'), provisional: value('provisional'),
+    presence: {counts: {}, live_poll: value('overview poll')}, orphaned: value('orphaned'), orphaned_reason: value('orphaned reason', true),
+    newest_report_at: at, reports_24h: value('reports 24h'), last_activity_at: at};
+  view.renderOverview({state: 'ok', data: {fleets: [{...card, unacked: value('unacked'), acked_by: value('acked by'), acked_at: value('acked at', true)},
+    {...card, alias: 'north / other', uid: 'north::fleet_' + 'c'.repeat(32), unacked: null, unacked_reason: value('unacked reason', true)}],
+    sources: [{key: 'north', label: value('source label'), connection_state: 'ready', state: value('read state'), remediation: value('summary error')},
+      {key: 'east', label: 'East', connection_state: 'ready', state: 'ok', host: {spool_files: value('spool files'), daemon_serving: true}}]}});
+  view.pushDebugRow({ingested_at: at, family: value('debug family'), ingest_seq: value('debug seq')});
+  view.renderAgentDirectory({state: 'ok', data: {identities: [lead], sources: [{key: 'north', label: value('source label'), state: 'ok'},
+    {key: 'south', label: value('other source'), state: value('source state')}]}}, presence);
+  await view.openRoomBot(lead);
+  snapshot();
+  view.renderChannel({state: 'unavailable', remediation: value('channel error')});
+  view.renderTasks({state: 'unavailable', remediation: value('task error')});
+  snapshot();
+  return markup.join('\n');
+}
+test('bot-written text in the connected view is drawn as plain text: rooms, check-ins, tasks, roster, teams, summaries and errors', async () => {
+  // Attribute-only fields (titles) are checked as escaped attribute values; the rest must also be visible text.
+  const fields = new Set(), attributes = new Set();
+  const hostile = await renderWorkingView((name, attribute) => { (attribute ? attributes : fields).add(name); return `${HOSTILE}·${name}`; });
+  const plain = await renderWorkingView(name => `plain words·${name}`);
+  assert.deepEqual(tagSequence(hostile), tagSequence(plain), 'the same elements, whatever the text');
+  assert.doesNotMatch(hostile, /<(?:img|form|input)\b|<a href="https:\/\/example\.invalid"/i);
+  const text = visibleText(hostile);
+  assert.deepEqual([fields.size, attributes.size], [59, 3]);
+  for (const name of fields) assert.ok(text.includes(`${HOSTILE}·${name}`), `${name} is visible as its literal text`);
+  for (const name of attributes) assert.ok(hostile.includes(`title="${panel.esc(`${HOSTILE}·${name}`)}"`), `${name} is an escaped title`);
+});
+
+test('delivery status distinguishes an unsuccessful send from an unconfirmed one', () => {
+  const boardSource = source.slice(source.indexOf('// WHY a card needs you'), source.indexOf('function railRow('));
+  const nodes = Object.fromEntries(['attention', 'tasks', 'attn-count'].map(id => [id, {innerHTML: '', hidden: false}]));
+  const board = runInNewContext(`${rendering}\n${boardSource}\n({renderTasks})`, {
+    ...panel, document: {
+      getElementById: id => nodes[id], documentElement: {style: {setProperty() {}}},
+    },
+  });
+  const assignee = {assignee_short:'worker', expected_by:'2026-01-01T00:00:00Z'};
+  const row = {task_id:wi, fleet:'example', title:'Review the checklist', current_assignment:assignee,
+    state:'assigned', resolved:true, attention:true, attention_since:'2026-01-02T00:00:00Z'};
+  for (const [reason, label, advice, command] of [
+    ['send_failed', 'The send attempt failed', 'Open the task to see who is assigned.', 'task withdraw'],
+    ['never_activated', 'The send attempt is unconfirmed', 'Open the task to check its recorded delivery status.', 'task reassign'],
+  ]) {
+    for (const reasons of [[reason], ['escalated', reason, 'overdue']]) {
+      board.renderTasks({state:'ok', data:{tasks:[{...row, attention_reason:reasons}], issue_count:0, truncated:false}});
+      const card = nodes.attention.innerHTML;
+      const details = card.match(/<details class="task-record">([\s\S]*?)<\/details>/)?.[1];
+      assert.ok(details, 'recovery commands start in the closed Record details');
+      const shown = card.replace(/<details[\s\S]*?<\/details>/g, '');
+      assert.ok(shown.includes(label + ' —'));
+      assert.ok(shown.includes(advice));
+      assert.doesNotMatch(shown, /claudlobby --|never delivered/);
+      assert.ok(details.includes('Check the original message receipt before retrying delivery.'));
+      assert.ok(details.includes('claudlobby --json ' + command));
+      assert.equal(details.includes('assignment reschedule'), reasons.includes('overdue'));
+      assert.equal((details.match(/task reassign/g) || []).length,
+        reason === 'never_activated' || reasons.includes('overdue') ? 1 : 0);
+    }
+  }
+  board.renderTasks({state:'ok', data:{tasks:[{...row, attention_reason:['overdue']}], issue_count:0, truncated:false}});
+  const overdue = nodes.attention.innerHTML;
+  assert.ok(overdue.includes('assignment reschedule ASSIGNMENT_ID --expected-by'));
+  assert.doesNotMatch(overdue, /original message receipt|task withdraw/);
+  board.renderTasks({state:'ok', data:{tasks:[{...row, attention:false, attention_reason:null}], issue_count:0, truncated:false}});
+  assert.doesNotMatch(nodes.tasks.innerHTML, /claudlobby --|original message receipt/);
 });

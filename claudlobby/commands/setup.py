@@ -10,6 +10,7 @@ import shutil
 import tempfile
 
 from ..command_result import CommandFailure, CommandOutput
+from ..dotenv import _sync_parent, _write_config  # noqa: F401  (kept importable here)
 from ..setup_observations import RUNTIME_EXECUTABLES
 
 
@@ -104,17 +105,64 @@ def _authored_config(source: Path, fleet: str) -> bytes:
     return content
 
 
-def _template_config(template: str, fleet: str, repository: str | None, goal: str | None) -> bytes:
+def _local_project(value, *, forbidden=()) -> Path:
+    """One locally selected real directory, never a browser-supplied scope."""
+    if (not isinstance(value, str) or not value or len(value) > 2048 or not value.isprintable()
+            or any(char in value for char in "*?[]\\")):
+        raise CommandFailure(
+            "invalid_argument",
+            "local project requires an explicit absolute project directory without wildcard or escape characters",
+        )
+    path = Path(value)
+    home = Path.home().resolve()
+    protected = [(home / name).resolve() for name in (".claude", ".ssh", ".config", ".local", "Library", ".codex", ".agents", ".aws", ".gnupg")]
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    if configured:
+        protected.append(Path(configured).expanduser().resolve())
+    if (not path.is_absolute() or path.resolve() != path or not path.is_dir()
+            or path.is_symlink() or not path.is_relative_to(home) or path == home
+            or any(path.is_relative_to(other) or other.is_relative_to(path) for other in (*forbidden, *protected))):
+        raise CommandFailure("invalid_argument", "local project directory is absent, redirected or overlaps protected scope")
+    return path
+
+
+def _account_directory(value: str) -> Path:
+    """An explicit local profile choice; inspect its directory, never credentials."""
+    if (not isinstance(value, str) or not value or len(value) > 2048
+            or not value.isprintable() or any(char in value for char in "*?[]")):
+        raise CommandFailure("invalid_argument", "account directory must be one real absolute owned directory")
+    path = Path(value)
+    try:
+        valid = (path.is_absolute() and path.resolve(strict=True) == path and path.is_dir()
+                 and not path.is_symlink() and path.stat().st_uid == os.getuid())
+    except (OSError, RuntimeError):
+        valid = False
+    if not valid:
+        raise CommandFailure("invalid_argument", "account directory must be one real absolute owned directory")
+    return path
+
+
+def _template_config(template: str, fleet: str, repository: str | None, goal: str | None,
+                     *, project_directory: str | None = None, account_directory: str | None = None) -> bytes:
     """Materialize the one package-owned candidate; never use a source checkout."""
     import yaml
 
     from ..config import ScopeConfig, load_fleet_snapshot
     from ..resources import get_resources
 
-    if template != "revenue-web-app":
+    if template not in ("revenue-web-app", "local-project"):
         raise CommandFailure("invalid_argument", "invalid argument: unsupported team template")
+    if template == "local-project":
+        if repository is not None:
+            raise CommandFailure("invalid_argument", "local-project does not accept --repository")
+        project = _local_project(project_directory)
+    elif project_directory is not None:
+        raise CommandFailure("invalid_argument", "revenue-web-app does not accept --project-directory")
+    elif account_directory is not None:
+        raise CommandFailure("invalid_argument", "revenue-web-app does not accept --account-directory")
+    account = _account_directory(account_directory) if account_directory is not None else None
     parts = repository.split("/") if isinstance(repository, str) else []
-    if (len(parts) != 2
+    if template == "revenue-web-app" and (len(parts) != 2
             or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", parts[0])
             or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", parts[1])
             or parts[1] in (".", "..")):
@@ -123,7 +171,7 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
             or goal != goal.strip() or any(ord(char) < 32 or ord(char) == 127 for char in goal)):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires a single-paragraph --goal of 1–2000 characters")
     try:
-        source = get_resources().seeds / "examples/teams/revenue-web-app/fleet.yaml"
+        source = get_resources().seeds / f"examples/teams/{template}/fleet.yaml"
         if source.is_symlink() or not source.is_file():
             raise ValueError("missing template")
         document = yaml.safe_load(source.read_bytes())
@@ -131,8 +179,21 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
         body["name"] = fleet
         body["service_prefix"] = f"com.claudlobby.{fleet}"
         body["mission"] = f"Approved goal: {goal}. {body['mission']}"
-        scope = ScopeConfig(org=parts[0], repos=[repository])
-        body["defaults"]["scope"] = {"org": scope.org, "repos": scope.repos}
+        if template == "revenue-web-app":
+            scope = ScopeConfig(org=parts[0], repos=[repository])
+            body["defaults"]["scope"] = {"org": scope.org, "repos": scope.repos}
+        else:
+            project_path = str(project)
+            project_pattern = f"{project_path}/**"
+            body["defaults"]["external_paths"] = [{"path": project_pattern, "purpose": "Locally approved project"}]
+            # Claude Code anchors // at the filesystem root. Edit covers Write.
+            body["defaults"]["tool_permissions"]["allow"].append(f"Read(/{project_pattern})")
+            engineer_permissions = body["bots"]["engineer"].setdefault("tool_permissions", {})
+            engineer_permissions.setdefault("allow", []).append(f"Edit(/{project_pattern})")
+            if account is not None:
+                body["accounts"]["default"] = str(account)
+            for bot in body["bots"].values():
+                bot["mounts"] = {"project": project_path}
         content = yaml.safe_dump(document, sort_keys=False, allow_unicode=True).encode("utf-8")
         load_fleet_snapshot(source, content, None)
         return content
@@ -160,14 +221,6 @@ def _flat_destination(root: Path, fleet: str) -> Path:
                              "no flat declaration written",
                              hint=f"edit {observed / 'fleet.yaml'} in place, review the authored changes, then use host update apply")
     return flat / "fleet.yaml"
-
-
-def _sync_parent(path: Path) -> None:
-    parent_fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(parent_fd)
-    finally:
-        os.close(parent_fd)
 
 
 def _copy_config(content: bytes, destination: Path, *, replace: bool) -> tuple[bool, bytes | None, list[Path]]:
@@ -214,27 +267,6 @@ def _restore_config(destination: Path, written: bytes, prior: bytes | None, crea
         return "restore_failed"
 
 
-def _write_config(destination: Path, content: bytes, *, replace: bool) -> None:
-    fd, name = tempfile.mkstemp(prefix=".fleet-yaml-", dir=destination.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, 0o600)
-        if replace:
-            os.replace(temporary, destination)
-        else:
-            try:
-                os.link(temporary, destination)
-            except FileExistsError as exc:
-                raise CommandFailure("conflict", "conflict: fleet configuration changed while setup was preparing") from exc
-        _sync_parent(destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def _fleet_setup(args) -> CommandOutput:
     from ..git_update import UpdateError, UpdateStore, _prepare_update_locked, apply_or_continue
     from ..resources import get_resources
@@ -251,44 +283,52 @@ def _fleet_setup(args) -> CommandOutput:
     if installation is None or installation.data_root != root:
         raise CommandFailure("release_mismatch", "fleet setup requires this data root's managed Git CLI")
     hint = "inspect the original operation with host update status; resume it with host update continue"
-    changed, prior, created = False, None, []
-    destination = None
     declaration = "unchanged"
     prepared_request = None
     try:
         # Serialize declaration authoring with update preparation. An original
         # pending operation must never be retargeted by reading new setup input.
         with UpdateStore(installation) as store:
+            record = store.load()
+            if record is not None:
+                raise CommandFailure("conflict", "fleet setup refuses an existing update operation", hint=hint)
+            if os.path.lexists(root / "state/config.json"):
+                raise CommandFailure("conflict", "fleet setup supports only the first installation")
+            template = getattr(args, "template", None)
+            if template is not None:
+                if args.config is not None:
+                    raise CommandFailure("invalid_argument", "invalid argument: --config and --template are mutually exclusive")
+                project = getattr(args, "project_directory", None)
+                if template == "local-project":
+                    _local_project(project, forbidden=(root, installation.directory, Path(args.install_directory).resolve()))
+                content = _template_config(template, args.fleet, getattr(args, "repository", None), getattr(args, "goal", None),
+                                           **({"project_directory": project} if project is not None else {}),
+                                           **({"account_directory": args.account_directory} if getattr(args, "account_directory", None) is not None else {}))
+            else:
+                if any(getattr(args, key, None) is not None for key in ("repository", "goal", "project_directory")):
+                    raise CommandFailure("invalid_argument", "invalid argument: --repository and --goal require --template")
+                source = Path(args.config).expanduser().resolve(strict=True)
+                content = _authored_config(source, args.fleet)
+            destination = _flat_destination(root, args.fleet)
+            if template is not None and os.path.lexists(destination.parent / "projects.yaml"):
+                raise CommandFailure("conflict", "template target has an existing project declaration; use authored --config")
+            changed, prior, created = _copy_config(content, destination, replace=args.replace_config)
+            declaration = "retained" if changed else "unchanged"
             try:
-                record = store.load()
-                if record is not None:
-                    raise CommandFailure("conflict", "fleet setup refuses an existing update operation", hint=hint)
-                if os.path.lexists(root / "state/config.json"):
-                    raise CommandFailure("conflict", "fleet setup supports only the first installation")
-                template = getattr(args, "template", None)
-                if template is not None:
-                    if args.config is not None:
-                        raise CommandFailure("invalid_argument", "invalid argument: --config and --template are mutually exclusive")
-                    content = _template_config(template, args.fleet, getattr(args, "repository", None), getattr(args, "goal", None))
-                else:
-                    if getattr(args, "repository", None) is not None or getattr(args, "goal", None) is not None:
-                        raise CommandFailure("invalid_argument", "invalid argument: --repository and --goal require --template")
-                    source = Path(args.config).expanduser().resolve(strict=True)
-                    content = _authored_config(source, args.fleet)
-                destination = _flat_destination(root, args.fleet)
-                if template is not None and os.path.lexists(destination.parent / "projects.yaml"):
-                    raise CommandFailure("conflict", "template target has an existing project declaration; use authored --config")
-                changed, prior, created = _copy_config(content, destination, replace=args.replace_config)
                 record = _prepare_update_locked(store, target=package.source_revision,
                     initialization={"directory": str(Path(args.install_directory).expanduser()),
                                     "manifests": [str(destination)]}, prepare_only=True)
-                prepared_request = record["request_id"]
-                result = {"update": record, "dispatch": "prepared"}
             except BaseException:
-                # Rollback belongs to this same lock, before any original record exists.
-                if changed and destination is not None and store.load() is None:
+                # This was a fresh operation. Recover its record, or roll back
+                # this run's write, before releasing the original lock.
+                retained = store.load()
+                if retained is not None:
+                    prepared_request = retained["request_id"]
+                elif changed:
                     declaration = _restore_config(destination, content, prior, created)
                 raise
+            prepared_request = record["request_id"]
+            result = {"update": record, "dispatch": "prepared"}
         if not getattr(args, "plan_only", False):
             result = apply_or_continue(installation, expected_request_id=prepared_request)
     except BaseException as exc:

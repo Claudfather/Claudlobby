@@ -325,6 +325,10 @@ class ProjectConfig:
     # Unrecognized top-level keys, preserved verbatim so the validator can
     # warn on them (metrics: lives here — reserved for the metrics plan).
     raw: dict[str, Any] = field(default_factory=dict)
+    # The local folder of a project derived from a bot's `project` mount
+    # (derive_projects). Never read from projects.yaml. Such a project has no
+    # repos: the folder, not a repo, is what work in it touches.
+    directory: str | None = None
 
     @property
     def env_slug(self) -> str:
@@ -456,7 +460,8 @@ def _qualified_repo(repo: str, org: str | None) -> str:
 
 
 def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
-    """One project per repo any bot declares in `scope.repos`, tier `review`.
+    """One project per repo any bot declares in `scope.repos`, and one per
+    folder any bot mounts as `project`, all at tier `review`.
 
     The fallback when a fleet ships no projects.yaml. A declared projects.yaml
     REPLACES this wholesale — never a merge: a half-declared registry is a
@@ -506,15 +511,64 @@ def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
             key = f"{base}-{n}"
         claims[key] = repo
 
-    return {
+    projects = {
         slug: ProjectConfig(
             key=slug,
             title=repo,
             repos=[repo],
             validation=ProjectValidationConfig(tier="review"),
         )
-        for slug, repo in sorted(claims.items())
+        for slug, repo in claims.items()
     }
+
+    # A bot's `project` mount is the folder a person approved for local work
+    # (the local-project team template writes it for every bot). Without a
+    # project for it, the lead has nothing declared to admit work against, and
+    # someone using only the website cannot write projects.yaml. Repo keys are
+    # claimed first, so a fleet that mounts no `project` keeps exactly the
+    # keys it had; a folder whose name is taken gets the next free number.
+    folders = {
+        folder
+        for bot in bots.values()
+        if (folder := project_mount_folder(bot.mounts.get("project"))) is not None
+    }
+    for folder in sorted(folders):
+        base = _slugify_repo_part(os.path.basename(folder)) or "project"
+        key, n = base, 2
+        while key in projects:
+            key, n = f"{base}-{n}", n + 1
+        projects[key] = ProjectConfig(
+            key=key,
+            # The title renders into the lead's Projects table, which refuses
+            # a newline or a pipe; such a folder is named by its key instead.
+            title=key if "\n" in folder or "|" in folder else folder,
+            directory=folder,
+            validation=ProjectValidationConfig(tier="review"),
+        )
+    return dict(sorted(projects.items()))
+
+
+def project_mount_folder(target: Any) -> str | None:
+    """A bot's `project` mount as its derived project names the folder.
+
+    `~` is expanded as the composer expands a mount target, then the path is
+    normalised, so two spellings of one folder are one project.
+    """
+    if not isinstance(target, str) or not target.strip():
+        return None
+    return os.path.normpath(os.path.expanduser(target))
+
+
+def derived_project_sources(projects: dict[str, ProjectConfig]) -> list[str]:
+    """The bot fields a derived registry came from, as its composed labels name them.
+
+    A registry derived from repos alone keeps the `scope.repos` label it has
+    always had, so an unchanged fleet composes unchanged text. An empty
+    registry also answers `scope.repos`; no label is composed for it.
+    """
+    folders = any(p.directory is not None for p in projects.values())
+    repos = any(p.directory is None for p in projects.values())
+    return (["scope.repos"] if repos or not folders else []) + (["mounts.project"] if folders else [])
 
 
 def load_projects(projects_yaml: Path) -> dict[str, ProjectConfig]:
@@ -1044,8 +1098,8 @@ def telegram_channel_rel(handle: str) -> str:
     definition behind its consumers (#1786), which need it in two forms.
     ``bot.conf`` exports it as ``$HOME/<this>`` for the shell to expand, and that
     exact KEY=VALUE is a contract lib-common's poller-ownership check greps for
-    (#976); ``access.json``, ``fleet_alert_sender_state_dir`` and
-    ``manager_alert_target`` take it absolute, as ``Path.home() / <this>``."""
+    (#976); ``access.json`` and ``fleet_alert_sender`` take it absolute, as
+    ``Path.home() / <this>``."""
     return f".claude/channels/telegram-{handle}"
 
 
@@ -1076,25 +1130,82 @@ def telegram_handle(bot: BotConfig) -> str | None:
     return None
 
 
-def manager_alert_target(fleet: FleetConfig) -> tuple[str, str] | None:
-    """The fleet manager's own Telegram chat and sender, or None (#2654).
+@dataclass(frozen=True)
+class AlertSender:
+    """The bot a fleet alert to one chat is sent as, and its channel state dir (#3127)."""
 
-    Where a fleet alert goes when the fleet declares no ``fleet_pulse``
-    escalation pair: the chat the manager is composed with (its
-    ``telegram.chat_id``, else ``telegram_group_chat_id``, as
-    ``_bot_template_context`` writes it into its ``bot.conf``) and the manager's
-    own channel state dir. A bot's own chat is one it is in, as
-    ``_bot_with_own_chat`` takes it, so the two are one pair from one source
-    (#1771). Nothing here reads a token: tg-post reads the manager's from that
-    dir, as for a declared pair. None when the manager is not a channel bot or
-    has no chat.
+    bot_id: str
+    state_dir: str
+    #: Empty when the fleet manager sends; else why it does not, for the line saying so.
+    manager_why: str = ""
+
+
+def _own_chat(fleet: FleetConfig, bot: BotConfig) -> str:
+    """The chat a bot is composed with: its ``telegram.chat_id``, else the fleet chat."""
+    return str(bot.telegram.chat_id or fleet.telegram_group_chat_id or "")
+
+
+#: The file in a channel state dir that tg-post reads the bot's token from
+#: (lib-common's ``channel_state_token``).
+CHANNEL_TOKEN_FILE = ".env"
+
+
+def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
+                       require_token_file: bool = False) -> AlertSender | None:
+    """The bot that sends this fleet's alerts to ``chat``, or None when none can (#3127).
+
+    The rule lib-common's ``_bot_with_own_chat`` applies when it sends, read from
+    the configuration: a bot can be paired with the chat when it is a channel bot
+    whose own chat (``_own_chat``) is ``chat``, since a bot's own chat is one it is
+    in (#1771). Of those, the fleet manager first and then the others by bot id,
+    the sender is the first whose channel state dir holds ``CHANNEL_TOKEN_FILE``
+    (looked for only with ``require_token_file``, never read), else the first.
+    Without it, as at generate time, where no channel dir is there to look at,
+    the manager sends whenever it can be paired.
     """
-    bot = fleet.bots[fleet.manager]
-    handle = telegram_handle(bot)
-    chat = bot.telegram.chat_id or fleet.telegram_group_chat_id
-    if handle is None or not chat:
+    if not chat:
         return None
-    return str(chat), str(Path.home() / telegram_channel_rel(handle))
+    manager = fleet.manager
+    fit: list[tuple[str, str]] = []
+    manager_why = ""
+    for bot_id in [manager, *sorted(b for b in fleet.bots if b != manager)]:
+        bot = fleet.bots[bot_id]
+        handle = telegram_handle(bot)
+        if handle is None:
+            why = "is not a Telegram channel bot"
+        elif _own_chat(fleet, bot) != str(chat):
+            why = "is not in this alert chat: its own chat is another, or none"
+        else:
+            fit.append((bot_id, str(Path.home() / telegram_channel_rel(handle))))
+            continue
+        if bot_id == manager:
+            manager_why = f"{manager} {why}"
+    if not fit:
+        return None
+    bot_id, state_dir = next(
+        (pair for pair in fit if not require_token_file
+         or os.path.isfile(os.path.join(pair[1], CHANNEL_TOKEN_FILE))), fit[0])
+    why = "" if bot_id == manager else manager_why or (
+        f"the channel state dir of {manager} holds no {CHANNEL_TOKEN_FILE}, "
+        "where tg-post reads the token")
+    return AlertSender(bot_id, state_dir, why)
+
+
+def manager_alert_target(fleet: FleetConfig, *, require_token_file: bool = False,
+                         ) -> tuple[str, AlertSender] | None:
+    """Where a fleet alert goes with no ``fleet_pulse`` pair, and who sends it, or None.
+
+    The chat the manager is composed with (``_own_chat``: its ``telegram.chat_id``,
+    else ``telegram_group_chat_id``, as ``_bot_template_context`` writes it into
+    its ``bot.conf``, #2654), sent as ``fleet_alert_sender`` picks: the manager's
+    own bot when it can send there, else the first other channel bot in that chat
+    (#3127). Chat and sender are one pair from one source (#1771). Nothing here
+    reads a token: tg-post reads the sender's from its dir, as for a declared
+    pair. None when the manager has no chat, or no channel bot is in it.
+    """
+    chat = _own_chat(fleet, fleet.bots[fleet.manager])
+    sender = fleet_alert_sender(fleet, chat, require_token_file=require_token_file)
+    return None if sender is None else (chat, sender)
 
 
 # ----------------------------------------------------------------------

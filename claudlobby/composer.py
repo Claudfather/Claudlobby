@@ -44,6 +44,7 @@ from .config import (
     DEFAULT_SESSION_RESUME_COMMAND,
     BotConfig,
     FleetConfig,
+    derived_project_sources,
     load_fleet,
     load_host_boot,
     load_host_jobs,
@@ -699,29 +700,6 @@ def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -
     return set(enabled)
 
 
-def fleet_alert_sender_state_dir(fleet: FleetConfig) -> str | None:
-    """The channel state dir that SENDS a fleet timer's alerts, or None (#1771).
-
-    A fleet timer's alert goes to the fleet chat, so its sender must be a bot IN
-    that chat: a declared channel bot whose own chat (its ``telegram.chat_id``,
-    else the fleet chat) is the fleet chat. The runtime picks the sender itself
-    when it sends (``_bot_with_own_chat``, lib-common.sh); the validator calls
-    this at generate time, because None — no such bot — means those alerts will
-    be refused.
-    """
-    chat = fleet.telegram_group_chat_id
-    if not chat:
-        return None
-    for bot_id in sorted(fleet.bots):
-        bot = fleet.bots[bot_id]
-        handle = telegram_handle(bot)
-        if handle is None:
-            continue
-        if str(bot.telegram.chat_id or chat) == str(chat):
-            return str(Path.home() / telegram_channel_rel(handle))
-    return None
-
-
 GITCONFIG_FILENAME = ".gitconfig"
 # The bot's own clauDNA root, relative to BOT_DIR (#2145 F14). Readers that need a bot's
 # store build it from bot_runtime(b) / CLAUDNA_STATE_SUBDIR, never from bot.conf's
@@ -1080,7 +1058,9 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         "",
         "# Claude Code config dir (multi-account support)",
     ]
-    if bot.account != "default":
+    # A custom default needs the same selector as a named account. Leave the
+    # conventional default unset: Claude distinguishes implicit and explicit dirs.
+    if bot.account != "default" or config_dir != str(Path.home() / ".claude"):
         lines.append(f"CLAUDE_CONFIG_DIR={_shq(config_dir)}")
     else:
         lines.append(f"# CLAUDE_CONFIG_DIR={_shq(config_dir)}  # default account")
@@ -1272,7 +1252,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     if fleet.projects:
         lines.append("")
         source = (
-            "derived from scope.repos"
+            "derived from " + " and ".join(derived_project_sources(fleet.projects))
             if fleet.projects_derived
             else "projects.yaml"
         )
@@ -1611,8 +1591,12 @@ def _scheduler_tool_path(paths: Paths | None = None) -> str:
     The selected release console directory comes first; ambient executables
     cannot override its CLI. Other tool directories preserve their ordering.
     """
-    home = Path.home()
     installation = paths.package.installation if paths is not None else None
+    managed = None
+    if installation is not None:
+        from .installation import managed_browser_environment
+        managed = managed_browser_environment(installation)
+    home = Path(managed["HOME"]) if managed is not None else Path.home()
     cli = selected_cli(installation=installation) if installation is not None else selected_cli()
     segments = [
         str(cli.parent),
@@ -1627,6 +1611,9 @@ def _scheduler_tool_path(paths: Paths | None = None) -> str:
         segments.append(
             "/opt/homebrew/bin" if Path("/opt/homebrew").is_dir() else "/usr/local/bin"
         )
+    if managed is not None:
+        # This directory contains only Python/Git/tmux/jq, never claude.
+        segments.insert(1, managed["PATH"].split(":", 1)[0])
     return ":".join(segments)
 
 
@@ -2340,6 +2327,7 @@ def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
         teams=teams,
         projects=projects,
         projects_derived=fleet.projects_derived,
+        projects_sources=derived_project_sources(fleet.projects),
         fleet_mission_extra=fleet_mission_extra,
         org_structure=org_structure,
         privilege_runners=privilege_runners,
@@ -3903,6 +3891,7 @@ def _scaffold_env_merge(
     existing_keys: set[str] = set()
     existing_content = ""
     rewrote_stub = False
+    dotenv.refuse_unsafe_destination(env_path)
     if env_path.is_file():
         existing_content = env_path.read_text()
         existing_keys = set(dotenv.read(env_path).keys())
@@ -3944,7 +3933,7 @@ def _scaffold_env_merge(
         if ev.name not in existing_keys
     ]
     if not new_vars and existing_content and not rewrote_stub:
-        env_path.chmod(0o600)
+        env_path.chmod(dotenv._kept_mode(env_path))  # the writer's rule: 0644 becomes 0600, 0400 stays
         _log.debug("%s: up to date", env_path.name)
         if log is not None:
             log(f"  {env_path.name}: up to date")
@@ -3976,8 +3965,9 @@ def _scaffold_env_merge(
             else:
                 lines.append(f"export {ev.name}=")
 
-    env_path.write_text("\n".join(lines) + "\n")
-    env_path.chmod(0o600)
+    dotenv._write_config(
+        env_path, ("\n".join(lines) + "\n").encode("utf-8"), replace=True, prefix=".env.tmp-"
+    )
     if new_vars:
         new_names = ", ".join(ev.name for ev in new_vars)
         msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
@@ -4077,6 +4067,27 @@ def scaffold_env_files(fleet: FleetConfig, paths: Paths, log=None) -> None:
                 f"(a stub here would blank it); set it in the {ev.default_tier} .env"
             )
 
+    # The bots whose own .env gets stubs. A var whose equipment a bot attaches
+    # ITSELF goes only to that bot. One with no attaching bot is fleet-wide
+    # equipment carrying a per-bot value (a Telegram token: one BotFather bot
+    # per bot) and still goes to every bot, as before.
+    bot_targets = []
+    if bot_vars:
+        for bot_name in fleet.bots:
+            mine = [
+                ev
+                for ev in bot_vars
+                if not ev.bot_attached or bot_name in ev.bot_attached
+            ]
+            if mine:
+                bot_targets.append((bot_name, mine))
+
+    # Refuse an unsafe destination before any .env is written, as env migrate does.
+    if paths.fleet_dir:
+        dotenv.refuse_unsafe_destination(paths.fleet_dir / ".env")
+    for bot_name, _ in bot_targets:
+        dotenv.refuse_unsafe_destination(paths.bot_runtime(bot_name) / ".env")
+
     if paths.fleet_dir:
         # Guarded exactly as the bot tier is (#1206). start-bot.sh sources the
         # fleet tier AFTER $HOME/.env and the repo-root .env, so an empty fleet
@@ -4092,7 +4103,7 @@ def scaffold_env_files(fleet: FleetConfig, paths: Paths, log=None) -> None:
             provided_upstream=_upstream_env_names(paths, for_tier="fleet"),
         )
 
-    if bot_vars:
+    if bot_targets:
         # Vars already carrying a real value upstream must not be re-stubbed live
         # at the bot tier — start-bot.sh sources the bot tier last, so an empty
         # export would win over the operator's actual value. Unchanged, and it
@@ -4100,18 +4111,7 @@ def scaffold_env_files(fleet: FleetConfig, paths: Paths, log=None) -> None:
         # the most specific tier there is, where a bare stub outranks every
         # other assignment of that key on the machine.
         upstream = _upstream_env_names(paths)
-        for bot_name in fleet.bots:
-            # A var whose equipment this bot attaches ITSELF goes only here. One
-            # with no attaching bot is fleet-wide equipment carrying a per-bot
-            # value (a Telegram token: one BotFather bot per bot) and still goes
-            # to every bot, as before.
-            mine = [
-                ev
-                for ev in bot_vars
-                if not ev.bot_attached or bot_name in ev.bot_attached
-            ]
-            if not mine:
-                continue
+        for bot_name, mine in bot_targets:
             _scaffold_env_merge(
                 paths.bot_runtime(bot_name) / ".env",
                 f"# Bot environment for: {bot_name}",
@@ -4356,6 +4356,33 @@ def _interval_phase_s(interval_s: int, slot: tuple[int, int]) -> int:
     return index * (min(interval_s, _INTERVAL_SPREAD_S) // slots)
 
 
+# A plain time of day in an OnCalendar= expression: HH:MM or HH:MM:SS.
+_CALENDAR_TIME = re.compile(r"(\d{1,2}):([0-5]\d)(:\d{2})?")
+
+
+def _calendar_in_slot(expression: str, index: int) -> str:
+    """*expression* one minute later for each slot before *index*.
+
+    A calendar job that declares ``slot: true`` takes its owner's slot
+    (``_host_timer_slot``) as an anchored interval job does, so the copies
+    every fleet composes are each due in their own minute. Slot 0 keeps the
+    declared expression. Only one plain time of day moves, and only within its
+    day: any other expression, or a copy that would pass midnight, keeps its
+    declared form.
+    """
+    tokens = expression.split()
+    found = [(at, match) for at, token in enumerate(tokens)
+             if (match := _CALENDAR_TIME.fullmatch(token))]
+    if not index or len(found) != 1:
+        return expression
+    ((at, match),) = found
+    moved = int(match[1]) * 60 + int(match[2]) + index
+    if moved >= 24 * 60:
+        return expression
+    tokens[at] = f"{moved // 60:02d}:{moved % 60:02d}{match[3] or ''}"
+    return " ".join(tokens)
+
+
 def _resolve_timer_schedule(timer_cfg: dict, merged_defaults: dict,
                             slot: tuple[int, int] | None = None, second: int | None = None) -> dict:
     """Resolve timer scheduling from config.
@@ -4376,10 +4403,15 @@ def _resolve_timer_schedule(timer_cfg: dict, merged_defaults: dict,
     ``phase`` for its slot (``_interval_phase_s``). A past OnBootSec= or
     OnStartupSec= point fires a timer at once (systemd.timer(5)). An activation
     counts every OnActiveSec= from its last daemon-reload, and every
-    daemon-reload re-arms OnActiveSec= for a waiting timer.
+    daemon-reload re-arms OnActiveSec= for a waiting timer. A calendar job that
+    declares ``slot`` moves one minute later for each slot before its own
+    (``_calendar_in_slot``).
     """
     if "schedule" in timer_cfg:
-        return {"type": "calendar", "expression": timer_cfg["schedule"]}
+        expression = timer_cfg["schedule"]
+        if slot is not None and timer_cfg.get("slot"):
+            expression = _calendar_in_slot(expression, slot[0])
+        return {"type": "calendar", "expression": expression}
     seconds = int(timer_cfg.get("interval", 300))
     if "interval_from" in timer_cfg:
         ref = timer_cfg["interval_from"]
@@ -4435,6 +4467,7 @@ def _write_job_failed_template(timers_dir: Path, prefix: str, fleet_name: str, p
     no [Install] section: only OnFailure= starts it.
     """
     environment = native_environment(paths)
+    environment.pop("PATH", None)
     argv = [environment["CLAUDLOBBY_CLI"], "--root", environment["CLAUDLOBBY_ROOT"],
             "--fleet", fleet_name, "fleet", "notify", "--level", "alert",
             "--event", JOB_FAILED_EVENT]
@@ -4523,6 +4556,7 @@ def _write_service_units(
         raise source_findings_error(_svc_id, _svc_findings)
 
     environment = native_environment(paths)
+    environment.pop("PATH", None)
     command = None
     resident_cli = {
         "plane-daemon": ("plane-daemon.sh", "serve", (("PLANE_SOCKET", "--socket"),
@@ -4697,6 +4731,7 @@ def _write_timer_units(
 
     scope = fleet_name if fleet_name is not None else "host"
     environment = native_environment(paths)
+    environment.pop("PATH", None)
     script_expanded = script
     for key, value in environment.items():
         script_expanded = script_expanded.replace("${" + key + "}", value)

@@ -1,6 +1,6 @@
-import { runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
-import { createPermissionPanel } from "./permission-panel.js";
-import { esc, ago, stateBlock } from "./panel-state.js";
+import { validViewerActorUid, runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
+import { createPermissionPanel, taskPermissionSummary } from "./permission-panel.js";
+import { esc, ago, graphemePrefix, stateBlock } from "./panel-state.js";
 
 // One presentation for direct and embedded Plane. No transport is constructed
 // here: the default read-only client never supplies a write capability.
@@ -11,6 +11,17 @@ import { esc, ago, stateBlock } from "./panel-state.js";
 const LINK_TASK = /^(?:([a-z][a-z0-9-]*)::)?wi_[0-9a-f]{32}$/;
 const LINK_FLEET = /^(?:([a-z][a-z0-9-]*)::)?fleet_[0-9a-f]{32}$/;
 const LINK_HOST = /^(?:([a-z][a-z0-9-]*)::)?host_[0-9a-f]{32}$/;
+const LEGACY_TASK_RETURN_KEY = "claudlobby:last-task:v1";
+const TASK_RETURN_KEY = "claudlobby:last-task:v2";
+const BARE_TASK_ID = /^wi_[0-9a-f]{32}$/;
+const taskDetailURL = (id, fleet) => `/api/tasks/${encodeURIComponent(id)}?fleet=${encodeURIComponent(fleet)}`;
+async function taskReturnDigest(identity) {
+  try {
+    const input = new TextEncoder().encode(TASK_RETURN_KEY + "\0" + identity);
+    const bytes = await globalThis.crypto.subtle.digest("SHA-256", input);
+    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  } catch { return null; }
+}
 export function conversationTaskLink(thread) {
   const link = thread?.task_link;
   if (!link || typeof thread.key !== "string" || !thread.key || thread.key.length > 240
@@ -23,13 +34,14 @@ export function conversationTaskLink(thread) {
   return link;
 }
 
-export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {} }) {
+export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {}, onMessageRecipientActivate }) {
   const root = document.getElementById("work-loop");
   const dialog = document.getElementById("task-detail");
+  const readOnlyWorkspaceEntry = api.readOnlyWorkspaceEntry === true;
   let storage;
   try { storage = sessionStorage; } catch { storage = null; }
   const state = new ActionState(storage);
-  const permissions = createPermissionPanel({api,storage});
+  const permissions = createPermissionPanel({api, storage, onSummaryChange: paintPermissionSummary});
   const contextsByKind = new Map(), checkingReceipts = new Set();
   const actionRefreshEpochs = new Map(), deniedContexts = new Set(), checkingTaskContexts = new Set();
   const deniedNote = 'Action access is not authorized for this team. Reading remains available. The host owner must approve action access.';
@@ -45,49 +57,171 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let conversation = null;
   let selected = null, target = null, kind = "message", sending = false, inFlightRequest = null, opener = null, openerIdentity = null, readsPaused = false;
   let view = "channel";
+  let returnBoard = null, returnEpoch = 0, returnBusy = false, returnNotice = "";
   let notice = "Choose a team to see its available actions.";
-  root.innerHTML = `<details id="work-composer" open><summary id="work-composer-toggle"><span id="work-composer-label">Message team</span><span id="work-composer-status"></span></summary>
+  let showTaskComposer = false;
+  let recipientMarkup = "", shownRecipient = null;
+  root.innerHTML = `<div id="work-composer">
+    <div class="work-composer-heading"><h3 id="work-composer-label" tabindex="-1">Message</h3><span id="work-composer-status"></span>
+      <button id="work-composer-toggle" class="pill ghost" type="button" aria-controls="work-composer-content" hidden>Show messages and receipts</button></div>
+    <div id="work-composer-content">
     <div class="work-loop-head"><p id="work-scope"></p><span id="work-mode" class="tag"></span></div>
     <button id="work-manager" class="pill ghost" type="button" hidden>Talk to manager</button>
     <p id="work-unavailable" class="note"></p>
     <button id="work-check-access" class="pill ghost" type="button" hidden>Check action access</button>
-    <details id="work-access-help" class="task-record-details" hidden><summary>Action access help</summary>
-      <p id="work-access-room" class="note"></p><p id="work-access-status" class="note"></p>
-      <p class="note">Reading this team and acting on it are separate permissions. Messages, task nudges and task feedback
-        need local approval by this computer’s owner for this team. Unavailable access does not prove that approval is missing.
-        Check action access only reads existing permissions; it does not approve access, reconnect, send anything or check saved receipts.</p>
-      <p class="note">On hosts that support <code>host owner allow-actions</code>, the owner can approve selected actions together
-        in a local operator terminal. Replace DATA_ROOT, TEAM and human:ALIAS with this computer’s installation, exact team name and local human actor.
-        Keep only the capabilities the owner intends to approve:</p>
-      <p><code>claudlobby --root DATA_ROOT host owner allow-actions --target-fleet TEAM --actor human:ALIAS --capabilities messages nudges feedback --register-actor</code></p>
-      <p class="note">The owner must review the local preview and explicitly confirm ALLOW-ACTIONS. If the actor is new,
-        --register-actor also requires a separate REGISTER confirmation. Permission decisions require their own local approval.
-        Older hosts can use their existing allow-messages, allow-nudges and allow-feedback doors individually.
-        After approval, reconnect in Computers &amp; status if needed, select this team and choose Check action access.</p>
-      <p class="note"><a href="https://github.com/Claudfather/Claudlobby/blob/main/documentation/first-team-setup.md#approve-team-actions-after-launch"
-        target="_blank" rel="noopener noreferrer">Local action approval guide</a></p>
-    </details>
+    <div id="work-access-help" hidden>
+      <p id="work-access-room" class="note" hidden></p><p id="work-access-status" class="note"></p>
+      <a class="work-access-link" href="https://github.com/Claudfather/Claudlobby/blob/main/documentation/first-team-setup.md#approve-team-actions-after-launch"
+        target="_blank" rel="noopener noreferrer">Action approval guide</a>
+    </div>
     <form id="work-form" hidden>
-      <div class="work-target"><label for="work-recipient">To</label>
-        <select id="work-recipient"></select><span id="work-task"></span>
+      <div class="work-target"><fieldset id="work-recipient"><legend>To</legend>
+        <div id="work-recipient-choices"></div></fieldset><span id="work-task"></span>
         <button id="work-open-task" class="pill ghost" type="button" hidden>Open task</button>
         <button id="work-reset" class="pill ghost" type="button" hidden>New message</button></div>
       <p id="work-mode-note" class="note task-mode-note"></p>
       <label id="work-label" for="work-body">Message</label>
-      <textarea id="work-body" maxlength="2000" rows="3" placeholder="What should the team focus on next?"></textarea>
+      <textarea id="work-body" maxlength="2000" rows="1" placeholder="Write a message…"></textarea>
       <div class="work-controls"><span class="note">Drafts stay in this tab. Refreshing clears unsent text.</span>
         <button id="work-send" type="submit" class="pill">Send message</button></div>
     </form>
+    <p id="work-notice" role="status" aria-live="polite"></p>
+    <details id="work-receipts" hidden><summary id="work-receipt-label">Saved requests</summary>
+    <div class="work-receipt-records">
     <div id="work-retained" hidden>
       <p id="work-retained-label" class="note"></p>
       <textarea id="work-retained-body" rows="3" readonly aria-label="Retained draft"></textarea>
     </div>
-    <p id="work-notice" role="status" aria-live="polite"></p>
     <div id="work-pending"></div>
     <div id="work-recoverable"></div>
-    <button id="work-clear-saved" class="pill ghost" type="button" hidden>Clear unreadable saved requests</button></details>`;
+    <button id="work-clear-saved" class="pill ghost" type="button" hidden>Clear unreadable saved requests</button></div></details></div></div>`;
   const $ = id => document.getElementById(id);
-  $("work-composer").open = true;
+  const returnButton = $("task-return"), returnStatus = $("task-return-status");
+  let bookmarkStorage = null;
+  if (returnButton && typeof api.taskReturnScope === "function") {
+    try {
+      const stored = globalThis.localStorage;
+      // The first format contained readable scope identifiers. Discard it without reading it.
+      stored.removeItem(LEGACY_TASK_RETURN_KEY);
+      bookmarkStorage = stored;
+    } catch { /* Browser storage is optional. */ }
+  }
+  const returnScope = () => !readsPaused && room && room !== "all" && api.taskReturnScope?.(room) || null;
+  const sameReturnScope = (scope, current) => scope && current
+    && scope.identity === current.identity && scope.epoch === current.epoch;
+  function matchesReturnTask(task, id, scope, fleet) {
+    return typeof id === "string" && id.length <= 70 && LINK_TASK.exec(id)?.[1] === scope.key
+      && task?.task_id === id && task.fleet === fleet && task.fleet_uid === scope.fleetUid;
+  }
+  function boardAdmitsSource(envelope, scope) {
+    const sources = envelope?.data?.sources;
+    return envelope?.state === "ok" && Array.isArray(sources)
+      && sources.some(source => source.key === scope.key && source.state === "ok"
+        && (source.host_uid === undefined || source.host_uid === scope.hostUid));
+  }
+  function boardProvesTask(envelope, id, scope, fleet) {
+    const tasks = envelope?.data?.tasks;
+    return boardAdmitsSource(envelope, scope) && Array.isArray(tasks)
+      && tasks.filter(task => matchesReturnTask(task, id, scope, fleet)).length === 1;
+  }
+  function returnCandidate(scope) {
+    if (!returnBoard?.digest || !sameReturnScope(returnBoard, scope)) return null;
+    try {
+      const value = JSON.parse(bookmarkStorage.getItem(TASK_RETURN_KEY));
+      if (value?.scope !== returnBoard.digest || Object.keys(value).length !== 2
+          || typeof value.id !== "string" || !BARE_TASK_ID.test(value.id)) return null;
+      const id = `${scope.key}::${value.id}`;
+      return boardProvesTask(returnBoard.envelope, id, scope, room) ? id : null;
+    } catch { return null; }
+  }
+  function paintTaskReturn() {
+    if (!returnButton) return;
+    const scope = view === "tasks" ? returnScope() : null;
+    returnButton.hidden = !returnCandidate(scope);
+    returnButton.disabled = returnBusy;
+    returnButton.textContent = returnBusy ? "Checking task…" : "Reopen last task";
+    returnStatus.hidden = !scope || !returnNotice;
+    returnStatus.textContent = returnStatus.hidden ? "" : returnNotice;
+  }
+  function clearTaskReturn() {
+    ++returnEpoch; returnBoard = null; returnBusy = false; returnNotice = "";
+    paintTaskReturn();
+  }
+  function taskReturnChanged() {
+    if (returnBoard && !sameReturnScope(returnBoard, returnScope())) clearTaskReturn();
+  }
+  function updateTaskReturn(envelope) {
+    const scope = returnScope();
+    if (!bookmarkStorage || envelope?.state !== "ok" || !scope) { clearTaskReturn(); return; }
+    if (sameReturnScope(returnBoard, scope)) returnBoard.envelope = envelope;
+    else {
+      const binding = { identity:scope.identity, epoch:scope.epoch, envelope, digest:null };
+      returnBoard = binding;
+      binding.pendingDigest = taskReturnDigest(scope.identity).then(digest => {
+        if (returnBoard !== binding || !sameReturnScope(binding, returnScope())) return null;
+        binding.digest = digest;
+        paintTaskReturn();
+        return digest;
+      });
+    }
+    paintTaskReturn();
+  }
+  async function rememberTaskReturn(task, selection, scope) {
+    const binding = returnBoard, detailVersion = detailEpoch;
+    const stillCurrent = () => returnBoard === binding && detailVersion === detailEpoch && selected === selection
+      && selection.fleet === room && sameReturnScope(scope, returnScope())
+      && boardProvesTask(binding.envelope, selection.id, scope, room);
+    if (!sameReturnScope(binding, scope) || (selection.hostUid && selection.hostUid !== scope.hostUid)
+        || !matchesReturnTask(task, selection.id, scope, room) || !stillCurrent()) return;
+    const digest = binding.digest ?? await binding.pendingDigest;
+    if (!digest || !stillCurrent()) return;
+    // The route qualifier encodes the reference ID. Recover it from the live source on return.
+    const id = selection.id.slice(scope.key.length + 2);
+    try { bookmarkStorage.setItem(TASK_RETURN_KEY, JSON.stringify({ scope:digest, id })); }
+    catch { return; }
+    paintTaskReturn();
+  }
+  if (returnButton) returnButton.onclick = async () => {
+    const scope = returnScope(), id = returnCandidate(scope), fleet = room, detailVersion = detailEpoch;
+    if (view !== "tasks" || !id || returnBusy || typeof api.checkTaskReturnScope !== "function") return;
+    const ticket = ++returnEpoch;
+    const stillCurrent = () => ticket === returnEpoch && detailVersion === detailEpoch && view === "tasks" && room === fleet
+      && sameReturnScope(scope, returnScope());
+    returnBusy = true; returnNotice = ""; paintTaskReturn();
+    try {
+      const admitted = await api.checkTaskReturnScope(fleet);
+      if (!stillCurrent() || !sameReturnScope(scope, admitted)) return;
+      const fresh = await api.jget(`/api/tasks?fleet=${encodeURIComponent(fleet)}`);
+      if (!stillCurrent()) return;
+      // A verified history continuation can cover a task outside the newest page.
+      // Keep that coverage only while its source is readable and the admitted window is current.
+      const inFreshBoard = boardProvesTask(fresh, id, scope, fleet);
+      const currentSourceWithNoMatch = boardAdmitsSource(fresh, scope) && Array.isArray(fresh.data.tasks)
+        && !fresh.data.tasks.some(task => task.task_id === id);
+      const inLoadedHistory = () => currentSourceWithNoMatch && sameReturnScope(returnBoard, scope)
+        && returnBoard.envelope.data?.task_page?.cursor && boardProvesTask(returnBoard.envelope, id, scope, fleet);
+      if (!inFreshBoard && !inLoadedHistory()) throw new Error();
+      const result = await api.jget(taskDetailURL(id, fleet));
+      if (!stillCurrent()) return;
+      if (!inFreshBoard && !inLoadedHistory()) throw new Error();
+      const task = result?.state === "ok" ? result.data?.task : null;
+      if (!matchesReturnTask(task, id, scope, fleet)) throw new Error();
+      ++compositionEpoch;
+      selected = { id, fleet, fleetUid:scope.fleetUid, hostUid:scope.hostUid };
+      opener = returnButton; openerIdentity = { ...selected };
+      renderDetail(task, false);
+      $("task-detail-refresh").hidden = false;
+      dialog.showModal(); $("task-detail-close").focus();
+    } catch {
+      if (stillCurrent()) returnNotice = "Couldn’t reopen that task. Refresh tasks to check current records.";
+    } finally {
+      if (ticket === returnEpoch) { returnBusy = false; paintTaskReturn(); }
+    }
+  };
+  function revealNotice() {
+    const line = $("work-notice");
+    if (line.textContent && root.contains(document.activeElement)) line.scrollIntoView?.({block:"nearest"});
+  }
   const row = () => context && target ? { ...(context.version === 2 ? { version: 2 } : {}), scope: context.scope, kind, target } : null;
   const requestContext = request => {
     const value = contextsByKind.get(request.kind);
@@ -98,12 +232,30 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     ["workspace", "host", "fleet"].every(field => value.scope[field] === request.scope[field])))
     || retainedScopes.has(scopeKey(request.scope));
   const selectionKey = () => row() ? rowKey(row()) : "";
-  const leadId = c => (c.recipients.find(r => r.lead) || c.recipients[0]).id;
+  // The lead: the one this context marks, else the one this team's task contexts name; otherwise its first bot.
+  const leadId = c => (c.recipients.find(r => r.lead) || c.recipients.find(r => r.id === managerRecipient()) || c.recipients[0]).id;
+  // A message target this view chose (the lead, else the first bot) until the person chooses a bot or writes.
+  // Only a bot the person chose or wrote to is remembered for the team; a default is chosen again each time.
+  let defaultTarget = null;
+  function messageTarget(value) {
+    const remembered = messageRecipients.get(scopeKey(value.scope));
+    if (value.recipients.some(r => r.id === remembered)) return { recipient: remembered, task_id: null };
+    return defaultTarget = { recipient: leadId(value), task_id: null };
+  }
+  const rememberRecipient = scope => target === defaultTarget ? messageRecipients.delete(scopeKey(scope))
+    : messageRecipients.set(scopeKey(scope), target.recipient);
   const readDraft = () => row() ? state.draft(row()) : "";
   const roomLabel = value => api.roomLabel?.(value) || value;
   function paintComposer() {
-    $("work-composer-label").textContent = target?.task_id ? kind === "feedback" ? "Task feedback" : "Ask team lead" : "Message team";
+    $("work-composer-label").textContent = target?.task_id ? kind === "feedback" ? "Task feedback" : "Ask team lead" : "Message";
     const pending = state.pending.filter(visibleRequest).length;
+    const inTasks = view === "tasks";
+    root.hidden = readOnlyWorkspaceEntry || (view !== "channel" && !inTasks);
+    const toggle = $("work-composer-toggle");
+    toggle.hidden = !inTasks;
+    toggle.textContent = showTaskComposer ? "Hide messages and receipts" : "Show messages and receipts";
+    toggle.setAttribute?.("aria-expanded", String(showTaskComposer));
+    $("work-composer-content").hidden = inTasks && !showTaskComposer;
     $("work-composer-status").textContent = [sending ? "Sending…" : "",
       $("work-body").value || retainedComposition?.text ? "Draft kept" : "",
       pending ? `${pending} awaiting confirmation` : "",
@@ -112,12 +264,18 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   function setView(next) {
     if (view === next) return;
     view = next;
-    $("work-composer").open = view !== "tasks";
-    // Only presentation changes: the mounted form and its action selection stay
-    // intact. Do not leave keyboard focus inside a newly collapsed composer.
-    if (!$("work-composer").open && root.contains(document.activeElement)) $("work-composer-toggle").focus();
+    if (next !== "tasks") { ++returnEpoch; returnBusy = false; returnNotice = ""; }
+    paintTaskReturn();
+    showTaskComposer = false;
     paintComposer();
+    paintAccess();
+    if (view === "tasks" && root.contains(document.activeElement)) $("work-composer-toggle").focus();
   }
+  $("work-composer-toggle").onclick = () => {
+    if (view !== "tasks") return;
+    showTaskComposer = !showTaskComposer;
+    paintComposer();
+  };
   const accessReaders = () => typeof api.sendAction === "function" && typeof api.actionReceipt === "function"
     ? [["message", api.interactionContext], ["nudge", typeof api.prepareAction === "function" ? api.nudgeContext : null],
       ["feedback", typeof api.prepareAction === "function" ? api.feedbackContext : null]].filter(([, read]) => typeof read === "function") : [];
@@ -127,12 +285,21 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     && !sending && !checkingReceipts.size && pendingDetail === null && !checkingTaskContexts.size && missingAccess().length > 0;
   function paintAccess() {
     const readers = accessReaders(), missing = missingAccess();
-    $("work-check-access").hidden = !missing.length && document.activeElement !== $("work-check-access");
+    const messageSupported = readers.some(([action]) => action === "message");
+    const messageAvailable = contextsByKind.has("message");
+    const needsCheck = view === "channel" ? messageSupported && !messageAvailable : missing.length > 0;
+    $("work-check-access").hidden = !needsCheck && document.activeElement !== $("work-check-access");
     $("work-check-access").disabled = !canCheckAccess();
     $("work-check-access").textContent = checkingTaskContexts.size ? "Checking action access…" : "Check action access";
-    $("work-access-help").hidden = !room || room === "all";
+    $("work-access-help").hidden = !room || room === "all" || view === "channel" && messageAvailable;
     $("work-access-room").textContent = `Current team: ${roomLabel(room || "All teams")}`;
-    $("work-access-status").textContent = !room || room === "all" ? "Choose one team to check its action access."
+    $("work-access-status").textContent = view === "channel"
+      ? !messageSupported ? "Messaging isn’t supported in this view."
+        : readsPaused || readsUnavailable() ? "Check your team connection before checking message access."
+        : checkingTaskContexts.has("message") ? "Checking message access…"
+        : deniedContexts.has("message") ? "The team hasn’t authorized messages from this browser."
+        : "Message access couldn’t be confirmed."
+      : !room || room === "all" ? "Choose one team to check its action access."
       : readsPaused ? "Session access is paused. Check your session in Computers & status first."
       : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Computers & status first."
       : !readers.length ? "This view does not support browser actions. Reading does not grant action access."
@@ -171,9 +338,12 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       && identity.fleet === room && message.room === room && message.scope.fleet === room
       && message.recipients.some(recipient => recipient.id === identity.uid);
   }
-  function selectMessageRecipient(identity) {
+  function selectMessageRecipient(identity, options) {
     if (!canSelectMessageRecipient(identity)) return false;
-    return composeMessage(identity.uid);
+    const scope = contextsByKind.get("message").scope;
+    const composed = composeMessage(identity.uid, options);
+    if (composed) onMessageRecipientActivate?.({id:identity.uid, scope});
+    return composed;
   }
   function managerRecipient() {
     const message = contextsByKind.get("message");
@@ -185,14 +355,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     }))];
     return leads.length === 1 && message.recipients.some(r => r.id === leads[0]) ? leads[0] : null;
   }
-  function composeMessage(recipient) {
+  function composeMessage(recipient, {focus = true} = {}) {
     saveDraft(); ++compositionEpoch;
     context = contextsByKind.get("message"); kind = "message"; targetTitle = null;
     target = { recipient, task_id: null };
     messageRecipients.set(scopeKey(context.scope), recipient);
     opener = null; openerIdentity = null;
-    closeDetail(); notice = ""; $("work-composer").open = true;
-    paint({ restoreDraft: true }); $("work-body").focus();
+    closeDetail(); notice = ""; showTaskComposer = true;
+    paint({ restoreDraft: true });
+    if (focus) $("work-body").focus();
     return true;
   }
   function pendingRows() {
@@ -211,6 +382,31 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     && composerTask.epoch === epoch && composerTask.room === room
     && composerTask.context === context && composerTask.target === target
     && (!channel || channel.state === "ok");
+  function paintRecipients(usable) {
+    const picker = $("work-recipient"), choices = $("work-recipient-choices");
+    const recipients = usable ? context.recipients : [];
+    const label = r => r.label + (r.lead && r.label.toLowerCase() !== "lead" ? " · lead" : "");
+    const markup = recipients.map(r => `<label class="work-recipient-pill" title="${esc(label(r))}">
+        <input type="radio" name="work-recipient" data-recipient-choice="true" value="${esc(r.id)}">
+        <span>${esc(label(r))}</span></label>`).join("");
+    const changed = markup !== recipientMarkup;
+    const restoreFocus = changed && document.activeElement && choices.contains(document.activeElement);
+    if (changed) { choices.innerHTML = markup; recipientMarkup = markup; }
+    picker.disabled = !usable || kind !== "message";
+    for (const choice of choices.querySelectorAll("[data-recipient-choice]")) {
+      choice.checked = choice.value === target.recipient;
+      if (!choice.checked || picker.disabled) continue;
+      if (restoreFocus) choice.focus({preventScroll:true});
+      if ((changed || shownRecipient !== choice.value) && choice.parentElement) {
+        // Keep the selection visible by moving only the chip strip.
+        const pill = choice.parentElement.getBoundingClientRect();
+        const strip = choices.getBoundingClientRect();
+        if (pill.left < strip.left) choices.scrollLeft += pill.left - strip.left;
+        else if (pill.right > strip.right) choices.scrollLeft += pill.right - strip.right;
+      }
+    }
+    shownRecipient = usable && kind === "message" ? target.recipient : null;
+  }
   function paint({ restoreDraft = false } = {}) {
     const usable = !!context && !!target;
     paintAccess();
@@ -226,16 +422,13 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       : checkingTaskContexts.size ? "Checking task action access…"
       : deniedContexts.size ? deniedNote
       : "Browser actions are unavailable for this view. Check the task and activity panels for read status.";
+    paintRecipients(usable);
     if (usable) {
-      const options = context.recipients.map(r => `<option value="${esc(r.id)}">${esc(r.label)}${r.lead ? " · lead" : ""}</option>`).join("");
-      if ($("work-recipient").innerHTML !== options) $("work-recipient").innerHTML = options;
-      $("work-recipient").value = target.recipient;
-      $("work-recipient").disabled = kind !== "message";
       $("work-task").textContent = target.task_id ? `Task: ${targetTitle || target.task_id}` : "";
       $("work-reset").hidden = !target.task_id || !contextsByKind.has("message");
       $("work-label").textContent = kind === "feedback" ? "Feedback on this task" : kind === "nudge" ? "Ask the team lead about this task (not approval)" : "Message";
       const recipient = context.recipients.find(r => r.id === target.recipient)?.label || target.recipient;
-      $("work-mode-note").textContent = kind === "message" ? `Direct message to ${recipient}. This is not linked to a task.`
+      $("work-mode-note").textContent = kind === "message" ? ""
         : kind === "feedback" ? `Feedback to ${recipient} about ${targetTitle || target.task_id}. This does not approve, reopen or change the task.`
         : `Question to ${recipient} about ${targetTitle || target.task_id}. This does not approve or complete the task.`;
       $("work-send").textContent = sending ? "Sending…" : kind === "nudge" ? "Ask team lead" : kind === "feedback" ? "Send feedback" : "Send message";
@@ -258,6 +451,10 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       : "";
     $("work-clear-saved").hidden = !state.corruptStorage;
     pendingRows();
+    const receipts = $("work-receipts");
+    receipts.hidden = !showingRetained && !state.corruptStorage && !$("work-pending").innerHTML;
+    if (receipts.hidden) receipts.open = false;
+    $("work-receipt-label").textContent = showingRetained ? "Saved draft and requests" : "Saved requests";
     paintComposer();
     onActionsChange();
   }
@@ -278,7 +475,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       retainPresentation();
       if (kind === affectedKind) {
         saveDraft(); ++compositionEpoch;
-        if (kind === "message" && target?.task_id === null) messageRecipients.set(scopeKey(affected.scope), target.recipient);
+        if (kind === "message" && target?.task_id === null) rememberRecipient(affected.scope);
         context = null; target = null; targetTitle = null; $("work-body").value = "";
         // Restore the independent message draft without retargeting a task action.
         if (["nudge", "feedback"].includes(affectedKind)) {
@@ -286,8 +483,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
           const messageContext = contextsByKind.get("message");
           if (messageContext) {
             context = messageContext;
-            const remembered = messageRecipients.get(scopeKey(context.scope));
-            target = { recipient: context.recipients.some(r => r.id === remembered) ? remembered : leadId(context), task_id: null };
+            target = messageTarget(context);
             $("work-body").value = readDraft();
           }
         }
@@ -323,7 +519,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     saveDraft();
     retainPresentation();
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
-      messageRecipients.set(scopeKey(context.scope), target.recipient);
+      rememberRecipient(context.scope);
     ++epoch;
     contextsByKind.clear(); deniedContexts.clear(); checkingTaskContexts.clear(); ++compositionEpoch;
     context = null; target = null; targetTitle = null;
@@ -334,6 +530,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   }
   function pause() {
     readsPaused = true;
+    clearTaskReturn();
     invalidate("Session access is paused. Actions are disabled until your session is checked again; your draft is kept.");
   }
   function acceptContext(value, taskKind, error, token, selectedRoom) {
@@ -350,33 +547,36 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       value = retainContext(value);
       retainedScopes.add(scopeKey(value.scope));
       for (const action of value.actions) if (taskKind || value.simulation || action === "message") contextsByKind.set(action, value);
-      if (!taskKind && kind === "message" && !target && !contextsByKind.has("message")) $("work-recipient").value = leadId(value);
       if (kind === "message" && contextsByKind.has("message") && !target) {
         context = contextsByKind.get("message");
-        const remembered = messageRecipients.get(scopeKey(context.scope));
-        target = {recipient:context.recipients.some(r => r.id === remembered) ? remembered : leadId(context),task_id:null};
+        target = messageTarget(context);
+        paint({ restoreDraft: true });
+      } else if (taskKind && kind === "message" && target && target === defaultTarget && context === contextsByKind.get("message")
+          && !$("work-body").value && !sending && leadId(context) !== target.recipient) {
+        // A lead first named by a task context takes over a default the person has not changed or written to.
+        ++compositionEpoch; target = defaultTarget = { recipient: leadId(context), task_id: null };
         paint({ restoreDraft: true });
       }
       notice = value.simulation ? "Example actions are recorded only by the test service. No real agents receive them." : "";
     } else if (!contextsByKind.size) notice = selectedRoom === "all" ? "Choose a team to see its available actions."
-      : checkingTaskContexts.size ? "Checking available actions…" : deniedContexts.size ? "" : "Browser action access is unavailable for this team. Check the task and activity panels for read status.";
+      : checkingTaskContexts.size ? "Checking available actions…" : deniedContexts.size ? "" : "Actions could not be confirmed for this team. This may be temporary, an incompatible response, or recorded history for a team no longer configured. Check connection, then choose Check action access. If this persists, ask the local operator to check the current team configuration and connection compatibility.";
     if (selected) { $("task-detail-refresh").hidden = false; updateDetailActions(); }
     paint(); // An unrelated context result must not replace an authored draft.
   }
   function setRoom(fleet, {keepDetail = false} = {}) {
     saveDraft();
     if (room === (fleet || "all")) retainPresentation();
-    else { retainedScopes.clear(); retainedComposition = null; }
+    else { retainedScopes.clear(); retainedComposition = null; $("work-receipts").open = false; }
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
-      messageRecipients.set(scopeKey(context.scope), target.recipient);
+      rememberRecipient(context.scope);
     const token = ++epoch, selectedRoom = fleet || "all";
     ++compositionEpoch; room = selectedRoom; readsPaused = false;
     contextsByKind.clear(); deniedContexts.clear(); checkingTaskContexts.clear(); context = null; target = null; targetTitle = null; kind = "message";
     if (typeof api.interactionContext === "function") checkingTaskContexts.add("message");
     if (selectedRoom !== "all") for (const action of ["nudge", "feedback"])
       if (typeof taskContextReader(action) === "function") checkingTaskContexts.add(action);
-    if (!keepDetail) { board = null; channel = null; closeDetail(); }
-    else if (pendingDetail) { ++detailEpoch; pendingDetail = null; detailSnapshot = null; conversation = null; showDetailUnavailable(null); } $("work-body").value = ""; $("work-recipient").innerHTML = ""; $("work-recipient").value = "";
+    if (!keepDetail) { board = null; channel = null; clearTaskReturn(); closeDetail(); }
+    else if (pendingDetail) { ++detailEpoch; pendingDetail = null; detailSnapshot = null; conversation = null; showDetailUnavailable(null); } $("work-body").value = "";
     notice = "Checking available actions…"; paint();
     if (keepDetail && detailSnapshot) void permissions.show($("task-permissions"),detailSnapshot.task);
     Promise.resolve().then(() => token === epoch ? api.interactionContext?.(selectedRoom) : null)
@@ -419,7 +619,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       return;
     }
     content.innerHTML = '<h2 id="task-detail-title">Task details</h2>' + stateBlock("loading");
-    const url = `/api/tasks/${encodeURIComponent(selection.id)}?fleet=${encodeURIComponent(selection.fleet)}`;
+    const url = taskDetailURL(selection.id, selection.fleet);
+    const scope = returnScope();
     pendingDetail = token;
     paintAccess();
     Promise.resolve().then(() => token === detailEpoch && selected === selection ? api.jget(url) : null).then(envelope => {
@@ -439,6 +640,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         return;
       }
       renderDetail(task, false);
+      void rememberTaskReturn(task, selection, scope);
     }).catch(() => {
       if (token !== detailEpoch || selected !== selection) return;
       pendingDetail = null;
@@ -494,45 +696,56 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         && [event, row].every(value => !Object.hasOwn(value, "task_id") || value.task_id === task.task_id);
       text = prose(task.history?.find(same));
     }
-    if (!text) return `<p class="detail-empty">${closed ? "Result" : "Update"} text is not available in this snapshot. Open task details below to inspect the recorded reports and history.</p>`;
-    if (text.length <= 1000) return `<pre class="task-record-body task-result">${esc(text)}</pre>`;
-    return `<p class="note">${closed ? "Result" : "Update"} excerpt (first 1,000 characters).</p>
-      <pre class="task-record-body task-result">${esc(text.slice(0, 1000))}…</pre>
-      <details class="task-record-details"><summary>Read full ${closed ? "result" : "update"}</summary><pre class="task-record-body">${esc(text)}</pre></details>`;
+    if (!text) return `<p class="detail-empty">${closed ? "Result" : "Update"} text is not available in this snapshot. Check the recorded reports and history.</p>`;
+    const preview = graphemePrefix(text, 1000);
+    if (preview === text) return `<pre class="task-record-body task-result">${esc(text)}</pre>`;
+    return `<details class="task-record-details task-result-disclosure"><summary>Read full ${closed ? "result" : "update"}</summary><pre class="task-record-body task-result">${esc(text)}</pre></details>
+      <div class="task-result-preview"><p class="note">${closed ? "Result" : "Update"} excerpt (first 1,000 characters).</p>
+      <pre class="task-record-body task-result">${esc(preview)}…</pre></div>`;
+  }
+  function paintPermissionSummary(summary) {
+    const status = $("task-permission-summary");
+    if (!status) return;
+    if (status.textContent !== summary) status.textContent = summary;
+    status.hidden = !summary;
   }
   function renderDetail(task, boardOnly, unavailable = null) {
     paintAccess();
     const content = $("task-detail-content");
     const lastEvent = task.last_event || task.history?.at(-1);
     const assignment = task.current_assignment;
+    const factsAfterResult = task.state === "completed" && task.resolved === true && !boardOnly && !unavailable;
+    const assignmentFacts = `<dl class="task-facts"><dt>Assigned to</dt><dd>${esc(assigneeLabel(assignment))}</dd>
+      <dt>Last recorded action</dt><dd>${esc(lastEvent?.event || "No action recorded")} · ${esc(ago(lastEvent?.occurred_at))}</dd>
+      <dt>Current assignment delivery</dt><dd>${esc(!assignment ? "No current assignment to check."
+        : task.delivery?.integrity || "Delivery of the current assignment is not confirmed in this view.")}</dd></dl>`;
     content.innerHTML = `<p class="eyebrow">${esc(roomLabel(task.fleet || "Team not recorded"))} · TASK</p>
       <h2 id="task-detail-title">${esc(task.title || "Recorded task")}</h2>
       <p class="task-state"><b>${esc(task.state || "State unknown")}</b></p>
+      <p id="task-permission-summary" class="task-question" role="status" hidden></p>
       ${unavailable ? stateBlock(unavailable.state || "unavailable", unavailable.provenance, unavailable.remediation) : ""}
-      <dl class="task-facts"><dt>Assigned to</dt><dd>${esc(assigneeLabel(assignment))}</dd>
-      <dt>Last recorded action</dt><dd>${esc(lastEvent?.event || "No action recorded")} · ${esc(ago(lastEvent?.occurred_at))}</dd>
-      <dt>Current assignment delivery</dt><dd>${esc(!assignment ? "No current assignment to check."
-        : task.delivery?.integrity || "Delivery of the current assignment is not confirmed in this view.")}</dd></dl>
+      ${factsAfterResult ? "" : assignmentFacts}
       ${task.attention_question || task.attention_reason?.includes("escalated") ? `<div class="task-question"><b>Needs your input</b><pre class="task-record-body">${esc(task.attention_question || "The question was not recorded.")}</pre></div>` : ""}
       ${task.resolved === false ? '<p class="task-question">Task history has unresolved links. Its result cannot be treated as confirmed.</p>' : ""}
       ${boardOnly ? '<p class="note">Showing a limited board snapshot. Full task detail is unavailable in this view.</p>' : `
       <h3>${["completed", "failed", "cancelled"].includes(task.state) ? "Recorded result" : "Latest recorded update"}</h3>${recordedResult(task)}
-      <p class="note">This is a task snapshot. Completion alone does not mean the result was reviewed.</p>`}
+      <h3>Review evidence</h3>
+      <p><b>Review status: Unknown</b></p>
+      <p class="note">Verification requires a recorded link between the exact result version and an independent reviewer.</p>
+      ${task.reports_window?.truncated ? '<p class="note">Some recorded reports are outside this bounded view.</p>' : ""}
+      <div id="task-recorded-reports"></div>`}
+      ${factsAfterResult ? assignmentFacts : ""}
       <h3>Feedback and conversation</h3><p class="note">Comments and replies appear first; recorded reports follow. This is the recent channel window, not a complete task history.</p>
       <button id="task-conversation-update" class="pill ghost" type="button" hidden>New conversation available</button>
       <p id="task-lineage-note" class="note" hidden></p>
       <div id="task-reports"></div>
-      <div class="task-detail-actions"><button class="pill" type="button" data-kind="feedback">Give feedback</button>
-      <button class="pill ghost" type="button" data-kind="nudge">Nudge task</button></div>
+      ${readOnlyWorkspaceEntry ? "" : `<div class="task-detail-actions"><button class="pill" type="button" data-kind="feedback">Give feedback</button>
+      <button class="pill ghost" type="button" data-kind="nudge">Nudge task</button></div>`}
       <p class="note" id="task-action-note"></p>
       ${boardOnly ? "" : `<div id="task-permissions"></div>
       <details class="task-record-details"><summary>Task details and history</summary>
       ${recordIds([["Task", task.task_id], ["Team", task.fleet_uid], ["Created by", task.created_by_alias || task.created_by_uid]])}
       <h3>Task description</h3>${task.body === null || task.body === undefined ? '<p class="detail-empty">A separate task description is not available in this snapshot. Use the title, recorded result and conversation for context.</p>' : `<pre class="task-record-body">${esc(task.body)}</pre>`}
-      <h3>Recorded task reports</h3>
-      <p class="note">Reports recorded against this task, including those outside the recent activity window. Completion alone does not mean a result was reviewed.</p>
-      ${task.reports_window?.truncated ? '<p class="note">Some recorded reports are outside this bounded view.</p>' : ""}
-      <div id="task-recorded-reports"></div>
       <h3>Assignments</h3>${historyWindow("Assignments", task.assignments_window)}
       ${(task.assignments || []).map(a => `<details class="task-assignment"><summary>${esc(assigneeLabel(a))} · ${esc(a.state)}</summary>
         ${recordIds([["Assignment", a.assignment_id], ["Assignee", a.assignee_uid], ["Assigned by", a.assigned_by_uid], ["Dispatch message", a.dispatch_message_id]])}
@@ -542,6 +755,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       ${(task.issues || []).length ? `<h3>History issues</h3><ul>${task.issues.map(i => `<li>${esc(i.code)}${i.blocking ? " · unresolved" : " · historical"}</li>`).join("")}</ul>` : ""}
       ${task.issues_window?.truncated ? '<p class="note">Additional history issues are omitted from this bounded view.</p>' : ""}</details>`}
       <p class="note">Task state, history, recorded reports and action selection are a snapshot. Use Refresh to read them again.</p>`;
+    paintPermissionSummary(taskPermissionSummary(task));
     detailSnapshot = { task: Object.freeze({ ...task, ...(Object.hasOwn(task, "current_assignment")
       ? { current_assignment: task.current_assignment && Object.freeze({ ...task.current_assignment }) } : {}) }), boardOnly };
     if (!boardOnly) void permissions.show($("task-permissions"),task);
@@ -655,14 +869,14 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         const nextKind = button.dataset.kind, nextContext = capability(nextKind);
         if (!nextContext) return;
         saveDraft(); ++compositionEpoch;
-        if (kind === "message" && target?.task_id === null) messageRecipients.set(scopeKey(context.scope), target.recipient);
+        if (kind === "message" && target?.task_id === null) rememberRecipient(context.scope);
         kind = nextKind; context = nextContext; targetTitle = task.title;
         target = context.version === 2 ? frozenTaskTarget(task, context, boardOnly, kind) : { recipient: leadId(context), task_id: task.task_id };
         composerTask = { selection: Object.freeze({ ...selected }), room, epoch, context, target };
         opener = null; openerIdentity = null;
         closeDetail(); notice = context.simulation ? "Example task action. No real bot delivery."
           : kind === "feedback" ? "Send a comment about this task to the lead. This does not approve or change the task." : "This asks the team lead about the selected task. It does not approve or complete work. Refresh and select again if its assignment or release changes.";
-        $("work-composer").open = true; paint({ restoreDraft: true }); $("work-body").focus();
+        showTaskComposer = true; paint({ restoreDraft: true }); $("work-body").focus();
       };
     }
     const feedback = capability("feedback"), nudge = capability("nudge");
@@ -674,7 +888,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       if (deniedContexts.has(action)) return `${label} ${action === "feedback" ? "is" : "are"} not authorized for this team.`;
       return `${label} ${action === "feedback" ? "is" : "are"} unavailable in this view.`;
     };
-    const taskActions = task.resolved === false ? "Task history is unresolved. Refresh and resolve its links before using task actions."
+    const taskActions = readOnlyWorkspaceEntry ? "Read-only workspace."
+      : task.resolved === false ? "Task history is unresolved. Refresh and resolve its links before using task actions."
       : boardOnly ? "Full task detail is unavailable. Task actions require a fresh canonical task selection."
       : closed ? `This task is ${task.state === "completed" ? "complete" : "closed"}; it cannot be nudged. ${feedback ? "Use feedback to comment to the team lead without reopening it." : availability("feedback", feedback)}`
       : `${availability("feedback", feedback)} ${availability("nudge", nudge)}`;
@@ -699,7 +914,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // Only the admitted recent conversation read may update in place.
     if (selected) { $("task-detail-refresh").hidden = false; updateConversation(); }
   }
-  function openTask(event, mainChannel = false) {
+  function openTask(event, mainChannel = false, returnFocus) {
     const button = event.target.closest("[data-task-open]");
     if (!button) return;
     let link = null;
@@ -713,9 +928,10 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     ++compositionEpoch; selected = { id: button.dataset.taskOpen, fleet: button.dataset.taskFleet || "",
       ...(link ? {fleetUid:link.fleet_uid,hostUid:link.host_uid} : {}) };
     opener = button; openerIdentity = { ...selected, panel: mainChannel ? "channel" : button.closest("#attention, #tasks")?.id,
-      ...(mainChannel ? {thread:button.dataset.taskThread} : {}) };
+      ...(mainChannel ? {thread:button.dataset.taskThread, returnFocus} : {}) };
     detail(); $("task-detail-refresh").hidden = true;
     dialog.showModal(); $("task-detail-close").focus();
+    return true;
   }
   document.getElementById("rail-right").addEventListener("click", event => openTask(event));
   $("channel").addEventListener("click", event => openTask(event, true));
@@ -729,6 +945,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   $("task-detail-close").onclick = closeDetail;
   $("task-detail-refresh").onclick = () => { ++compositionEpoch; detail(); $("task-detail-refresh").hidden = true; };
   dialog.addEventListener("close", () => {
+    permissions.close();
     ++detailEpoch; pendingDetail = null;
     paintAccess();
     $("task-detail-content").innerHTML = "";
@@ -745,11 +962,11 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     const fallback = openerIdentity.panel === "channel" ? $("channel") : buttons[0] || rail;
     const openerAvailable = opener?.isConnected && !opener.hidden && !opener.disabled
       && (opener !== $("work-open-task") || !$("work-form").hidden);
-    const focusTarget = openerAvailable ? opener : replacement || fallback;
+    const focusTarget = openerIdentity.returnFocus?.() || (openerAvailable ? opener : replacement || fallback);
     if (focusTarget === rail || focusTarget === $("channel")) focusTarget.tabIndex = -1;
     focusTarget.focus(); opener = null; openerIdentity = null;
   });
-  $("work-body").addEventListener("input", () => { ++compositionEpoch; saveDraft(); paintComposer(); });
+  $("work-body").addEventListener("input", () => { ++compositionEpoch; defaultTarget = null; saveDraft(); paintComposer(); });
   $("work-check-access").onclick = async () => {
     if (!canCheckAccess()) return;
     const token = epoch, selectedRoom = room, missing = missingAccess();
@@ -771,17 +988,43 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       paint();
     }
   };
-  $("work-manager").onclick = () => { const recipient = managerRecipient(); if (recipient) composeMessage(recipient); };
-  $("work-recipient").onchange = () => {
-    saveDraft(); ++compositionEpoch; target = { ...target, recipient: $("work-recipient").value };
+  $("work-manager").onclick = () => {
+    const recipient = managerRecipient();
+    if (!recipient) return;
+    composeMessage(recipient);
+    onMessageRecipientActivate?.({id:recipient, scope:context.scope});
+  };
+  function currentRecipientChoice(event) {
+    const picker = $("work-recipient"), choice = event.target;
+    return !picker.disabled && kind === "message" && !readsPaused && target &&
+      event.currentTarget.contains(choice) && choice.dataset?.recipientChoice === "true" &&
+      choice.checked &&
+      context?.recipients.some(recipient => recipient.id === choice.value) ? choice : null;
+  }
+  $("work-recipient-choices").addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+  });
+  $("work-recipient-choices").onchange = event => {
+    const choice = currentRecipientChoice(event);
+    if (!choice || choice.value === target.recipient) return;
+    const scope = context.scope;
+    saveDraft(); ++compositionEpoch; target = { ...target, recipient: choice.value };
     notice = ""; paint({ restoreDraft: true });
+    onMessageRecipientActivate?.({id:choice.value, scope});
+  };
+  // A click on the checked radio has no change event. On a new choice the
+  // native change event also serves arrow-key selection and handles it once.
+  $("work-recipient-choices").onclick = event => {
+    const choice = currentRecipientChoice(event);
+    if (choice && choice.value === target.recipient)
+      onMessageRecipientActivate?.({id:choice.value, scope:context.scope});
   };
   $("work-reset").onclick = () => {
     const message = contextsByKind.get("message"); if (!message) return;
     saveDraft(); ++compositionEpoch; context = message; kind = "message"; targetTitle = null;
-    const remembered = messageRecipients.get(scopeKey(context.scope));
-    target = {recipient:context.recipients.some(r => r.id === remembered) ? remembered : leadId(context),task_id:null};
+    target = messageTarget(context);
     notice = ""; paint({ restoreDraft: true }); $("work-body").focus();
+    onMessageRecipientActivate?.({id:target.recipient, scope:context.scope});
   };
   const requestLabel = request => `${request.kind} to ${recipientLabel(request)}${request.target.task_id ? ` · task ${request.target.task_id}` : ""}`;
   function receiptNotice(status, simulation, actionKind) {
@@ -839,7 +1082,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         : originContext.version === 2 ? originContext.actions[0] === "feedback" ? "Task feedback was not sent. Your comment is kept; refresh the task and select feedback again." : "Task nudge was not sent. Your reason is kept; refresh the task and select its nudge again." : error.message;
     } finally {
       sending = false; inFlightRequest = null;
-      paint({ restoreDraft });
+      paint({ restoreDraft }); revealNotice();
     }
   };
   $("work-clear-saved").onclick = () => {
@@ -875,7 +1118,14 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     } finally { checkingReceipts.delete(request.request_id); if (token === epoch) paint({ restoreDraft: selection === selectionKey() }); }
   };
   paint();
-  return { setRoom, setView,
+  function messageHistoryContext() {
+    const message = contextsByKind.get("message"), uid = message?.viewer_actor_uid;
+    const parts = typeof uid === "string" ? uid.split("::") : [];
+    if (readsPaused || !message || message.room !== room || !message.actions.includes("message")
+        || parts.length > 2 || !validViewerActorUid(parts.at(-1)) || parts.length === 2 && !/^[a-z][a-z0-9-]{0,31}$/.test(parts[0])) return null;
+    return {viewerActorUid:uid, scope:message.scope, recipientIds:message.recipients.map(recipient => recipient.id)};
+  }
+  return { setRoom, setView, messageHistoryContext, openRoomTask: (event, returnFocus) => openTask(event, true, returnFocus),
     refreshActions(source) { if (room.startsWith(source + " / ")) setRoom(room,{keepDetail:true}); },
-    update, updateChannel, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
+    update, updateChannel, updateTaskReturn, clearTaskReturn, taskReturnChanged, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
 }

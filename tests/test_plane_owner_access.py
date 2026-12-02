@@ -14,7 +14,7 @@ import pytest
 
 from claudlobby.plane.ids import ensure_host_uid, read_host_uid
 from claudlobby.plane.owner_access import (
-    AccessDenied, AccessUnavailable, MAX_PENDING, MAX_SESSIONS, OwnerAccess,
+    AccessDenied, AccessUnavailable, MAX_PENDING, MAX_PENDING_PER_PRINCIPAL, MAX_SESSIONS, OwnerAccess,
     OwnerMessageGrant,
     PAIRING_SECONDS, PrincipalRef, SESSION_SECONDS,
 )
@@ -672,10 +672,50 @@ def test_malformed_credentials_are_refused(access, bad):
         store.authorize_read(bad, OWNER, host_uid=grant.host_uid)
 
 
+def test_pairing_capacity_is_shared_between_verified_people(access):
+    store, _ = access
+    existing = [store.begin_pairing(OWNER) for _ in range(MAX_PENDING_PER_PRINCIPAL)]
+    with pytest.raises(AccessDenied, match="pairing_capacity"):
+        store.begin_pairing(OWNER)
+    # Principal identity is the verified namespace and subject together.
+    other_namespace = PrincipalRef("other-verifier", OWNER.subject)
+    store.begin_pairing(other_namespace)
+    store.begin_pairing(OTHER)
+    assert store.confirm_pairing(existing[0].token, expected_principal=OWNER).active
+
+
+def test_concurrent_requests_share_the_last_personal_slot(access):
+    store, _ = access
+    for _ in range(MAX_PENDING_PER_PRINCIPAL - 1):
+        store.begin_pairing(OWNER)
+    barrier = threading.Barrier(2)
+
+    def request(_):
+        barrier.wait(timeout=5)
+        try:
+            return store.begin_pairing(OWNER)
+        except AccessDenied as exc:
+            assert exc.code == "pairing_capacity"
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(request, range(2)))
+    assert sum(result is not None for result in results) == 1
+    store.begin_pairing(OTHER)
+
+
+def test_personal_pairing_capacity_returns_after_expiry(access):
+    store, clock = access
+    for _ in range(MAX_PENDING_PER_PRINCIPAL):
+        store.begin_pairing(OWNER)
+    clock[0] += PAIRING_SECONDS
+    assert pair(store).active
+
+
 def test_ephemeral_records_are_bounded_and_expire(access):
     store, clock = access
-    for _ in range(MAX_PENDING):
-        store.begin_pairing(OWNER)
+    for index in range(MAX_PENDING):
+        store.begin_pairing(PrincipalRef(OWNER.namespace, f"reader-{index}"))
     with pytest.raises(AccessDenied, match="pairing_capacity"):
         store.begin_pairing(OWNER)
     clock[0] += PAIRING_SECONDS

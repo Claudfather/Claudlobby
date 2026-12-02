@@ -136,4 +136,3 @@ class TestScaffoldEnvFilePermissions:
 
         mode = stat.S_IMODE(env_path.stat().st_mode)
         assert mode == 0o600, f"expected 0o600 after re-scaffold, got {oct(mode)}"
-

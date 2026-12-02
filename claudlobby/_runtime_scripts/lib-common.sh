@@ -82,14 +82,9 @@ detect_os() {
 detect_os
 
 # --- Supervisor adapter -------------------------------------------------
-# claudlobby/_runtime_scripts/supervisor.sh: five verbs (svc_is_registered, svc_state, svc_kick,
-# svc_enroll, svc_disenroll — each with a systemd spelling and a launchd
-# spelling), plus svc_unit_name, the shared label resolver.
-# Sourced here, immediately after detect_os, so every verb can read $_OS
-# without re-deriving it (#1573 boot admission, task 6). No call site
-# migrates onto these verbs in this PR — the file exists, is sourced, and is
-# fenced by tests/test_supervisor_ratchet.py against new direct
-# `systemctl`/`launchctl` calls anywhere else in lib/.
+# Source the native adapter immediately after detect_os so its verbs can
+# read $_OS without re-deriving it. tests/test_supervisor_ratchet.py fences
+# new direct `systemctl`/`launchctl` calls outside the adapter.
 #
 # Resolved from THIS file's own location, not $CLAUDLOBBY_ROOT: many hermetic
 # tests/*.sh suites export a throwaway CLAUDLOBBY_ROOT (an empty temp dir,
@@ -158,9 +153,31 @@ unset _p
 # CLAUDLOBBY_TOOL_PREFIXES (colon-separated) substitutes the fallback list, so a
 # test or an unusual host can pin resolution — the same seam shape as
 # update-claude-code.sh's CLAUDE_UPDATE_FLEET_PATH. Set it empty to add nothing.
+# Consume the exact context emitted by canonical browser-install admission.
+# This is not a profile selector or a substitute for its receipt/tree checks.
+_managed_browser_python() {
+    [ "$_OS" = Darwin ] && [ -n "${HOME:-}" ] || return 1
+    local family="$HOME/.local/share/claudlobby-browser"
+    [ "${CLAUDLOBBY_ROOT:-}" = "$family/data" ] \
+        && [ "${CLAUDLOBBY_INSTALLATION:-}" = "$family/install" ] \
+        && [ "${CLAUDLOBBY_NATIVE_PYTHON:-}" = "$family/runtime/profile/python/bin/python3.12" ] \
+        && [ -x "$CLAUDLOBBY_NATIVE_PYTHON" ] || return 1
+    printf '%s' "$CLAUDLOBBY_NATIVE_PYTHON"
+}
+
+_managed_browser_tool_bin() {
+    _managed_browser_python >/dev/null || return 1
+    printf '%s' "$HOME/.local/share/claudlobby-browser/runtime/profile/bin"
+}
+
 own_tool_path() {
     # An unset HOME (a bare timer env) yields "/.local/bin" etc, which the -d
     # test below discards — so no set -u guard is needed on top.
+    local managed_bin
+    managed_bin="$(_managed_browser_tool_bin || true)"
+    if [ -n "$managed_bin" ]; then
+        case "$PATH" in "$managed_bin"|"$managed_bin":*) ;; *) PATH="$managed_bin:$PATH" ;; esac
+    fi
     local d IFS=:
     # shellcheck disable=SC2086  # deliberate split on the colon-separated list
     set -- ${CLAUDLOBBY_TOOL_PREFIXES-${_HOMEBREW:+$_HOMEBREW/bin:}${HOME:-}/.local/bin:${HOME:-}/.bun/bin:${HOME:-}/.npm-global/bin}
@@ -192,16 +209,38 @@ claudlobby_cli() {
 _FLEET_CLAUDE_LINK_REL="state/bin/claude"
 _FLEET_CLAUDE_VERSIONS_REL="state/claude/versions"
 
+# fleet_provider_claude
+# The one Claude a browser installation's fleet may launch: website setup
+# installs a single reviewed, hash-checked executable at
+# ~/.local/share/claudlobby-browser/provider-bin/claude (provider_install.py)
+# and puts no claude on that account's PATH. The family is recognised by the
+# exact context its units carry, the pair _managed_browser_python also reads:
+# CLAUDLOBBY_ROOT is the family's data/ and CLAUDLOBBY_INSTALLATION its
+# install/. Prints the path and returns 0 for that family whether or not the
+# file is there yet, so a missing pin fails loudly at exec and is never
+# replaced by some other claude found on PATH. Returns 1, printing nothing, for
+# every other installation. It checks no bytes: provider_install verified them
+# when it published the file, create-only and read-only.
+fleet_provider_claude() {
+    [ -n "${HOME:-}" ] || return 1
+    local family="$HOME/.local/share/claudlobby-browser"
+    [ "${CLAUDLOBBY_ROOT:-}" = "$family/data" ] \
+        && [ "${CLAUDLOBBY_INSTALLATION:-}" = "$family/install" ] || return 1
+    printf '%s' "$family/provider-bin/claude"
+}
+
 # fleet_claude_bin
 # THE resolution of the claude binary the fleet launches (#1768; the single
 # resolver #1772 asks for). Prints what to exec, in order:
 #   1. CLAUDE_BIN, when set: the explicit pin (the validation harness's seam, or
 #      a host that names its binary);
-#   2. the fleet link $CLAUDLOBBY_ROOT/state/bin/claude, when it resolves to an
+#   2. a browser installation's pinned provider (fleet_provider_claude), always
+#      for that family, so neither a staged link nor PATH can stand in for it;
+#   3. the fleet link $CLAUDLOBBY_ROOT/state/bin/claude, when it resolves to an
 #      executable. Only the staged update creates it, and only after the
 #      version it names RAN and passed the size check, so with the switch off
 #      it does not exist and nothing below changes;
-#   3. otherwise the bare name `claude`, left to the caller's PATH exactly as
+#   4. otherwise the bare name `claude`, left to the caller's PATH exactly as
 #      before.
 # Returns the LINK, never its target: the kernel resolves it at exec, so a
 # session's executable is the real versioned path, and the next swap cannot
@@ -213,6 +252,7 @@ fleet_claude_bin() {
         printf '%s' "$CLAUDE_BIN"
         return 0
     fi
+    fleet_provider_claude && return 0
     local link="${CLAUDLOBBY_ROOT:-}/$_FLEET_CLAUDE_LINK_REL"
     if [ -n "${CLAUDLOBBY_ROOT:-}" ] && [ -L "$link" ] && [ -x "$link" ]; then
         printf '%s' "$link"
@@ -259,6 +299,9 @@ except OSError as e:
 # job once kept its own copy of this order, and with the user prefixes first it
 # updated a shadow copy while every bot ran another (#635).
 fleet_launch_path() {
+    local managed_bin
+    managed_bin="$(_managed_browser_tool_bin || true)"
+    [ -z "$managed_bin" ] || printf '%s:' "$managed_bin"
     printf '%s' "/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin${_HOMEBREW:+:${_HOMEBREW}/bin}"
 }
 
@@ -295,7 +338,12 @@ fleet_claude_path() {
 # it is a caller whose own resolution found nothing, and it is reported as such.
 # Each run is bounded (CLAUDE_VERSION_TIMEOUT_S, default 10): a binary that hangs
 # is could-not-measure, never a wait that holds a generate or a timer open.
-# Without timeout/gtimeout, refuse instead of the generic helper's bare run.
+# Without timeout/gtimeout use only the exact admitted managed Mac Python.
+# All other installations retain the loud missing-bounder refusal.
+claude_version_bounder_available() {
+    [ -n "$_TIMEOUT_BIN" ] || _managed_browser_python >/dev/null
+}
+
 measure_claude_version() {
     CLAUDE_VERSION=""
     CLAUDE_VERSION_WHY=""
@@ -305,27 +353,128 @@ measure_claude_version() {
         CLAUDE_VERSION_WHY="no claude binary resolved"
         return 1
     fi
-    if [ -z "$_TIMEOUT_BIN" ]; then
-        CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; install coreutils to bound --version"
+    if ! claude_version_bounder_available; then
+        CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; no admitted Python to bound --version"
         return 1
+    fi
+    local python="" probe=""
+    if [ -z "$_TIMEOUT_BIN" ]; then
+        python="$(_managed_browser_python)"
+        # Version measurement only: no generic command runner or PATH Python.
+        probe='
+import errno, math, os, selectors, signal, subprocess, sys, time
+try:
+    seconds = float(sys.argv[1])
+    if not math.isfinite(seconds) or not 0 < seconds <= 120:
+        raise ValueError()
+except ValueError:
+    sys.exit(125)
+try:
+    child = subprocess.Popen([sys.argv[2], "--version"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True, close_fds=True)
+except OSError as exc:
+    print(str(exc), file=sys.stderr)
+    sys.exit(127)
+def signal_group(sig):
+    try:
+        os.killpg(child.pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError as error:
+        if sys.platform != "darwin" or error.errno != errno.EPERM:
+            raise
+        # Darwin may report EPERM while the last group members exit. Poll also
+        # reaps our leader if needed. Only a confirmed disappearance clears EPERM.
+        end = time.monotonic() + 0.1
+        while time.monotonic() < end:
+            child.poll()
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+            except OSError:
+                raise error
+            time.sleep(0.01)
+        raise error
+
+selector = selectors.DefaultSelector()
+streams = {child.stdout: bytearray(), child.stderr: bytearray()}
+for stream in streams:
+    os.set_blocking(stream.fileno(), False)
+    selector.register(stream, selectors.EVENT_READ)
+deadline = time.monotonic() + seconds
+rc = None
+try:
+    while selector.get_map():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            rc = 124
+            break
+        for key, _ in selector.select(min(remaining, 0.05)):
+            chunk = os.read(key.fd, 4096)
+            if not chunk:
+                selector.unregister(key.fileobj)
+                continue
+            output = streams[key.fileobj]
+            if len(output) + len(chunk) > 16384:
+                rc = 125
+                break
+            output.extend(chunk)
+        if rc is not None:
+            break
+    if rc is None:
+        try:
+            rc = child.wait(timeout=max(0.001, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            rc = 124
+finally:
+    # Own the entire child group, even when its leader exits before a child.
+    if signal_group(signal.SIGTERM):
+        end = time.monotonic() + 0.1
+        while selector.get_map() and time.monotonic() < end:
+            for key, _ in selector.select(0.01):
+                if not os.read(key.fd, 4096):
+                    selector.unregister(key.fileobj)
+        child.poll()
+        signal_group(signal.SIGKILL)
+    child.wait(timeout=1)
+    selector.close()
+    for stream in streams:
+        stream.close()
+sys.stdout.buffer.write(streams[child.stdout])
+sys.stderr.buffer.write(streams[child.stderr])
+sys.exit(rc if rc >= 0 else 128 - rc)
+'
     fi
     # Settled inside the substitution (|| exit) so install_error_trap never sees
     # the failing binary. Unneeded on bash 5.2 (measured: callers are all `if`s,
     # whose ERR suppression reaches in); kept for bash 3.2, unmeasured.
-    out="$(with_timeout "$secs" "$p" --version 2>/dev/null || exit $?)" || rc=$?
+    if [ -n "$python" ]; then
+        out="$("$python" -I -S -c "$probe" "$secs" "$p" 2>/dev/null || exit $?)" || rc=$?
+    else
+        out="$(with_timeout "$secs" "$p" --version 2>/dev/null || exit $?)" || rc=$?
+    fi
     first="${out%%$'\n'*}"
     if [ "$rc" -eq 0 ] && [[ $first =~ $re ]]; then
         CLAUDE_VERSION="${BASH_REMATCH[0]}"
         return 0
     fi
-    if [ "$rc" -eq 124 ] && [ -n "$_TIMEOUT_BIN" ]; then
+    if [ "$rc" -eq 124 ]; then
         CLAUDE_VERSION_WHY="$p --version did not finish within ${secs}s"
         return 1
     fi
     # Could not measure: say why in the binary's own words. stderr is where a
     # binary that cannot run explains itself; the read above discards it so a
     # warning can never be parsed as the version.
-    said="$(with_timeout "$secs" "$p" --version 2>&1 || true)"
+    if [ -n "$python" ]; then
+        said="$("$python" -I -S -c "$probe" "$secs" "$p" 2>&1 || true)"
+    else
+        said="$(with_timeout "$secs" "$p" --version 2>&1 || true)"
+    fi
     said="${said%%$'\n'*}"
     if [ "$rc" -ne 0 ]; then
         CLAUDE_VERSION_WHY="$p --version exited $rc"
@@ -448,7 +597,12 @@ with_timeout() {
 # its descendants after Python exits, and the kernel releases it after death.
 # The Python fallback refuses unavailable locking and bounds its wait.
 with_lock() {
-    local lockfile="${1:?Usage: with_lock <lockfile> <command...>}"; shift
+    _with_lock_fd "$@" 200>>"${1:?Usage: with_lock <lockfile> <command...>}"
+}
+
+# The caller opened fd 200. Its own path remains useful in timeout diagnostics.
+_with_lock_fd() {
+    local lockfile="$1"; shift
     local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
     (
         if [ -n "$_FLOCK_BIN" ]; then
@@ -487,7 +641,7 @@ PY
             }
         fi
         "$@"
-    ) 200>"$lockfile"
+    )
 }
 
 # --- Bot conf loading -------------------------------------------------------
@@ -3646,7 +3800,10 @@ pane_send_key() {
 # proves the input box already holds text: no new payload or Enter is sent, and
 # the existing input is left untouched. Unreadable captures are not held proof.
 # It returns 4 too, typing nothing, when that capture shows a menu
-# (pane_is_menu), which would read the keystrokes as choices.
+# (pane_is_menu), which would read the keystrokes as choices. With
+# PANE_SEND_IDLE_ONLY=1, for a sender that types only into an idle pane, it
+# returns 4 as well when that capture shows a running turn (pane_is_busy) or
+# could not be read. Each refusal names itself on a pane_send: stderr line.
 #
 # The keystrokes go out as N chunks of at most PANE_SEND_CHUNK_BYTES, not as one
 # send-keys — see _pane_send_payload and the knobs above for the measurement
@@ -3701,9 +3858,27 @@ _pane_send_verified_locked() {
     # A previous send may have typed text but withheld its Enter. Appending a
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
-    local before
-    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null) &&
-        { pane_is_held "$before" || pane_box_end_held "$before"; }; then
+    local before captured=0
+    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null); then
+        captured=1
+    fi
+    # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
+    # the first keystroke. The sender looked before it waited for a compaction
+    # and for this lock, and a turn can start in those waits, as when the
+    # previous holder's Enter starts one. Busy is asked first, as that look
+    # asks it. Not a send_miss: the sender's request records why it sent
+    # nothing. A turn that starts while the payload is typed is not caught.
+    if [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
+        if [ "$captured" = 0 ]; then
+            printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
+            return 4
+        fi
+        if pane_is_busy "$before"; then
+            printf 'pane_send: recipient-busy; no payload or Enter was sent\n' >&2
+            return 4
+        fi
+    fi
+    if [ "$captured" = 1 ] && { pane_is_held "$before" || pane_box_end_held "$before"; }; then
         emit_fleet_event send_miss dispatch \
             "$(printf '{"session":"%s","reason":"recipient-input-held"}' \
                 "$(json_escape "$session")")"
@@ -4053,8 +4228,22 @@ _pane_utf8_locale() {
     return 1
 }
 
+# _held_box_region <pane_text>
+# The input box as held_delivery_match reads it: from the last line whose
+# prompt glyph sits at column 0 to the end of the capture. Claude Code indents
+# every row of the box under its first, so a ">" or a quoted glyph that the
+# wrap puts at the start of a row (a quoted line, a redirect, a diff line)
+# cannot start the box here, as it starts pane_input_region's indented match,
+# which the menus and pickers need (#3041). Empty when the box's first line is
+# out of view. The glyph is matched as bytes under LC_ALL=C.
+_held_box_region() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        { line[NR] = $0; if ($0 ~ /^(\342\235\257|>)/) last = NR }
+        END { if (last) for (i = last; i <= NR; i++) print line[i] }'
+}
+
 # _held_box_squeezed <region>
-# The input box's own text, from pane_input_region's first line (the glyph line)
+# The input box's own text, from _held_box_region's first line (the glyph line)
 # to the rule drawn under the box, with the glyph and every blank (space, tab,
 # CR, NBSP) removed, so the TUI's wrapping cannot change it. Under LC_ALL=C: the
 # glyph (U+276F) and the rule (U+2500) are matched as bytes on every platform.
@@ -4101,7 +4290,9 @@ held_delivery_match() {
     local pane="$1" msg_id="$2" before="${3:-}" region box trailer rest lines
     if pane_is_busy "$pane"; then printf busy; return 1; fi
     if ! pane_is_held "$pane"; then printf not-held; return 1; fi
-    region=$(pane_input_region "$pane")
+    # The box from its own first line. pane_is_held above keeps the indented
+    # anchor of pane_input_region, where a menu draws its pointer.
+    region=$(_held_box_region "$pane")
     # Repair Enter requires stronger menu exclusion than a new-send refusal.
     # Even authored exit words are ambiguous here: never choose a dialog.
     case "$region" in
@@ -4488,6 +4679,17 @@ stat_size() {
         stat -f %z "$file"
     else
         stat -c %s "$file"
+    fi
+}
+
+stat_mode() {
+    # Print a file's permission bits in octal (644), the form chmod takes.
+    # A symbolic link reports the file it names, never its own bits.
+    local file="${1:?Usage: stat_mode <file>}"
+    if [ "$_OS" = "Darwin" ]; then
+        stat -L -f %Lp "$file"
+    else
+        stat -L -c %a "$file"
     fi
 }
 
@@ -5473,6 +5675,75 @@ except (OSError, ValueError, TypeError, KeyError):
 PY
 }
 
+# step_failure_reason <label> <rc> <command> < output
+# How a failed step says what went wrong (#805): `<label> failed (exit <rc>)`
+# and the last non-blank line of its own output, read on stdin. Exit 127 is
+# the unresolvable-tool signature, so for it the reason names the command and
+# the PATH it was not found on, pointing at the install rather than the work.
+# A failed plugin update reads the same from the daily reload (_run_step in
+# reload-fleet.sh) and from a bot start (_plugin_update below).
+#
+# Either detail is cleaned as a pane send cleans its text, less the space that
+# can leave at either end, so the manager's pane shows the reason as the chat
+# does. It keeps its first _STEP_FAILURE_DETAIL_BYTES bytes, never part of a
+# character: Telegram refuses a message over 4,096 characters, and the alert
+# would reach the pane but not the chat. The line can be any length, so the
+# leading space goes by a case test and the cut comes before the trailing
+# one: under a UTF-8 locale bash took seconds to strip a space from a 100 KB
+# line with ${detail# } or ${detail% }.
+_STEP_FAILURE_DETAIL_BYTES=300
+step_failure_reason() {
+    local label="$1" rc="$2" cmd="$3" detail
+    detail=$(grep -v '^[[:space:]]*$' | tail -n 1 || true)
+    [ "$rc" -ne 127 ] || detail="$cmd not found on PATH=$PATH"
+    detail=$(sanitize_tmux_input "$detail")
+    case "$detail" in " "*) detail=${detail:1} ;; esac
+    detail=$(_utf8_head "$detail" "$_STEP_FAILURE_DETAIL_BYTES")
+    detail="${detail% }"
+    printf '%s failed (exit %d)%s' "$label" "$rc" "${detail:+: $detail}"
+}
+
+# _utf8_head <text> <max_bytes>
+# Print the head of <text> that fits in <max_bytes> bytes, never part of a
+# character: a cut that would land inside one backs off while the byte after
+# it is a continuation byte, at most 3 times, as _pane_split_bytes backs off
+# the end of a chunk. One cut, where the splitter walks every chunk of a long
+# text. Bytes under a local LC_ALL=C, whatever the caller's locale.
+_utf8_head() {
+    local LC_ALL=C
+    local text="$1" len="$2" back=0 c
+    if [ "${#text}" -le "$len" ]; then
+        printf '%s' "$text"
+        return 0
+    fi
+    while [ "$back" -lt 3 ] && [ "$len" -gt 1 ]; do
+        c=${text:$len:1}
+        case "$_PANE_UTF8_CONT" in *"$c"*) ;; *) break ;; esac
+        len=$((len - 1))
+        back=$((back + 1))
+    done
+    printf '%s' "${text:0:$len}"
+}
+
+# _plugin_update <plugin> <claude_bin> <log>
+# One `claude plugin update --scope user <plugin>` for plugin_ensure. Its
+# output goes into <log> as it runs, as the reload streams a step, so a start
+# killed mid-update still leaves it there; a failure reads it back from where
+# this update began. A failed update logs `PLUGIN ERROR <reason>` and prints
+# <reason> on stdout. Returns the status of the update.
+_plugin_update() {
+    local plugin="$1" claude_bin="$2" log="$3" rc=0 offset reason
+    offset=$(wc -c 2>/dev/null < "$log" || true)
+    offset="${offset//[!0-9]/}"    # BSD wc pads the count with spaces
+    with_timeout 30 "$claude_bin" plugin update --scope user "$plugin" >> "$log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    reason=$(tail -c +"$(( ${offset:-0} + 1 ))" "$log" 2>/dev/null \
+        | step_failure_reason "claude plugin update $plugin" "$rc" "$claude_bin" || true)
+    echo "$(ts_iso) PLUGIN ERROR $reason" >> "$log"
+    printf '%s\n' "$reason"
+    return "$rc"
+}
+
 # plugin_ensure <plugin> <claude_bin> <log> <once_flag>
 #
 # Installs `plugin` via `claude plugin install` the moment
@@ -5502,6 +5773,17 @@ PY
 # fails the locked section BEFORE the update runs, so without the second
 # guard such a host would update nothing and log nothing.
 #
+# Every update names the user scope (#3088). start-bot.sh changes into the
+# bot's directory before its Step 2 loop, and with no --scope Claude Code
+# picks the installation to update from the working directory: where that
+# directory has a local entry in installed_plugins.json, the update lands on
+# it and the user entry stays as it was. The install needs no flag:
+# `claude plugin install` installs for the user scope by default.
+#
+# A failed update (non-zero exit, the 30 s limit included) prints its reason
+# on stdout, whichever path ran it, and nothing else prints (#3090; see
+# _plugin_update). start-bot.sh raises these once the bot is up.
+#
 # Called once per plugin from the Step 2 loop of start-bot.sh. Never
 # propagates a failure -- a plugin-manager hiccup (network blip, cold
 # marketplace cache) must not abort the boot it is called from -- and is
@@ -5525,7 +5807,7 @@ plugin_ensure() {
 
     if [ "$once_flag" != "1" ]; then
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"
-        with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1 || true
+        _plugin_update "$plugin" "$claude_bin" "$log" || true
         return 0
     fi
 
@@ -5536,7 +5818,7 @@ plugin_ensure() {
     epoch="$(resolve_boot_epoch 2>/dev/null || true)"
     if [ -z "$epoch" ]; then
         echo "$(ts_iso) PLUGIN update-once unavailable (boot epoch unresolvable) — updating $plugin" >> "$log"
-        with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1 || true
+        _plugin_update "$plugin" "$claude_bin" "$log" || true
         return 0
     fi
 
@@ -5549,21 +5831,22 @@ plugin_ensure() {
     lockfile="$boot_dir/plugins.lock"
     if ! mkdir -p "$boot_dir" 2>/dev/null || [ ! -w "$boot_dir" ]; then
         echo "$(ts_iso) PLUGIN update-once unavailable (state dir unwritable: $boot_dir) — updating $plugin" >> "$log"
-        with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1 || true
+        _plugin_update "$plugin" "$claude_bin" "$log" || true
         return 0
     fi
 
     # Runs under with_lock: in-process behind the mkdir spinlock where flock
     # is absent (stock macOS), in a forked subshell where it is present
     # (Linux). It reads the locals above by dynamic scope and reports a
-    # failed update through its return code; both survive the fork.
+    # failed update through its return code and the reason _plugin_update
+    # prints; all of these survive the fork.
     _plugin_update_once_locked() {
         if [ -e "$stamp" ]; then
             echo "$(ts_iso) PLUGIN update skipped (already run this boot): $plugin" >> "$log"
             return 0
         fi
         echo "$(ts_iso) PLUGIN updating $plugin" >> "$log"
-        if with_timeout 30 "$claude_bin" plugin update "$plugin" >> "$log" 2>&1; then
+        if _plugin_update "$plugin" "$claude_bin" "$log"; then
             touch "$stamp" 2>/dev/null || true
             return 0
         fi
@@ -5573,7 +5856,7 @@ plugin_ensure() {
     }
     # The one degraded path that used to disclose nothing: with_lock returns
     # the body's status, so a failure here is either the lock rung itself
-    # (the 200>"$lockfile" redirection, a broken flock) or an update that
+    # (the 200>>"$lockfile" redirection, a broken flock) or an update that
     # failed and deliberately did not stamp. Both leave the plugin
     # un-updated for this call, and every other fallback above says which
     # case it hit -- see the function header on a gate that cannot be
@@ -6682,29 +6965,38 @@ EOF
 #      nobody's own chat, so its only partner is the one declared beside it,
 #      FLEET_PULSE_ESCALATION_STATE_DIR. Missing: REFUSED, naming it.
 #   2. TELEGRAM_GROUP_CHAT_ID from the env (a fleet timer's composed chat):
-#      paired with TELEGRAM_STATE_DIR when that is set beside it, else with a bot
-#      in <bots_dir> -- the caller's own fleet, never a cross-fleet scan -- whose
-#      OWN chat it is, among the bots <roster> names (one per line; the
-#      fleet.yaml beside <bots_dir> when it is empty). None: REFUSED.
-#   3. No env chat: the first bot the scan finds supplies both. scan_scope "any"
-#      (default) is cross-fleet for host jobs, which run fleet-less; "fleet"
-#      restricts it to <bots_dir>.
+#      paired with TELEGRAM_STATE_DIR when that is set beside it, else with the
+#      bot _bot_with_own_chat picks in <bots_dir> -- the caller's own fleet, never
+#      a cross-fleet scan -- among the bots <roster> names (one per line; the
+#      fleet.yaml beside <bots_dir> when it is empty): the fleet manager when it
+#      can send to that chat, else the first bot by name that can (#3127). None:
+#      REFUSED.
+#   3. No env chat: the first bot the scan finds supplies the chat, and the bot
+#      _bot_with_own_chat picks for that chat in its bots dir sends to it; when
+#      it picks none, that first bot sends. scan_scope "any" (default) is
+#      cross-fleet for host jobs, which run fleet-less; "fleet" restricts it to
+#      <bots_dir>.
+# A scanned pair whose sender is not the fleet manager is logged on stderr with
+# the reason the manager does not send (#3127): a fallback is never silent.
 # Sets _alert_chat_id and _alert_state_dir (both empty on a refusal),
-# _alert_target_src (where the pair came from: a label, never a value),
-# _alert_refusal (empty unless refused: the reason and the fix, no ids) and
-# _alert_token, the token that rides the pair: a bot session's own ambient
-# TELEGRAM_BOT_TOKEN only when the env supplied that session's own pair, else
-# empty, so tg-post reads the sender's and a session's token never re-splits a
-# pair taken from a bot (#1771). Every caller treats an empty chat as
-# undeliverable, so a refusal is never a send.
+# _alert_target_src (where the pair came from: a label, never a value; a scanned
+# sender reads manager:<bot> or bot:<bot>), _alert_refusal (empty unless
+# refused: the reason and the fix, no ids) and _alert_token, the token that
+# rides the pair: a bot session's own ambient TELEGRAM_BOT_TOKEN only when the
+# env supplied that session's own pair, else empty, so tg-post reads the
+# sender's and a session's token never re-splits a pair taken from a bot
+# (#1771). Every caller treats an empty chat as undeliverable, so a refusal is
+# never a send.
 # Outputs via globals (bash 3.2 has no namerefs; mirrors detect_os).
 resolve_alert_target() {
-    local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot
+    local bots_dir="${1:-}" scan_scope="${2:-any}" roster="${3:-}" _bot _scan_roster
     _alert_chat_id=""
     _alert_state_dir=""
     _alert_target_src=""
     _alert_refusal=""
     _alert_token=""
+    _alert_sender=""
+    _alert_manager_why=""
     if [ -n "${FLEET_PULSE_ESCALATION_CHAT_ID:-}" ]; then
         if [ -n "${FLEET_PULSE_ESCALATION_STATE_DIR:-}" ]; then
             _alert_chat_id="$FLEET_PULSE_ESCALATION_CHAT_ID"
@@ -6724,11 +7016,10 @@ resolve_alert_target() {
             _alert_token="${TELEGRAM_BOT_TOKEN:-}"
             return 0
         fi
-        _bot=$(_bot_with_own_chat "$bots_dir" "$TELEGRAM_GROUP_CHAT_ID" "$roster" || true)
-        if [ -n "$_bot" ]; then
+        if _bot_with_own_chat "$bots_dir" "$TELEGRAM_GROUP_CHAT_ID" "$roster"; then
             _alert_chat_id="$TELEGRAM_GROUP_CHAT_ID"
-            _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
-            _alert_target_src="env:TELEGRAM_GROUP_CHAT_ID+bot:$(basename "$_bot")"
+            _alert_state_dir=$(bot_conf_get_path "$_alert_sender" TELEGRAM_STATE_DIR "")
+            _alert_sender_source "env:TELEGRAM_GROUP_CHAT_ID+" "$_alert_sender"
         else
             _alert_target_src="refused"
             _alert_refusal="TELEGRAM_GROUP_CHAT_ID from the environment has no sender: no bot in this fleet has it as its own chat, and no TELEGRAM_STATE_DIR was set beside it -- a scanned bot's token is not guessed for it"
@@ -6742,34 +7033,141 @@ resolve_alert_target() {
     fi
     if [ -n "$_bot" ]; then
         _alert_chat_id=$(bot_conf_get "$_bot" TELEGRAM_GROUP_CHAT_ID "")
+        # <roster> names the caller's own fleet; another fleet's bots dir is
+        # read against its own fleet.yaml.
+        _scan_roster=""
+        [ "$(dirname "$_bot")" != "${bots_dir%/}" ] || _scan_roster="$roster"
+        if _bot_with_own_chat "$(dirname "$_bot")" "$_alert_chat_id" "$_scan_roster"; then
+            _bot="$_alert_sender"
+        fi
         _alert_state_dir=$(bot_conf_get_path "$_bot" TELEGRAM_STATE_DIR "")
-        _alert_target_src="scan:bot:$(basename "$_bot")"
+        _alert_sender_source "scan:" "$_bot"
+    fi
+}
+
+# _bot_dirs_by_name <bots_dir>
+# The bot dirs of <bots_dir> that hold a bot.conf, one per line with no trailing
+# slash, by name in byte order whatever the caller locale, so a timer (the C
+# locale) and a bot session walk them alike. Sorted without the slash, so a name
+# comes before the longer names it starts, as Python sorts them.
+_bot_dirs_by_name() {
+    local bots_dir="${1:-}" d
+    [ -n "$bots_dir" ] && [ -d "$bots_dir" ] || return 0
+    for d in "$bots_dir"/*/; do
+        d="${d%/}"
+        if [ -f "$d/bot.conf" ]; then printf '%s\n' "$d"; fi
+    done | LC_ALL=C sort
+}
+
+# fleet_manager_dir <bots_dir>
+# The bot dir of <bots_dir> that is the fleet manager (bot_is_manager), the first
+# by name should a hand edit make two; prints nothing when none is.
+fleet_manager_dir() {
+    local d
+    while IFS= read -r d; do
+        if [ -n "$d" ] && bot_is_manager "$d"; then
+            printf '%s' "$d"
+            break
+        fi
+    done <<EOF
+$(_bot_dirs_by_name "${1:-}")
+EOF
+}
+
+# alert_sender_order <bots_dir> [manager_dir]
+# The bot dirs of <bots_dir> that hold a bot.conf, one per line, in the order a
+# fleet alert sender is chosen from: the fleet manager first (<manager_dir> when
+# given, empty for none; else fleet_manager_dir), then the others by name.
+alert_sender_order() {
+    local bots_dir="${1:-}" mgr="${2-}" d
+    [ "$#" -ge 2 ] || mgr=$(fleet_manager_dir "$bots_dir")
+    if [ -n "$mgr" ]; then printf '%s\n' "$mgr"; fi
+    _bot_dirs_by_name "$bots_dir" | while IFS= read -r d; do
+        if [ "$d" != "$mgr" ]; then printf '%s\n' "$d"; fi
+    done
+}
+
+# _alert_sender_unfit <bot_dir> <chat_id> <roster>
+# Empty when <bot_dir> can be paired with <chat_id> as its sender: <roster> names
+# it (one per line; every bot when it is empty), it is a channel bot
+# (TELEGRAM_BOT_HANDLE: every bot.conf carries a state dir, a channel-less one
+# too), its OWN TELEGRAM_GROUP_CHAT_ID is <chat_id> and it declares a channel
+# state dir. Otherwise prints why not, for the fallback log line.
+_alert_sender_unfit() {
+    local d="$1" chat="$2" declared="$3"
+    if ! bot_in_fleet "$(basename "$d")" "$declared"; then
+        printf 'is not declared in this fleet'
+    elif [ -z "$(bot_conf_get "$d" TELEGRAM_BOT_HANDLE "")" ]; then
+        printf 'is not a Telegram channel bot'
+    elif [ "$(bot_conf_get "$d" TELEGRAM_GROUP_CHAT_ID "")" != "$chat" ]; then
+        printf 'is not in this alert chat: its own chat is another, or none'
+    elif [ -z "$(bot_conf_get "$d" TELEGRAM_STATE_DIR "")" ]; then
+        printf 'declares no channel state dir'
     fi
 }
 
 # _bot_with_own_chat <bots_dir> <chat_id> [roster]
-# The first bot dir in <bots_dir> (lexical) that <roster> names, or else its
-# fleet.yaml declares (every dir when both are empty), whose OWN
-# TELEGRAM_GROUP_CHAT_ID is <chat_id>, that is a channel bot
-# (TELEGRAM_BOT_HANDLE: every bot.conf carries a state dir, a channel-less one
-# too) and that declares a channel state dir; prints it, or returns 1. Both
-# filters are creds-check's: move-bot leaves a moved bot's old dir behind by
-# default. The validator warns at generate time when no declared bot qualifies
-# (composer.fleet_alert_sender_state_dir).
+# The bot that sends this fleet's alerts to <chat_id> (#3127). Of the bots in
+# <bots_dir> that can be paired with the chat (_alert_sender_unfit, over the bots
+# <roster> names, else its fleet.yaml declares, every dir when both are empty),
+# taken in alert_sender_order, the fleet manager first: the first whose channel
+# state dir holds the .env tg-post reads its token from, else the first, whose
+# send then fails naming the missing token, as it did before. The roster filter
+# is creds-check's: move-bot leaves a moved bot's old dir behind by default.
+# config.fleet_alert_sender is the same rule at generate time.
+# Sets _alert_sender (the bot dir; empty, returning 1, when none qualifies) and
+# _alert_manager_why: empty when the sender is the fleet manager, else why the
+# manager does not send. Call it in the caller's shell, never in a command
+# substitution, so both reach the caller.
 _bot_with_own_chat() {
-    local bots_dir="$1" chat="$2" declared="${3:-}" d
-    [ -d "$bots_dir" ] || return 1
-    [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
-    for d in "$bots_dir"/*/; do
-        [ -f "$d/bot.conf" ] || continue
-        bot_in_fleet "$(basename "$d")" "$declared" || continue
-        [ -n "$(bot_conf_get "$d" TELEGRAM_BOT_HANDLE "")" ] || continue
-        [ "$(bot_conf_get "$d" TELEGRAM_GROUP_CHAT_ID "")" = "$chat" ] || continue
-        [ -n "$(bot_conf_get "$d" TELEGRAM_STATE_DIR "")" ] || continue
-        printf '%s' "${d%/}"
+    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why=""
+    _alert_sender=""
+    _alert_manager_why=""
+    if [ -d "$bots_dir" ]; then
+        [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
+        mgr=$(fleet_manager_dir "$bots_dir")
+        while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            why=$(_alert_sender_unfit "$d" "$chat" "$declared")
+            [ "$d" != "$mgr" ] || mgr_why="$why"
+            [ -z "$why" ] || continue
+            [ -n "$first" ] || first="$d"
+            if [ -f "$(bot_conf_get_path "$d" TELEGRAM_STATE_DIR "")/.env" ]; then
+                _alert_sender="$d"
+                break
+            fi
+        done <<EOF
+$(alert_sender_order "$bots_dir" "$mgr")
+EOF
+        [ -n "$_alert_sender" ] || _alert_sender="$first"
+    fi
+    if [ -z "$mgr" ]; then
+        _alert_manager_why="no bot.conf here is the fleet manager's (MANAGER_TMUX equal to its BOT_ID)"
+    elif [ -n "$mgr_why" ]; then
+        _alert_manager_why="$(basename "$mgr") $mgr_why"
+    elif [ "$_alert_sender" != "$mgr" ]; then
+        _alert_manager_why="the channel state dir of $(basename "$mgr") holds no .env, where tg-post reads the token"
+    fi
+    [ -n "$_alert_sender" ]
+}
+
+# _alert_sender_source <label prefix> <bot_dir>
+# Sets _alert_target_src for a pair sent as <bot_dir>: <prefix>manager:<bot> when
+# it is the fleet manager, else <prefix>bot:<bot>, and then prints one stderr
+# line saying why the fleet manager does not send it (_alert_manager_why), so a
+# fallback is never silent (#3127). Names bots, never a chat id or a token. Call
+# it in the caller's shell, so the label reaches the caller and the line prints
+# once.
+_alert_sender_source() {
+    local name
+    name=$(basename "$2")
+    if bot_is_manager "$2"; then
+        _alert_target_src="${1}manager:$name"
         return 0
-    done
-    return 1
+    fi
+    _alert_target_src="${1}bot:$name"
+    printf '%s alert-sender: %s sends this fleet alert, not the fleet manager: %s\n' \
+        "$(ts_iso)" "$name" "${_alert_manager_why:-it was not found}" >&2
 }
 
 # bot_is_manager <bot_dir>
@@ -6973,34 +7371,84 @@ seed_claude_auth() {
 #
 # Idempotent, locked, and never fatal: a bot that cannot be marked trusted still
 # boots.
+# Print the path only if a regular file has any raw write bit, as Claude tests.
+_claude_config_write_bits() {
+    find "$1" -prune -type f \( -perm -0200 -o -perm -0020 -o -perm -0002 \) -print
+}
+
 # claude_config_json — the file Claude Code actually keeps `projects[]` in.
 #
-# The layout is ASYMMETRIC, and both halves are measured on this host rather than
-# inferred from the other:
-#
-#   CLAUDE_CONFIG_DIR set   -> "$CLAUDE_CONFIG_DIR/.claude.json"
-#       An isolated config dir with NO seed, after one real session: claude
-#       created backups/, projects/, sessions/ and `.claude.json` (0 projects).
-#       It did not create `.config.json`.
-#
-#   CLAUDE_CONFIG_DIR unset -> "$HOME/.claude/.config.json"
-#       That file carries 14 trust-flagged projects INCLUDING six scratch dirs
-#       from other bots' live sessions today — i.e. claude is writing trust there
-#       right now. `$HOME/.claude.json` also exists with 29 trust-flagged
-#       projects, but is frozen at 2026-08-05, the same date as the installed
-#       binary: a pre-migration legacy file that nothing has written in 16 days.
-#
-# Getting this wrong is silent in BOTH directions, which is why it is resolved in
-# one named function with the evidence attached rather than inline at the call
-# site: `$HOME/.claude/.claude.json` (the first version of this) does not exist
-# and nothing reads it, and `$HOME/.claude.json` (the obvious correction) is read
-# by nothing either. A seed written to either returns success and changes nothing.
+# Claude Code 2.1.325 uses the active profile's populated legacy .config.json
+# first, otherwise defaults to ~/.claude.json or .claude.json in an explicit
+# CLAUDE_CONFIG_DIR. Creating a new legacy file can hide recorded onboarding.
+# An empty legacy file with any write bit wins if the current file is absent.
+# When both are empty, a writable current file wins. Leave ambiguous layouts alone.
 claude_config_json() {
-    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-        printf '%s\n' "$CLAUDE_CONFIG_DIR/.claude.json"
-    else
-        printf '%s\n' "$HOME/.claude/.config.json"
+    local profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    # A trailing slash makes -L follow the directory link.
+    while [[ "$profile" == */ && "$profile" != / ]]; do
+        profile="${profile%/}"
+    done
+    local current="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    local legacy="$profile/.config.json"
+    local json="$current"
+
+    [ ! -L "$legacy" ] && [ ! -L "$current" ] || return 1
+    if [ -L "$profile" ]; then
+        # The implicit current file is in HOME, outside the linked directory.
+        [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ ! -e "$legacy" ] || return 1
     fi
+    if [ -f "$legacy" ]; then
+        # Check the name from the directory on case-insensitive filesystems.
+        local names=("$profile"/.config.jso[n])
+        [ "${names[0]:-}" = "$legacy" ] || return 1
+        if [ -s "$legacy" ]; then
+            json="$legacy"
+        elif [ ! -s "$current" ]; then
+            # Native checks raw mode bits, independent of the caller's access.
+            local writable_legacy
+            writable_legacy=$(_claude_config_write_bits "$legacy") || return 1
+            if [ -n "$writable_legacy" ]; then
+                if [ ! -e "$current" ]; then
+                    json="$legacy"
+                else
+                    # A read-only empty current file can be a native legacy marker.
+                    local writable_current
+                    writable_current=$(_claude_config_write_bits "$current") || return 1
+                    [ -n "$writable_current" ] || return 1
+                fi
+            fi
+        fi
+    fi
+    [ ! -e "$json" ] || [ -f "$json" ] || return 1
+    printf '%s\n' "$json"
+}
+
+# Open a single regular sidecar without following or truncating it. Pass that
+# descriptor to the existing kernel mutex; shell redirects cannot set O_NOFOLLOW.
+_with_claude_config_lock() {
+    local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
+    WITH_LOCK_WAIT_S="${WITH_LOCK_WAIT_S:-30}" CLAUDLOBBY_NATIVE_PYTHON="$python" \
+        "$python" -I -S - "${BASH_SOURCE[0]}" "$_FLOCK_BIN" "$@" <<'PYLOCK'
+import os
+import stat
+import sys
+
+library, flock, lock, callback, *args = sys.argv[1:]
+try:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    fd = os.open(lock, flags, 0o600)
+except OSError:
+    sys.exit(1)
+info = os.fstat(fd)
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    sys.exit(1)
+os.dup2(fd, 200)
+os.set_inheritable(200, True)
+dispatch = '. "$1" || exit 1; _FLOCK_BIN=$2; shift 2; _with_lock_fd "$@"'
+os.execv("/bin/bash", ["bash", "-c", dispatch, "profile-lock",
+                      library, flock, lock, callback, *args])
+PYLOCK
 }
 
 seed_workspace_trust() {
@@ -7008,10 +7456,18 @@ seed_workspace_trust() {
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
     # production call in start-bot.sh passes ONE argument and must resolve the
     # real file through claude_config_json.
-    local json="${2:-$(claude_config_json)}"
+    local json="${2:-}"
+    if [ -z "$json" ]; then
+        json="$(claude_config_json)" || {
+            # A linked or ambiguous profile layout is refused rather than guessed:
+            # say so once in the start log, since Claude may then show the trust prompt.
+            echo "seed_workspace_trust: not seeded for $cwd: the Claude profile is a link or its config file is ambiguous" >&2
+            return 0
+        }
+    fi
     local cfg; cfg="$(dirname "$json")"
     command -v jq >/dev/null 2>&1 || return 0
-    # BEFORE the lock, not inside it: with_lock creates "$json.lock", which needs
+    # BEFORE the lock, not inside it: creating "$json.lock" needs
     # "$cfg" to exist. On a fresh install it does not, so the lock failed, the
     # helper returned its non-fatal 0, and the seed silently did nothing — the
     # exact never-trusted state this exists to fix, on the one path where nobody
@@ -7019,30 +7475,83 @@ seed_workspace_trust() {
     # no-config-yet test, not by review.
     mkdir -p "$cfg" 2>/dev/null || return 0
     # Already trusted -> nothing to do, and no lock taken.
-    if [ -f "$json" ] && jq -e --arg c "$cwd" \
+    if [ -s "$json" ] && jq -e --arg c "$cwd" \
         '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
         return 0
     fi
-    _do_trust_seed() {
-        local tmp
-        tmp=$(safe_mktemp) || return 1
-        if [ -f "$json" ] && jq -e '.' "$json" >/dev/null 2>&1; then
-            jq --arg c "$cwd" '.projects //= {}
-                | .projects[$c] //= {}
-                | .projects[$c].hasTrustDialogAccepted = true
-                | .projects[$c].hasCompletedProjectOnboarding = true' \
-                "$json" > "$tmp" && mv "$tmp" "$json"
-        else
-            # No config yet (or unparseable): create the minimum rather than
-            # overwrite a file we could not read. An unparseable config is not
-            # ours to repair here.
-            [ -f "$json" ] && { rm -f "$tmp"; return 0; }
-            jq -n --arg c "$cwd" '{projects: {($c): {
-                hasTrustDialogAccepted: true,
-                hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
-        fi
-    }
-    with_lock "${json}.lock" _do_trust_seed || return 0
+    _with_claude_config_lock "${json}.lock" _do_trust_seed "$json" "$cwd" || return 0
+}
+
+_do_trust_seed() {
+    local json="$1" cwd="$2"
+    local tmp
+    tmp=$(safe_mktemp) || return 1
+    if [ -s "$json" ]; then
+        # Preserve any nonempty config we cannot parse.
+        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        jq --arg c "$cwd" '.projects //= {}
+            | .projects[$c] //= {}
+            | .projects[$c].hasTrustDialogAccepted = true
+            | .projects[$c].hasCompletedProjectOnboarding = true' \
+            "$json" > "$tmp" && mv "$tmp" "$json"
+    else
+        # A missing or zero-byte config has no project entries to preserve.
+        jq -n --arg c "$cwd" '{projects: {($c): {
+            hasTrustDialogAccepted: true,
+            hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
+    fi
+}
+
+# seed_account_onboarding [config_json]
+# Mark Claude's first-run onboarding done in a profile kept for the bots, by
+# merging two keys and nothing else. A profile that only a sign-in has touched
+# (website setup's provider-profile, measured: firstStartTime, machineID,
+# userID and migration flags, no hasCompletedOnboarding) opens claude on its
+# first-run screens, a colour theme and then a notice about mistakes and
+# prompt injection, and headless nobody presses the key they wait for. Neither
+# is a consent: the theme is a display preference and the notice is
+# information; the account owner consented when they signed in.
+#
+# Only a browser installation (fleet_provider_claude) is touched, and only its
+# explicit CLAUDE_CONFIG_DIR: website setup signed that profile in before any
+# bot starts. A terminal installation is left alone even with an explicit
+# CLAUDE_CONFIG_DIR (bot.conf sets one for every named or non-default
+# account): a named account nobody has signed in to yet needs the wizard and
+# its login step. start-bot.sh calls this with no argument; the argument is
+# the config JSON file, for a test. A zero-byte file counts as no file. lastOnboardingVersion is the version of the
+# claude the fleet launches (measure_claude_version, #1772); one that cannot
+# report a version seeds nothing. A profile already onboarded is not read
+# further and its claude is not run. An unreadable file is not ours to repair.
+# Locked with seed_workspace_trust (same lock file), never fatal.
+seed_account_onboarding() {
+    local json="${1:-}"
+    fleet_provider_claude >/dev/null || return 0
+    if [ -z "$json" ]; then
+        [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
+        json="$(claude_config_json)" || return 0
+    fi
+    command -v jq >/dev/null 2>&1 || return 0
+    [ -d "$(dirname "$json")" ] || return 0
+    if [ -s "$json" ]; then
+        jq -e '.' "$json" >/dev/null 2>&1 || return 0
+        jq -e '.hasCompletedOnboarding == true' "$json" >/dev/null 2>&1 && return 0
+    fi
+    measure_claude_version || return 0
+    _with_claude_config_lock "${json}.lock" _do_onboarding_seed "$json" "$CLAUDE_VERSION" || return 0
+}
+
+_do_onboarding_seed() {
+    local json="$1" version="$2"
+    local tmp
+    tmp=$(safe_mktemp) || return 1
+    if [ -s "$json" ]; then
+        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        jq --arg v "$version" '.hasCompletedOnboarding = true
+            | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
+    else
+        jq -n --arg v "$version" '{hasCompletedOnboarding: true,
+            lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
+    fi
 }
 
 # seed_claude_auth_and_trust <config_dir> <project_cwd> <claude_bin> <host_creds>

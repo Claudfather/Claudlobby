@@ -385,7 +385,7 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     # A private local revision lets the real bundle consumer validate its wheel identity.
     _run(["git", "init", "--quiet"], source)
     _run(["git", "add", "."], source)
-    assert "examples/teams/revenue-web-app/fleet.yaml" in _run(["git", "ls-files"], source).splitlines()
+    assert {"examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"} <= set(_run(["git", "ls-files"], source).splitlines())
     _run(["git", "-c", "user.name=Build fixture", "-c", "user.email=fixture@example.invalid",
           "commit", "--quiet", "-m", "Record isolated package fixture"], source)
     ignored = ("voices/local/operator.md", "library/skills/printify/config.json",
@@ -433,10 +433,16 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     assert "claudlobby/_resources/library/voices/vito-corleone.md" in payload
     assert not any(name.startswith("claudlobby/_resources/voices/") for name in payload)
     for name in ("fleet.yaml.seed", "fleet.yaml.example", "projects.yaml.seed", ".env.seed.example",
-                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml"):
+                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"):
         assert payload["claudlobby/_resources/seeds/" + name][0] == (source / name).read_bytes()
         source_inputs.add(source / name)
     assert payload["claudlobby/system.yaml"][0] == (source / "claudlobby/system.yaml").read_bytes()
+    probe = source / "claudlobby/preinstall/host-readiness-probe.sh"
+    assert payload["claudlobby/preinstall/host-readiness-probe.sh"] == (probe.read_bytes(), 0o111)
+    installer = source / "claudlobby/preinstall/host-install-v1.sh"
+    assert payload["claudlobby/preinstall/host-install-v1.sh"] == (installer.read_bytes(), 0o111)
+    entry = source / "claudlobby/preinstall/linux-system-entry-v1.sh"
+    assert payload["claudlobby/preinstall/linux-system-entry-v1.sh"] == (entry.read_bytes(), 0o111)
 
     native = {name.removeprefix("claudlobby/_runtime_scripts/") for name in payload
               if name.startswith("claudlobby/_runtime_scripts/")}
@@ -542,9 +548,18 @@ assert set(fleet.bots) == {'lead', 'engineer', 'reviewer'}
 assert all(bot.scope.repos == ['example-org/shop'] for bot in fleet.bots.values())
 assert 'Improve checkout tests' in fleet.mission
 assert all(not bot.channels and not bot.remote_control for bot in fleet.bots.values())
+import os
+os.environ['HOME'] = str(Path.cwd())
+project = Path.cwd() / 'local-project'
+project.mkdir()
+local = _template_config('local-project', 'local-team', None, 'Review local code', project_directory=str(project))
+local_fleet, _ = load_fleet_snapshot(Path('/unused/fleet.yaml'), local, None)
+assert set(local_fleet.bots) == {'lead', 'engineer', 'reviewer'}
+assert not local_fleet.plugins.required
+assert all(not bot.mcp and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
 """], tmp_path)
     template_help = _run([cli, "fleet", "setup", "--help"], tmp_path)
-    assert "--template {revenue-web-app}" in template_help and "--repository OWNER/REPO" in template_help
+    assert "--template {revenue-web-app,local-project}" in template_help and "--repository OWNER/REPO" in template_help
 
     data, outside = tmp_path / "data", tmp_path / "outside"
     data.mkdir()
@@ -611,3 +626,212 @@ assert not list(context.paths.runtime_bots.rglob('*.service'))
 """, data, package, cli, *dependencies], outside)
     assert _asset_hashes(package) == immutable_before
     assert not any((data / name).exists() for name in (".git", "pyproject.toml", "claudlobby", "lib"))
+
+
+def test_public_launcher_foreground_owner_action_uses_positive_operator_proof(tmp_path):
+    """Actual launcher/interpreter/serve dispatch; native ancestry is the fixture seam."""
+    installation = _stable_launcher(tmp_path)
+    shutil.copytree(REPO / "claudlobby", installation.source / "claudlobby", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("_artifact.json", "_resources", "__pycache__"))
+    main = installation.source / "claudlobby/__main__.py"
+    shutil.copy2(main, main.with_name("_test_original_main.py"))
+    main.write_text("""
+import json
+from ._test_original_main import main as original_main
+
+def main(argv):
+    from .commands import operator_context
+    from .plane import owner_server
+    from .plane.owner_service import admitted_action, check_action_process
+    checks = []
+    operator_context.require_operator_context = lambda root: checks.append(root)
+    def serve(root, *, package, **kwargs):
+        class Action:
+            @admitted_action
+            def perform(self):
+                check_action_process(self.root, self.package)
+                assert checks == [root]
+                print(json.dumps({"foreground_action": "admitted", "root": str(root)}))
+        action = Action()
+        action.root, action.package = root, package
+        action.perform()
+    owner_server.serve = serve
+    return original_main(argv)
+""")
+    _run(["git", "-C", installation.source, "add", "."], tmp_path)
+    _run(["git", "-C", installation.source, "-c", "user.name=Example", "-c",
+          "user.email=example@example.invalid", "commit", "--quiet", "-m", "Foreground fixture"], tmp_path)
+    _run([sys.executable, "-m", "venv", "--without-pip", installation.environment], tmp_path)
+    purelib = Path(_run([installation.environment / "bin/python", "-c",
+                        "import sysconfig; print(sysconfig.get_path('purelib'))"], tmp_path).strip())
+    (purelib / "test-dependencies.pth").write_text("\n".join(
+        entry for entry in sys.path if "site-packages" in entry and Path(entry).is_dir()) + "\n")
+    outcome = _launch(installation, "--root", installation.data_root, "host", "owner", "serve",
+                      "--origin", "https://example.invalid", "--tailscale", "/bin/false")
+    assert outcome.returncode == 0, outcome.stdout + outcome.stderr
+    assert json.loads(outcome.stdout.splitlines()[0]) == {
+        "foreground_action": "admitted", "root": str(installation.data_root)}
+    assert "Owner server stopped." in outcome.stdout
+
+
+_SETUP_BINDING=['00000000-0000-4000-8000-000000000009','00000000-0000-4000-8000-000000000010','b'*64,'a'*40]
+
+
+def _setup_status_entry(installation,body):
+    # Synthetic independent read-only updater; production launcher/wait/exec are real.
+    target=installation.bin/'claudlobby-update'
+    target.write_text('#!'+str(Path(sys.executable).resolve())+'\n'+body)
+    target.chmod(0o755)
+    return target
+
+
+def _until_file(path,condition=lambda text:bool(text)):
+    import time
+    deadline=time.monotonic()+8
+    while time.monotonic()<deadline:
+        if path.exists() and condition(path.read_text()):return
+        time.sleep(.02)
+    pytest.fail('owned setup fixture did not reach its boundary: '+str(path))
+
+
+def test_setup_continuation_exec_releases_old_lease_waits_without_source_then_loads_new_code(tmp_path):
+    import fcntl,os,time
+    installation=_stable_launcher(tmp_path)
+    _run([sys.executable,'-m','venv','--without-pip',installation.environment],tmp_path)
+    root=installation.data_root;state=root/'state';reads=root/'status-reads'
+    record={'schema':1,'request_id':_SETUP_BINDING[1],'target':_SETUP_BINDING[3],
+        'config_fingerprint':_SETUP_BINDING[2],'phase':'restore','maintenance':True,'health_errors':{},'config_committed':False}
+    status=root/'status.json';status.write_text(json.dumps(record))
+    _setup_status_entry(installation,"""import json,os,sys
+from pathlib import Path
+root=Path(sys.argv[sys.argv.index('--root')+1])
+assert sys.argv[-5:]==['host','update','status','--full','--json']
+assert not any(name.startswith('claudlobby') for name in sys.modules)
+assert sys.flags.isolated and sys.flags.no_site
+with (root/'status-reads').open('a') as f:f.write(str(os.getpid())+'\\n')
+print(json.dumps({'read_only':True,'update':json.loads((root/'status.json').read_text())}))
+""")
+    main=installation.source/'claudlobby/__main__.py'
+    main.write_text("""import os
+from .installation import Installation,setup_handoff_argv
+from pathlib import Path
+def main(argv):
+    installation=Installation(Path(os.environ['CLAUDLOBBY_INSTALLATION']),Path(os.environ['CLAUDLOBBY_ROOT']))
+    data={'state':'launch_handoff',**dict(zip(('generation','request_id','config_fingerprint','source_revision'),"""+repr(_SETUP_BINDING)+"""))}
+    command=setup_handoff_argv(installation,data)
+    os.execve(command[0],command,dict(os.environ))
+""")
+    process=subprocess.Popen([str(installation.cli),'start-handoff'],cwd=root,env=constructed_env(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    saved_source=installation.directory/'offline-src';saved_env=installation.directory/'offline-env';exclusive=None
+    try:
+        _until_file(reads)
+        exclusive=os.open(state/'runtime-use.lock',os.O_RDONLY)
+        fcntl.flock(exclusive,fcntl.LOCK_EX|fcntl.LOCK_NB)  # The old guide's CLOEXEC reader is gone.
+        installation.source.rename(saved_source);installation.environment.rename(saved_env)
+        count=len(reads.read_text().splitlines())
+        _until_file(reads,lambda text:len(text.splitlines())>count)
+        assert process.poll() is None  # Stable wait imported neither unavailable tree.
+        saved_source.rename(installation.source);saved_env.rename(installation.environment)
+        main.write_text("""import fcntl,json,os,sys
+from pathlib import Path
+def main(argv):
+    root=Path(os.environ['CLAUDLOBBY_ROOT']);fd=os.open(root/'state/runtime-use.lock',os.O_RDONLY)
+    try:
+        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:pass
+        else:raise AssertionError('fresh current admission has no reader')
+    finally:os.close(fd)
+    print(json.dumps({'new_code':True,'argv':argv,'isolated':bool(sys.flags.isolated)}))
+    return 0
+""")
+        os.close(exclusive);exclusive=None
+        record.update(phase='done',maintenance=False,config_committed=True)
+        temporary=root/'next-status';temporary.write_text(json.dumps(record));temporary.replace(status)
+        output,errors=process.communicate(timeout=10)
+        assert process.returncode==0,errors
+        result=json.loads(output)
+        assert result=={'new_code':True,'isolated':True,'argv':['--root',str(root),'host','owner','setup','--_finish-setup',*_SETUP_BINDING]}
+    finally:
+        if exclusive is not None:os.close(exclusive)
+        if saved_source.exists():saved_source.rename(installation.source)
+        if saved_env.exists():saved_env.rename(installation.environment)
+        if process.poll() is None:process.terminate();process.wait(timeout=5)
+
+
+@pytest.mark.parametrize('number',[2,15])
+def test_setup_wait_cancellation_reaps_only_its_read_child_without_importing_runtime(tmp_path,number):
+    import os,time
+    installation=_stable_launcher(tmp_path);root=installation.data_root
+    _setup_status_entry(installation,"""import os,sys,time
+from pathlib import Path
+root=Path(sys.argv[sys.argv.index('--root')+1]);(root/'read-pid').write_text(str(os.getpid()))
+while True:time.sleep(.1)
+""")
+    other=subprocess.Popen([sys.executable,'-I','-S','-c','import time;time.sleep(60)'],env=constructed_env())
+    process=subprocess.Popen([str(installation.cli),'--root',str(root),'_setup-wait',*_SETUP_BINDING],cwd=root,env=constructed_env(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        _until_file(root/'read-pid');child=int((root/'read-pid').read_text())
+        process.send_signal(number);output,errors=process.communicate(timeout=8)
+        assert process.returncode==128+number and _SETUP_BINDING[1] in errors
+        with pytest.raises(ProcessLookupError):os.kill(child,0)
+        assert other.poll() is None
+        assert not installation.environment.exists()
+    finally:
+        if process.poll() is None:process.kill();process.wait(timeout=3)
+        other.terminate();other.wait(timeout=3)
+
+
+@pytest.mark.parametrize('change',['old-launcher','extra-field','bad-binding'])
+def test_setup_handoff_refuses_incompatible_or_unbound_entry_before_exec(tmp_path,change):
+    from claudlobby.installation import setup_handoff_argv,InstallationError
+    installation=_stable_launcher(tmp_path)
+    data={'state':'launch_handoff',**dict(zip(('generation','request_id','config_fingerprint','source_revision'),_SETUP_BINDING))}
+    if change=='old-launcher':installation.cli.write_text('#!'+str(Path(sys.executable).resolve())+'\nraise SystemExit(6)\n')
+    elif change=='extra-field':data['command']='unapproved'
+    else:data['request_id']='wrong'
+    with pytest.raises(InstallationError):setup_handoff_argv(installation,data)
+
+
+@pytest.mark.parametrize("change", ["malformed", "duplicate", "replacement", "health", "maintenance", "refused",
+                                    "stage_error"])
+def test_setup_wait_refuses_unknown_or_unhealthy_status_without_runtime_import(tmp_path, change):
+    installation = _stable_launcher(tmp_path)
+    record = {"schema": 1, "request_id": _SETUP_BINDING[1], "target": _SETUP_BINDING[3],
+              "config_fingerprint": _SETUP_BINDING[2], "phase": "done", "maintenance": False,
+              "health_errors": {}, "config_committed": True}
+    if change == "replacement":
+        record["request_id"] = _SETUP_BINDING[0]
+    elif change == "health":
+        record["health_errors"] = {"fixture": "not ready"}
+    elif change == "maintenance":
+        record["maintenance"] = True
+    elif change == "stage_error":
+        record["stage_error"] = "fixture stage failed"
+    payload = json.dumps({"read_only": True, "update": record})
+    if change == "malformed":
+        payload = "not JSON"
+    elif change == "duplicate":
+        payload = '{"read_only":true,"read_only":true,"update":{}}'
+    _setup_status_entry(installation, "import sys\nprint(" + repr(payload) + ")\nraise SystemExit(" + ("6" if change == "refused" else "0") + ")\n")
+    outcome = _launch(installation, "--root", installation.data_root, "_setup-wait", *_SETUP_BINDING)
+    assert outcome.returncode == 6
+    assert _SETUP_BINDING[1] in outcome.stderr and "inspect the original operation" in outcome.stderr
+    assert not installation.environment.exists()
+
+
+def test_setup_wait_timeout_reaps_owned_status_reader_and_retains_original_refs(tmp_path, capsys):
+    import os
+    from claudlobby.installation import _setup_wait, InstallationError
+    installation = _stable_launcher(tmp_path)
+    _setup_status_entry(installation, """import os,sys,time
+from pathlib import Path
+root=Path(sys.argv[sys.argv.index('--root')+1]);(root/'read-pid').write_text(str(os.getpid()))
+while True:time.sleep(.1)
+""")
+    with pytest.raises(InstallationError, match="original operation"):
+        _setup_wait(installation, _SETUP_BINDING, constructed_env(), seconds=.5, read_seconds=.2)
+    child = int((installation.data_root / "read-pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+    assert _SETUP_BINDING[1] in capsys.readouterr().err
+    assert not installation.environment.exists()

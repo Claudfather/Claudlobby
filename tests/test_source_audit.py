@@ -269,10 +269,10 @@ class TestMatchExternal:
 
 def _bot(**overrides):
     base = dict(
-        bot_id="kev",
-        name="kev",
+        bot_id="worker",
+        name="worker",
         expertise=["eng"],
-        telegram=TelegramConfig(handle="kev_bot"),
+        telegram=TelegramConfig(handle="worker_bot"),
     )
     base.update(overrides)
     return BotConfig(**base)
@@ -280,7 +280,7 @@ def _bot(**overrides):
 
 def _fleet():
     return FleetConfig(
-        name="tl", service_prefix="com.crog.tl", manager="kev", bots={"kev": _bot()}
+        name="test-fleet", service_prefix="com.test", manager="worker", bots={"worker": _bot()}
     )
 
 
@@ -442,6 +442,29 @@ class TestClassifyGrantPaths:
     def test_read_grant_absolute_denied(self):
         assert classify_grant_paths("Read(/Users/x/f)", []) == ["/Users/x/f"]
 
+    @pytest.mark.parametrize("tool", ["Read", "Edit"])
+    def test_native_absolute_path_is_one_pattern(self, tool):
+        project = "/home/operator/Project: local (2024)"
+        declarations = self._decls(project + "/**")
+        assert classify_grant_paths(f"{tool}(/{project}/**)", declarations) == []
+        assert classify_grant_paths(f"{tool}(/{project}/notes.txt)", declarations) == []
+        for outside in (project + "-copy/**", "/home/operator/*/**", project + "/../sibling/**",
+                        project + "-copy/../Project: local (2024)/**"):
+            assert classify_grant_paths(f"{tool}(/{outside})", declarations)
+
+    def test_native_absolute_declaration_cannot_bless_pattern_as_directory_name(self):
+        project = "/home/operator/Project?"
+        assert classify_grant_paths(f"Edit(/{project}/**)", self._decls(project + "/**"))
+
+    @pytest.mark.parametrize(("tool", "declared"), [
+        ("Read", "//home/operator/project/notes.txt"),
+        ("Edit", "//home/operator/project/**"),
+    ])
+    def test_native_absolute_accepts_existing_double_slash_declaration(self, tool, declared):
+        assert classify_grant_paths(
+            f"{tool}(//home/operator/project/notes.txt)", self._decls(declared),
+        ) == []
+
     def test_bash_grant_embedded_absolute_denied(self):
         assert classify_grant_paths("Bash(python3 /Users/x/h.py)", []) == [
             "/Users/x/h.py"
@@ -492,7 +515,7 @@ class TestAuditBotSourcesFragments:
     def test_fragment_anchored_arg_is_clean(self):
         frag = {
             "mcpServers": {
-                "printify": {"args": ["${FLEET_ROOT}/runtime/bots/kev/data/x.js"]}
+                "printify": {"args": ["${FLEET_ROOT}/runtime/bots/worker/data/x.js"]}
             }
         }
         assert audit_bot_sources(_bot(), _fleet(), fragments={"printify": frag}) == []

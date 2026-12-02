@@ -47,7 +47,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
            ("config", "diff"): "config.diff", ("migration", "plan"): "migration.plan",
            ("migration", "status"): "migration.status",
            **{("migration", name): f"migration.{name}" for name in
-              ("workstreams", "workstream-backfill")},
+              ("memory", "lessons", "workstreams", "workstream-backfill")},
            ("fleet", "reports", "submit"): "fleet.reports.submit",
            ("fleet", "reports", "list"): "fleet.reports.list",
            ("fleet", "reports", "ack"): "fleet.reports.ack",
@@ -71,7 +71,7 @@ _PUBLIC.update({("task", "permission", action): f"task.permission.{action}"
 _PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
                 for action in ("create", "inspect", "restore")})
 _PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
-                for action in ("status", "initialize", "confirm", "revoke", "serve", "bind-source",
+                for action in ("status", "initialize", "confirm", "revoke", "serve", "serve-workspace-read-entry", "bind-source",
                                "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
                                "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions")})
 _PUBLIC.update({("plane", action): f"plane.{action}" for action in

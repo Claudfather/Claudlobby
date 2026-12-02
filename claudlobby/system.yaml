@@ -8,7 +8,7 @@
 #   host:      Host-global singletons -- one instance per host, NOT layered,
 #              fixed `claudlobby-<name>` unit identity (no fleet prefix).
 #              Composed into runtime/_host/timers/ and enrolled once per host
-#              by sealed `host activate`. Opt-in host jobs ship DORMANT here
+#              by the managed Git updater. Opt-in host jobs ship DORMANT here
 #              (`enroll: false`) and are armed per host (see below).
 #   defaults:  Per-fleet defaults, mirroring fleet.yaml's `defaults:` shape and
 #              deep-merged down into every bot. `jobs:` drives fleet timer units
@@ -30,7 +30,9 @@
 # counted from its last start (OnUnitActiveSec=); only that first run gets a
 # slot. Without a `startup_delay` a job uses its interval, at most 900 s.
 # launchd keeps StartInterval with no slot: its first run is one interval
-# after load.
+# after load. A calendar job that declares `slot: true` takes its slot as
+# well: the first fleet's copy keeps the declared time and each later fleet's
+# runs one minute after the one before it, on launchd too.
 #
 # DEFAULTS RULE (ruled 2026-09-07). A job or door is ON by default unless it
 # DELETES DATA, SPENDS MONEY, MUTATES OPERATOR SOURCE, or SENDS OUTBOUND TO
@@ -45,22 +47,16 @@
 # claudlobby/switches.py; a knob with no row there is reported as a DEAD flag
 # by the validator, so this file and that one cannot drift apart quietly.
 #
-# `enroll: false` means DORMANT, and the two scopes enforce it differently
-# because their enrollers differ. A FLEET job is composed-but-dormant: the
-# units are emitted and listed in a DORMANT manifest beside them; sealed
-# activation skips their enrollment. A HOST job composes NO UNIT AT ALL (compose-time
-# dormancy, chunk-N fold): the retired setup-system enrolled every composed
-# claudlobby-* unit it finds, so not composing is the only gate that cannot
-# be forgotten, and an armed->unarmed flip PRUNES the composed units. Units
-# an EARLIER release installed are removed by sealed activation on its next
-# run, out loud -- dormancy that only ever applied forward left the one job
-# that mutates operator source enabled on every host that had run the
-# installer. A fleet opts a FLEET job in via fleet.yaml:
+# `enroll: false` makes a job dormant. Fleet job definitions are emitted and
+# recorded as dormant, so the managed Git updater skips their enrollment.
+# A dormant host job emits no unit. An update that would remove a committed
+# native consumer is refused. A fleet opts a fleet job in via fleet.yaml:
 #   defaults:
 #     jobs:
 #       weekly-worker-restart: { enroll: true }
-# A HOST job is armed in THIS host's override, ~/.config/claudlobby/system.yaml, which
-# overrides host.jobs only, per job and per field (config.load_host_jobs).
+# Arm a host job in the override selected by CLAUDLOBBY_HOST_SYSTEM_YAML.
+# When unset, the default is ~/.config/claudlobby/system.yaml. The override
+# applies to host.jobs per job and per field (config.load_host_jobs).
 # Host jobs deliberately bypass the fleet defaults merge, so fleet.yaml cannot
 # reach one; and a host-local edit to THIS file dirties the install's tree.
 
@@ -155,26 +151,12 @@ host:
       randomized_delay: 600
     # Source-currency APPLY: fast-forward stale SIBLING checkouts to their newest
     # cut release, guarded (never a dirty tree, unpushed commits, or a diverged
-    # one; ff-only) and loud (an event on every movement). $CLAUDLOBBY_ROOT is
-    # deliberately excluded -- compositor releases are sealed and activated
-    # by an operator, never pulled into a running host.
+    # one; ff-only) and loud (an event on every movement). This job updates
+    # siblings. The operator updates Claudlobby through the managed Git updater.
     #
-    # COMPOSED-BUT-DORMANT: this is the host job that mutates the
-    # operator's source -- one of the four
-    # categories in the defaults rule at the top of this file, so it STAYS
-    # opt-in and a root pull must never arrive with it switched on.
-    #
-    # Its dormancy is now ENFORCED rather than merely declared. Before the
-    # defaults flip this flag had NO code effect at all (#1385): the old installer
-    # enrolled every composed unit it found, so every host running the
-    # installer enrolled this job regardless of the false below. An unarmed
-    # host job now composes NO unit, and sealed activation removes
-    # any unit an earlier release installed -- which is what makes "stays
-    # opt-in" a fact rather than a comment, on a host that already ran.
-    #
-    # Arm it in THIS host's override, ~/.config/claudlobby/system.yaml -- host jobs
-    # bypass the fleet defaults merge, so the fleet.yaml recipe this comment used to print
-    # could never have worked:
+    # This opt-in host job mutates operator source. Arm it in the host's
+    # selected override, then use the operator
+    # procedure in documentation/fleet-update-lifecycle.md.
     #   host: { jobs: { update-siblings: { enroll: true } } }
     # notify-behind REPORTS regardless, so #1009's blind spot is closed even
     # with this dormant; enrolling only automates the remedy.
@@ -204,11 +186,11 @@ host:
     #
     # DORMANT. Armed, it COMMITS AND PUSHES on every host it runs on -- the
     # "mutates operator source" category the defaults rule reserves for opt-in.
-    # Arm it in THAT host's override, ~/.config/claudlobby/system.yaml, which host jobs
-    # read directly (fleet.yaml cannot reach them):
+    # Arm it in the selected host override. Host jobs read that file directly.
     #   host: { jobs: { vault-sync: { enroll: true } } }
-    # then stage with config plan, inspect config diff, and host activate. Ship dormant, arm one host, watch
-    # vault.sync_ok for a week, then arm the second.
+    # Apply the override through the managed Git updater. Arm one host and
+    # watch vault.sync_ok for a week before arming the second. See
+    # documentation/fleet-update-lifecycle.md.
     #
     # 15min: the cadence IS the deliverable -- it bounds how long a wedge can
     # sit unseen, which was twelve days. randomized_delay keeps two hosts off
@@ -224,24 +206,13 @@ host:
     # schedule; supervision restarts it). One per host -- the plane db is
     # host-scoped.
     #
-    # ON by default. The plane has been the estate's ONLY record since the F18
-    # closure, so this is not new behavior arriving switched on -- it is the
-    # fast rung of behavior every door already performs. Without it every emit
-    # takes the cold CLI rung: still recorded, still disclosed, but an
-    # interpreter spawn per event. It ingests; it deletes nothing, spends
-    # nothing and sends nothing.
+    # On by default. The recorder commits Plane events received on the
+    # private socket. If the recorder cannot be reached, the emit adapter
+    # stages events for replay and reports them as pending.
     #
-    # Dormancy is COMPOSE-time for every host job (services first, because
-    # the macOS enroll leg starts every claudlobby-*.plist it finds): unarmed
-    # means NO units are even composed. That gate is unchanged -- only the
-    # default moved.
-    # DISARMING: set enroll: false in THIS host's override, ~/.config/claudlobby/system.yaml (host jobs
-    # bypass the fleet defaults merge, so fleet.yaml cannot reach it) and
-    # re-run generate (this PRUNES the composed units, so no future setup run
-    # can re-enroll it) — then stop the installed unit yourself, since pruning
-    # cannot reach what is already enrolled:
-    #   linux:  systemctl --user disable --now claudlobby-plane-daemon.service
-    #   macos:  launchctl bootout gui/$UID/claudlobby-plane-daemon
+    # To stop a committed recorder, see the supported host-job stop procedure
+    # in documentation/fleet-update-lifecycle.md. For a new installation, set
+    # enroll: false in the host override to omit the recorder unit.
     plane-daemon:
       enroll: true
       unit: service
@@ -255,10 +226,9 @@ host:
     # the Tailscale Serve step -- stays deliberately the operator's, and is
     # the only part of this that could send anything anywhere.
     #
-    # Needs the [plane-ui] extra (fastapi + uvicorn) in the sealed release. Where it does not import, generate composes NO unit and the
-    # switch table names the release extra as this row's arm: an enrolled
-    # Restart=always unit whose process exits 1 is a crash loop every 5s
-    # forever, not an honest failure (see documentation/runbooks/plane-view.md).
+    # The managed environment needs the [plane-ui] extra (fastapi + uvicorn).
+    # If those imports are unavailable, composition skips the unit and the
+    # switch table identifies the extra. See documentation/runbooks/plane-view.md.
     plane-view:
       enroll: true
       unit: service
@@ -330,31 +300,17 @@ host:
     # captured at its FIRST OBSERVATION and the interval has to sit inside the
     # keepalive window. Once the boot closes every later tick is two file tests.
     #
-    # COMPOSED-BUT-DORMANT, and the reason is delivery mechanics rather than the
-    # convention. claudlobby/_runtime_scripts/ is read ON DEMAND, PER USE -- no restart gate, no canary
-    # window -- so a root pull is in force for every bot on its next call. The
-    # pull that delivers this recorder delivers everything else accumulated with
-    # it, live, to every fleet at once, and there is no deployment step at which
-    # one bot could be staged ahead of the others.
-    #
-    # So enrollment IS the canary, and it is the only one available: the units
-    # compose inert, ride whatever pull happens, and a host turns the recorder on
-    # deliberately afterwards while watching it. Without that, the first host to
-    # run it is every host.
-    #
-    # Host-job dormancy is COMPOSE-time, so unarmed emits no unit at all and no
-    # setup run can re-enroll it. Armed in THIS host's override, ~/.config/claudlobby/system.yaml --
-    # host jobs deliberately bypass the fleet defaults merge (load_host_jobs reads
-    # only this file's `host.jobs` and that override), so a fleet.yaml recipe cannot reach one:
+    # Opt-in host job. Use an independent installation to observe recorder
+    # behavior before arming it on a running fleet. An unarmed host job emits
+    # no unit. Arm it in the selected host override.
     #   host:
     #     jobs:
     #       boot-capture: { enroll: true }
-    # then stage with `config plan`, inspect `config diff`, and apply `host activate`.
+    # Follow the operator procedure in documentation/fleet-update-lifecycle.md.
     #
-    # The stamp half of #1265 (inject_stamp, called from start-bot.sh) has no
-    # enrollment step at all -- it runs on every bot start the instant claudlobby/_runtime_scripts/ moves
-    # -- so it carries its OWN per-fleet flag, BOOT_CAPTURE_ENABLED. Two gates
-    # because there are two delivery paths, not for belt and braces.
+    # The start-bot.sh stamp in #1265 has its own per-fleet gate,
+    # BOOT_CAPTURE_ENABLED. The host job and the bot-start stamp are separate
+    # delivery paths.
     boot-capture:
       enroll: false
       script: "$CLAUDLOBBY_NATIVE_DIR/boot-capture.sh"
@@ -501,8 +457,7 @@ defaults:
 
   jobs:
     # Anchored interval jobs run at their own seconds on the host (see the
-    # header); each one's first run after a start is its next point. host
-    # activate starts timers only after every bot is verified ready; at a
+    # header); each one's first run after a start is its next point. At a
     # user-manager start, timers and bots start together. A job that keeps the
     # interval form (a fleet sets an interval that does not divide an hour or a
     # day) starts staggered instead: the watchdog first, then the pulse once
@@ -537,10 +492,13 @@ defaults:
       randomized_delay: 600
       type: oneshot
     # Refresh selected-fleet plugins and mark live bots for an idle reload.
-    # Configuration and enrollment change only through host activate.
+    # The managed Git updater publishes configuration and enrollment. Each
+    # fleet's copy runs a minute after the previous fleet's (`slot`), so a
+    # shared host never starts every fleet's reload in the same second.
     reload-fleet:
       script: "$CLAUDLOBBY_NATIVE_DIR/reload-fleet.sh"
       schedule: "*-*-* 03:30:00"
+      slot: true
       type: oneshot
     # Composed-but-dormant: bouncing workers onto the staged binary is
     # disruptive, so enrollment is a per-fleet opt-in (enroll: true in
@@ -598,10 +556,8 @@ defaults:
     # triggers on a schedule, but initiative-shaped rather than row-shaped:
     # nothing needs to be overdue for a manager to check in.
     #
-    # The per-bot gate is the composed `checkin` skill symlink, not this
-    # job -- a manager nobody equipped is skipped SILENTLY by the beat
-    # itself, so arming this fleet-wide costs nothing on a bot that was
-    # never given the skill. What DOES cost something: the beat INJECTS
+    # The beat uses the composed `checkin` skill as its per-bot gate.
+    # It silently skips a manager without the skill. The beat INJECTS
     # INTO A LIVE MANAGER SESSION AND SPENDS A MODEL TURN PER BEAT, on
     # every equipped manager, every 15 minutes, whether or not there is
     # anything worth checking in about. That is the reason this ships

@@ -285,6 +285,19 @@ class TestTheSlot:
         rec = _record(se)
         assert rec["state"] == "released" and rec["exit"] == 143
 
+    def test_a_job_killed_by_sigkill_ends_the_wrapper_by_sigkill_after_its_release(self, se):
+        # SIGKILL's action is always the default and the kernel refuses to set
+        # it, so the wrapper ends as its job did, by SIGKILL (137 to a shell),
+        # with no traceback and the release already written.
+        p = _start(se, "pytest", STUB_WAIT=se.tmp / "never")
+        (ran,) = _wait_for(lambda: _ran(se.tmp))
+        os.kill(int(ran.name.split(".", 1)[1]), signal.SIGKILL)
+        _, err = p.communicate(timeout=15)
+        assert p.returncode == -signal.SIGKILL
+        assert "Traceback" not in err
+        rec = _record(se)
+        assert rec["state"] == "released" and rec["exit"] == 137
+
     def test_a_command_that_is_not_found_is_released_with_127(self, se):
         r = _run(se, str(se.tmp / "missing" / "pytest"))
         assert r.returncode == 127

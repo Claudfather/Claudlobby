@@ -16,11 +16,13 @@ import asyncio
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import stat
 
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef
+from .owner_connector import BINDING_PRECONDITION, ConnectorPeer, WorkspaceMemberPeer
 
 _CONTROL_URL = "https://controlplane.tailscale.com"
 _NAMESPACE = "tailscale:controlplane.tailscale.com"
@@ -83,6 +85,11 @@ def _human(whois: dict, source) -> PrincipalRef:
     # list / false expiry is equivalent; malformed values never become human.
     if node.get("Tags", []) != [] or node.get("Expired", False) is not False:
         raise AccessDenied("owner_identity_not_human")
+    _require_source(node, source)
+    return PrincipalRef(_NAMESPACE, str(uid))
+
+
+def _require_source(node, source):
     addresses = node.get("Addresses")
     if not isinstance(addresses, list) or not 1 <= len(addresses) <= 32:
         raise AccessDenied("owner_identity_source_mismatch")
@@ -99,7 +106,31 @@ def _human(whois: dict, source) -> PrincipalRef:
             raise ValueError
     except ValueError:
         raise AccessDenied("owner_identity_source_mismatch") from None
-    return PrincipalRef(_NAMESPACE, str(uid))
+
+
+def _connected_peer(whois: dict, source, *, workspace_read=False) -> PrincipalRef | ConnectorPeer | WorkspaceMemberPeer:
+    node = whois.get("Node")
+    if isinstance(node, dict) and "Tags" in node and node["Tags"] != []:
+        tags = node["Tags"]
+        if (type(tags) is not list or not 1 <= len(tags) <= 32
+                or any(type(tag) is not str or not re.fullmatch(r"tag:[A-Za-z0-9-]{1,64}", tag)
+                       for tag in tags)
+                or node.get("Expired", False) is not False):
+            raise AccessDenied("owner_identity_not_connector")
+        _require_source(node, source)
+        try:
+            return ConnectorPeer(node.get("StableID"))
+        except ValueError:
+            raise AccessDenied("owner_identity_not_connector") from None
+    return _workspace_member(whois, source) if workspace_read else _human(whois, source)
+
+
+def _workspace_member(whois, source):
+    principal = _human(whois, source)
+    try:
+        return WorkspaceMemberPeer(principal.subject, whois["Node"].get("StableID"))
+    except ValueError:
+        raise AccessDenied("owner_identity_not_connector") from None
 
 
 async def _bounded_read(stream, limit: int) -> bytes:
@@ -144,8 +175,8 @@ async def _stop(proc, *, kill: bool) -> None:
         proc._transport.close()
 
 
-class ServePrincipalVerifier:
-    """Bounded async verifier, exclusively for a contained Serve UDS backend.
+class NativePrincipalResolver:
+    """Bounded native identity policy shared by explicit source adapters.
 
     Absolute native executable configuration is operator authority. This class
     does not discover binaries, configure Serve, allowlist owners, initialize
@@ -212,14 +243,13 @@ class ServePrincipalVerifier:
         if prefs.get("ControlURL") != _CONTROL_URL:
             raise AccessDenied("owner_identity_control_refused")
 
-    async def _admit(self, source) -> PrincipalRef:
+    async def _admit(self, source, classify=_human):
         await self._realm()
-        identity = _human(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
+        identity = classify(await self._command("whois", "--json", "--proto=tcp", str(source)), source)
         await self._realm()
         return identity
 
-    async def __call__(self, scope) -> PrincipalRef:
-        source = _source_ip(scope)
+    async def _bounded(self, lookup):
         # Reservation does not yield: active + queued work is bounded on this
         # event loop. The deadline includes waiting for one of four CLI slots.
         if self._pending >= _MAX_PENDING:
@@ -228,7 +258,7 @@ class ServePrincipalVerifier:
 
         async def queued_admission():
             async with self._slots:
-                return await self._admit(source)
+                return await lookup()
 
         try:
             return await asyncio.wait_for(queued_admission(), timeout=_TIMEOUT_SECONDS)
@@ -236,3 +266,47 @@ class ServePrincipalVerifier:
             raise AccessUnavailable("owner_identity_lookup_unavailable") from None
         finally:
             self._pending -= 1
+
+    async def resolve(self, source) -> PrincipalRef:
+        if not isinstance(source, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+            raise AccessDenied("owner_identity_source_refused")
+        return await self._bounded(lambda: self._admit(source))
+
+    async def workspace_member(self, source):
+        if not isinstance(source, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+            raise AccessDenied("owner_identity_source_refused")
+        return await self._bounded(lambda: self._admit(source, _workspace_member))
+
+    async def tagged_peer(self, source, expected_tag):
+        def classify(whois, address):
+            peer = _connected_peer(whois, address)
+            if not isinstance(peer, ConnectorPeer) or whois["Node"]["Tags"] != [expected_tag]:
+                raise AccessDenied("owner_identity_not_connector")
+            return peer
+
+        return await self._bounded(lambda: self._admit(source, classify))
+
+    async def server_status(self):
+        async def inspect():
+            await self._realm()
+            # Only Self and BackendState are read; a tailnet's peer list could pass
+            # the 64 KiB output cap and refuse every SSH-carried operation.
+            value = await self._command("status", "--json", "--peers=false")
+            await self._realm()
+            return value
+        return await self._bounded(inspect)
+
+
+class ServePrincipalVerifier(NativePrincipalResolver):
+    """The unchanged private-UDS/XFF transport boundary; never an SSH adapter."""
+    async def __call__(self, scope) -> PrincipalRef:
+        return await self.resolve(_source_ip(scope))
+
+    async def connected_peer(self, scope) -> PrincipalRef | ConnectorPeer | WorkspaceMemberPeer:
+        source = _source_ip(scope)
+        # The precondition selects the credential lane. Native WhoIs and the
+        # exact retained grant still decide authority.
+        workspace_read = any(name.lower() == BINDING_PRECONDITION
+                             for name, _ in scope.get("headers", ()))
+        return await self._bounded(lambda: self._admit(source,
+            lambda whois, address: _connected_peer(whois, address, workspace_read=workspace_read)))

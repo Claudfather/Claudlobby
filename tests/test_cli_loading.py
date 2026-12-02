@@ -88,6 +88,8 @@ def _run(code, *argv, tmp_path):
     (("task", "permission", "approve", "--help"), "--scope-sha256"),
     (("workstream", "open", "--help"), "--request-id"),
     (("checkin", "record", "--help"), "--selection-file"),
+    (("migration", "memory", "--help"), "--force"),
+    (("migration", "lessons", "--help"), "--vault-fleet"),
 ])
 def test_help_needs_only_stdlib(argv, expected, tmp_path):
     result = _run(PARSE, *argv, tmp_path=tmp_path)
@@ -147,9 +149,7 @@ def test_main_passes_namespace_to_only_selected_handler_and_returns_its_result(t
 @pytest.mark.parametrize("old", (
     "env-migrate", "data-migrate", "cron-migrate", "memory-migrate",
     "lessons-migrate", "plane import-workstreams",
-    # The five one-shot layout converters are retired (#2959), under either spelling.
-    "migration env", "migration data", "migration cron", "migration memory",
-    "migration lessons",
+    "migration env", "migration data", "migration cron",
 ))
 def test_retired_converter_spellings_are_not_aliases(old, tmp_path):
     result = _run(PARSE, *old.split(), "--help", tmp_path=tmp_path)
