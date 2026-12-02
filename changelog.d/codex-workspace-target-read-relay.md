@@ -1,3 +1,7 @@
-### Added — Open verified private workspace computers
+### Added — Open an existing team through its workspace network
 
-Open Rooms and Tasks on a verified private computer through the workspace's existing network attachment. The read entry checks current access before releasing a response and closes active streams after withdrawal.
+An owner can attach a Tailscale membership to a workspace. The workspace can list computers visible to that membership and read Rooms and Tasks on a computer that approved the workspace. The existing read entry checks current access and closes active streams after withdrawal.
+
+### Fixed — Restart an unfinished workspace network sign-in
+
+The private setup guide can clear an unregistered sign-in after owner confirmation. If the provider replaces the request during confirmation, the guide leaves the new request alone.
