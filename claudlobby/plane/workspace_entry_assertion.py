@@ -9,6 +9,7 @@ from .workspace_assertion import (
 
 PURPOSE = "claudfather-workspace-entry-read-v1"
 ENROLLMENT_PURPOSE = "claudfather-workspace-entry-enroll-v1"
+TARGET_ENROLLMENT_PURPOSE = "claudfather-workspace-target-enroll-v1"
 ENROLLMENT_PATH = "/api/workspace-entry/enrollment"
 ENROLLMENT_LIFETIME = 120
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -52,7 +53,14 @@ def verify_entry_enrollment_ticket(ticket, public_jwks, *, expected):
     return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
 
 
-def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
+def verify_target_enrollment_ticket(ticket, public_jwks, *, expected, target):
+    """Exact target selection, receipt digest and binding supplied by the trusted caller."""
+    claims = _verify_ticket(ticket, public_jwks, expected=expected, purpose=TARGET_ENROLLMENT_PURPOSE,
+                            path=ENROLLMENT_PATH, lifetime=ENROLLMENT_LIFETIME, extra=target)
+    return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
+
+
+def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime, extra=None):
     if not isinstance(ticket, str) or not ticket.isascii() or not 1 <= len(ticket) <= 8192:
         raise AssertionRefused()
     import jwt
@@ -68,8 +76,14 @@ def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
         "purpose": purpose,
         "aud": expected.entry_origin + path,
     }
+    if extra is not None:
+        if set(extra) != {"attachment_id", "attachment_generation", "native_peer_sha256", "context_generation",
+                          "private_origin", "host_uid", "binding_generation", "binding_revision"}:
+            raise AssertionRefused()
+        fixed_claims.update(extra)
+    enrollment = purpose in (ENROLLMENT_PURPOSE, TARGET_ENROLLMENT_PURPOSE)
     claims_set = set(fixed_claims) | set(_TIMES) | {"jti", "context_generation"}
-    if purpose == ENROLLMENT_PURPOSE:
+    if enrollment:
         claims_set.add("response_sha256")
     try:
         header = jwt.get_unverified_header(ticket)
@@ -86,11 +100,12 @@ def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
             options={"require": sorted(claims_set), "strict_aud": True})["payload"]
         if (set(claims) != claims_set or any(claims[name] != value for name, value in fixed_claims.items())
                 or type(claims["revision"]) is not int
+                or extra is not None and type(claims["binding_revision"]) is not int
                 or not all(_canonical_uuid(claims[name]) for name in ("jti", "context_generation"))
                 or not all(type(claims[name]) is int and 0 < claims[name] < 2**53 for name in _TIMES)
                 or claims["iat"] != claims["nbf"]
                 or not 0 < claims["exp"] - claims["iat"] <= lifetime
-                or purpose == ENROLLMENT_PURPOSE and (not isinstance(claims["response_sha256"], str)
+                or enrollment and (not isinstance(claims["response_sha256"], str)
                     or not SHA256.fullmatch(claims["response_sha256"]))):
             raise AssertionRefused()
         return claims

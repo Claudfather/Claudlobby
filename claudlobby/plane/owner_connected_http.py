@@ -7,7 +7,7 @@ from urllib.parse import parse_qsl
 from starlette.responses import JSONResponse
 
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef, VerifiedReader
-from .owner_connector import BINDING_PRECONDITION, ConnectorPeer, is_connector_peer
+from .owner_connector import BINDING_PRECONDITION, WorkspaceMemberPeer, is_connector_peer
 from .owner_source import SourceUnavailable
 from .owner_observation import owner_read_profile
 from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _header, _json, _DEADLINE
@@ -203,7 +203,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                     or _header(scope, b"content-type") != "application/json"):
                 raise AccessDenied("connected_session_denied")
             principal = await self._principal(scope, deadline)
-            if type(principal) is not ConnectorPeer:
+            if not is_connector_peer(principal):
                 raise AccessDenied("connected_session_denied")
             binding = await self._blocking(self.connected.active_binding, principal)
             self._binding_config(scope, binding, principal)
@@ -218,7 +218,11 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             response = await self._blocking(self.connected.connector.enrollment_response, digest, principal,
                 expected_binding=binding, host_uid=binding.owner.host_uid,
                 operational_origin=self.config.operational_origin)
-            return {"response": response}, 200
+            result = {"response": response}
+            if type(principal) is WorkspaceMemberPeer:
+                result.update(host_uid=binding.owner.host_uid, binding_generation=binding.generation,
+                              binding_revision=binding.revision)
+            return result, 200
         if action in {"challenge", "issue"}:
             if _header(scope, b"authorization") is not None:
                 raise AccessDenied("connected_session_denied")

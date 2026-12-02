@@ -147,7 +147,7 @@ class OwnerConnector:
         """Stage the receipt and, when approved, create the first grant atomically."""
         with self.access._connection(write=True) as conn:
             if first_peer is not None:
-                if expected_grant is not None or type(first_peer) is not ConnectorPeer:
+                if expected_grant is not None or not is_connector_peer(first_peer):
                     raise AccessDenied("connector_enrollment_denied")
                 self._replace(conn, None, peer=first_peer, expected_binding=expected_binding)
                 expected_grant = self._grant(conn)
