@@ -4692,7 +4692,8 @@ def cmd_run(args: List[str]) -> int:
               + ". Exit 79 (#2221).", file=sys.stderr)
         return EX_STOPPED
     if rc < 0:  # killed by a signal: end the same way, as a shell would report it
-        signal.signal(-rc, signal.SIG_DFL)
+        if rc != -signal.SIGKILL:  # SIGKILL's action is always the default and cannot be set
+            signal.signal(-rc, signal.SIG_DFL)
         os.kill(os.getpid(), -rc)
     return status
 
