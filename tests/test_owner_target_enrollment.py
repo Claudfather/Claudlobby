@@ -119,3 +119,8 @@ def test_target_enrollment_rechecks_member_after_approval(candidate):
     with pytest.raises(StdioRefused):
         guide.enroll_target(item.store, channel, item.workspace, item.reference, item.signed(), item.profile)
     assert len(item.calls) == 2 and item.store.connected().connector.status() is None
+
+
+def test_target_inspection_refuses_an_unconfigured_private_origin(candidate):
+    with pytest.raises(StdioRefused, match="workspace_target_enrollment_unavailable"):
+        guide.inspect_target(candidate.store, candidate.workspace, SimpleNamespace(origin=lambda: ""))
