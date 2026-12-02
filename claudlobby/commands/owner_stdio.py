@@ -27,7 +27,7 @@ _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
     "start_workspace", "initialize_link_storage", "link_provider",
-    "start_workspace_attachment_login", "seal_workspace_attachment", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
+    "start_workspace_attachment_login", "seal_workspace_attachment", "enable_workspace_target_enrollment", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
 _FIELDS = {
     "start": {"profile", "expected_uid", "source_revision", "binding_sha256", "finish_setup"},
@@ -93,6 +93,7 @@ class OwnerStdio:
         self._partial_since = None
         self._extra = {}
         self._attachment_login = False
+        self._target_status = False
 
     def emit(self, kind, **body):
         if kind not in {"hello", "proposal", "state", "result", "error"}:
@@ -155,6 +156,8 @@ class OwnerStdio:
                 fields |= {"reference"}
             if kind == "start" and self._attachment_login:
                 fields |= {"attachment", "attachment_inspect"} & value.keys()
+            if kind == "start" and self._target_status and "target_inspect" in value:
+                fields |= {"target_inspect"}
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
             if kind == "start" and "update_record" in self._extra.get("start", ()) and "link_claude" in value:
@@ -191,7 +194,10 @@ class OwnerStdio:
             fields = {"workspace", "enrollment"} if connector == "enroll" else {"workspace"}
             self._extra = {"start": fields}
         self._attachment_login = connector == "login"
+        self._target_status = connector == "status"
         value = self._read({"start"})
+        if "target_inspect" in value and value["target_inspect"] is not True:
+            raise StdioRefused()
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
                 or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str)
@@ -224,8 +230,13 @@ class OwnerStdio:
                         or not 0 < reference["revision"] < 2**53):
                     raise StdioRefused()
             enrollment = value["enrollment"]
-            if (type(enrollment) is not dict or set(enrollment) != {"ticket_sha256", "response", "expires_at"}
-                    or not valid_enrollment(**enrollment, now=time.time())):
+            if type(enrollment) is not dict:
+                raise StdioRefused()
+            if set(enrollment) == {"ticket", "response"}:
+                if ("reference" not in value or not all(type(field) is str and field.isascii() for field in enrollment.values())
+                        or not 1 <= len(enrollment["ticket"]) <= 8192 or len(enrollment["response"]) != 43):
+                    raise StdioRefused()
+            elif set(enrollment) != {"ticket_sha256", "response", "expires_at"} or not valid_enrollment(**enrollment, now=time.time()):
                 raise StdioRefused()
         if value["finish_setup"] is not None:
             from ..installation import _setup_binding, InstallationError
@@ -594,6 +605,17 @@ def dispatch(args):
 
                 channel.emit("result", **prepare_attachment(paths.root, channel, request["workspace"],
                     request["attachment"], profile))
+                return 0
+            if connector_operation == "status" and request.get("target_inspect"):
+                from .owner_target_enrollment import inspect_target
+
+                channel.emit("result", **inspect_target(store, request["workspace"], profile))
+                return 0
+            if connector_operation == "enroll" and "ticket" in request["enrollment"]:
+                from .owner_target_enrollment import enroll_target
+
+                channel.emit("result", **enroll_target(store, channel, request["workspace"], request["reference"],
+                    request["enrollment"], profile))
                 return 0
             if connector_operation is not None:
                 channel.emit("result", **_workspace_connector(store, channel, connector_operation, request["workspace"],

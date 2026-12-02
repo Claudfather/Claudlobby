@@ -22,7 +22,7 @@ import signal
 import stat
 
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef
-from .owner_connector import ConnectorPeer
+from .owner_connector import BINDING_PRECONDITION, ConnectorPeer, WorkspaceMemberPeer
 
 _CONTROL_URL = "https://controlplane.tailscale.com"
 _NAMESPACE = "tailscale:controlplane.tailscale.com"
@@ -108,7 +108,7 @@ def _require_source(node, source):
         raise AccessDenied("owner_identity_source_mismatch") from None
 
 
-def _connected_peer(whois: dict, source) -> PrincipalRef | ConnectorPeer:
+def _connected_peer(whois: dict, source, *, workspace_read=False) -> PrincipalRef | ConnectorPeer | WorkspaceMemberPeer:
     node = whois.get("Node")
     if isinstance(node, dict) and "Tags" in node and node["Tags"] != []:
         tags = node["Tags"]
@@ -122,7 +122,15 @@ def _connected_peer(whois: dict, source) -> PrincipalRef | ConnectorPeer:
             return ConnectorPeer(node.get("StableID"))
         except ValueError:
             raise AccessDenied("owner_identity_not_connector") from None
-    return _human(whois, source)
+    return _workspace_member(whois, source) if workspace_read else _human(whois, source)
+
+
+def _workspace_member(whois, source):
+    principal = _human(whois, source)
+    try:
+        return WorkspaceMemberPeer(principal.subject, whois["Node"].get("StableID"))
+    except ValueError:
+        raise AccessDenied("owner_identity_not_connector") from None
 
 
 async def _bounded_read(stream, limit: int) -> bytes:
@@ -274,6 +282,11 @@ class NativePrincipalResolver:
 
         return await self._bounded(lambda: self._admit(source, classify))
 
+    async def workspace_member(self, source):
+        if not isinstance(source, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+            raise AccessDenied("owner_identity_source_refused")
+        return await self._bounded(lambda: self._admit(source, _workspace_member))
+
     async def tagged_peer(self, source, expected_tag):
         def classify(whois, address):
             peer = _connected_peer(whois, address)
@@ -299,6 +312,11 @@ class ServePrincipalVerifier(NativePrincipalResolver):
     async def __call__(self, scope) -> PrincipalRef:
         return await self.resolve(_source_ip(scope))
 
-    async def connected_peer(self, scope) -> PrincipalRef | ConnectorPeer:
+    async def connected_peer(self, scope) -> PrincipalRef | ConnectorPeer | WorkspaceMemberPeer:
         source = _source_ip(scope)
-        return await self._bounded(lambda: self._admit(source, _connected_peer))
+        # The precondition selects the credential lane. Native WhoIs and the
+        # exact retained grant still decide authority.
+        workspace_read = any(name.lower() == BINDING_PRECONDITION
+                             for name, _ in scope.get("headers", ()))
+        return await self._bounded(lambda: self._admit(source,
+            lambda whois, address: _connected_peer(whois, address, workspace_read=workspace_read)))

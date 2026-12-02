@@ -7,7 +7,7 @@ from urllib.parse import parse_qsl
 from starlette.responses import JSONResponse
 
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef, VerifiedReader
-from .owner_connector import ConnectorPeer
+from .owner_connector import BINDING_PRECONDITION, WorkspaceMemberPeer, is_connector_peer
 from .owner_source import SourceUnavailable
 from .owner_observation import owner_read_profile
 from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _header, _json, _DEADLINE
@@ -17,7 +17,6 @@ from .session_assertion import verify_session_assertion
 from .workspace_assertion import _HOST, _canonical_32_bytes, _canonical_uuid
 from .workspace_entry_assertion import SHA256
 
-BINDING_PRECONDITION = b"x-claudlobby-workspace-binding"
 
 PREFIX = "/api/owner/connected/"
 ENROLLMENT_ACTION = "enrollment"
@@ -86,7 +85,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             raise AccessDenied("connected_session_denied")
         expected = _header(scope, BINDING_PRECONDITION)
         if expected is not None:
-            if type(principal) is not ConnectorPeer:
+            if not is_connector_peer(principal):
                 raise AccessDenied("connected_session_denied")
             if isinstance(binding, WorkspaceBinding):
                 host_uid, generation = binding.owner.host_uid, binding.generation
@@ -105,7 +104,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             return await super()._principal(scope, deadline)
         principal = await asyncio.wait_for(self.verify_connected_peer(scope),
                                           max(0, deadline - time.monotonic()))
-        if type(principal) not in (PrincipalRef, ConnectorPeer):
+        if type(principal) is not PrincipalRef and not is_connector_peer(principal):
             raise AccessDenied("connected_session_denied")
         return principal
 
@@ -132,7 +131,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             _DEADLINE.reset(token)
 
     def _session_source(self,principal):
-        if type(principal) is ConnectorPeer:
+        if is_connector_peer(principal):
             return self._source()
         from .owner_setup import OwnerSetup
         try: return self._setup_source()
@@ -148,7 +147,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
 
     @staticmethod
     def _connector_source(principal, host_uid, expected_host_uid):
-        if type(principal) is ConnectorPeer and host_uid != expected_host_uid:
+        if is_connector_peer(principal) and host_uid != expected_host_uid:
             raise AccessDenied("connected_session_denied")
 
     async def _check_closing_source(self, principal, expected_host_uid):
@@ -173,14 +172,14 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             self._connector_source(principal, host_uid, admission.owner.host_uid)
             setup_only=False
         except SourceUnavailable:
-            if type(principal) is ConnectorPeer:
+            if is_connector_peer(principal):
                 raise
             # Setup-only is a positive admission, never a generic outage label.
             if self._session_source(admission.owner.principal) != admission.owner.host_uid:
                 raise AccessDenied("connected_session_denied")
             setup_only=True
         return {"version": 1, "state": "setup_only" if setup_only else "ready",
-            **({"session_mode": "website-read-only"} if type(principal) is ConnectorPeer else {}),
+            **({"session_mode": "website-read-only"} if is_connector_peer(principal) else {}),
             "expires_in": max(0, math.floor(admission.expires_at - now)),
             ("setup_profile" if setup_only else "read_profile"): (
                 {"version": 2, "profile": "first-team-setup-v2", "host_uid": admission.owner.host_uid}
@@ -204,7 +203,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                     or _header(scope, b"content-type") != "application/json"):
                 raise AccessDenied("connected_session_denied")
             principal = await self._principal(scope, deadline)
-            if type(principal) is not ConnectorPeer:
+            if not is_connector_peer(principal):
                 raise AccessDenied("connected_session_denied")
             binding = await self._blocking(self.connected.active_binding, principal)
             self._binding_config(scope, binding, principal)
@@ -219,7 +218,11 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
             response = await self._blocking(self.connected.connector.enrollment_response, digest, principal,
                 expected_binding=binding, host_uid=binding.owner.host_uid,
                 operational_origin=self.config.operational_origin)
-            return {"response": response}, 200
+            result = {"response": response}
+            if type(principal) is WorkspaceMemberPeer:
+                result.update(host_uid=binding.owner.host_uid, binding_generation=binding.generation,
+                              binding_revision=binding.revision)
+            return result, 200
         if action in {"challenge", "issue"}:
             if _header(scope, b"authorization") is not None:
                 raise AccessDenied("connected_session_denied")
@@ -233,7 +236,7 @@ class ConnectedReadHTTP(WorkspaceBootstrapHTTP):
                 raise AccessDenied("connected_session_denied")
             payload = await asyncio.wait_for(_json(receive, 16384 if action == "issue" else 1024), 5)
             if action == "issue":
-                _validate_issue_payload(payload, connector=type(principal) is ConnectorPeer)
+                _validate_issue_payload(payload, connector=is_connector_peer(principal))
             elif payload:
                 raise InvalidRequest
         if action == "challenge":

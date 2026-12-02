@@ -12,8 +12,8 @@ import secrets
 
 from .owner_access import AccessDenied, AccessUnavailable, OwnerGrant, SESSION_SECONDS, MAX_SESSIONS, MAX_PENDING, _canonical_uid, _digest
 from .owner_workspace import WorkspaceBinding
-from .owner_connector import ConnectorPeer, OwnerConnector
-from .session_assertion import ExpectedSessionAssertion, SessionAttestation
+from .owner_connector import OwnerConnector, WorkspaceMemberPeer, is_connector_peer
+from .session_assertion import MEMBER_READ_PURPOSE, PURPOSE, ExpectedSessionAssertion, SessionAttestation
 from .workspace_assertion import _canonical_32_bytes
 
 CHALLENGE_SECONDS = 120
@@ -108,12 +108,12 @@ class OwnerConnected:
 
     @staticmethod
     def _table(kind, principal):
-        prefix = "connector" if type(principal) is ConnectorPeer else "connected"
+        prefix = "connector" if is_connector_peer(principal) else "connected"
         return f"{prefix}_{kind}"
 
     def _context(self, conn, principal):
         self._schema(conn)
-        if type(principal) is ConnectorPeer:
+        if is_connector_peer(principal):
             binding = self.connector.active_binding(conn, principal)
         else:
             binding = self.workspace._active_binding(conn, principal)
@@ -140,9 +140,10 @@ class OwnerConnected:
         return json.dumps(asdict(binding), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
     @staticmethod
-    def _expected(nonce, binding):
+    def _expected(nonce, binding, principal):
         return ExpectedSessionAssertion(binding.issuer, binding.subject, binding.workspace_id,
-            binding.owner.host_uid, nonce, binding.operational_origin, binding.revision, binding.generation)
+            binding.owner.host_uid, nonce, binding.operational_origin, binding.revision, binding.generation,
+            MEMBER_READ_PURPOSE if type(principal) is WorkspaceMemberPeer else PURPOSE)
 
     @staticmethod
     def _cleanup(conn, table, now, owner, binding):
@@ -164,7 +165,7 @@ class OwnerConnected:
             expires = now + CHALLENGE_SECONDS
             conn.execute(f"INSERT INTO {table} VALUES(?,?,?,?,?,?,?)",
                          (_digest(nonce), owner.revision, binding.revision, binding.generation, self._snapshot(binding), now, expires))
-            return ConnectedChallenge(self._expected(nonce, binding), owner.revision, now, expires)
+            return ConnectedChallenge(self._expected(nonce, binding, principal), owner.revision, now, expires)
 
     def _challenge(self, conn, nonce, principal):
         if not _canonical_32_bytes(nonce):
@@ -177,7 +178,7 @@ class OwnerConnected:
         start, end = _times(row, CHALLENGE_SECONDS)
         if not self._matches(row, owner, binding) or not start <= self._now() < end:
             raise AccessDenied("connected_session_denied")
-        return ConnectedChallenge(self._expected(nonce, binding), owner.revision, start, end), owner, binding
+        return ConnectedChallenge(self._expected(nonce, binding, principal), owner.revision, start, end), owner, binding
 
     def expected(self, nonce, principal):
         with self.access._connection() as conn:
@@ -217,13 +218,13 @@ class OwnerConnected:
                     < min(challenge.expires_at, attestation.expires_at)):
                 raise AccessDenied("connected_session_denied")
             if replace_token is not None:
-                if type(principal) is not ConnectorPeer:
+                if not is_connector_peer(principal):
                     raise AccessDenied("connected_connector_denied")
                 self._admit(conn, replace_token, principal, owner.host_uid, binding.operational_origin)
                 conn.execute("DELETE FROM connector_sessions WHERE digest=?", (_digest(replace_token),))
             session = self._issue(conn, owner, binding, principal, now,
                 max(challenge.created_at, attestation.issued_at), min(challenge.expires_at, attestation.expires_at),
-                proof_expiry=attestation.expires_at if type(principal) is ConnectorPeer else None)
+                proof_expiry=attestation.expires_at if is_connector_peer(principal) else None)
             table = self._table("challenges", principal)
             conn.execute(f"DELETE FROM {table} WHERE digest=?", (_digest(challenge.expected.nonce),))
             return session
@@ -236,7 +237,7 @@ class OwnerConnected:
         row = conn.execute(f"SELECT * FROM {table} WHERE digest=?", (_digest(token),)).fetchone()
         if row is None:
             raise AccessDenied("connected_session_denied")
-        connector = type(principal) is ConnectorPeer
+        connector = is_connector_peer(principal)
         start, end = _times(row, CHALLENGE_SECONDS if connector else SESSION_SECONDS, capped=connector)
         if (not self._matches(row, owner, binding) or not start <= self._now() < end
                 or host_uid != owner.host_uid or operational_origin != binding.operational_origin):
@@ -244,7 +245,7 @@ class OwnerConnected:
         return ConnectedAdmission(owner, binding, start, end)
 
     def authorize(self, token, principal, *, host_uid, operational_origin):
-        if type(principal) is ConnectorPeer:
+        if is_connector_peer(principal):
             raise AccessDenied("connected_connector_denied")
         return self.authorize_reader(token, principal, host_uid=host_uid, operational_origin=operational_origin)
 
@@ -258,7 +259,7 @@ class OwnerConnected:
         Fixed kinds only. This never grants, registers, or issues a direct session.
         Grants remain native-principal/fleet specific, not workspace specific.
         """
-        if type(principal) is ConnectorPeer:
+        if is_connector_peer(principal):
             raise AccessDenied("connected_connector_denied")
         if kind not in ("message", "nudge", "feedback", "permission"):
             raise AccessDenied("unsupported_owner_action")
@@ -269,7 +270,7 @@ class OwnerConnected:
             return admission, grant
 
     def renew(self, token, principal, *, host_uid, operational_origin):
-        if type(principal) is ConnectorPeer:
+        if is_connector_peer(principal):
             raise AccessDenied("connected_connector_denied")
         with self.access._connection(write=True) as conn:
             admission = self._admit(conn, token, principal, host_uid, operational_origin)

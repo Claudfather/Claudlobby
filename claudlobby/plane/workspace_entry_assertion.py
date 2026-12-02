@@ -87,7 +87,14 @@ def verify_attachment_ticket(ticket, public_jwks, *, expected):
     return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
 
 
-def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
+def verify_target_enrollment_ticket(ticket, public_jwks, *, expected, target):
+    """Exact target selection, receipt digest and binding supplied by the trusted caller."""
+    claims = _verify_ticket(ticket, public_jwks, expected=expected, purpose=TARGET_ENROLLMENT_PURPOSE,
+                            path=ENROLLMENT_PATH, lifetime=ENROLLMENT_LIFETIME, extra=target)
+    return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
+
+
+def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime, extra=None):
     fixed_claims = {
         "iss": expected.issuer,
         "sub": expected.subject,
@@ -98,6 +105,11 @@ def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
         "purpose": purpose,
         "aud": expected.entry_origin + path,
     }
+    if extra is not None:
+        if set(extra) != {"attachment_id", "attachment_generation", "native_peer_sha256", "context_generation",
+                          "private_origin", "host_uid", "binding_generation", "binding_revision"}:
+            raise AssertionRefused()
+        fixed_claims.update(extra)
     return _verify_claims(ticket, public_jwks, fixed_claims, lifetime)
 
 
