@@ -59,9 +59,10 @@ checklist in the reply), use native `Read` on the exact reviewed path in the
 approved project mount. Proceed only when the version is unchanged and the whole
 artifact is appropriate to share. Use the literal mounted path unchanged and
 stop if it redirects elsewhere or its provenance is unclear. Pass it as one
-argument to this one-line command:
+single-quoted argument to this one-line command. If the path contains a single
+quote or a line break, stop and report the blocker.
 
-`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`
+`claudlobby --json message reply MESSAGE_ID --file './mounts/project/RELATIVE_PATH' --request-id UUID`
 
 The reply CLI requires a regular UTF-8 file of at most 16,384 bytes. It does
 not enforce project containment. Go directly from native `Read` to this

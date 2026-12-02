@@ -6419,11 +6419,12 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "a short, usable excerpt from the artifact if it can be shared with the requester" in prose
     assert "`assignment complete` summary" in prose
     assert (
-        '`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`'
+        "`claudlobby --json message reply MESSAGE_ID --file './mounts/project/RELATIVE_PATH' --request-id UUID`"
         in prose
     )
     assert "include the checklist in the reply" in prose
     assert "at most 16,384 bytes" in prose
+    assert "If the path contains a single quote or a line break, stop and report the blocker" in prose
     assert "use native `Read` on the exact reviewed path in the approved project mount" in prose
     assert "It does not enforce project containment" in prose
     assert "Go directly from native `Read` to this command" in prose
