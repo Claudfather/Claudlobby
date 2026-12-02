@@ -24,7 +24,9 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 
 `apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
 
-`status` prints the update record's own fields under `update`, led by `phase` and `target`, with every other field at its usual path (`request_id`, `config_fingerprint`, `stage_error`, `runtime_wait` and the rest). It leaves out the six collections that grow with the units and files an update touches: `consumers`, `scope`, `quiet`, `candidate_config`, `publication` and `health_errors`, which holds one error for each unit that reported one. `omitted` counts them instead: each one's bytes and units or entries (for `health_errors`, the units that reported an error), and how many consumers are in each state of `park`, `stop`, `restore` and `checkpoint_state`. `record_written_at` is when the updater last saved the record, not when it reached its phase. `host update status --full` prints the whole record, each unit's progress and health error included (#2783, #2915).
+`status` leads with `update.phase` and `update.target`. It preserves fields such as `request_id`, `config_fingerprint`, `stage_error` and `runtime_wait` at their usual paths. The `omitted` section gives sizes and counts for `consumers`, `scope`, `quiet`, `candidate_config`, `publication` and `health_errors`. For consumers it also counts each `park`, `stop`, `restore` and `checkpoint_state` value. `record_written_at` gives the last save time. `host update status --full` prints the entire retained record, including each unit’s progress and error details.
+
+Compact `update.health_errors` carries the complete error map if its JSON fits in 1 KiB. If only the names fit, each failed unit maps to `null`. Larger sets appear as the failed unit count. Missing health evidence at DONE or a malformed health field appears as `"unknown"`. Previously published browser readers can display the complete names or refuse the count or unknown value. A new browser reader requests a bounded projection with aggregate progress, clocks, dispatch outcome and the failed unit names for the original request. It falls back to earlier read-only status commands only when the updater rejects the option as unsupported.
 
 `config diff FINGERPRINT` reads the exact retained Git render. `config diff` without a fingerprint compares committed owned generated outputs with current disk state; it does not silently adopt pending authored edits. `--bot` limits that current report to the selected bot. Both reports expose metadata/digests, never secret bytes. `content` means bytes/kind/link/tree entries differ; `mode` means permissions alone differ; `unchanged` means the compared owned state matches. Ensured directories own their mode, not mutable children.
 
@@ -680,3 +682,55 @@ PR #399 added `claudlobby/_runtime_scripts/update-claude-code.sh` with a daily *
 | `claudlobby/_runtime_scripts/pre-stop-handoff.sh` | Optional explicit model handoff delivery; not used by routine continuation |
 
 Full design history, decision forks, and rationale: `documentation/plans/archive/2026-06-14-fleet-skill-plugin-update-lifecycle.md`.
+
+### Stop one supported job without a rollout
+
+From an operator shell, `host supervision stop --host-job plane-daemon --json`
+stops and de-enrolls this installation's committed recorder. For a selected
+fleet, use `--fleet FLEET host supervision stop --fleet-job NAME --json`, where
+NAME is `keepalive`, `fleet-pulse` or `log-rotation`. Include the stable
+installation CLI and explicit `--root DATA` as for other lifecycle commands.
+The command resolves a complete family from committed configuration; it accepts
+no native label, path, wildcard or arbitrary job. It does not change authored
+configuration, delete generated definitions or retire task/registry history.
+
+Only native-owned child lifetimes are supported. A job with
+`AbandonProcessGroup=true` or `KillMode=process` refuses before effects. The
+shipped keepalive job intentionally abandons its background emitters and is
+therefore **not supported** by this stop command. A separately reviewed finite
+canary may explicitly set `fleet.defaults.jobs.keepalive.abandon_children: false`
+using the existing authored override; that can terminate a background heartbeat
+at sweep exit. Do not change production defaults to make teardown pass.
+Custom recorder socket/command overrides, template families, absent or partial
+families, ambiguous ownership and unsupported native policy also refuse.
+
+Darwin also checks the loaded top-level native properties, rather than
+inferring child ownership from the installed plist. Only the captured
+non-abandoning GUI flag vocabulary is supported; missing, malformed, duplicate
+or unknown policy refuses. The true-policy token was captured from an
+OS-delivered system-domain job and the false policy from GUI jobs; this source
+check is not a native Mac teardown acceptance claim.
+
+The stop captures process/native witnesses before effects. Linux stops the
+schedule before its service; Darwin stops the exact selected domain's job.
+Installed nodes are removed only after native/process quiescence; the recorder
+also requires its admitted endpoint identity, quiet socket and released lifetime
+lock. Remaining or unknown witnesses report an incomplete stop, retaining the
+installed definition where possible. Read the exact member outcomes after any
+failure; a timeout may already have stopped a member. There is no automatic
+repair/replay or promise to discover arbitrary detached processes. A missing
+family is not silently adopted as a completed stop.
+
+Installed absence persists across an ordinary update even when authored
+`enroll` remains true. `host job run` requires installed placement and cannot
+re-enroll the job. Run and stop share a fail-fast effect lock inside the runtime
+admission/update fence. This command adds no start/re-enrollment or durable
+intent registry. Preserve its JSON outcome with the operator's evidence.
+
+For a disposable fleet, stop its supported health jobs first, use whole
+`fleet stop` (without `--workers`) to stop all bots, and stop the recorder last.
+A completed stop must prove all selected families absent and owned writer
+witnesses quiet. The independent updater is not a packaged job: observe it
+naturally exited after its operation finishes; never pass its label to this
+command. Source checks alone do not establish native Mac/Linux teardown or
+permission to activate a fleet on a protected host.

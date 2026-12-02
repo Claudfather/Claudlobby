@@ -13,6 +13,7 @@ import os
 import stat
 import tempfile
 import platform
+from contextlib import ExitStack
 from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
@@ -27,7 +28,7 @@ from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
 from .update_services import (
-    freeze_service_intent, consumer_scope, validate_candidate_consumers,
+    freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
 )
 
@@ -161,6 +162,51 @@ def conversion_baseline(store, package, *, require_authored=True):
     return baseline
 
 
+def _prepare_initial_unit_directory(directory, manager, directories):
+    """Create only the catalog-confirmed persistent Linux user placement."""
+    if manager != "Linux" or directory not in directories:
+        return
+    import pwd
+
+    uid = os.getuid()
+    try:
+        home = Path(pwd.getpwuid(uid).pw_dir)
+    except KeyError as exc:
+        raise UpdateError("initial native directory requires a registered local home") from exc
+    # The shell's XDG setting can differ from the running manager's catalog.
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if (home.anchor != "/" or home == Path("/")
+            or directory not in (home / ".config/systemd/user", config / "systemd/user")
+            or not directory.is_relative_to(home) or ".." in directory.parts):
+        return
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    home_index = len(home.parts) - 1
+    try:
+        with ExitStack() as descriptors:
+            parent = None
+            for index, component in enumerate(directory.parts):
+                try:
+                    child = os.open(component, flags, dir_fd=parent)
+                except FileNotFoundError:
+                    if index <= home_index:
+                        raise
+                    try:
+                        os.mkdir(component, mode=0o700, dir_fd=parent)
+                    except FileExistsError:
+                        pass  # A concurrent create must pass the same checks below.
+                    else:
+                        os.fsync(parent)
+                    child = os.open(component, flags, dir_fd=parent)
+                descriptors.callback(os.close, child)
+                info = os.fstat(child)
+                if index >= home_index and (info.st_uid != uid or info.st_mode & 0o022):
+                    raise UpdateError("initial native directory requires an owned path without group or world write access")
+                parent = child
+    except OSError as exc:
+        raise UpdateError("initial native directory could not be safely prepared") from exc
+
+
 def prepare_operation(store, rendered, adapter, install_directory, interpreter, request_id, *, initialize=False):
     """Prepare immutable inputs/dependencies; explicit initialization writes no schema here."""
     store._assert_locked()
@@ -182,8 +228,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
     if initialize:
-        if not rendered.fleets:
-            raise UpdateError("initialization requires a frozen first-team fleet")
+        # A computer may be started with no team: an empty roster has nothing to scan.
         _fresh_root(store)
         current = None
         preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
@@ -206,7 +251,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     else:
         current = read_current_config(store.root, installation=store.installation)
         identities = read_registry_identity_bindings(rendered, package=adapter.package)
-    manager, domain, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
     if manager != platform.system():
         raise UpdateError("native manager differs from current host")
     placement = {'manager': manager, 'domain': baseline.domain if baseline is not None else domain,
@@ -227,12 +272,18 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         if record["candidate_config"] != candidate or record["previous_config"] != previous:
             raise UpdateError("prepared effective configuration changed")
     else:
+        if initialize:
+            _prepare_initial_unit_directory(install_directory, manager, directories)
         try:
             rows = freeze_service_intent(current, adapter, install_directory,
                                          candidate_snapshot=candidate, rendered=rendered, baseline=baseline)
         except UnitDriftError as exc:
             # Each drifted unit, and whether this candidate keeps it (#2945).
             raise exc.against(candidate, platform.system()) from exc
+        frozen_scope = None
+        if existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True):
+            frozen_scope = existing["scope"]
+        rows = bind_native_parking(rows, request_id, frozen_scope=frozen_scope)
         scope = consumer_scope(rows)
         record = store.prepare(rendered.revision, config_fingerprint=rendered.fingerprint,
                                scope=scope, request_id=request_id)
@@ -306,6 +357,7 @@ def check_conversion_before_retirement(store, adapter):
             row["restore_native"] = original["restore_native"]
             row["properties"] = [(key, dict(original["properties"])[key] if key == "ActiveState" else value)
                                  for key, value in row["properties"]]
+    rows = bind_native_parking(rows, record["request_id"], frozen_scope=record["scope"])
     if consumer_scope(rows) != record["scope"]:
         raise UpdateError("sealed conversion native intent changed since preview; original selector retained")
 

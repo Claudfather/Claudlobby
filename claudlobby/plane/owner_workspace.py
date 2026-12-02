@@ -277,6 +277,7 @@ class OwnerWorkspace:
 
     def confirm(self, *, expected_proposal: WorkspaceProposal):
         from uuid import uuid4
+        from .owner_connector import clear_enrollment
         if not isinstance(expected_proposal, WorkspaceProposal):
             raise AccessDenied("workspace_proposal_changed")
         with self.access._connection(write=True) as conn:
@@ -294,9 +295,12 @@ class OwnerWorkspace:
                          (revision, proposal.owner.revision, generation, a.issuer, a.subject,
                           a.workspace_id, a.operational_origin, now))
             conn.execute("DELETE FROM workspace_challenges")
+            clear_enrollment(conn)
             return self._binding(conn)
 
     def revoke(self, *, expected_binding: WorkspaceBinding, expected_owner: OwnerGrant):
+        from .owner_connector import clear_enrollment
+
         with self.access._connection(write=True) as conn:
             self._schema(conn)
             binding = self._binding(conn)
@@ -309,4 +313,5 @@ class OwnerWorkspace:
                          (binding.revision + 1, binding.owner.revision, binding.generation, binding.issuer,
                           binding.subject, binding.workspace_id, binding.operational_origin, self.access._now()))
             conn.execute("DELETE FROM workspace_challenges")
+            clear_enrollment(conn)
             return self._binding(conn)

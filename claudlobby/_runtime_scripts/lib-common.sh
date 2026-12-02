@@ -158,9 +158,31 @@ unset _p
 # CLAUDLOBBY_TOOL_PREFIXES (colon-separated) substitutes the fallback list, so a
 # test or an unusual host can pin resolution — the same seam shape as
 # update-claude-code.sh's CLAUDE_UPDATE_FLEET_PATH. Set it empty to add nothing.
+# Consume the exact context emitted by canonical browser-install admission.
+# This is not a profile selector or a substitute for its receipt/tree checks.
+_managed_browser_python() {
+    [ "$_OS" = Darwin ] && [ -n "${HOME:-}" ] || return 1
+    local family="$HOME/.local/share/claudlobby-browser"
+    [ "${CLAUDLOBBY_ROOT:-}" = "$family/data" ] \
+        && [ "${CLAUDLOBBY_INSTALLATION:-}" = "$family/install" ] \
+        && [ "${CLAUDLOBBY_NATIVE_PYTHON:-}" = "$family/runtime/profile/python/bin/python3.12" ] \
+        && [ -x "$CLAUDLOBBY_NATIVE_PYTHON" ] || return 1
+    printf '%s' "$CLAUDLOBBY_NATIVE_PYTHON"
+}
+
+_managed_browser_tool_bin() {
+    _managed_browser_python >/dev/null || return 1
+    printf '%s' "$HOME/.local/share/claudlobby-browser/runtime/profile/bin"
+}
+
 own_tool_path() {
     # An unset HOME (a bare timer env) yields "/.local/bin" etc, which the -d
     # test below discards — so no set -u guard is needed on top.
+    local managed_bin
+    managed_bin="$(_managed_browser_tool_bin || true)"
+    if [ -n "$managed_bin" ]; then
+        case "$PATH" in "$managed_bin"|"$managed_bin":*) ;; *) PATH="$managed_bin:$PATH" ;; esac
+    fi
     local d IFS=:
     # shellcheck disable=SC2086  # deliberate split on the colon-separated list
     set -- ${CLAUDLOBBY_TOOL_PREFIXES-${_HOMEBREW:+$_HOMEBREW/bin:}${HOME:-}/.local/bin:${HOME:-}/.bun/bin:${HOME:-}/.npm-global/bin}
@@ -192,16 +214,38 @@ claudlobby_cli() {
 _FLEET_CLAUDE_LINK_REL="state/bin/claude"
 _FLEET_CLAUDE_VERSIONS_REL="state/claude/versions"
 
+# fleet_provider_claude
+# The one Claude a browser installation's fleet may launch: website setup
+# installs a single reviewed, hash-checked executable at
+# ~/.local/share/claudlobby-browser/provider-bin/claude (provider_install.py)
+# and puts no claude on that account's PATH. The family is recognised by the
+# exact context its units carry, the pair _managed_browser_python also reads:
+# CLAUDLOBBY_ROOT is the family's data/ and CLAUDLOBBY_INSTALLATION its
+# install/. Prints the path and returns 0 for that family whether or not the
+# file is there yet, so a missing pin fails loudly at exec and is never
+# replaced by some other claude found on PATH. Returns 1, printing nothing, for
+# every other installation. It checks no bytes: provider_install verified them
+# when it published the file, create-only and read-only.
+fleet_provider_claude() {
+    [ -n "${HOME:-}" ] || return 1
+    local family="$HOME/.local/share/claudlobby-browser"
+    [ "${CLAUDLOBBY_ROOT:-}" = "$family/data" ] \
+        && [ "${CLAUDLOBBY_INSTALLATION:-}" = "$family/install" ] || return 1
+    printf '%s' "$family/provider-bin/claude"
+}
+
 # fleet_claude_bin
 # THE resolution of the claude binary the fleet launches (#1768; the single
 # resolver #1772 asks for). Prints what to exec, in order:
 #   1. CLAUDE_BIN, when set: the explicit pin (the validation harness's seam, or
 #      a host that names its binary);
-#   2. the fleet link $CLAUDLOBBY_ROOT/state/bin/claude, when it resolves to an
+#   2. a browser installation's pinned provider (fleet_provider_claude), always
+#      for that family, so neither a staged link nor PATH can stand in for it;
+#   3. the fleet link $CLAUDLOBBY_ROOT/state/bin/claude, when it resolves to an
 #      executable. Only the staged update creates it, and only after the
 #      version it names RAN and passed the size check, so with the switch off
 #      it does not exist and nothing below changes;
-#   3. otherwise the bare name `claude`, left to the caller's PATH exactly as
+#   4. otherwise the bare name `claude`, left to the caller's PATH exactly as
 #      before.
 # Returns the LINK, never its target: the kernel resolves it at exec, so a
 # session's executable is the real versioned path, and the next swap cannot
@@ -213,6 +257,7 @@ fleet_claude_bin() {
         printf '%s' "$CLAUDE_BIN"
         return 0
     fi
+    fleet_provider_claude && return 0
     local link="${CLAUDLOBBY_ROOT:-}/$_FLEET_CLAUDE_LINK_REL"
     if [ -n "${CLAUDLOBBY_ROOT:-}" ] && [ -L "$link" ] && [ -x "$link" ]; then
         printf '%s' "$link"
@@ -259,6 +304,9 @@ except OSError as e:
 # job once kept its own copy of this order, and with the user prefixes first it
 # updated a shadow copy while every bot ran another (#635).
 fleet_launch_path() {
+    local managed_bin
+    managed_bin="$(_managed_browser_tool_bin || true)"
+    [ -z "$managed_bin" ] || printf '%s:' "$managed_bin"
     printf '%s' "/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin${_HOMEBREW:+:${_HOMEBREW}/bin}"
 }
 
@@ -295,7 +343,12 @@ fleet_claude_path() {
 # it is a caller whose own resolution found nothing, and it is reported as such.
 # Each run is bounded (CLAUDE_VERSION_TIMEOUT_S, default 10): a binary that hangs
 # is could-not-measure, never a wait that holds a generate or a timer open.
-# Without timeout/gtimeout, refuse instead of the generic helper's bare run.
+# Without timeout/gtimeout use only the exact admitted managed Mac Python.
+# All other installations retain the loud missing-bounder refusal.
+claude_version_bounder_available() {
+    [ -n "$_TIMEOUT_BIN" ] || _managed_browser_python >/dev/null
+}
+
 measure_claude_version() {
     CLAUDE_VERSION=""
     CLAUDE_VERSION_WHY=""
@@ -305,27 +358,128 @@ measure_claude_version() {
         CLAUDE_VERSION_WHY="no claude binary resolved"
         return 1
     fi
-    if [ -z "$_TIMEOUT_BIN" ]; then
-        CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; install coreutils to bound --version"
+    if ! claude_version_bounder_available; then
+        CLAUDE_VERSION_WHY="timeout/gtimeout unavailable; no admitted Python to bound --version"
         return 1
+    fi
+    local python="" probe=""
+    if [ -z "$_TIMEOUT_BIN" ]; then
+        python="$(_managed_browser_python)"
+        # Version measurement only: no generic command runner or PATH Python.
+        probe='
+import errno, math, os, selectors, signal, subprocess, sys, time
+try:
+    seconds = float(sys.argv[1])
+    if not math.isfinite(seconds) or not 0 < seconds <= 120:
+        raise ValueError()
+except ValueError:
+    sys.exit(125)
+try:
+    child = subprocess.Popen([sys.argv[2], "--version"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True, close_fds=True)
+except OSError as exc:
+    print(str(exc), file=sys.stderr)
+    sys.exit(127)
+def signal_group(sig):
+    try:
+        os.killpg(child.pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError as error:
+        if sys.platform != "darwin" or error.errno != errno.EPERM:
+            raise
+        # Darwin may report EPERM while the last group members exit. Poll also
+        # reaps our leader if needed. Only a confirmed disappearance clears EPERM.
+        end = time.monotonic() + 0.1
+        while time.monotonic() < end:
+            child.poll()
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+            except OSError:
+                raise error
+            time.sleep(0.01)
+        raise error
+
+selector = selectors.DefaultSelector()
+streams = {child.stdout: bytearray(), child.stderr: bytearray()}
+for stream in streams:
+    os.set_blocking(stream.fileno(), False)
+    selector.register(stream, selectors.EVENT_READ)
+deadline = time.monotonic() + seconds
+rc = None
+try:
+    while selector.get_map():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            rc = 124
+            break
+        for key, _ in selector.select(min(remaining, 0.05)):
+            chunk = os.read(key.fd, 4096)
+            if not chunk:
+                selector.unregister(key.fileobj)
+                continue
+            output = streams[key.fileobj]
+            if len(output) + len(chunk) > 16384:
+                rc = 125
+                break
+            output.extend(chunk)
+        if rc is not None:
+            break
+    if rc is None:
+        try:
+            rc = child.wait(timeout=max(0.001, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            rc = 124
+finally:
+    # Own the entire child group, even when its leader exits before a child.
+    if signal_group(signal.SIGTERM):
+        end = time.monotonic() + 0.1
+        while selector.get_map() and time.monotonic() < end:
+            for key, _ in selector.select(0.01):
+                if not os.read(key.fd, 4096):
+                    selector.unregister(key.fileobj)
+        child.poll()
+        signal_group(signal.SIGKILL)
+    child.wait(timeout=1)
+    selector.close()
+    for stream in streams:
+        stream.close()
+sys.stdout.buffer.write(streams[child.stdout])
+sys.stderr.buffer.write(streams[child.stderr])
+sys.exit(rc if rc >= 0 else 128 - rc)
+'
     fi
     # Settled inside the substitution (|| exit) so install_error_trap never sees
     # the failing binary. Unneeded on bash 5.2 (measured: callers are all `if`s,
     # whose ERR suppression reaches in); kept for bash 3.2, unmeasured.
-    out="$(with_timeout "$secs" "$p" --version 2>/dev/null || exit $?)" || rc=$?
+    if [ -n "$python" ]; then
+        out="$("$python" -I -S -c "$probe" "$secs" "$p" 2>/dev/null || exit $?)" || rc=$?
+    else
+        out="$(with_timeout "$secs" "$p" --version 2>/dev/null || exit $?)" || rc=$?
+    fi
     first="${out%%$'\n'*}"
     if [ "$rc" -eq 0 ] && [[ $first =~ $re ]]; then
         CLAUDE_VERSION="${BASH_REMATCH[0]}"
         return 0
     fi
-    if [ "$rc" -eq 124 ] && [ -n "$_TIMEOUT_BIN" ]; then
+    if [ "$rc" -eq 124 ]; then
         CLAUDE_VERSION_WHY="$p --version did not finish within ${secs}s"
         return 1
     fi
     # Could not measure: say why in the binary's own words. stderr is where a
     # binary that cannot run explains itself; the read above discards it so a
     # warning can never be parsed as the version.
-    said="$(with_timeout "$secs" "$p" --version 2>&1 || true)"
+    if [ -n "$python" ]; then
+        said="$("$python" -I -S -c "$probe" "$secs" "$p" 2>&1 || true)"
+    else
+        said="$(with_timeout "$secs" "$p" --version 2>&1 || true)"
+    fi
     said="${said%%$'\n'*}"
     if [ "$rc" -ne 0 ]; then
         CLAUDE_VERSION_WHY="$p --version exited $rc"
@@ -448,7 +602,12 @@ with_timeout() {
 # its descendants after Python exits, and the kernel releases it after death.
 # The Python fallback refuses unavailable locking and bounds its wait.
 with_lock() {
-    local lockfile="${1:?Usage: with_lock <lockfile> <command...>}"; shift
+    _with_lock_fd "$@" 200>>"${1:?Usage: with_lock <lockfile> <command...>}"
+}
+
+# The caller opened fd 200. Its own path remains useful in timeout diagnostics.
+_with_lock_fd() {
+    local lockfile="$1"; shift
     local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
     (
         if [ -n "$_FLOCK_BIN" ]; then
@@ -487,7 +646,7 @@ PY
             }
         fi
         "$@"
-    ) 200>"$lockfile"
+    )
 }
 
 # --- Bot conf loading -------------------------------------------------------
@@ -4074,8 +4233,22 @@ _pane_utf8_locale() {
     return 1
 }
 
+# _held_box_region <pane_text>
+# The input box as held_delivery_match reads it: from the last line whose
+# prompt glyph sits at column 0 to the end of the capture. Claude Code indents
+# every row of the box under its first, so a ">" or a quoted glyph that the
+# wrap puts at the start of a row (a quoted line, a redirect, a diff line)
+# cannot start the box here, as it starts pane_input_region's indented match,
+# which the menus and pickers need (#3041). Empty when the box's first line is
+# out of view. The glyph is matched as bytes under LC_ALL=C.
+_held_box_region() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        { line[NR] = $0; if ($0 ~ /^(\342\235\257|>)/) last = NR }
+        END { if (last) for (i = last; i <= NR; i++) print line[i] }'
+}
+
 # _held_box_squeezed <region>
-# The input box's own text, from pane_input_region's first line (the glyph line)
+# The input box's own text, from _held_box_region's first line (the glyph line)
 # to the rule drawn under the box, with the glyph and every blank (space, tab,
 # CR, NBSP) removed, so the TUI's wrapping cannot change it. Under LC_ALL=C: the
 # glyph (U+276F) and the rule (U+2500) are matched as bytes on every platform.
@@ -4122,7 +4295,9 @@ held_delivery_match() {
     local pane="$1" msg_id="$2" before="${3:-}" region box trailer rest lines
     if pane_is_busy "$pane"; then printf busy; return 1; fi
     if ! pane_is_held "$pane"; then printf not-held; return 1; fi
-    region=$(pane_input_region "$pane")
+    # The box from its own first line. pane_is_held above keeps the indented
+    # anchor of pane_input_region, where a menu draws its pointer.
+    region=$(_held_box_region "$pane")
     # Repair Enter requires stronger menu exclusion than a new-send refusal.
     # Even authored exit words are ambiguous here: never choose a dialog.
     case "$region" in
@@ -5686,7 +5861,7 @@ plugin_ensure() {
     }
     # The one degraded path that used to disclose nothing: with_lock returns
     # the body's status, so a failure here is either the lock rung itself
-    # (the 200>"$lockfile" redirection, a broken flock) or an update that
+    # (the 200>>"$lockfile" redirection, a broken flock) or an update that
     # failed and deliberately did not stamp. Both leave the plugin
     # un-updated for this call, and every other fallback above says which
     # case it hit -- see the function header on a gate that cannot be
@@ -7201,34 +7376,84 @@ seed_claude_auth() {
 #
 # Idempotent, locked, and never fatal: a bot that cannot be marked trusted still
 # boots.
+# Print the path only if a regular file has any raw write bit, as Claude tests.
+_claude_config_write_bits() {
+    find "$1" -prune -type f \( -perm -0200 -o -perm -0020 -o -perm -0002 \) -print
+}
+
 # claude_config_json — the file Claude Code actually keeps `projects[]` in.
 #
-# The layout is ASYMMETRIC, and both halves are measured on this host rather than
-# inferred from the other:
-#
-#   CLAUDE_CONFIG_DIR set   -> "$CLAUDE_CONFIG_DIR/.claude.json"
-#       An isolated config dir with NO seed, after one real session: claude
-#       created backups/, projects/, sessions/ and `.claude.json` (0 projects).
-#       It did not create `.config.json`.
-#
-#   CLAUDE_CONFIG_DIR unset -> "$HOME/.claude/.config.json"
-#       That file carries 14 trust-flagged projects INCLUDING six scratch dirs
-#       from other bots' live sessions today — i.e. claude is writing trust there
-#       right now. `$HOME/.claude.json` also exists with 29 trust-flagged
-#       projects, but is frozen at 2026-08-05, the same date as the installed
-#       binary: a pre-migration legacy file that nothing has written in 16 days.
-#
-# Getting this wrong is silent in BOTH directions, which is why it is resolved in
-# one named function with the evidence attached rather than inline at the call
-# site: `$HOME/.claude/.claude.json` (the first version of this) does not exist
-# and nothing reads it, and `$HOME/.claude.json` (the obvious correction) is read
-# by nothing either. A seed written to either returns success and changes nothing.
+# Claude Code 2.1.325 uses the active profile's populated legacy .config.json
+# first, otherwise defaults to ~/.claude.json or .claude.json in an explicit
+# CLAUDE_CONFIG_DIR. Creating a new legacy file can hide recorded onboarding.
+# An empty legacy file with any write bit wins if the current file is absent.
+# When both are empty, a writable current file wins. Leave ambiguous layouts alone.
 claude_config_json() {
-    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-        printf '%s\n' "$CLAUDE_CONFIG_DIR/.claude.json"
-    else
-        printf '%s\n' "$HOME/.claude/.config.json"
+    local profile="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    # A trailing slash makes -L follow the directory link.
+    while [[ "$profile" == */ && "$profile" != / ]]; do
+        profile="${profile%/}"
+    done
+    local current="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    local legacy="$profile/.config.json"
+    local json="$current"
+
+    [ ! -L "$legacy" ] && [ ! -L "$current" ] || return 1
+    if [ -L "$profile" ]; then
+        # The implicit current file is in HOME, outside the linked directory.
+        [ -z "${CLAUDE_CONFIG_DIR:-}" ] && [ ! -e "$legacy" ] || return 1
     fi
+    if [ -f "$legacy" ]; then
+        # Check the name from the directory on case-insensitive filesystems.
+        local names=("$profile"/.config.jso[n])
+        [ "${names[0]:-}" = "$legacy" ] || return 1
+        if [ -s "$legacy" ]; then
+            json="$legacy"
+        elif [ ! -s "$current" ]; then
+            # Native checks raw mode bits, independent of the caller's access.
+            local writable_legacy
+            writable_legacy=$(_claude_config_write_bits "$legacy") || return 1
+            if [ -n "$writable_legacy" ]; then
+                if [ ! -e "$current" ]; then
+                    json="$legacy"
+                else
+                    # A read-only empty current file can be a native legacy marker.
+                    local writable_current
+                    writable_current=$(_claude_config_write_bits "$current") || return 1
+                    [ -n "$writable_current" ] || return 1
+                fi
+            fi
+        fi
+    fi
+    [ ! -e "$json" ] || [ -f "$json" ] || return 1
+    printf '%s\n' "$json"
+}
+
+# Open a single regular sidecar without following or truncating it. Pass that
+# descriptor to the existing kernel mutex; shell redirects cannot set O_NOFOLLOW.
+_with_claude_config_lock() {
+    local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
+    WITH_LOCK_WAIT_S="${WITH_LOCK_WAIT_S:-30}" CLAUDLOBBY_NATIVE_PYTHON="$python" \
+        "$python" -I -S - "${BASH_SOURCE[0]}" "$_FLOCK_BIN" "$@" <<'PYLOCK'
+import os
+import stat
+import sys
+
+library, flock, lock, callback, *args = sys.argv[1:]
+try:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    fd = os.open(lock, flags, 0o600)
+except OSError:
+    sys.exit(1)
+info = os.fstat(fd)
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    sys.exit(1)
+os.dup2(fd, 200)
+os.set_inheritable(200, True)
+dispatch = '. "$1" || exit 1; _FLOCK_BIN=$2; shift 2; _with_lock_fd "$@"'
+os.execv("/bin/bash", ["bash", "-c", dispatch, "profile-lock",
+                      library, flock, lock, callback, *args])
+PYLOCK
 }
 
 seed_workspace_trust() {
@@ -7236,10 +7461,18 @@ seed_workspace_trust() {
     # Second arg is the config JSON FILE, not a directory — tests pass one; the
     # production call in start-bot.sh passes ONE argument and must resolve the
     # real file through claude_config_json.
-    local json="${2:-$(claude_config_json)}"
+    local json="${2:-}"
+    if [ -z "$json" ]; then
+        json="$(claude_config_json)" || {
+            # A linked or ambiguous profile layout is refused rather than guessed:
+            # say so once in the start log, since Claude may then show the trust prompt.
+            echo "seed_workspace_trust: not seeded for $cwd: the Claude profile is a link or its config file is ambiguous" >&2
+            return 0
+        }
+    fi
     local cfg; cfg="$(dirname "$json")"
     command -v jq >/dev/null 2>&1 || return 0
-    # BEFORE the lock, not inside it: with_lock creates "$json.lock", which needs
+    # BEFORE the lock, not inside it: creating "$json.lock" needs
     # "$cfg" to exist. On a fresh install it does not, so the lock failed, the
     # helper returned its non-fatal 0, and the seed silently did nothing — the
     # exact never-trusted state this exists to fix, on the one path where nobody
@@ -7247,30 +7480,83 @@ seed_workspace_trust() {
     # no-config-yet test, not by review.
     mkdir -p "$cfg" 2>/dev/null || return 0
     # Already trusted -> nothing to do, and no lock taken.
-    if [ -f "$json" ] && jq -e --arg c "$cwd" \
+    if [ -s "$json" ] && jq -e --arg c "$cwd" \
         '.projects[$c].hasTrustDialogAccepted == true' "$json" >/dev/null 2>&1; then
         return 0
     fi
-    _do_trust_seed() {
-        local tmp
-        tmp=$(safe_mktemp) || return 1
-        if [ -f "$json" ] && jq -e '.' "$json" >/dev/null 2>&1; then
-            jq --arg c "$cwd" '.projects //= {}
-                | .projects[$c] //= {}
-                | .projects[$c].hasTrustDialogAccepted = true
-                | .projects[$c].hasCompletedProjectOnboarding = true' \
-                "$json" > "$tmp" && mv "$tmp" "$json"
-        else
-            # No config yet (or unparseable): create the minimum rather than
-            # overwrite a file we could not read. An unparseable config is not
-            # ours to repair here.
-            [ -f "$json" ] && { rm -f "$tmp"; return 0; }
-            jq -n --arg c "$cwd" '{projects: {($c): {
-                hasTrustDialogAccepted: true,
-                hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
-        fi
-    }
-    with_lock "${json}.lock" _do_trust_seed || return 0
+    _with_claude_config_lock "${json}.lock" _do_trust_seed "$json" "$cwd" || return 0
+}
+
+_do_trust_seed() {
+    local json="$1" cwd="$2"
+    local tmp
+    tmp=$(safe_mktemp) || return 1
+    if [ -s "$json" ]; then
+        # Preserve any nonempty config we cannot parse.
+        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        jq --arg c "$cwd" '.projects //= {}
+            | .projects[$c] //= {}
+            | .projects[$c].hasTrustDialogAccepted = true
+            | .projects[$c].hasCompletedProjectOnboarding = true' \
+            "$json" > "$tmp" && mv "$tmp" "$json"
+    else
+        # A missing or zero-byte config has no project entries to preserve.
+        jq -n --arg c "$cwd" '{projects: {($c): {
+            hasTrustDialogAccepted: true,
+            hasCompletedProjectOnboarding: true}}}' > "$tmp" && mv "$tmp" "$json"
+    fi
+}
+
+# seed_account_onboarding [config_json]
+# Mark Claude's first-run onboarding done in a profile kept for the bots, by
+# merging two keys and nothing else. A profile that only a sign-in has touched
+# (website setup's provider-profile, measured: firstStartTime, machineID,
+# userID and migration flags, no hasCompletedOnboarding) opens claude on its
+# first-run screens, a colour theme and then a notice about mistakes and
+# prompt injection, and headless nobody presses the key they wait for. Neither
+# is a consent: the theme is a display preference and the notice is
+# information; the account owner consented when they signed in.
+#
+# Only a browser installation (fleet_provider_claude) is touched, and only its
+# explicit CLAUDE_CONFIG_DIR: website setup signed that profile in before any
+# bot starts. A terminal installation is left alone even with an explicit
+# CLAUDE_CONFIG_DIR (bot.conf sets one for every named or non-default
+# account): a named account nobody has signed in to yet needs the wizard and
+# its login step. start-bot.sh calls this with no argument; the argument is
+# the config JSON file, for a test. A zero-byte file counts as no file. lastOnboardingVersion is the version of the
+# claude the fleet launches (measure_claude_version, #1772); one that cannot
+# report a version seeds nothing. A profile already onboarded is not read
+# further and its claude is not run. An unreadable file is not ours to repair.
+# Locked with seed_workspace_trust (same lock file), never fatal.
+seed_account_onboarding() {
+    local json="${1:-}"
+    fleet_provider_claude >/dev/null || return 0
+    if [ -z "$json" ]; then
+        [ -n "${CLAUDE_CONFIG_DIR:-}" ] || return 0
+        json="$(claude_config_json)" || return 0
+    fi
+    command -v jq >/dev/null 2>&1 || return 0
+    [ -d "$(dirname "$json")" ] || return 0
+    if [ -s "$json" ]; then
+        jq -e '.' "$json" >/dev/null 2>&1 || return 0
+        jq -e '.hasCompletedOnboarding == true' "$json" >/dev/null 2>&1 && return 0
+    fi
+    measure_claude_version || return 0
+    _with_claude_config_lock "${json}.lock" _do_onboarding_seed "$json" "$CLAUDE_VERSION" || return 0
+}
+
+_do_onboarding_seed() {
+    local json="$1" version="$2"
+    local tmp
+    tmp=$(safe_mktemp) || return 1
+    if [ -s "$json" ]; then
+        jq -e '.' "$json" >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        jq --arg v "$version" '.hasCompletedOnboarding = true
+            | .lastOnboardingVersion = $v' "$json" > "$tmp" && mv "$tmp" "$json"
+    else
+        jq -n --arg v "$version" '{hasCompletedOnboarding: true,
+            lastOnboardingVersion: $v}' > "$tmp" && mv "$tmp" "$json"
+    fi
 }
 
 # seed_claude_auth_and_trust <config_dir> <project_cwd> <claude_bin> <host_creds>

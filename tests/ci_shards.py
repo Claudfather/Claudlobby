@@ -50,17 +50,26 @@ import xml.etree.ElementTree as ET
 # why in its pull request; when a change removes skips, the check prints a
 # notice until the ceiling comes down to the count.
 SKIP_CEILINGS = {
-    # 18: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
+    # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
+    # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
     # which the Ubuntu runner image does not install; the macOS lane runs it.
-    "supported (ubuntu-latest, py3.10)": 18,
+    "supported (ubuntu-latest, py3.10)": 34,
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
     # #3112: its test of a list read that runs out of memory needs an
     # address-space limit (RLIMIT_AS), which macOS does not enforce.
     # 147 from #3038: tests/test_timer_phase.py reads the reload's copies with
     # systemd-analyze, which macOS does not have. 148 from #3149: a test in
-    # tests/test_git_native_entry.py reads a process's start from /proc.
-    "supported (macos-latest, py3.11)": 148,
+    # tests/test_git_native_entry.py reads a process's start from /proc. 150 from
+    # #3213: two tests in tests/test_heavy_slot_render.py read the command a
+    # render's scope is asked to start, through a systemd-run stand-in, and only
+    # a Linux host's render reaches systemd-run. 153 from #3242: three more tests
+    # in that file read the flag a render's keeper sets with prctl, one of them
+    # with a browser started under it, and only Linux has the flag. 184 from
+    # #3221: thirty-one tests of a render's proxy read /proc, the kernel's
+    # parent-death signal or the address-space limit (RLIMIT_AS), or start a
+    # render's scope, and only Linux has them.
+    "supported (macos-latest, py3.11)": 184,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests

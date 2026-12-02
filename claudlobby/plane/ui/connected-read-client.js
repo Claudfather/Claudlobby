@@ -9,12 +9,25 @@ const READS = { summary: [], overview: [], fleets: [], trust: [],
   inventory: ['fleet'], org: ['fleet'], utilization: ['fleet'], presence: ['fleet'],
   equipment: ['alias'], search: ['q', 'fleet', 'limit'], grid: ['fleet', 'focus'],
   stream: ['cursor', 'once'] };
+const connectedReadFields = suffix => /^tasks\/wi_[0-9a-f]{32}$/.test(suffix) ? ['fleet']
+  : Object.hasOwn(READS, suffix) ? READS[suffix] : undefined;
+export const isConnectedReadRoute = suffix => connectedReadFields(suffix) !== undefined;
 const keys = (v, fields) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && Object.keys(v).sort().join() === [...fields].sort().join();
 const uuid = v => typeof v === 'string' && v.length === 36 && UUID.test(v);
 const host = v => typeof v === 'string' && v.length === 37 && HOST.test(v);
 const positive = v => Number.isSafeInteger(v) && v > 0;
+// Absent transport is the historical HTTPS reference; 'mac_openssh' is explicit;
+// anything else refuses. An SSH reference is only ever carried by the browser
+// owner transport, never by a native HTTPS fetch.
+const referenceShape = v => keys(v, ['reference_id', 'endpoint_origin', 'revision'])
+  || keys(v, ['reference_id', 'endpoint_origin', 'revision', 'transport']) && v.transport === 'mac_openssh';
 const RENEW_WINDOW = 120000, ACTIVITY_WINDOW = 300000;
+const WEBSITE_REFRESH_WINDOW = 20000, MIN_AUTO_REFRESH_LIFETIME = 40000;
+const WEBSITE_READ_ONLY = 'website-read-only';
+// The session that begins a sign-in must outlive its conversation, so renew first unless it covers
+// 630 s (a ten-minute attempt's conversation) plus 15 s for admission.
+const SIGNIN_LIFETIME = 645000;
 function origin(v) {
   if (typeof v !== 'string' || v.length > 2048) return false;
   try { const u = new URL(v); return u.protocol === 'https:' && u.origin === v && !u.hostname.includes('*') && !u.username && !u.password; }
@@ -62,11 +75,13 @@ function finiteReadGate() {
  */
 export function createConnectedReadClient({ reference, documentContext, currentContext,
   obtainSessionAssertion, fetch = globalThis.fetch.bind(globalThis),
-  documentOrigin = globalThis.location?.origin,
+  documentOrigin = globalThis.location?.origin, requireReadOnly = false,
   monotonicNow = () => globalThis.performance.now(),
   onContinuityChange = () => {},
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout } = {}) {
-  if (!keys(reference, ['reference_id', 'endpoint_origin', 'revision']) || !uuid(reference.reference_id)
+  const browserTransport = fetch.browserOwnerTransport === true;
+  if (!referenceShape(reference) || reference.transport !== undefined && !browserTransport
+      || !uuid(reference.reference_id)
       || !origin(reference.endpoint_origin) || !positive(reference.revision)
       || !keys(documentContext, ['issuer', 'operational_origin', 'subject', 'workspace_id', 'context_generation'])
       || !origin(documentContext.issuer) || !origin(documentContext.operational_origin)
@@ -77,15 +92,31 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   const ref = Object.freeze({ ...reference }), doc = Object.freeze({ ...documentContext });
   let token = null, pending = null, binding = null, hostUID = null, expires = 0;
   let epoch = 0, disposed = false, ended = false, busy = false, lastNow = null, expiryTimer = null;
+  let changed = false; // ended because the account, workspace, saved computer or its binding changed
   let continuityTimer = null, visible = false, lastActivity = null, autoAttempted = false;
   let renewalUnknown = false, continuityPaused = false, actionRequests = 0;
   let renewing = false, disconnectRequested = false, reconnectRequired = false;
   let accessRejected = false, connectIncomplete = false;
+  let sessionMode = null, refreshFailure = null, autoRefreshEligible = false;
+  const readOnly = () => requireReadOnly || sessionMode === WEBSITE_READ_ONLY;
+  // While a sign-in conversation is admitted or live, no renewal may rotate the begin-time
+  // bearer. ``renewalRun`` lets begin wait for a renewal already in flight.
+  let signinAdmitting = false, signinLive = false, renewalPermit = false, renewalRun = null, signinRenewing = false;
+  // signinHold: the begin {generation, attempt_id} that holds the session, when known; signinLost: that same begin
+  // while its answer is lost, until the computer answers for it.
+  let signinHold = null, signinLost = null;
+  const signinHeld = () => signinAdmitting || signinLive;
+  const trackRenewal = run => {
+    const clear = () => { if (renewalRun === run) renewalRun = null; };
+    renewalRun = run; run.then(clear, clear); return run;
+  };
   const readFailures = new Map();
   const requests = new Set(), cursors = new Map();
   let setupOnly = false, setupSignedOut = false; const setupListeners = new Set();
-  const snapshot = () => setupOnly ? Object.freeze({...handle.snapshot(),state:"setup_only",epoch,remediation:"First-team setup only; dashboard reads are not admitted."})
-    : setupSignedOut ? Object.freeze({...handle.snapshot(),state:"signed_out",epoch}) : handle.snapshot();
+  // While begin's own preflight renewal runs, snapshots say so, so the panel keeps its approved context.
+  const renewalNote = signinRenewing => signinRenewing ? {signinRenewal:true} : {};
+  const snapshot = () => setupOnly ? Object.freeze({...handle.snapshot(),state:"setup_only",epoch,remediation:"First-team setup only; dashboard reads are not admitted.",...renewalNote(signinRenewing)})
+    : setupSignedOut ? Object.freeze({...handle.snapshot(),state:"signed_out",epoch}) : signinRenewing ? Object.freeze({...handle.snapshot(),...renewalNote(true)}) : readOnly() ? Object.freeze({...handle.snapshot(),readOnly:true}) : handle.snapshot();
   const notify = () => { for (const listener of setupListeners) { try { listener(snapshot()); } catch {} } };
   let owner, handle, actions = null, actionEpoch = 0, actionSourceChanged = () => {}, unsubscribe = () => {};
   function now() {
@@ -99,12 +130,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   }
   function wipe() {
     token = null; pending = null; expires = 0; renewalUnknown = false; setupOnly = false; setupSignedOut = false;
+    signinLive = false; signinHold = signinLost = null; // expiry, disconnect, loss and disposal end the hold; the host attempt is retained
     clearTimeout(expiryTimer); expiryTimer = null;
     clearTimeout(continuityTimer); continuityTimer = null;
     for (const request of requests) request.abort();
   }
-  function stop(note, permanent = false) {
-    epoch++; ended ||= permanent; wipe();
+  function stop(note, permanent = false, identity = false) {
+    epoch++; ended ||= permanent; changed ||= permanent && identity; wipe();
     if (permanent) { reconnectRequired = false; connectIncomplete = false; } // Presentation cannot override a terminal refusal.
     owner?.sessionControls.suspend(note); notify();
   }
@@ -117,8 +149,9 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         || c.user.id !== doc.subject || c.workspace.id !== doc.workspace_id
         || c.context_generation !== doc.context_generation || !Array.isArray(c.references) || c.references.length > MAX_SAVED_COMPUTERS) return false;
     const matches = c.references.filter(r => r?.reference_id === ref.reference_id);
-    return matches.length === 1 && keys(matches[0], ['reference_id', 'endpoint_origin', 'revision'])
-      && matches[0].endpoint_origin === ref.endpoint_origin && matches[0].revision === ref.revision;
+    return matches.length === 1 && referenceShape(matches[0])
+      && matches[0].endpoint_origin === ref.endpoint_origin && matches[0].revision === ref.revision
+      && matches[0].transport === ref.transport;
   }
   function valid(requireToken = false) {
     if (disposed || ended) return false;
@@ -128,7 +161,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       return false;
     }
     if (!matches) {
-      stop('The authenticated account, workspace or saved computer changed. Reopen Plane.', true);
+      stop('The authenticated account, workspace or saved computer changed. Reopen Plane.', true, true);
       return false;
     }
     let time;
@@ -150,13 +183,17 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       }
     }, Math.max(0, expires - now()));
   }
+  const renewWindow = () => readOnly() ? WEBSITE_REFRESH_WINDOW : RENEW_WINDOW;
   function continuity() {
     const remaining = token ? Math.max(0, expires - now()) : 0;
-    return Object.freeze({ warning: !!token && remaining <= RENEW_WINDOW,
+    return Object.freeze({ warning: !!token && remaining <= renewWindow(),
+      ...(readOnly() ? {refreshFailure} : {}),
       // An incomplete Connect needs a new explicit handshake, not a status probe.
       // Keep that recovery separate from known expiry and terminal refusals.
       connectRequired: connectIncomplete && !token && !ended && !accessRejected && handle.snapshot().state === 'unavailable',
-      renewalUnknown, reconnectRequired, remainingSeconds: Math.ceil(remaining / 1000) });
+      renewalUnknown, reconnectRequired, remainingSeconds: Math.ceil(remaining / 1000),
+      // A renewal under way, before its outcome is recorded; and an end no Connect or check in this page can undo.
+      renewing, ended, changed });
   }
   function continuityChanged() {
     try { onContinuityChange(); } catch { /* presentation cannot change admission */ }
@@ -164,9 +201,12 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   function scheduleContinuity() {
     clearTimeout(continuityTimer); continuityTimer = null;
     if (disposed || ended || !token || continuityPaused || renewalUnknown) return;
+    if (signinHeld()) { continuityChanged(); return; } // released sign-in calls scheduleContinuity again
     const remaining = expires - now(), gen = epoch;
+    const lead = renewWindow();
     if (remaining <= 0) return; // The existing expiry gate owns termination.
-    if (remaining <= RENEW_WINDOW) {
+    if (readOnly() && !autoRefreshEligible) { continuityChanged(); return; }
+    if (remaining <= lead) {
       continuityChanged();
       if (!visible || lastActivity === null || now() - lastActivity > ACTIVITY_WINDOW
           || autoAttempted || busy || actionRequests || handle.snapshot().state !== 'ready') return;
@@ -174,14 +214,15 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     continuityTimer = setTimeout(() => {
       continuityTimer = null;
       if (disposed || gen !== epoch || !valid(true)) return;
-      if (expires - now() > RENEW_WINDOW) { scheduleContinuity(); return; }
+      if (expires - now() > lead) { scheduleContinuity(); return; }
       continuityChanged();
+      if (signinHeld()) return; // never consumes the one automatic attempt
       if (visible && lastActivity !== null && now() - lastActivity <= ACTIVITY_WINDOW
           && !autoAttempted && !busy && !actionRequests && handle.snapshot().state === 'ready') {
         autoAttempted = true;
         void renew();
       }
-    }, Math.max(0, remaining - RENEW_WINDOW));
+    }, Math.max(0, remaining - lead));
   }
   function activity({ visible: isVisible, userInput = false }) {
     if (disposed || ended) return;
@@ -194,7 +235,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     const u = new URL(url, ref.endpoint_origin);
     if (u.origin !== ref.endpoint_origin || u.hash || u.username || u.password) throw new Error();
     const suffix = u.pathname.slice(5);
-    const fields = /^tasks\/wi_[0-9a-f]{32}$/.test(suffix) ? ['fleet'] : Object.hasOwn(READS, suffix) ? READS[suffix] : undefined;
+    const fields = connectedReadFields(suffix);
     if (!fields || (streaming && suffix !== 'stream') || (!streaming && suffix === 'stream')) throw new Error();
     const names = [...u.searchParams.keys()];
     if (names.length !== new Set(names).size || names.some(k => !fields.includes(k))) throw new Error();
@@ -256,10 +297,14 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   }
   function admission(data, start, needsToken) {
     const setup = data?.state === 'setup_only';
-    const fields = ['version', 'state', 'expires_in', setup ? 'setup_profile' : 'read_profile', 'session_context', ...(needsToken ? ['token'] : [])];
+    const mode = data?.session_mode;
+    const connector = mode === WEBSITE_READ_ONLY;
+    const fields = ['version', 'state', 'expires_in', setup ? 'setup_profile' : 'read_profile', 'session_context',
+      ...(needsToken ? ['token'] : []), ...(connector ? ['session_mode'] : [])];
     const c = data?.session_context;
     if (!keys(data, fields) || data.version !== 1 || !['ready','setup_only'].includes(data.state)
-        || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0 || data.expires_in > 900
+        || connector && setup || requireReadOnly && !connector || sessionMode !== null && (mode ?? 'native') !== sessionMode
+        || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0 || data.expires_in > (connector ? 120 : 900)
         || !keys(c, ['issuer', 'subject', 'workspace_id', 'binding_revision', 'binding_generation', 'operational_origin'])
         || c.issuer !== doc.issuer || c.subject !== doc.subject || c.workspace_id !== doc.workspace_id
         || c.operational_origin !== doc.operational_origin || c.binding_revision !== binding?.binding_revision
@@ -275,12 +320,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       throw new Error();
     }
     // The single canonical owner checker still validates and pins read_profile.
-    pending = { data, token: needsToken ? data.token : token, expires: start + data.expires_in * 1000, setup };
+    pending = { data, token: needsToken ? data.token : token, expires: start + data.expires_in * 1000,
+      setup, mode: mode ?? 'native' };
     return data;
   }
   function commitSetup() {
     if (!pending?.setup || !valid()) throw new Error();
-    token = pending.token; expires = pending.expires; pending = null; setupOnly = true; armExpiry(); notify();
+    sessionMode = pending.mode; token = pending.token; expires = pending.expires; pending = null; setupOnly = true; armExpiry(); notify();
   }
   async function carrier(url, options) {
     // A read-only probe cannot expire/abort an explicit sign-in before issue.
@@ -293,6 +339,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       // No session has expired before the first admitted host challenge.
       // Retained binding/uncertain issuance still follows normal expiry handling.
       if ((action === 'status' && !token && !binding) || !valid(true)) return { status: 403, json: async () => ({ state: 'denied' }) };
+      if (action === 'renew' && (readOnly() || signinHeld() && !renewalPermit)) throw new Error(); // last line of defence
       const result = await http(ref.endpoint_origin + '/api/owner/connected/' + action,
         { method: action === 'status' ? 'GET' : 'POST', ...(action !== 'status' ? { body: {} } : {}), signal: options.signal });
       if (result.status === 200 && action !== 'logout') admission(result.data, result.start, action === 'renew');
@@ -303,6 +350,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     if (!valid(true)) throw new Error();
     const actionPath = /^\/api\/owner\/actions\/(context|prepare|send|receipt)$/.exec(url);
     if (actionPath) {
+      if (readOnly()) return { status: 403, json: async () => ({ state: 'denied' }) };
       if (options.method !== 'POST') throw new Error();
       actionRequests++;
       try {
@@ -311,12 +359,18 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         return {status:result.status,json:async () => result.data};
       } finally { actionRequests--; scheduleContinuity(); }
     }
-    const route = readRoute(url);
+    const route = readRoute(url), dispatchedToken = token;
+    const replacing = () => readOnly() && (renewing || dispatchedToken !== token);
+    const unsettled = () => ({status:409, json:async () => ({state:'unavailable'})});
     try {
       const result = await http(route.url, { signal: options.signal, limit: 8 * 1024 * 1024 });
+      // The host may already have retired the predecessor while its successor
+      // is still in flight. A predecessor failure cannot check or pause the new session.
+      if (result.status !== 200 && replacing()) return unsettled();
       readFailures.delete(url);
       return { status: result.status, json: async () => result.data };
     } catch (error) {
+      if (replacing()) return unsettled();
       readFailures.set(url, error.readTimedOut === true ? 'timed_out' : 'unavailable');
       throw new ReadRequestUnavailable();
     }
@@ -344,8 +398,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       }
       return true;
     }
-    async run(url) {
-      let reader;
+    async run(url, ticketRotation = false) {
+      let reader, replaceTicket = false;
       try {
         if (!valid(true)) throw new Error();
         const route = readRoute(url, true), gen = epoch, controller = new AbortController();
@@ -353,17 +407,19 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         this.live = (allowAborted = false) => !this.closed && (allowAborted || !controller.signal.aborted) && gen === epoch
           && handle.snapshot().state === 'ready' && valid(true);
         const timer = setTimeout(() => controller.abort(), 15000);
+        const resumeCursor = cursors.get(route.key);
         let response;
         try {
           response = await fetch(route.url, { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error',
             signal: controller.signal, headers: { Authorization: 'Bearer ' + token,
-              ...(cursors.has(route.key) ? { 'Last-Event-ID': cursors.get(route.key) } : {}) } });
+              ...(resumeCursor !== undefined ? { 'Last-Event-ID': resumeCursor } : {}) } });
         } finally { clearTimeout(timer); }
         if (!this.live()
             || response.status !== 200 || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') || '')
             || !response.body?.getReader) throw new Error();
         reader = response.body.getReader();
-        this.emit('open', { type: 'open' });
+        const openedAt = requireReadOnly ? now() : 0;
+        if (!ticketRotation || resumeCursor === undefined) this.emit('open', { type: 'open', resumedFromCursor: resumeCursor !== undefined });
         const decoder = new TextDecoder('utf-8', { fatal: true });
         let buffer = '', data = [], event = 'message', id = null, size = 0;
         const line = text => {
@@ -401,19 +457,29 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         while (this.live()) {
           const chunk = await reader.read();
           if (!this.live()) return;
-          if (chunk.done) { buffer += decoder.decode(); lines(true); break; } // never dispatch an incomplete frame
+          if (chunk.done) {
+            buffer += decoder.decode(); lines(true); // never dispatch an incomplete frame
+            // Entry tickets end the gateway stream after at most 30 seconds.
+            // A clean late EOF can continue at the last fully delivered ID.
+            replaceTicket = requireReadOnly && this.live() && now() - openedAt >= 20000;
+            break;
+          }
           if (chunk.value.byteLength > 8 * 1024 * 1024) throw new Error();
           buffer += decoder.decode(chunk.value, { stream: true });
           if (buffer.length > 8 * 1024 * 1024) throw new Error();
           lines(false);
         }
-        if (!this.closed && gen === epoch) throw new Error();
+        if (!replaceTicket && !this.closed && gen === epoch) throw new Error();
       } catch {
+        // A successful replacement closes this stream and opens another with
+        // its last cursor. Let that finish before treating EOF as an outage.
+        if (readOnly() && renewing) await renewalRun?.catch(() => {});
         if (!this.closed && !disposed) this.emit('error', { type: 'error' });
       } finally {
         await reader?.cancel().catch(() => {}); reader?.releaseLock();
         if (this.controller) requests.delete(this.controller);
       }
+      if (replaceTicket && this.live()) this.done = this.run(url, true);
     }
   }
 
@@ -427,7 +493,11 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     },
     onReadAdmitted() {
       if (!pending || !valid()) throw new Error();
-      if (token !== pending.token) autoAttempted = false;
+      if (token !== pending.token) {
+        autoAttempted = false; refreshFailure = null;
+        autoRefreshEligible = pending.data.expires_in * 1000 >= MIN_AUTO_REFRESH_LIFETIME;
+      }
+      sessionMode = pending.mode;
       token = pending.token; expires = pending.expires; pending = null; connectIncomplete = false; armExpiry();
       // A rotating token is retained only long enough to sign it out. Do not
       // publish a ready session after an explicit disconnect during renewal.
@@ -441,78 +511,122 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     if (state.state === 'ready') scheduleContinuity();
     notify();
   });
+  async function issueSession(gen, phase, refresh = false) {
+    const result = await http(ref.endpoint_origin + '/api/owner/connected/challenge', { method: 'POST', body: {}, bearer: null });
+    const c = result.data;
+    if (result.status !== 202 || !keys(c, ['version', 'state', 'nonce', 'issuer', 'host_uid', 'operational_origin',
+        'binding_revision', 'binding_generation', 'expires_at']) || c.version !== 1 || c.state !== 'awaiting_session_assertion'
+        || !secret(c.nonce) || c.issuer !== doc.issuer || c.operational_origin !== doc.operational_origin
+        || !host(c.host_uid) || !positive(c.binding_revision) || !uuid(c.binding_generation) || !positive(c.expires_at)) throw new Error();
+    // A well-formed challenge from another computer or binding at this address is final, as it is at admission:
+    // this page stays bound to what it first reached, so another Connect here cannot reach that again.
+    if ((hostUID !== null && hostUID !== c.host_uid)
+        || (binding && (binding.binding_revision !== c.binding_revision || binding.binding_generation !== c.binding_generation))) {
+      stop('Connected session compatibility or bound identity could not be verified. Reopen Plane.', true, true);
+      throw new Error();
+    }
+    hostUID = c.host_uid;
+    binding = { binding_revision: c.binding_revision, binding_generation: c.binding_generation };
+    phase('assertion');
+    const signing = new AbortController(); requests.add(signing);
+    const timer = setTimeout(() => signing.abort(), 15000);
+    let evidence;
+    try {
+      evidence = await Promise.race([
+        obtainSessionAssertion({ workspace_id: doc.workspace_id, host_uid: hostUID, nonce: c.nonce,
+          operational_origin: doc.operational_origin, ...binding, reference_id: ref.reference_id,
+          expected_context_generation: doc.context_generation }, { signal: signing.signal }),
+        new Promise((_, reject) => signing.signal.addEventListener('abort', () => reject(new Error()), { once: true })),
+      ]);
+    } finally { clearTimeout(timer); requests.delete(signing); }
+    if (disposed || gen !== epoch || !valid(refresh) || !keys(evidence, ['version', 'assertion', 'expires_at'])
+        || evidence.version !== 1 || typeof evidence.assertion !== 'string' || evidence.assertion.length > 8192
+        || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(evidence.assertion)
+        || !positive(evidence.expires_at)) throw new Error();
+    phase('issue');
+    const issued = await http(ref.endpoint_origin + '/api/owner/connected/issue', { method: 'POST',
+      body: { nonce: c.nonce, assertion: evidence.assertion, ...(refresh ? {replace_token:token} : {}) },
+      bearer: null, timeout: 35000 });
+    if (issued.status !== 200 || disposed || gen !== epoch || refresh && !valid(true)) throw new Error();
+    admission(issued.data, issued.start, true);
+  }
   async function connect() {
     if (disposed || ended || busy || !valid()) return false;
     busy = true; disconnectRequested = false; continuityPaused = false; renewalUnknown = false; autoAttempted = false; reconnectRequired = false;
-    accessRejected = false; connectIncomplete = false;
+    accessRejected = false; connectIncomplete = false; refreshFailure = null;
     stop('Signing in to the selected computer…');
     const gen = epoch;
     let stage = 'challenge';
     try {
-      const result = await http(ref.endpoint_origin + '/api/owner/connected/challenge', { method: 'POST', body: {}, bearer: null });
-      const c = result.data;
-      if (result.status !== 202 || !keys(c, ['version', 'state', 'nonce', 'issuer', 'host_uid', 'operational_origin',
-          'binding_revision', 'binding_generation', 'expires_at']) || c.version !== 1 || c.state !== 'awaiting_session_assertion'
-          || !secret(c.nonce) || c.issuer !== doc.issuer || c.operational_origin !== doc.operational_origin
-          || !host(c.host_uid) || (hostUID !== null && hostUID !== c.host_uid)
-          || !positive(c.binding_revision) || !uuid(c.binding_generation) || !positive(c.expires_at)
-          || (binding && (binding.binding_revision !== c.binding_revision || binding.binding_generation !== c.binding_generation))) throw new Error();
-      hostUID = c.host_uid;
-      binding = { binding_revision: c.binding_revision, binding_generation: c.binding_generation };
-      stage = 'assertion';
-      const signing = new AbortController(); requests.add(signing);
-      const timer = setTimeout(() => signing.abort(), 15000);
-      let evidence;
-      try {
-        evidence = await Promise.race([
-          obtainSessionAssertion({ workspace_id: doc.workspace_id, host_uid: hostUID, nonce: c.nonce,
-            operational_origin: doc.operational_origin, ...binding, reference_id: ref.reference_id,
-            expected_context_generation: doc.context_generation }, { signal: signing.signal }),
-          new Promise((_, reject) => signing.signal.addEventListener('abort', () => reject(new Error()), { once: true })),
-        ]);
-      } finally { clearTimeout(timer); requests.delete(signing); }
-      if (disposed || gen !== epoch || !valid() || !keys(evidence, ['version', 'assertion', 'expires_at'])
-          || evidence.version !== 1 || typeof evidence.assertion !== 'string' || evidence.assertion.length > 8192
-          || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(evidence.assertion)
-          || !positive(evidence.expires_at)) throw new Error();
-      stage = 'issue';
-      const issued = await http(ref.endpoint_origin + '/api/owner/connected/issue', { method: 'POST',
-        body: { nonce: c.nonce, assertion: evidence.assertion }, bearer: null, timeout: 35000 });
-      if (issued.status !== 200 || disposed || gen !== epoch) throw new Error();
-      admission(issued.data, issued.start, true);
+      await issueSession(gen, phase => { stage = phase; });
       if (pending.setup) commitSetup();
       else await handle.start(); // Only a real read profile reaches the canonical checker.
       return ['ready','setup_only'].includes(snapshot().state);
     } catch {
       if (!disposed && gen === epoch) {
         connectIncomplete = !ended && !accessRejected;
-        stop(stage === 'challenge'
-          ? 'Computer connection challenge failed or was refused. No session issue was sent. Check Tailscale and Set up computer access for local owner approval, then choose Connect explicitly.'
-          : stage === 'assertion'
-          ? 'Website access check did not complete. No session issue was sent. Check your account, then choose Connect explicitly.'
-          : 'Sign-in did not complete after requesting a session. Its host outcome is unknown; choose Connect again explicitly.');
+        if (stage === 'challenge') {
+          const next = browserTransport
+            ? 'Check the browser connection in setup, then choose Connect to try again.'
+            : 'If your workspace offers “Choose a computer in browser setup”, use it to connect through this browser. For local access, open Connection options and first-time setup, choose Set up computer access if approval is needed, then choose Connect.';
+          stop(`Couldn’t connect to this computer. No session was requested. ${next}`);
+        } else {
+          stop(stage === 'assertion'
+            ? 'Website access check did not complete. No session issue was sent. Check your account, then choose Connect explicitly.'
+            : 'Sign-in did not complete after requesting a session. Its host outcome is unknown; choose Connect again explicitly.');
+        }
       }
       return false;
     } finally { busy = false; scheduleContinuity(); }
   }
-  async function renew() {
-    if (setupOnly) return lifecycle('renew');
-    if (busy || !valid(true)) return;
+  async function renew(internal = false) {
+    if (!internal && signinHeld()) { continuityChanged(); return false; }
+    // A redundant request while a call holds the session is refused here, so it can never
+    // replace the promise of the renewal actually in flight (begin waits on that one).
+    if (busy) return false;
+    return trackRenewal(readOnly() ? refreshWebsiteSession() : renewOnce(internal));
+  }
+  // A Disconnect asked for during a renewal signs out whatever token that renewal left.
+  async function settleRenewal() {
+    busy = false; renewing = false;
+    if (disconnectRequested) await logout();
+    else { continuityChanged(); scheduleContinuity(); }
+  }
+  async function refreshWebsiteSession() {
+    if (handle.snapshot().state !== 'ready' || !valid(true)) return false;
+    busy = true; renewing = true; autoAttempted = true;
+    const gen = epoch;
+    try {
+      await issueSession(gen, () => {}, true);
+      if (!owner.sessionControls.refresh(pending.data)) throw new Error();
+      return true;
+    } catch {
+      if (!disposed && gen === epoch) {
+        pending = null;
+        if (accessRejected) stop('This computer refused the website access check. Choose Connect to check again.');
+        else refreshFailure = 'Could not confirm continued website access. Choose Check connection to verify the session.';
+      }
+      return false;
+    } finally { await settleRenewal(); }
+  }
+  async function renewOnce(internal) {
+    if (setupOnly) return lifecycle('renew', internal);
+    if (busy || !valid(true)) return false;
     busy = true; renewing = true;
     try {
       await owner.sessionControls.renew();
-      renewalUnknown = handle.snapshot().state !== 'ready';
-    } finally {
-      busy = false; renewing = false;
-      if (disconnectRequested) await logout();
-      else { continuityChanged(); scheduleContinuity(); }
-    }
+      // Unknown only when no answer settled it: a refusal the computer confirmed (denied) is a known outcome.
+      const state = handle.snapshot().state;
+      renewalUnknown = state === 'unavailable';
+      return state === 'ready';
+    } finally { await settleRenewal(); }
   }
   async function check() {
+    if (readOnly() && renewing) return;
     if (setupOnly) return lifecycle('status');
     await handle.start();
     if (handle.snapshot().state === 'ready') {
-      renewalUnknown = false; continuityPaused = false; autoAttempted = false;
+      renewalUnknown = false; continuityPaused = false; if (!readOnly()) autoAttempted = false;
       scheduleContinuity(); continuityChanged();
     }
   }
@@ -531,8 +645,9 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         stop('Disconnected in this view. Host sign-out was not confirmed. Choose Connect again to return.');
     }
   }
-  async function lifecycle(action) {
+  async function lifecycle(action, internal = false) {
     if (!setupOnly && action === 'status') return handle.start();
+    if (action === 'renew' && !internal && signinHeld()) { continuityChanged(); return false; }
     if (busy || !valid(true)) return false;
     busy = true;
     try {
@@ -552,11 +667,112 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     } catch { stop('Connection outcome unknown. Check again explicitly.'); return false; }
     finally { busy = false; }
   }
+  // A begin refused before it was sent (at most a check of the held attempt went first): the caller may keep
+  // following the attempt it had.
+  const notStarted = message => Object.assign(new Error(message), {code: 'signin_not_started'});
+  // A completed refusal is the computer's answer; a lost or unknown answer proves nothing.
+  const refused = error => [400, 401, 403, 409].includes(error?.status);
+  // The endings a status can name (core's _TERMINAL, provider_signin.py: unknown too, as after a restart mid-sign-in);
+  // starting and waiting are live.
+  const SIGNIN_ENDED = ['connected', 'needs_attention', 'cancelled', 'unknown'];
+  const releaseSignin = () => { signinLive = false; signinHold = signinLost = null; scheduleContinuity(); };
+  // `hold` still holds the session, in the epoch `at`; and whether an answer names that attempt under its approval.
+  const holding = (hold, at) => signinLive && !!hold && hold === signinHold && at === epoch;
+  const names = (value, hold) => !!hold && !!value && typeof value === 'object'
+    && value.attempt_id === hold.attempt_id && value.generation === hold.generation;
+  async function signinBegin(input) {
+    if (readOnly()) throw notStarted('This connection allows workspace reads only.');
+    if (signinAdmitting || signinLive && !signinHold || disposed || ended) throw notStarted('A Claude sign-in is already open.');
+    signinAdmitting = true; // from here no renewal path can start
+    try {
+      // A hold never refuses a begin without asking the computer once about the held attempt (checkHold), so two
+      // begins are never in flight for a live attempt and no hold outlives its attempt.
+      if (signinLive) {
+        await checkHold();
+        if (signinLive) throw notStarted('A Claude sign-in is already open.');
+      }
+      if (renewalRun) await renewalRun.catch(() => {});
+      if (!valid(true)) throw notStarted('Sign-in was not started. Connect again first.');
+      if (expires - now() < SIGNIN_LIFETIME) {
+        // Not enough session left for the whole attempt: renew once, now, before begin.
+        renewalPermit = true; signinRenewing = true;
+        let renewed = false;
+        try { renewed = (await renew(true)) === true; }
+        catch { renewed = false; } finally { renewalPermit = false; signinRenewing = false; }
+        if (!renewed || !valid(true) || expires - now() < SIGNIN_LIFETIME)
+          throw notStarted('Sign-in was not started. The session could not be renewed first.');
+      }
+      signinLive = true; // live from the moment begin is sent; an unknown outcome keeps it held
+      signinHold = uuid(input?.generation) && uuid(input?.attempt_id)
+        ? Object.freeze({generation: input.generation, attempt_id: input.attempt_id}) : null;
+      signinLost = null;
+      const epochAtBegin = epoch;
+      try { return settleSignin(await setupRequest('signin-begin', input)); }
+      catch (error) {
+        // A completed refusal means no attempt was admitted. A lost or unknown answer keeps the hold, and its attempt.
+        if (epochAtBegin === epoch && refused(error)) releaseSignin();
+        else if (epochAtBegin === epoch && signinLive) signinLost = signinHold;
+        throw error;
+      }
+    } finally { signinAdmitting = false; }
+  }
+  // The one check a begin makes while a hold stands: a status of the held attempt, with its own attempt and approval.
+  // An ending (unknown too: interrupted by a restart), or a refused check, frees the hold; a live answer (starting or
+  // waiting), an answer for something else, or no answer keeps it.
+  async function checkHold() {
+    const hold = signinHold, at = epoch;
+    let result;
+    try { result = await setupRequest('signin-status', hold); }
+    catch (error) { if (refused(error) && holding(hold, at)) releaseSignin(); return; }
+    if (!holding(hold, at) || !names(result, hold)) return;
+    if (SIGNIN_ENDED.includes(result.state)) releaseSignin();
+    else signinLost = null;
+  }
+  function settleSignin(result) {
+    // Only a delivered body naming an ending (unknown included) releases the hold; the transport
+    // releases that body only after its own drain. Anything else leaves it held.
+    if (signinLive && result && typeof result === 'object' && SIGNIN_ENDED.includes(result.state)) releaseSignin();
+    else if (signinLive && names(result, signinHold)) signinLost = null; // that begin reached the computer
+    return result;
+  }
+  // Status, code or cancel. The computer refusing a check or cancel of the attempt of a begin whose answer was lost
+  // refused that check, which also stops this browser following that attempt: nothing is left to hold the session for.
+  function signinCall(operation, input) {
+    const lost = signinLost, at = epoch;
+    return setupRequest('signin-' + operation, input).then(settleSignin, error => {
+      if (lost && lost === signinLost && at === epoch && ['status', 'cancel'].includes(operation) && refused(error)
+        && names(input, lost)) releaseSignin();
+      throw error;
+    });
+  }
+  // A parts read sent while `hold` held the session frees that hold when it names the attempt, under its approval, as
+  // ended: core names this approval's current attempt (provider.signin, owner_setup.py) and reads it ended only once it
+  // is terminal or its sign-in lease is free, so no worker runs it. Or when Claude is linked: core then leaves
+  // provider.signin out and refuses every begin while a credential is saved, and the worker that saved it never admits
+  // another. A read naming no attempt, or another, frees nothing.
+  function readFrees(value, hold) {
+    const provider = value?.version === 1 ? value.provider : null;
+    if (!provider || typeof provider !== 'object') return false;
+    return provider.signin?.phase === 'ended' && names(provider.signin, hold) || provider.state === 'linked';
+  }
+  // The parts read.
+  function setupState() {
+    const hold = signinHold, at = epoch;
+    return setupRequest('state', {}).then(value => {
+      if (holding(hold, at) && readFrees(value, hold)) releaseSignin();
+      return value;
+    });
+  }
   async function setupRequest(operation, input) {
+    if (readOnly()) throw Object.assign(new Error('This connection allows workspace reads only.'), {status:403});
     if (!valid(true)) throw new Error('Setup outcome unknown. Check the original update receipt.');
+    // Preview waits 95 s: the listener gives it 90 (owner_setup_http.py), and this side must never give up first.
     const result = await http(ref.endpoint_origin + '/api/owner/connected/setup/' + operation,
-      {method:'POST',body:input,timeout:operation === 'launch' ? 45000 : 15000,limit:131072});
-    if (result.status !== 200) throw new Error('Setup unavailable or refused. A lost launch must be inspected, never repeated.');
+      {method:'POST',body:input,timeout:operation === 'launch' ? 45000 : operation === 'preview' ? 95000 : 15000,limit:131072});
+    if (result.status !== 200) {
+      const error = new Error('Setup unavailable or refused. A lost launch must be inspected, never repeated.');
+      error.status = result.status; throw error;
+    }
     return result.data;
   }
   function dispose() {
@@ -565,8 +781,12 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   }
   return Object.freeze({ connect, start: () => setupOnly ? lifecycle('status') : handle.start(), check, activity, continuity,
     renew, logout,
-    setupContext: () => setupRequest('context',{}), setupPreview: input => setupRequest('preview',input),
+    setupContext: () => setupRequest('context',{}), setupState, setupPreview: input => setupRequest('preview',input),
     setupLaunch: input => setupRequest('launch',input), setupReceipt: input => setupRequest('receipt',input),
+    setupSignin: (operation,input) => {
+      if (!['begin','status','code','cancel'].includes(operation)) throw new Error('Unsupported sign-in action');
+      return operation === 'begin' ? signinBegin(input) : signinCall(operation,input);
+    },
     createActions({key,onPause,onSourceChange = () => {}} = {}) {
       if (disposed || actions) throw new Error('The selected source action interface is unavailable.');
       actionSourceChanged = onSourceChange;

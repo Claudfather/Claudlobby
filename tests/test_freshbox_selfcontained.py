@@ -448,13 +448,12 @@ def test_reap_removes_orphan_keeps_long_form(tmp_path):
 
 
 def test_selected_orphan_reap_is_operator_only_and_confined_to_declared_fleet(
-    tmp_path, monkeypatch
+    cold, monkeypatch,
 ):
     from claudlobby import supervision_reap
     from claudlobby.activation_state import ActivationError
-    from tests.fixtures.current_runtime import current_runtime
 
-    root, _, _, host = current_runtime.__wrapped__(tmp_path, monkeypatch)
+    root, _, _, host = cold
     for key in ('CLAUDLOBBY_ROOT', 'FLEET_ROOT', 'FLEET_NAME', 'CLAUDLOBBY_FLEET',
                 'BOT_ID', 'BOT_NAME', 'BOT_DIR', 'BOT_SERVICE'):
         monkeypatch.delenv(key, raising=False)
@@ -784,6 +783,31 @@ def test_external_declared_unused_is_warn(tmp_path):
     ]
     assert [f.severity for f in unused] == ["warn"]
     assert "/opt/ghost/bin" in unused[0].detail
+
+
+def test_external_declared_for_a_native_allow_rule_is_used(tmp_path):
+    from claudlobby.config import ToolPermissionsConfig
+    from claudlobby.freshbox import _externals_report
+    from claudlobby.path_audit import ExternalDecl
+
+    root = tmp_path / "cl"
+    _build_library(root)
+    paths = _nested_paths(root)
+    project = "/opt/Project: local (2024)"
+    unsupported = "/opt/Project?"
+    rule = f"Edit(/{project}/**)"
+    bot = _worker(
+        external_paths=[
+            ExternalDecl(path=f"{project}/**", purpose="selected project"),
+            ExternalDecl(path=f"{unsupported}/**", purpose="unsupported pattern"),
+        ],
+        tool_permissions=ToolPermissionsConfig(allow=[rule, f"Edit(/{unsupported}/**)"]),
+    )
+    findings = _externals_report(bot, _fleet({"worker": bot}, manager="worker"), paths)
+    assert any(f.kind == "external_ref" and rule in f.detail for f in findings)
+    unused = [f for f in findings if f.kind == "unused_declaration"]
+    assert len(unused) == 1
+    assert unsupported in unused[0].detail
 
 
 def test_external_mount_and_vault_are_info(tmp_path):

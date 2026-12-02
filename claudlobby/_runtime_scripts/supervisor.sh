@@ -1476,12 +1476,20 @@ svc_inventory_catalog() {
     printf 'manager\t%s\n' "$_OS"
     case "$_OS" in
         Linux)
-            output=$(systemd-analyze --user unit-paths) || return 3
-            while IFS= read -r path; do
-                case "$path" in /*) printf 'directory\t%s\n' "$path" ;; *) return 3 ;; esac
-            done <<EOF
-$output
-EOF
+            # Ask the running manager, not caller-dependent XDG defaults.
+            # UnitPath is a space-separated property; unsupported escaping or
+            # multiline output must refuse rather than hide a search directory.
+            output=$(systemctl --user show --property=UnitPath --value) || return 3
+            case "$output" in ''|*$'\n'*|*$'\r'*|*$'\t'*|*\\*) return 3 ;; esac
+            local -a unit_paths
+            IFS=' ' read -r -a unit_paths <<< "$output"
+            [ "${#unit_paths[@]}" -gt 0 ] || return 3
+            for path in "${unit_paths[@]}"; do
+                case "$path" in /*) ;; *) return 3 ;; esac
+            done
+            for path in "${unit_paths[@]}"; do
+                printf 'directory\t%s\n' "$path"
+            done
             output=$(systemctl --user list-unit-files --no-legend --no-pager --plain) || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
@@ -1595,4 +1603,115 @@ EOF
             ;;
         *) return 3 ;;
     esac
+}
+
+
+# Job lifecycle reads/effects: the Python owner binds the complete committed
+# family and retains process witnesses before calling these exact-unit doors.
+_svc_job_child_policy() {
+    local target="$1" output key value seen=" " mode="" sig="" send=""
+    case "$_OS" in
+        Linux)
+            case "$target" in *.timer) return 0 ;; *.service) ;; *) return 3 ;; esac
+            output=$(systemctl --user show --property=KillMode,KillSignal,SendSIGKILL "$target") || return 3
+            while IFS='=' read -r key value; do
+                case "$seen" in *" $key "*) return 3 ;; esac
+                seen="$seen$key "
+                case "$key" in
+                    KillMode) mode="$value" ;; KillSignal) sig="$value" ;; SendSIGKILL) send="$value" ;;
+                    *) return 3 ;;
+                esac
+            done <<EOF
+$output
+EOF
+            [ "$mode:$sig:$send" = control-group:15:yes ] || return 3 ;;
+        Darwin)
+            local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
+            output=$(launchctl print "$target") || return 3
+            printf '%s\n' "$output" | "$python" -I -c '
+import sys
+from pathlib import Path
+native = Path(sys.argv[2]).resolve(strict=True)
+if (native.name != "_runtime_scripts" or native.parent.name != "claudlobby"
+        or not (native.parent / "job_operations.py").is_file()):
+    raise SystemExit(3)
+# The managed interpreter contains dependencies, not an editable core package.
+sys.path.insert(0, str(native.parent.parent))
+from claudlobby.job_operations import darwin_native_children_owned
+try:
+    allowed = darwin_native_children_owned(sys.stdin.read(), sys.argv[1])
+except Exception:
+    allowed = False
+raise SystemExit(0 if allowed else 3)
+' "$target" "$_SUPERVISOR_LIB_DIR" || return 3 ;;
+        *) return 3 ;;
+    esac
+}
+
+svc_job_witness() {
+    _svc_activation_read "$1" "$2" || return 3
+    [ "$SVC_ACT_LOAD" = loaded ] || return 3
+    _svc_job_child_policy "$2" || return 3
+    case "$_OS" in
+        Darwin)
+            case "$SVC_ACT_PID" in -) printf 'pid\t0\ngroup\t\n' ;;
+                *) printf 'pid\t%s\ngroup\t\n' "$SVC_ACT_PID" ;; esac ;;
+        Linux) printf 'pid\t%s\ngroup\t%s\n' "${SVC_ACT_MAIN_PID:-0}" "$SVC_ACT_GROUP" ;;
+        *) return 3 ;;
+    esac
+}
+
+svc_job_stop_exact() {
+    local source="$1" installed="$2" target="$3" expected="$4" pid remaining=20
+    case "$source:$installed" in /*:/*) ;; *) return 3 ;; esac
+    [ "${source##*/}" = "${installed##*/}" ] || return 3
+    [ -f "$source" ] && [ ! -L "$source" ] && [ -f "$installed" ] && [ ! -L "$installed" ] || return 3
+    [ -d "${installed%/*}" ] && [ ! -L "${installed%/*}" ] && cmp -s "$source" "$installed" || return 3
+    case "$expected" in ''|*[!0-9]*) return 3 ;; esac
+    _svc_activation_read "$installed" "$target" || return 3
+    [ "$SVC_ACT_LOAD" = loaded ] || return 3
+    _svc_job_child_policy "$target" || return 3
+    case "$_OS" in
+        Darwin)
+            pid="$SVC_ACT_PID"; [ "$pid" != - ] || pid=0
+            [ "$pid" = "$expected" ] || return 3
+            if [ "$pid" != 0 ]; then
+                svc_activation_assert_external "$installed" "$target" || return 3
+            fi
+            printf 'effect-attempted\n'
+            launchctl bootout "$target" || return $?
+            # As in activation pause, acknowledgement can precede unload.
+            # Observe only this target; never repeat the native stop effect.
+            while :; do
+                _svc_activation_read "$installed" "$target" || {
+                    _svc_activation_unknown "$target state after bootout"; return 3;
+                }
+                if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
+                    break
+                fi
+                [ "$remaining" -gt 0 ] || {
+                    _svc_activation_unknown "$target did not unload after bootout"; return 3;
+                }
+                remaining=$((remaining - 1))
+                sleep 0.1 || {
+                    _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
+                }
+            done
+            ;;
+        Linux)
+            case "$target" in *.service|*.timer) ;; *) return 3 ;; esac
+            svc_activation_assert_external "$installed" "$target" || return 3
+            printf 'effect-attempted\n'
+            # Timer first is a caller-owned complete-family invariant. Disable
+            # also removes the exact enablement link; generated files remain.
+            systemctl --user disable --now "$target" || return $? ;;
+        *) return 3 ;;
+    esac
+    printf 'stopped\n'
+}
+
+svc_job_reload() {
+    [ "$_OS" = Linux ] || return 3
+    systemctl --user daemon-reload || return $?
+    printf 'reloaded\n'
 }

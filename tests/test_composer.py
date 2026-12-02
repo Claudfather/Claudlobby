@@ -3277,28 +3277,46 @@ class TestPluginsSettingsLocal:
         assert "enabledPlugins" in result
         assert "extraKnownMarketplaces" not in result
 
-    @pytest.mark.parametrize("spelling", ["tilde", "absolute"])
-    def test_named_account_runtime_path_matches_settings_with_spaced_home(self, tmp_path, monkeypatch, spelling):
+    @pytest.mark.parametrize("account", ["native", "default"])
+    @pytest.mark.parametrize("spelling", [
+        "tilde", "absolute", "relative", "conventional-tilde", "conventional-absolute",
+    ])
+    def test_account_runtime_path_matches_settings_with_spaced_home(
+        self, tmp_path, monkeypatch, account, spelling,
+    ):
         import shlex
         from claudlobby.composer import account_settings_path
         from claudlobby.config import PluginsConfig
 
         home = tmp_path / "private home"
-        selected = home / ".claude"
-        selected.mkdir(parents=True)
         monkeypatch.setenv("HOME", str(home))
+        paths = self._make_paths_with_runtime(tmp_path)
+        conventional = spelling.startswith("conventional-")
+        selected = home / (".claude" if conventional else "custom profile")
+        if spelling == "relative":
+            selected = paths.bot_runtime("worker") / "profiles" / "selected account"
+            configured = "profiles/selected account"
+        elif spelling.endswith("tilde"):
+            configured = "~/.claude" if conventional else "~/custom profile"
+        else:
+            configured = str(selected)
+        selected.mkdir(parents=True)
         (selected / "settings.json").write_text(json.dumps({"enabledPlugins": {
             "selected@market": False, "telegram@claude-plugins-official": True}}))
-        paths = self._make_paths_with_runtime(tmp_path)
-        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"], account="native", channels=[])
+        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"], account=account, channels=[])
+        accounts = {"default": str(home / "unselected"), account: configured}
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot},
-            accounts={"default": str(home / "unselected"),
-                      "native": "~/.claude" if spelling == "tilde" else str(selected)},
+            accounts=accounts,
             plugins=PluginsConfig(required=["selected@market"], include_defaults=False,
                                   startup_policy="verify-existing"))
         conf = compose_bot_conf(bot, fleet, paths)
-        assignment = next(line for line in conf.splitlines() if line.startswith("CLAUDE_CONFIG_DIR="))
-        assert shlex.split(assignment.partition("=")[2]) == [str(selected)]
+        assignments = [line for line in conf.splitlines() if line.startswith("CLAUDE_CONFIG_DIR=")]
+        if account == "default" and conventional:
+            assert assignments == []
+            assert "# CLAUDE_CONFIG_DIR=" in conf
+        else:
+            assert len(assignments) == 1
+            assert shlex.split(assignments[0].partition("=")[2]) == [str(selected)]
         assert account_settings_path(bot, fleet, paths) == selected / "settings.json"
         assert compose_settings_local(bot, fleet, paths)["enabledPlugins"] == {
             "selected@market": True, "telegram@claude-plugins-official": False}
@@ -6343,3 +6361,97 @@ def test_no_retired_hook_is_composed(tmp_path):
         (Path(__file__).parent.parent / "claudlobby/system.yaml").read_text()
     )
     assert "SessionEnd" not in package["defaults"]["hooks"]
+
+
+@pytest.mark.parametrize("bot_id", ["lead", "engineer", "reviewer"])
+@pytest.mark.parametrize(("project_name", "project_key"), [
+    ("project", "project"),
+    ("Project: local (2024)", "project-local-2024"),
+])
+def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
+    tmp_path, bot_id, project_name, project_key, monkeypatch,
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from claudlobby.commands.setup import _template_config
+    from claudlobby.config import load_fleet_snapshot
+    from claudlobby.composer import render_bot_files, resolve_mount_sources
+    project = tmp_path / project_name; project.mkdir()
+    content = _template_config("local-project", "local-team", None, "Review this project", project_directory=str(project))
+    fleet, defaults = load_fleet_snapshot(tmp_path / "fleet.yaml", content, None)
+    bot = fleet.bots[bot_id]; paths = _make_paths(tmp_path / "data")
+    assert resolve_mount_sources(bot, paths.bot_runtime(bot_id), lambda _: None) == {"project": project}
+    files = render_bot_files(bot, fleet, paths)
+    settings = json.loads(files[".claude/settings.local.json"].content)
+    mcp = json.loads(files[".mcp.json"].content)
+    assert not mcp.get("mcpServers")
+    assert not fleet.plugins.required and bot.expertise == ["local-project"]
+    allow = settings["permissions"]["allow"]
+    assert "Bash" not in allow and "Bash(*)" not in allow
+    assert "Bash(claudlobby assignment --help)" in allow
+    assert "Bash(claudlobby assignment *)" not in allow
+    assert not any("gh " in rule or "github" in rule.lower() for rule in allow)
+    assert "Read(./mounts/project/**)" in allow
+    project_rule = f"/{project}/**"
+    assert f"Read({project_rule})" in allow
+    assert {rule for rule in allow if rule.startswith("Edit(//")} == (
+        {f"Edit({project_rule})"} if bot_id == "engineer" else set()
+    )
+    assert "Edit" not in allow and "Write" not in allow
+    assert not any(rule.startswith("Write(") for rule in allow)
+    assert bot.permission_mode == "default"
+    assert "additionalDirectories" not in settings["permissions"]
+    if bot_id == "engineer":
+        assert "Edit(./mounts/project/**)" in allow
+        assert "Obtain any required approval before running test commands" in bot.mission
+    if bot_id == "reviewer":
+        assert {"Edit", "Write", "NotebookEdit"} <= set(settings["permissions"]["deny"])
+    instructions = files["CLAUDE.md"].content
+    assert "Do not seek or invent work" in instructions
+    assert "explicitly assigned task" in instructions
+    assert "All work lands via PR" not in instructions and "gh pr create" not in instructions
+    assert "Do not invent tasks" in instructions
+    prose = " ".join(instructions.split())
+    assert "The goal copied into your startup instructions defines scope" in prose
+    assert "access remote repositories or send external messages." in prose
+    assert "If a human request already references a task, reuse that task" in prose
+    assert "retain the original task and request UUID" in prose
+    assert "Only the lead completes the task after accepting independent review" in prose
+    assert "a short, usable excerpt from the artifact if it can be shared with the requester" in prose
+    assert "`assignment complete` summary" in prose
+    assert (
+        '`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`'
+        in prose
+    )
+    assert "include the checklist in the reply" in prose
+    assert "at most 16,384 bytes" in prose
+    assert "new request UUID distinct from the acknowledgement" in prose
+    assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
+    if bot_id == "lead":
+        assert "explicit delivered human request" in bot.mission
+        assert "The ack precedes the substance" in instructions
+        assert (
+            "Use `message reply` on the original message to record your acknowledgement "
+            "in the existing host thread."
+        ) in prose
+        # The approved folder is the project the lead admits work against (41-05).
+        assert f"| {project_key} | {project} |  | review |" in instructions
+        assert "task admit --project KEY" in instructions
+        assert "Use `assignment deliver --text` for both handoffs" in prose
+        assert "lead copies that exact path into a distinct reviewer assignment on the same task" in prose
+        assert "Bash(claudlobby --json task assign *)" in allow
+        assert "Bash(claudlobby --json assignment deliver *)" in allow
+    else:
+        assert "explicit delivered human request" not in bot.mission
+        assert "do not admit or seek tasks" in bot.startup_prompt
+        assert "Bash(claudlobby --json task assign *)" not in allow
+        assert "Bash(claudlobby --json assignment deliver *)" not in allow
+        assert "Bash(claudlobby --json assignment block *)" in allow
+        assert "available native file tools in `./mounts/project/`" in prose
+        assert "rejects the path format before acting" in prose
+        assert "same tool on the same authorized file" in prose
+        assert "explicit file-not-found result for that output in the accessible project mount" in prose
+        assert "inspect the same authorized file with `Read` before making another change" in prose
+        assert "a required read is inconclusive, a user or tool denies the operation" in prose
+        assert "before proceeding" in prose and "claudlobby --json assignment block ASSIGNMENT_ID" in prose
+    assert all(not defaults["jobs"][job]["enroll"] for job in (
+        "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))

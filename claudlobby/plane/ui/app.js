@@ -10,24 +10,138 @@
 // only presentation labels. The first version's copied vocabularies already
 // disagreed live with the SQL reducer.
 
-import { esc, ago, renderState, stateBlock } from "./panel-state.js";
+import { clip, esc, ago, renderState, stateBlock } from "./panel-state.js";
 import { jget, createEventSource } from "./api-client.js";
 import * as interactionApi from "./api-client.js";
+import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel } from "./workspace-display.js";
 
 const $ = (id) => document.getElementById(id);
+// A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
+const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
+function roomAddress(message, side) {
+  const name = message[side + "_short"];
+  return typeof name === "string" && name.trim() && !name.endsWith(" / ")
+    ? name : side === "sender" ? "Sender not recorded" : "Recipient not recorded";
+}
+const humanSender = message => /^(?:[a-z][a-z0-9-]{0,31}::)?human:/.test(message.sender_alias);
+let directConversation = null, directNotice = "", directProofStamp = "";
+const actorSource = alias => /^([a-z][a-z0-9-]{0,31})::/.exec(alias)?.[1] || "";
+const botAlias = alias => typeof alias === "string" && /^(?:[a-z][a-z0-9-]{0,31}::)?bot:.+/.test(alias);
+function currentRoomViewer() {
+  const proof = typeof workLoop !== "undefined" && workLoop?.messageHistoryContext?.();
+  if (!proof || proof.scope.fleet !== activeRoom()) return null;
+  const source = actorSource(proof.scope.host);
+  const actor = roomHumans.get(proof.viewerActorUid);
+  if (!actor || actorSource(actor.uid) !== source || actorSource(actor.alias) !== source
+      || actor.fleet != null && actor.fleet !== proof.scope.fleet) return null;
+  return {...proof, alias:actor.alias, source, stamp:JSON.stringify([
+    proof.scope.workspace, proof.scope.host, proof.scope.fleet, proof.scope.viewer, actor.uid, actor.alias])};
+}
+function directBot(proof, uid) {
+  const bot = proof && rosterMessageRecipient(uid);
+  return bot && botAlias(bot.alias) && actorSource(bot.uid) === proof.source
+    && actorSource(bot.alias) === proof.source ? bot : null;
+}
+function directPeerByAlias(proof, alias) {
+  if (!proof || !botAlias(alias)) return null;
+  const matches = [...rosterIdentities.values()].filter(bot => bot.alias === alias && bot.fleet === proof.scope.fleet);
+  return matches.length === 1 ? directBot(proof, matches[0].uid) : null;
+}
+function directRows(threads, proof, view) {
+  if (!view || !proof || proof.stamp !== view.stamp) return [];
+  const peer = view.uid ? directBot(proof, view.uid) : null;
+  if (view.uid && !peer) return [];
+  const scopedBots = view.uid ? new Set([peer.alias])
+    : new Set([...rosterIdentities.values()].filter(bot => !bot.provisional && bot.fleet === proof.scope.fleet
+      && actorSource(bot.uid) === proof.source && actorSource(bot.alias) === proof.source && botAlias(bot.alias)).map(bot => bot.alias));
+  const matches = m => m.sender_alias === proof.alias && scopedBots.has(m.recipient_alias)
+    || m.recipient_alias === proof.alias && scopedBots.has(m.sender_alias);
+  return threads.map(thread => ({...thread, messages:thread.messages.filter(matches)}))
+    .filter(thread => thread.messages.length);
+}
+function paintDirectView(proof = currentRoomViewer()) {
+  const button = $("room-history-view"), status = $("room-history-status"), title = $("room-type");
+  if (!button || !status || !title) return;
+  button.textContent = directConversation ? "Team chat" : "My messages";
+  const hideFilters = !!directConversation || typeof currentView !== "undefined" && currentView !== "channel";
+  const search = $("search"), filters = $("room-focus");
+  if (search) search.hidden = hideFilters;
+  if (filters) filters.hidden = hideFilters;
+  title.textContent = directConversation ? directConversation.label : "Team chat";
+  const text = directConversation && proof?.stamp !== directConversation.stamp
+    ? "Personal history is unavailable until this browser’s identity is verified." : directNotice;
+  if (status.textContent !== text) status.textContent = text;
+}
+function setDirectView(view, notice = "") {
+  if (directConversation && !view) conversationFocus = {bot:"",other:""};
+  directConversation = view;
+  directNotice = notice;
+  if (view && $("search")?.value) clearRoomSearch();
+  if (conversationSnapshot) renderChannel(conversationSnapshot);
+  else paintDirectView();
+}
+function selectPersonalHistory() {
+  if (directConversation) { setDirectView(null); return; }
+  const proof = currentRoomViewer();
+  if (proof) setDirectView({stamp:proof.stamp, label:"My messages"});
+  else setDirectView(null, "This computer couldn’t verify your personal history. Team chat is still available.");
+}
+function personalHistoryEscape(event) {
+  if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && directConversation && currentView === "channel"
+      && !document.querySelector("dialog[open]") && $("focus-overlay").hidden) {
+    event.preventDefault();
+    setDirectView(null);
+  }
+}
+function activateRoomRecipient({id, scope}) {
+  if (currentView !== "channel") {
+    if (directConversation?.uid && directConversation.uid !== id) setDirectView(null);
+    return false;
+  }
+  const proof = currentRoomViewer();
+  const peer = proof?.scope === scope && directBot(proof, id);
+  if (!peer) {
+    setDirectView(null, "This computer couldn’t verify your personal conversation. You can still address your message here.");
+    return false;
+  }
+  setDirectView({uid:id, stamp:proof.stamp, label:`Chat with ${peer.short || "this bot"}`});
+  return true;
+}
+
 function focusedThreads(threads) {
-  const {bot, other} = conversationFocus;
+  const {bot, other, thread} = conversationFocus;
+  if (thread) return threads.filter(t => t.key === thread);
   if (!bot) return threads;
   return threads.filter(t => t.messages.some(m => other
     ? m.sender_alias === bot && m.recipient_alias === other || m.sender_alias === other && m.recipient_alias === bot
     : m.sender_alias === bot || m.recipient_alias === bot));
 }
+function retireRoomRead() {
+  conversationSnapshot = null;
+  roomMessages.clear(); closeRoomInfo(false);
+  renderedRoom = ""; roomTail = ""; latestUnseen = false;
+  roomControls($("channel"));
+  paintDirectView();
+}
 function resetConversationFocus() {
-  conversationFocus = {bot:"", other:""}; conversationSnapshot = null;
+  if (directConversation) $("channel").replaceChildren();
+  directConversation = null; directNotice = ""; directProofStamp = "";
+  conversationFocus = {bot:"", other:""};
+  retireRoomRead();
   paintConversationFocus();
+}
+function roomProofStamp(proof) {
+  return JSON.stringify([proof?.stamp, proof?.recipientIds, typeof rosterGeneration === "undefined" ? 0 : rosterGeneration]);
+}
+function syncRoomProof() {
+  if (!conversationSnapshot || currentView !== "channel") return;
+  const proof = currentRoomViewer();
+  if (roomProofStamp(proof) === directProofStamp) return;
+  if (proof) directNotice = "";
+  renderChannel(conversationSnapshot);
 }
 function updateRoomHeading() {
   const heading = $("room-title");
@@ -35,34 +149,64 @@ function updateRoomHeading() {
   const selected = activeRoom(), team = fleets.find(f => f.alias === selected);
   heading.textContent = team?.display_label || (selected === "all" ? "All teams" : selected);
 }
+function clearRoomSearch() {
+  clearTimeout(searchTimer); searchTimer = null;
+  $("search").value = ""; $("search-results").hidden = true; $("channel").hidden = false;
+}
 function paintConversationFocus() {
   const root = $("room-focus");
   if (root?.id !== "room-focus") return;
   const identities = typeof rosterIdentities === "undefined" ? [] : [...rosterIdentities.values()]
     .filter(a => conversationIdentity(a.uid));
-  if (!identities.some(a => a.alias === conversationFocus.bot)) conversationFocus = {bot:"",other:""};
+  if (conversationFocus.bot && !identities.some(a => a.alias === conversationFocus.bot)) conversationFocus = {bot:"",other:""};
+  const threads = conversationSnapshot?.data?.threads || [];
   const participants = new Map();
-  for (const thread of conversationSnapshot?.data?.threads || []) for (const m of thread.messages)
+  for (const thread of threads) for (const m of thread.messages)
     for (const side of ["sender","recipient"]) if (m[side + "_alias"])
       participants.set(m[side + "_alias"], m[side + "_short"] || m[side + "_alias"]);
-  if (!participants.has(conversationFocus.other)) conversationFocus.other = "";
+  if (conversationSnapshot && !participants.has(conversationFocus.other)) conversationFocus.other = "";
   const options = (rows, selected) => rows.map(([id,label]) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(label)}</option>`).join("");
+  const recorded = threads.map(t => {
+    const first = t.messages[0];
+    const title = threadTitle(t, first ? nudgeReason(first, t) : null);
+    const at = new Date(first?.occurred_at || "");
+    const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.toLocaleString()}`;
+    const label = first ? `${title} · ${roomAddress(first, "sender")} → ${roomAddress(first, "recipient")}${when}` : title;
+    return [THREAD_OPTION + t.key, label];
+  });
+  const selected = conversationFocus.thread ? THREAD_OPTION + conversationFocus.thread : conversationFocus.bot;
+  if (conversationFocus.thread && !recorded.some(([key]) => key === selected))
+    recorded.unshift([selected, "Conversation outside this recent window"]);
+  const bots = identities.map(a => [a.alias, a.short || participants.get(a.alias) || a.alias]);
+  const group = (label, rows) => rows.length ? `<optgroup label="${label}">${options(rows, selected)}</optgroup>` : "";
   const focused = document.activeElement?.id;
-  root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">Whole team</option>${options(identities.map(a=>[a.alias,a.short || participants.get(a.alias) || a.alias]),conversationFocus.bot)}</select></label>
+  root.innerHTML = `<label>Conversation <select id="room-bot"><option value="">All recent conversations</option>
+    ${group("Recorded conversations", recorded)}${group("Filter by bot", bots)}</select></label>
     <label>With <select id="room-participant"${conversationFocus.bot ? '' : ' disabled'}><option value="">Anyone</option>${options([...participants].filter(([id])=>id !== conversationFocus.bot),conversationFocus.other)}</select></label>
-    <button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' disabled'}>Message bot</button>
-    <small>Recent recorded threads, not complete message history. Whole threads may include other participants.</small>`;
+    ${interactionApi.readOnlyWorkspaceEntry ? "" : `<button id="room-message-bot" class="pill ghost" type="button"${conversationFocus.bot ? '' : ' hidden'}>Message bot</button>`}
+    <small>Recent recorded conversations only. Bot filters can include other participants.</small>`;
   const repaint = () => { if (conversationSnapshot) renderChannel(conversationSnapshot); };
-  $("room-bot").onchange = event => {conversationFocus = {bot:event.target.value,other:""};repaint();};
-  $("room-participant").onchange = event => {conversationFocus.other = event.target.value;repaint();};
-  const recipient = identities.find(a => a.alias === conversationFocus.bot);
-  const allowed = recipient && rosterMessageRecipient(recipient.uid);
-  $("room-message-bot").disabled = !allowed;
-  $("room-message-bot").onclick = () => {
-    const current = recipient && rosterMessageRecipient(recipient.uid);
-    if (current?.alias === recipient.alias && current.fleet === recipient.fleet
-        && $("room-message-bot").isConnected && workLoop.selectMessageRecipient(current)) $("work-loop").scrollIntoView({block:"nearest"});
+  $("room-bot").onchange = event => {
+    const value = event.target.value;
+    if (value.startsWith(THREAD_OPTION)) {
+      const thread = value.slice(THREAD_OPTION.length);
+      if (!conversationSnapshot?.data.threads.some(t => t.key === thread)) return;
+      conversationFocus = {bot:"",other:"",thread};
+      clearRoomSearch();
+    } else conversationFocus = {bot:value,other:""};
+    repaint();
   };
+  $("room-participant").onchange = event => {conversationFocus.other = event.target.value;repaint();};
+  const messageButton = $("room-message-bot");
+  if (messageButton) {
+    const recipient = identities.find(a => a.alias === conversationFocus.bot);
+    messageButton.disabled = !(recipient && rosterMessageRecipient(recipient.uid));
+    messageButton.onclick = () => {
+      const current = recipient && rosterMessageRecipient(recipient.uid);
+      if (current?.alias === recipient.alias && current.fleet === recipient.fleet
+          && messageButton.isConnected && workLoop.selectMessageRecipient(current)) $("work-loop").scrollIntoView({block:"nearest"});
+    };
+  }
   if (["room-bot","room-participant"].includes(focused)) $(focused)?.focus();
 }
 
@@ -113,7 +257,6 @@ function dueLabel(iso) {
   return s >= 0 ? `due in ${unit}` : `overdue ${unit}`;
 }
 
-const clip = (s, n) => (s && s.length > n ? s.slice(0, n) + "…" : s);
 
 function latestTx(msg) {
   return msg.tx && msg.tx.length ? msg.tx[msg.tx.length - 1] : null;
@@ -258,16 +401,16 @@ function bodyBlock(m, prose = null) {
                 + `${open ? "show less" : "show more"}</button>` : "") + reportEvidence(report);
   }
   return `<div class="body redacted">message captured as metadata only`
-       + ` (${m.body_bytes} bytes${m.truncated ? ", truncated" : ""})</div>`;
+       + ` (${esc(m.body_bytes)} bytes${m.truncated ? ", truncated" : ""})</div>`;
 }
 
-function machineryBlock(m, prose = null) {
+function machineryBlock(m, prose = null, disclosure = true) {
   const t = latestTx(m);
   const parts = [
     `msg ${esc(m.msg_id)}`,
     m.work_item_id ? `work item ${esc(m.work_item_id)}` : "",
     m.assignment_id ? `assignment ${esc(m.assignment_id)}` : "",
-    `seq ${m.ingest_seq}`,
+    `seq ${esc(m.ingest_seq)}`,
     t ? `tx ${esc(t.event)} via ${esc(t.carrier)}#${t.attempt_no}` : "",
     `class ${esc(m.message_class)}`,
     `sender ${esc(m.sender_alias)}`,
@@ -279,8 +422,8 @@ function machineryBlock(m, prose = null) {
   const raw = m.body && (m.report && m.report.state !== "legacy"
     || m.body !== (prose ?? (m.body_words || "")))
     ? `<div class="machinery raw">${esc(m.body)}</div>` : "";
-  return `<details><summary>Technical detail</summary>`
-       + `<div class="machinery">${parts}</div>${raw}</details>`;
+  const data = `<div class="machinery">${parts}</div>${raw}`;
+  return disclosure ? `<details><summary>Technical detail</summary>${data}</details>` : data;
 }
 
 // Task-linked conversation delivery cannot establish assignment delivery.
@@ -358,11 +501,7 @@ function threadArticle(t, taskOpener = true) {
     ? `<span class="tag xfleet" title="sender and recipient are on`
       + ` different fleets">cross-fleet</span>` : "";
   const title = threadTitle(t, reasons[0]);
-  const taskLink = taskOpener ? conversationTaskLink(t) : null;
-  const taskButton = taskLink ? `<button class="pill ghost" type="button" data-task-open="${esc(taskLink.task_id)}"
-    data-task-fleet="${esc(taskLink.fleet)}" data-task-host="${esc(taskLink.host_uid)}"
-    data-task-fleet-uid="${esc(taskLink.fleet_uid)}" data-task-thread="${esc(t.key)}"
-    aria-label="View task: ${esc(title)}">View task</button>` : "";
+  const taskButton = taskOpener ? roomTaskButton(t, title) : "";
   const msgs = t.messages.map((m, i) => {
     const reason = reasons[i];
     return `
@@ -391,6 +530,219 @@ function threadArticle(t, taskOpener = true) {
     ${ladder(t, conversation)}
     ${msgs}`;
   return el;
+}
+
+const ROOM_TASK_EVENTS = { accepted: "Task accepted", completed: "Task completed" };
+const roomSource = key => /^([a-z][a-z0-9-]{0,31})::/.exec(key)?.[1] || "";
+function roomEntries(threads, includeTaskEvents = true) {
+  const entries = new Map(), statuses = new Map();
+  for (const thread of threads) {
+    const source = roomSource(thread.key);
+    for (const message of thread.messages) if (message.msg_id && !entries.has("message:" + message.msg_id)) {
+      entries.set("message:" + message.msg_id, {id:"message:" + message.msg_id, source, thread, message,
+        seq: message.ingest_seq, at: Date.parse(message.occurred_at)});
+    }
+    // A person filter describes recorded participants. Task events have no
+    // participant attribution in the channel projection.
+    if (!includeTaskEvents || conversationFocus.bot || !conversationTaskLink(thread)) continue;
+    for (const event of thread.task_events || []) {
+      if (!Object.hasOwn(ROOM_TASK_EVENTS, event.event) || !Number.isSafeInteger(event.ingest_seq) || event.ingest_seq <= 0
+          || event.work_item_id !== thread.work_item_id
+          || (event.event === "accepted" ? !event.assignment_id : thread.terminal !== "completed")) continue;
+      const status = JSON.stringify([source, thread.work_item_id, event.event, event.event === "accepted" ? event.assignment_id : null]);
+      if (statuses.get(status)?.seq <= event.ingest_seq) continue;
+      statuses.set(status, {id:`task:${source}:${event.ingest_seq}`, source, thread, event,
+        seq: event.ingest_seq, at: Date.parse(event.occurred_at)});
+    }
+  }
+  for (const entry of statuses.values()) entries.set(entry.id, entry);
+  const groups = new Map();
+  const byTime = (a, b) => (a.at || 0) - (b.at || 0) || a.id.localeCompare(b.id);
+  for (const entry of entries.values()) {
+    if (!groups.has(entry.source)) groups.set(entry.source, []);
+    groups.get(entry.source).push(entry);
+  }
+  const queues = [...groups.values()].map(rows => ({
+    rows: rows.sort((a,b) => (Number.isSafeInteger(a.seq) ? a.seq : Infinity)
+      - (Number.isSafeInteger(b.seq) ? b.seq : Infinity) || byTime(a,b)),
+    index: 0,
+  }));
+  // Hosts have independent record sequences. Merge their heads by recorded
+  // time without changing the ledger order within any host.
+  const ordered = [];
+  while (queues.length) {
+    queues.sort((a,b) => byTime(a.rows[a.index], b.rows[b.index]));
+    const head = queues[0];
+    ordered.push(head.rows[head.index++]);
+    if (head.index === head.rows.length) queues.shift();
+  }
+  return ordered;
+}
+function roomParticipant(message, side, proof) {
+  const label = roomAddress(message, side);
+  const peer = directPeerByAlias(proof, message[side + "_alias"]);
+  return peer ? `<button class="room-participant-name" type="button" data-room-peer="${esc(peer.uid)}"
+    aria-label="Open your chat with ${esc(label)}">${esc(label)}</button>` : esc(label);
+}
+function roomRow(entry, proof) {
+  const {thread, message:m, event} = entry;
+  const row = document.createElement("article");
+  row.dataset.key = entry.id;
+  if (event) {
+    row.className = "room-task-event";
+    row.innerHTML = `<span class="tag">${ROOM_TASK_EVENTS[event.event]}</span>
+      <span>${esc(threadTitle(thread, null))}</span><time>${esc(ago(event.occurred_at))}</time>`;
+    return row;
+  }
+  const reason = nudgeReason(m, thread);
+  const human = humanSender(m);
+  row.className = "msg room-message";
+  row.dataset.msgId = m.msg_id;
+  if (human) row.dataset.humanSender = "true";
+  row.innerHTML = `<div class="who"><span class="message-route"><b>${roomParticipant(m, "sender", proof)}</b>
+      ${human ? '<small class="message-origin">Human</small>' : ""}
+      <span class="to">→ ${roomParticipant(m, "recipient", proof)}</span></span><time>${esc(ago(m.occurred_at))}</time>
+      <button class="room-message-info-button" type="button" data-message-info
+        aria-label="Message info from ${esc(roomAddress(m, "sender"))} to ${esc(roomAddress(m, "recipient"))}">ⓘ</button></div>
+    ${bodyBlock(m, reason)}
+    ${deliveryLine(m, reason !== null)}`;
+  return row;
+}
+let roomInfo = null, roomMessages = new Map();
+function roomTaskButton(thread, title) {
+  const link = conversationTaskLink(thread);
+  return link ? `<button class="pill ghost" type="button" data-task-open="${esc(link.task_id)}"
+    data-task-fleet="${esc(link.fleet)}" data-task-host="${esc(link.host_uid)}"
+    data-task-fleet-uid="${esc(link.fleet_uid)}" data-task-thread="${esc(thread.key)}"
+    aria-label="View task: ${esc(title)}">View task</button>` : "";
+}
+function closeRoomInfo(restoreFocus = true) {
+  const dialog = $("room-message-info");
+  if (!roomInfo || !dialog?.open) return;
+  roomInfo.restoreFocus = restoreFocus;
+  dialog.close();
+}
+function roomMessageStamp({message:m, thread}) {
+  return JSON.stringify([m.ingest_seq,m.sender_short,m.recipient_short,m.delivery,m.delivery_state,m.tx,
+    conversationTaskLink(thread)]);
+}
+function selectedRoomText(node) {
+  const selection = document.getSelection?.();
+  return !!selection && !selection.isCollapsed && selection.containsNode?.(node, true);
+}
+function messageInfoTrigger(key) {
+  const channel = $("channel");
+  return !channel.hidden && [...channel.children].find(node => node.dataset.key === key)?.querySelector("[data-message-info]");
+}
+function paintRoomInfo() {
+  if (!roomInfo) return;
+  const entry = roomMessages.get(roomInfo.key);
+  if (!entry) return closeRoomInfo();
+  const {message:m,thread} = entry, reason = nudgeReason(m, thread);
+  const link = conversationTaskLink(thread), title = link ? threadTitle(thread, null) : "";
+  const at = new Date(m.occurred_at);
+  const content = `<dl class="room-info-facts">
+    <dt>From</dt><dd>${esc(roomAddress(m, "sender"))}</dd>
+    <dt>To</dt><dd>${esc(roomAddress(m, "recipient"))}</dd>
+    <dt>Time</dt><dd>${esc(!m.occurred_at || Number.isNaN(at.getTime()) ? "Time not recorded" : at.toLocaleString())}</dd>
+    <dt>Delivery</dt><dd>${deliveryLine(m, reason !== null) || "No delivery status recorded"}</dd>
+    ${link ? `<dt>Related task</dt><dd>${esc(title)} ${roomTaskButton(thread, title)}</dd>` : ""}
+    </dl>
+    <details><summary>Technical details</summary>${machineryBlock(m, reason, false)}</details>`;
+  if (roomInfo.content === content) return;
+  const body = $("room-message-info-body");
+  if (selectedRoomText(body)) return;
+  const technical = body.querySelector("details")?.open;
+  const active = document.activeElement;
+  const control = body.contains(active) && (active?.closest?.("[data-task-open]") ? "[data-task-open]"
+    : active?.closest?.("summary") ? "summary" : null);
+  roomInfo.content = content;
+  body.innerHTML = content;
+  const details = body.querySelector("details");
+  if (details) details.open = !!technical;
+  if (control) (body.querySelector(control) || $("room-message-info-close")).focus();
+}
+function openRoomInfo(event) {
+  const target = event.target;
+  const row = target?.closest?.(".room-message");
+  const peerButton = target?.closest?.("[data-room-peer]");
+  if (row && peerButton && roomMessages.has(row.dataset.key)) {
+    const proof = currentRoomViewer();
+    const peer = directBot(proof, peerButton.dataset?.roomPeer);
+    const message = roomMessages.get(row.dataset.key).message;
+    if (peer && (message.sender_alias === peer.alias || message.recipient_alias === peer.alias)
+        && workLoop.selectMessageRecipient(peer, {focus:false})) {
+      const history = $("channel");
+      history.tabIndex = -1;
+      history.focus({preventScroll:true});
+    }
+    return;
+  }
+  const trigger = target?.closest?.("[data-message-info]");
+  if (!row || !roomMessages.has(row.dataset.key)
+      || !trigger && target.closest("button,a,input,textarea,select,summary")) return;
+  if (!trigger && selectedRoomText(row)) return;
+  const dialog = $("room-message-info");
+  if (!dialog || dialog.open) return;
+  roomInfo = {key:row.dataset.key, restoreFocus:true};
+  paintRoomInfo();
+  dialog.showModal();
+  $("room-message-info-close").focus();
+}
+function roomInfoClosed() {
+  if ($("room-message-info").open) return;
+  const state = roomInfo;
+  roomInfo = null;
+  $("room-message-info-body").replaceChildren();
+  if (!state?.restoreFocus) return;
+  const channel = $("channel");
+  const trigger = messageInfoTrigger(state.key);
+  if (trigger) trigger.focus();
+  else if (!channel.hidden) { channel.tabIndex = -1; channel.focus(); }
+}
+
+let renderedRoom = "", roomTail = "", latestUnseen = false;
+let roomFollowing = true, roomControlsBound = null, roomScrollTop = 0;
+const roomAtLatest = el => el.scrollHeight - el.clientHeight - el.scrollTop <= 40;
+function showRoomLatest(el) {
+  roomFollowing = true;
+  el.scrollTop = el.scrollHeight;
+  roomScrollTop = el.scrollTop;
+  latestUnseen = false;
+}
+function roomControls(el) {
+  const latest = $("room-latest");
+  const notice = $("room-latest-status");
+  if (latest?.id !== "room-latest" || !notice) return;
+  latest.hidden = !roomTail;
+  const text = latestUnseen ? "New activity" : "";
+  if (notice.textContent !== text) notice.textContent = text;
+  if (roomControlsBound === el) return;
+  roomControlsBound = el;
+  latest.onclick = () => { showRoomLatest(el); roomControls(el); };
+  el.onscroll = () => {
+    if (el.hidden) return;
+    if (el.scrollTop < roomScrollTop || !roomFollowing) roomFollowing = roomAtLatest(el);
+    roomScrollTop = el.scrollTop;
+    if (latestUnseen && roomFollowing) { latestUnseen = false; roomControls(el); }
+  };
+  // A late change to the dock’s height should keep the end in view only
+  // while the reader is following it.
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => {
+    if (roomFollowing && roomTail && !el.hidden) {
+      showRoomLatest(el);
+      roomControls(el);
+    }
+  }).observe(el);
+}
+function placeRoomRows(el, rows) {
+  const nodes = new Set(rows);
+  for (const child of [...el.children]) if (!nodes.has(child)) child.remove();
+  let next = el.firstElementChild;
+  for (const row of rows) {
+    if (row === next) next = next.nextElementSibling;
+    else el.insertBefore(row, next);
+  }
 }
 
 // Keyed render: unchanged threads keep their existing DOM node (open
@@ -456,23 +808,68 @@ function renderActivityRecovery(env, restoreFocus) {
 }
 function renderChannel(env) {
   if (env?.state === "ok") conversationSnapshot = env;
-  else {conversationSnapshot = null; conversationFocus = {bot:"",other:""};}
+  else conversationSnapshot = null;
+  const proof = currentRoomViewer();
+  directProofStamp = roomProofStamp(proof);
+  if (directConversation?.uid && proof && (proof.stamp !== directConversation.stamp
+      || proof.recipientIds && !proof.recipientIds.includes(directConversation.uid))) {
+    // A new grant can choose another default recipient. Retire the old DM
+    // heading before that composer is available, and let the user pick again.
+    directConversation = null;
+    conversationFocus = {bot:"",other:""};
+  }
   paintConversationFocus();
   if (typeof refreshRoomBot === "function") refreshRoomBot();
   const el = $("channel");
   const retryFocused = !!activityRecovery && activityRecovery.button === document.activeElement;
-  if (renderState(el, env, { idleWhenEmpty: (d) => !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
+  if (renderState(el, env, { idleWhenEmpty: (d) => !directConversation && !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
+    retireRoomRead();
+    if (env?.state === "ok") conversationSnapshot = env;
     renderActivityRecovery(env, retryFocused); return;
   }
-  const existing = new Map(
-    [...el.querySelectorAll("article.thread")].map((n) => [n.dataset.key, n]));
-  const frag = document.createDocumentFragment();
-  // A card is reused only when its thread is unchanged AND it was rendered
-  // for THIS room: the same thread carries bare names in its room and
-  // fleet-qualified names under `all`, so a card kept across a tab switch
-  // showed the previous room's names (live on the Mini, U follow-up)
+  const existing = new Map([...el.children].map(node => [node.dataset.key, node]));
   const room = currentFleet || "all";
-  if (env.data.checkins?.length || env.data.checkins_state === 'unavailable') {
+  paintDirectView(proof);
+  const scope = JSON.stringify([room, conversationFocus.bot, conversationFocus.other, conversationFocus.thread,
+    directConversation?.stamp, directConversation?.uid]);
+  const changedScope = scope !== renderedRoom;
+  // A resized dock can move the end before this read paints. Only a
+  // scroll away from the end changes the reader’s follow intent.
+  const atLatest = !el.hidden && roomFollowing;
+  const source = directConversation ? directRows(env.data.threads, proof, directConversation)
+    : focusedThreads(env.data.threads);
+  const entries = roomEntries(source, !directConversation);
+  if (changedScope) closeRoomInfo(false);
+  roomMessages = new Map(entries.filter(entry => entry.message).map(entry => [entry.id,entry]));
+  let restoreInfoFocus;
+  const rows = entries.map(entry => {
+    const previous = existing.get(entry.id);
+    const m = entry.message;
+    const recorded = m ? JSON.stringify([roomMessageStamp(entry), directPeerByAlias(proof, m.sender_alias)?.uid,
+      directPeerByAlias(proof, m.recipient_alias)?.uid]) : JSON.stringify([entry.event.event,entry.thread.title]);
+    if (previous && previous.dataset.room === room && previous.dataset.receipts === recorded) return previous;
+    // A refresh won't replace selected text or a control being used.
+    if (previous && !changedScope) {
+      if (selectedRoomText(previous)) return previous;
+      if (previous.contains(document.activeElement)) {
+        if (!document.activeElement.matches?.("[data-message-info]")) return previous;
+        restoreInfoFocus = entry.id;
+      }
+    }
+    const row = roomRow(entry, proof);
+    row.dataset.room = room;
+    row.dataset.receipts = recorded;
+    return row;
+  });
+  if (!entries.length && (directConversation || conversationFocus.bot || conversationFocus.thread)) {
+    const empty = document.createElement("p"); empty.className = "dim";
+    empty.textContent = directConversation
+      ? proof?.stamp !== directConversation.stamp || directConversation.uid && !directBot(proof,directConversation.uid)
+        ? "Personal history isn’t available for this selection." : "No direct messages in this recent window."
+      : "No matching conversation in this recent window.";
+    rows.push(empty);
+  }
+  if (!directConversation && !conversationFocus.thread && (env.data.checkins?.length || env.data.checkins_state === 'unavailable')) {
     let article = checkinArticle(env.data);
     const prev = existing.get('lead-checkins');
     if (prev?.dataset.room === room) {
@@ -489,29 +886,24 @@ function renderChannel(env) {
       button.disabled = !current();
       button.onclick = () => { if (!button.disabled && button.isConnected && !sessionPaused && current()) inspectBot(current()); };
     }
-    frag.appendChild(article);
+    rows.unshift(article);
   }
-  const threads = focusedThreads(env.data.threads);
-  for (const t of threads) {
-    const prev = existing.get(t.key);
-    const reuse = prev && prev.dataset.seq === String(t.latest_seq)
-      && prev.dataset.room === room && prev.dataset.receipts === channelReceiptKey(t);
-    const article = reuse ? prev : threadArticle(t);
-    if (prev && !reuse && prev.dataset.room === room) {
-      const expanded = new Set([...prev.querySelectorAll(".msg[data-msg-id]")]
-        .filter(message => message.querySelector("details")?.open).map(message => message.dataset.msgId));
-      for (const message of article.querySelectorAll(".msg[data-msg-id]")) {
-        const disclosure = message.querySelector("details");
-        if (disclosure) disclosure.open = expanded.has(message.dataset.msgId);
-      }
+  placeRoomRows(el, rows);
+  if (restoreInfoFocus) messageInfoTrigger(restoreInfoFocus)?.focus({preventScroll:true});
+  if ($("room-message-info")?.open) paintRoomInfo();
+  const tail = entries.at(-1)?.id || "";
+  const newActivity = !!tail && (tail !== roomTail || entries.some(entry => !existing.has(entry.id)));
+  if (!el.hidden) {
+    if (changedScope || atLatest && !el.contains(document.activeElement)) {
+      showRoomLatest(el);
+    } else {
+      roomFollowing = atLatest;
+      latestUnseen ||= newActivity;
     }
-    frag.appendChild(article);
-  }
-  if (!threads.length && conversationFocus.bot) {
-    const empty = document.createElement("p"); empty.className = "dim";
-    empty.textContent = "No matching conversation in this recent window."; frag.appendChild(empty);
-  }
-  el.replaceChildren(frag);
+    renderedRoom = scope;
+  } else if (!changedScope && !roomFollowing) latestUnseen ||= newActivity;
+  roomTail = tail;
+  roomControls(el);
   renderActivityRecovery(env, retryFocused);
 }
 
@@ -522,17 +914,12 @@ function renderChannel(env) {
 // printed "overdue due in 5m" whenever the two clocks disagreed (fold F7).
 // A reducer blocker is rendered separately by taskIssueNote.
 //
-// Each arm dates itself from the server instant that arm is ABOUT: the two
-// send arms from `attention_since` (the dispatch), the deadline arm from the
-// deadline — which is the same field when overdue is the only arm, and the
-// right one when it rides behind a failed send — and the two HUMAN arms
-// (chunk M-A, #1481) from the instant the human acted, which the server
-// already put in `attention_since` for them.
+// A card has one attention timestamp. A delivery warning can sit behind an
+// escalation, so it has no independent send or queue time to display.
 const WHY = {
   permission_pending: (r) => [
-    `${r.permission_pending} permission request${r.permission_pending === 1 ? "" : "s"} need${r.permission_pending === 1 ? "s" : ""} review`,
-    "open this task to review the exact action, target and limits"],
-  permission_unavailable: () => [
+    taskPermissionSummary(r), "open the task for its status"],
+  permission_unavailable: (r) => r.permission_incomplete && r.attention_reason.includes("permission_pending") ? null : [
     "permission history is incomplete",
     "open this task to inspect permission status; more requests may need a decision"],
   escalated: (r) => [
@@ -540,14 +927,8 @@ const WHY = {
       ? `needs you: ${r.attention_question}`
       : "needs you — the question was not recorded",
     `asked by ${r.attention_by || "the manager"} ${ago(r.attention_since)}`],
-  send_failed: (r) => [`send failed ${ago(r.attention_since)}`,
-                       "inspect the task and message receipt before an explicit delivery retry;"
-                       + " withdraw with claudlobby --json task withdraw TASK_ID"
-                       + " --reason TEXT --request-id UUID"],
-  never_activated: (r) => [`queued ${ago(r.attention_since)}, never delivered`,
-                           "check the worker and message receipt before an explicit delivery retry;"
-                           + " reassign with claudlobby --json task reassign TASK_ID"
-                           + " --bot BOT --reason TEXT --request-id UUID"],
+  send_failed: () => ["The send attempt failed", "Open the task to see who is assigned."],
+  never_activated: () => ["The send attempt is unconfirmed", "Open the task to check its recorded delivery status."],
   // the nudge's own reason, when the operator gave one and the capture kept
   // it: "why did somebody poke this" is the first thing the reader asks, and
   // the server already stamps it for the leading arm (fold F10)
@@ -557,20 +938,16 @@ const WHY = {
                   "the manager should inspect the task, then reassign, withdraw, or escalate"],
   // the deadline in force: a manager's move (#2469) is read, not the dispatch's
   overdue: (r) => [`overdue ${ago(r.current_assignment?.expected_by || r.attention_since)}`,
-                   "check the worker; if it waits on something outside the worker, move its deadline"
-                   + " with claudlobby --json assignment reschedule ASSIGNMENT_ID --expected-by"
-                   + " RFC3339|none --reason TEXT --request-id UUID; to give it to another bot,"
-                   + " reassign with claudlobby --json task reassign TASK_ID"
-                   + " --bot BOT --reason TEXT --request-id UUID"],
+                   "Check the deadline and latest update in the task."],
   // chunk U — a bot that REPORTED it is blocked and waiting: its newest task
   // event is `blocked_waiting` (non-terminal; the task stays open until the
   // block clears and the worker records progress or completion). `attention_since`
   // is when it blocked. Leads a stale row,
   // which excludes it — so an aged block reads this, never "no progress".
   blocked_waiting: (r) => [
-    `blocked, waiting on you since ${ago(r.attention_since)}`,
-    "resolve the blocker, then the worker records claudlobby --json assignment"
-      + " progress ASSIGNMENT_ID --summary TEXT --request-id UUID, or completes it"],
+    r.attention_reason[0] === "blocked_waiting" && r.attention_since
+      ? `Work paused ${ago(r.attention_since)}` : "Work paused",
+    "Open the task to read the latest update."],
   // chunk T — a task the bot is HOLDING but not moving on: open, delivered,
   // aging, no progress, and (the crux) the assignee is not working right now.
   // Tiered by age; `stale_tier` (amber|red) makes the card read louder as it
@@ -583,9 +960,11 @@ const WHY = {
 
 function attentionWhy(r) {
   if (!r.attention) return "";
-  const parts = (r.attention_reason || []).filter((k) => WHY[k]).map((k) => {
-    const [reason, fix] = WHY[k](r);
-    return `${esc(reason)} — <small>${esc(fix)}</small>`;
+  const parts = (r.attention_reason || []).flatMap((k) => {
+    const description = WHY[k]?.(r);
+    if (!description) return [];
+    const [reason, fix] = description;
+    return [`${esc(reason)} — <small>${esc(fix)}</small>`];
   });
   if (!parts.length) return "";
   return `<div class="why">⚠ ${parts.join(" · ")}</div>`;
@@ -620,6 +999,20 @@ function groupBy(rows, keyOf) {
   return out;
 }
 
+const assignmentRecovery = [
+  {reasons: ["send_failed"], label: "Withdraw the task", command: "claudlobby --json task withdraw TASK_ID --reason TEXT --request-id UUID"},
+  {reasons: ["overdue"], label: "Change the deadline", command: "claudlobby --json assignment reschedule ASSIGNMENT_ID --expected-by RFC3339|none --reason TEXT --request-id UUID"},
+  {reasons: ["never_activated", "overdue"], label: "Reassign the task", command: "claudlobby --json task reassign TASK_ID --bot BOT --reason TEXT --request-id UUID"},
+];
+
+function assignmentCommands(reasons) {
+  if (!Array.isArray(reasons) || !reasons.length) return "";
+  const receipt = reasons.includes("send_failed") || reasons.includes("never_activated")
+    ? '<div class="note">Check the original message receipt before retrying delivery.</div>' : "";
+  return receipt + assignmentRecovery.filter(action => action.reasons.some(reason => reasons.includes(reason)))
+    .map(({label, command}) => `<div class="note">${esc(label)}: <code>${esc(command)}</code></div>`).join("");
+}
+
 function taskIssueNote(r) {
   if (r.resolved) return "";
   const codes = (r.issues || []).filter((x) => x.blocking).map((x) => x.code);
@@ -627,12 +1020,14 @@ function taskIssueNote(r) {
     + ` — inspect ${esc(r.task_id)}</div>`;
 }
 
-let taskFilters = {status:"",assignee:""}, taskSnapshot = null;
+let taskFilters = {status:"",assignee:"",objective:""}, taskSnapshot = null;
+let taskObjectiveScope = null;
 let taskHistoryHeld = false, taskHistoryBusy = false, taskHistoryVersion = 0, taskHistoryNotice = "";
 function taskWindowIdentity(env) {
   return JSON.stringify([env?.data?.task_page?.window || null, env?.data?.coverage || null]);
 }
 function clearTaskHistory(env = {state:"loading"}) {
+  if (typeof workLoop !== "undefined") workLoop?.clearTaskReturn?.();
   taskHistoryHeld = taskHistoryBusy = false; taskHistoryVersion++; taskHistoryNotice = "";
   taskSnapshot = null;
   renderTasks(env);
@@ -641,21 +1036,25 @@ function refreshTaskHistory() {
   clearTaskHistory();
   void refreshBoards();
 }
-function acceptTaskPoll(env, settled = true) {
+function acceptTaskPoll(env, settled = true, recordState) {
   if (taskHistoryHeld) {
     if (!settled) return taskSnapshot;
     if (env?.state === "ok" && taskWindowIdentity(env) === taskWindowIdentity(taskSnapshot)) return taskSnapshot;
     taskHistoryHeld = taskHistoryBusy = false; taskHistoryVersion++; taskHistoryNotice = "";
   }
-  renderTasks(env);
+  if (settled && typeof workLoop !== "undefined") workLoop?.updateTaskReturn?.(env);
+  renderTasks(env, settled, recordState);
   return env;
+}
+function canLoadOlderTasks(data) {
+  return data?.task_page?.version === 1 && Boolean(data.task_page.next_cursor);
 }
 function paintTaskHistory(env) {
   const more = $("task-load-older"), refresh = $("task-refresh"), count = $("task-history-count");
   const data = env?.state === "ok" ? env.data : null;
   const unsupported = data?.task_page?.unavailable || data?.truncated && data?.task_page?.version !== 1;
   if (more) {
-    more.hidden = data?.task_page?.version !== 1 || !data?.task_page?.next_cursor;
+    more.hidden = !canLoadOlderTasks(data);
     more.disabled = taskHistoryBusy;
     more.textContent = taskHistoryBusy ? "Loading older work…" : "Load older work";
     more.onclick = loadOlderTasks;
@@ -663,7 +1062,7 @@ function paintTaskHistory(env) {
   if (refresh) { refresh.disabled = taskHistoryBusy; refresh.onclick = refreshTaskHistory; }
   if (count) {
     count.hidden = !data;
-    count.textContent = data ? `${data.tasks.length} loaded task records. `
+    count.textContent = data ? `${data.tasks.length} ${data.tasks.length === 1 ? "task" : "tasks"} loaded. `
       + (data.coverage?.partial || data.truncated || data.task_page?.unavailable ? "History coverage is incomplete. " : "Reached the oldest recorded work in the selected sources. ")
       + (unsupported ? "A source needs an update to load older work. " : "")
       + (taskHistoryHeld ? "Browsing loaded history; Refresh tasks returns to newest records. " : "") + taskHistoryNotice : "";
@@ -671,7 +1070,7 @@ function paintTaskHistory(env) {
 }
 async function loadOlderTasks() {
   const previous = taskSnapshot, token = previous?.data?.task_page?.next_cursor;
-  if (!token || previous.data.task_page.version !== 1 || taskHistoryBusy
+  if (!canLoadOlderTasks(previous?.data) || taskHistoryBusy
       || typeof sessionPaused !== "undefined" && sessionPaused) return;
   taskHistoryHeld = taskHistoryBusy = true; taskHistoryNotice = "";
   const version = ++taskHistoryVersion, room = currentFleet, session = sessionEpoch;
@@ -692,10 +1091,12 @@ async function loadOlderTasks() {
     }
     const tasks = [...rows.values()];
     const issues = [...new Map([...(previous.data.issues || []),...(next.data.issues || [])].map(i => [JSON.stringify(i),i])).values()];
-    renderTasks({...next,data:{...next.data,tasks,issues,
+    const loaded = {...next,data:{...next.data,tasks,issues,
       issue_count:(previous.data.issue_count || 0) + (next.data.issue_count || 0),
       issues_truncated:previous.data.issues_truncated || next.data.issues_truncated,
-      issue_scope:"loaded_tasks",attention_count:tasks.filter(t => t.attention).length}});
+      issue_scope:"loaded_tasks",attention_count:tasks.filter(t => t.attention).length}};
+    if (typeof workLoop !== "undefined") workLoop?.updateTaskReturn?.(loaded);
+    renderTasks(loaded);
   } catch { taskHistoryNotice = "Older work could not be read. Retry or refresh tasks."; }
   finally { if (version === taskHistoryVersion) { taskHistoryBusy = false; paintTaskHistory(taskSnapshot); } }
 }
@@ -705,17 +1106,80 @@ function taskAssigneeKey(task) {
   const identity = assignment.assignee_uid || assignment.assignee_alias;
   return identity ? JSON.stringify([task.fleet || "",identity]) : "unknown";
 }
+function taskHasResolvedCompletion(task) {
+  return task.state === "completed" && task.resolved === true;
+}
+function taskNeedsDecision(task) {
+  const reasons = task.attention_reason;
+  return Array.isArray(reasons) && (reasons.includes("escalated") || reasons.includes("permission_pending"));
+}
 function resetTaskFilters() {
   taskHistoryHeld = taskHistoryBusy = false; taskHistoryVersion++; taskHistoryNotice = "";
-  taskFilters = {status:"",assignee:""}; taskSnapshot = null;
+  taskFilters = {status:"",assignee:"",objective:""}; taskSnapshot = null;
+  taskObjectiveScope = null;
+  for (const rail of [$("attention"), $("tasks")]) {
+    for (const summary of openTaskSummaries(rail)) summary.parentElement.open = false;
+  }
   paintTaskFilters([],false);
+  paintTaskObjective(null);
   paintTaskHistory(null);
+}
+function paintTaskObjective(data) {
+  const field = $("task-objective-filter"), select = $("task-filter-objective"), progress = $("task-objective-progress");
+  if (!field || !select || !progress) return null;
+  const room = typeof activeRoom === "function" ? activeRoom() : "all";
+  const team = room !== "all" && fleets.find(fleet => fleet.alias === room);
+  const scope = team?.uid ? JSON.stringify([room, team.uid]) : null;
+  if (scope !== taskObjectiveScope) taskFilters.objective = "";
+  taskObjectiveScope = scope;
+  const inScope = task => scope !== null && task.fleet === room && task.fleet_uid === team.uid;
+  const rows = data?.tasks.filter(inScope) || [];
+  const groups = [["Projects", "project", "project_key"], ["Workstreams", "workstream", "workstream_id"]];
+  const key = (type, value) => JSON.stringify([type, value]);
+  const choices = new Map();
+  const groupsMarkup = groups.map(([label, type, property]) => {
+    const values = [...new Set(rows.map(task => task[property]).filter(value => typeof value === "string" && value.trim()))].sort();
+    if (!values.length) return "";
+    const options = values.map(value => {
+      const id = key(type, value);
+      choices.set(id, [property, value]);
+      return `<option value="${esc(id)}">${esc(value)}</option>`;
+    }).join("");
+    return `<optgroup label="${label}">${options}</optgroup>`;
+  }).join("");
+  const selected = data && scope ? taskFilters.objective : "";
+  const missing = selected && !choices.has(selected);
+  const options = '<option value="">All recorded work</option>' + groupsMarkup
+    + (missing ? `<option value="${esc(selected)}">Selected objective (outside this window)</option>` : "");
+  if (select.innerHTML !== options) select.innerHTML = options;
+  select.value = selected;
+  field.hidden = !choices.size && !selected;
+  select.onchange = () => {
+    if (!taskSnapshot || select.value && !choices.has(select.value)) return;
+    taskFilters.objective = select.value;
+    renderTasks(taskSnapshot);
+  };
+  progress.hidden = !selected;
+  if (!selected) { progress.textContent = ""; return null; }
+
+  const [property, value] = choices.get(selected) || [];
+  const matches = task => property !== undefined && inScope(task) && task[property] === value;
+  const shown = rows.filter(matches);
+  const completed = shown.filter(taskHasResolvedCompletion).length;
+  const decisions = shown.filter(taskNeedsDecision).length;
+  const blocked = shown.filter(task => task.state === "blocked" || task.attention_reason?.includes("blocked_waiting")).length;
+  const incomplete = data.coverage?.partial || data.truncated || data.task_page?.unavailable || data.task_page?.next_cursor;
+  const summary = `${shown.length} loaded ${shown.length === 1 ? "task" : "tasks"} · ${completed} completed · ${decisions} awaiting a decision · ${blocked} blocked. `
+    + (incomplete ? "History coverage is incomplete." : "Counts cover recorded tasks in this window.")
+    + (shown.some(task => task.permission_incomplete) ? " Permission records are incomplete." : "");
+  if (progress.textContent !== summary) progress.textContent = summary;
+  return matches;
 }
 function paintTaskFilters(rows, available) {
   const status = $("task-filter-status"), assignee = $("task-filter-assignee"), reset = $("task-filter-reset");
   if (!status || !assignee || !reset) return;
   const count = $("task-filter-count");
-  if (count && (!available || !taskFilters.status && !taskFilters.assignee)) { count.hidden = true; count.textContent = ""; }
+  if (count && (!available || !taskFilters.status && !taskFilters.assignee && !taskFilters.objective)) { count.hidden = true; count.textContent = ""; }
   const choices = new Map();
   for (const task of rows) {
     const key = taskAssigneeKey(task), actor = task.current_assignment || task.assignment_history?.at(-1);
@@ -730,51 +1194,90 @@ function paintTaskFilters(rows, available) {
   if (assignee.innerHTML !== options) assignee.innerHTML = options;
   status.value = taskFilters.status; assignee.value = taskFilters.assignee;
   status.disabled = assignee.disabled = !available;
-  reset.disabled = !available || !taskFilters.status && !taskFilters.assignee;
+  reset.disabled = !available || !taskFilters.status && !taskFilters.assignee && !taskFilters.objective;
   const repaint = () => { if (taskSnapshot) renderTasks(taskSnapshot); };
   status.onchange = () => { taskFilters.status = status.value; repaint(); };
   assignee.onchange = () => { taskFilters.assignee = assignee.value; repaint(); };
-  reset.onclick = () => { taskFilters = {status:"",assignee:""}; repaint(); };
+  reset.onclick = () => { taskFilters = {status:"",assignee:"",objective:""}; repaint(); };
 }
-function renderTasks(env) {
+function openTaskSummaries(rail) {
+  return rail?.querySelectorAll?.(".task-record[open] > summary[data-task-record]") || [];
+}
+function renderTasks(env, settled = true, recordState) {
   const attEl = $("attention"), taskEl = $("tasks"), badge = $("attn-count");
-  taskSnapshot = env?.state === "ok" ? env : null;
-  paintTaskHistory(env);
-  paintTaskFilters(env?.state === "ok" ? env.data.tasks : [],env?.state === "ok");
+  const rails = [attEl, taskEl];
+  const ok = env?.state === "ok";
+  const carried = recordState?.version === taskHistoryVersion ? recordState : null;
+  const sameBoard = taskSnapshot || carried;
+  const expanded = new Set(carried?.expanded);
+  if (taskSnapshot) {
+    for (const rail of rails) {
+      for (const summary of openTaskSummaries(rail)) expanded.add(summary.dataset.taskRecord);
+    }
+  }
+  const recordKey = (fleet, id) => JSON.stringify([fleet || "", id]);
   const focused = document.activeElement;
-  const focusedRail = [attEl, taskEl].find(el => el.contains?.(focused));
-  const identity = focusedRail && focused?.dataset?.taskOpen
-    ? {id:focused.dataset.taskOpen, fleet:focused.dataset.taskFleet || ""} : null;
+  const focusedRail = rails.find(el => el.contains?.(focused));
+  const summaryKey = (focusedRail && focused?.dataset?.taskRecord) || (carried?.rail === focused ? carried?.focus : null);
+  const identity = summaryKey || (focusedRail && focused?.dataset?.taskOpen
+    ? recordKey(focused.dataset.taskFleet, focused.dataset.taskOpen) : null);
+
+  // One aggregate read draws checking sources as they settle. Carry only keys
+  // for those sources. Every displayed task still comes from the current reply.
+  const checking = settled ? [] : (env?.data?.sources || []).filter(s => s.state === "checking").map(s => s.key + "::");
+  const sourceStillChecking = key => {
+    if (!checking.length) return false;
+    const [, taskId] = JSON.parse(key);
+    return typeof taskId === "string" && checking.some(prefix => taskId.startsWith(prefix));
+  };
+  if (recordState) {
+    recordState.version = taskHistoryVersion;
+    recordState.expanded = [...expanded].filter(sourceStillChecking);
+    recordState.focus = recordState.rail = null;
+  }
+  taskSnapshot = ok ? env : null;
+  paintTaskHistory(env);
+  const objectiveMatches = paintTaskObjective(taskSnapshot?.data);
+  paintTaskFilters(ok ? env.data.tasks : [], ok);
   const restoreFocus = () => {
-    if (!identity) return; // A board refresh never takes focus from elsewhere.
+    if (!identity) return;
     const available = el => el?.isConnected && !el.hidden && !el.disabled && !el.closest("[hidden]");
-    const replacement = [attEl, taskEl].flatMap(el => [...el.querySelectorAll("[data-task-open]")])
-      .find(button => button.dataset.taskOpen === identity.id
-        && (button.dataset.taskFleet || "") === identity.fleet && available(button));
-    const destination = replacement || [focusedRail, attEl, taskEl].find(available);
+    const button = rails.flatMap(el => [...el.querySelectorAll("[data-task-open]")])
+      .find(button => recordKey(button.dataset.taskFleet, button.dataset.taskOpen) === identity && available(button));
+    const replacement = summaryKey ? sameBoard && button?.parentElement.querySelector(".task-record > summary") : button;
+    const destination = replacement || [focusedRail, ...rails].find(available);
     if (!destination) return;
-    if (!replacement) destination.tabIndex = -1;
+    if (!replacement) {
+      destination.tabIndex = -1;
+      if (summaryKey && recordState && sourceStillChecking(summaryKey)) { recordState.focus = summaryKey; recordState.rail = destination; }
+    }
     destination.focus();
   };
-  const coverage = env?.state === "ok" ? env.data?.coverage : null;
+  const coverage = ok ? env.data?.coverage : null;
   const partial = coverage?.partial === true;
   if (renderState(taskEl, env,
-                  { idleWhenEmpty: (d) => !taskFilters.status && !taskFilters.assignee && !partial && !d.tasks.length && !d.issue_count && !d.truncated })) {
+                  { idleWhenEmpty: (d) => !taskFilters.status && !taskFilters.assignee && !objectiveMatches && !partial && !d.tasks.length && !d.issue_count && !d.truncated })) {
     renderState(attEl, env, { idleWhenEmpty: () => true });
     badge.hidden = true;
     restoreFocus();
     return;
   }
   const rows = env.data.tasks;
-  const matches = row => (!taskFilters.status || row.state === taskFilters.status)
-    && (!taskFilters.assignee || taskAssigneeKey(row) === taskFilters.assignee);
-  const filtered = !!taskFilters.status || !!taskFilters.assignee;
+  const statusMatches = taskFilters.status === "review"
+    ? task => taskHasResolvedCompletion(task) || taskNeedsDecision(task)
+    : task => !taskFilters.status || task.state === taskFilters.status;
+  const matches = row => statusMatches(row)
+    && (!taskFilters.assignee || taskAssigneeKey(row) === taskFilters.assignee) && (!objectiveMatches || objectiveMatches(row));
+  const filtered = Boolean(taskFilters.status || taskFilters.assignee || objectiveMatches);
   const attn = rows.filter((r) => r.attention);
   const visible = rows.filter(matches);
   const filterCount = $("task-filter-count");
   if (filterCount) {
     filterCount.hidden = !filtered;
-    filterCount.textContent = filtered ? `${visible.length} of ${rows.length} loaded task records match. Attention count is unfiltered and covers loaded records.` : "";
+    const summary = !visible.length && canLoadOlderTasks(env.data)
+      ? `0 of ${rows.length} match. Choose Load older work to keep looking.`
+      : `${visible.length} of ${rows.length} loaded task records match.`;
+    filterCount.textContent = filtered ? summary + " Filters don’t change the attention count for loaded tasks." : "";
   }
   const issueCount = env.data.issue_count || 0;
   badge.hidden = !attn.length && !issueCount && !env.data.truncated && !partial;
@@ -800,19 +1303,20 @@ function renderTasks(env) {
     const priorCount = r.assignment_count - (a ? 1 : 0);
     const prior = priorCount > 0
       ? `<div class="note">${priorCount} prior assignment(s)</div>` : "";
+    const key = recordKey(r.fleet, r.task_id);
     return `<div class="card ${r.attention ? "attn" : ""}">
       <span class="st ${st.cls}">${esc(st.label)}</span>
       <button class="task-open" type="button" data-task-open="${esc(r.task_id)}" data-task-fleet="${esc(r.fleet || "")}">${esc(clip(r.title || "", 160) || "Untitled task")}</button>
       <div class="sub">${esc(who)}`
       + `${when ? ` · ${esc(when)}` : ""}</div>`
-      + `<details class="task-record"><summary>Record details</summary><div>task ${esc(r.task_id)}</div>${delivery}${lastAct}${prior}</details>`
+      + `<details class="task-record"${expanded.has(key) ? " open" : ""}><summary data-task-record="${esc(key)}">Record details</summary><div>task ${esc(r.task_id)}</div>${delivery}${lastAct}${prior}${assignmentCommands(r.attention_reason)}</details>`
       + taskIssueNote(r) + attentionWhy(r) + nudgeNote(r)
       + `</div>`;
   };
   const limited = env.data.truncated
-    ? `<div class="card attn"><div class="why">⚠ ${taskHistoryHeld ? 'Showing loaded task history' : `Showing the newest ${env.data.limit || 200} tasks`}. Older work may still need attention.</div></div>` : "";
+    ? `<div class="card attn"><div class="why">⚠ ${taskHistoryHeld ? 'Showing loaded task history' : `Showing the newest ${esc(env.data.limit || 200)} tasks`}. Older work may still need attention.</div></div>` : "";
   const issues = issueCount
-    ? `<div class="card attn"><div class="why">⚠ ${issueCount} task-history issue(s)`
+    ? `<div class="card attn"><div class="why">⚠ ${esc(issueCount)} task-history issue(s)`
       + `${env.data.issues_truncated ? " (first 50 shown)" : ""}`
       + `${env.data.issue_scope === "displayed_tasks" ? " in displayed tasks" : ""};`
       + ` inspect Plane state before treating this board as clear.</div></div>`
@@ -872,7 +1376,10 @@ function refreshRosterActions() {
 // alias at all. Nothing here asks which room the page thinks it is in —
 // whether the READ spans fleets is what decides the grouping, and only the
 // `all` read ever does.
+const humanAlias = alias => typeof alias === "string" && /^(?:[a-z][a-z0-9-]{0,31}::)?human:.+/.test(alias);
+let roomHumans = new Map();
 function renderFleet(env) {
+  roomHumans = new Map();
   const el = $("fleet");
   const focused = [...el.querySelectorAll("[data-bot-inspect]"), ...el.querySelectorAll("[data-bot-message]")]
     .find(button => button === document.activeElement);
@@ -883,6 +1390,10 @@ function renderFleet(env) {
     adoptRoster(new Map()); return;
   }
   const rows = env.data.identities;
+  for (const actor of rows) if (actor.kind === "actor" && !actor.provisional && humanAlias(actor.alias)) {
+    if (roomHumans.has(actor.uid)) roomHumans.set(actor.uid, null);
+    else roomHumans.set(actor.uid, {uid:actor.uid, alias:actor.alias, fleet:actor.fleet});
+  }
   adoptRoster(new Map(rows.filter(a => a.kind === "actor" && a.fleet)
     .map(a => [a.uid, Object.freeze({ uid: a.uid, alias: a.alias, short: a.short, fleet: a.fleet,
       fleet_uid: fleets.find(f => f.alias === a.fleet)?.uid, provisional: !!a.provisional })])));
@@ -966,20 +1477,20 @@ function renderHeader(env) {
   const t = env.data.totals;
   const coverage = env.data.coverage;
   const coverageCopy = t.overview_retained ? ' · <small class="warn">Refreshing summaries; totals include the last read for pending computers</small>'
-    : coverage?.partial ? ` · <small class="warn">Team summaries: ${coverage.reachable}/${coverage.total} readable; totals cover readable sources</small>` : '';
+    : coverage?.partial ? ` · <small class="warn">Team summaries: ${esc(coverage.reachable)}/${esc(coverage.total)} readable; totals cover readable sources</small>` : '';
   if (!t.fleets) {
     el.innerHTML = `<span class="dim">${t.overview_retained ? "no fleet recorded in last summaries" : coverage ? "no fleet recorded in readable sources" : "no fleet recorded"}</span>` + coverageCopy;
     return;
   }
   const status = env.data.fleets?.length
     ? aggregateFleetStatusCopy(env.data.fleets, t.bots) : 'session counts unavailable';
-  el.innerHTML = `<b>${t.bots}</b> recorded bots · ${esc(status)}`
+  el.innerHTML = `<b>${esc(t.bots)}</b> recorded bots · ${esc(status)}`
     + (t.provisional ? ` <small title="actors no registry scan has confirmed`
-        + ` yet — a mistyped dispatch target mints one">(${t.provisional}`
+        + ` yet — a mistyped dispatch target mints one">(${esc(t.provisional)}`
         + ` unconfirmed identities)</small>` : "")
-    + ` · <b>${t.working}</b> working`
-    + ` · <b class="${t.attention ? "warn" : ""}">${t.attention}</b> need you`
-    + ` · <b class="${t.overdue ? "warn" : ""}">${t.overdue}</b> overdue`
+    + ` · <b>${esc(t.working)}</b> working`
+    + ` · <b class="${t.attention ? "warn" : ""}">${esc(t.attention)}</b> need you`
+    + ` · <b class="${t.overdue ? "warn" : ""}">${esc(t.overdue)}</b> overdue`
     + (t.live_poll !== "ok"
        ? ` <small class="warn" title="the pane sampler is not answering — the`
          + ` working count is the recorded half only">live poll`
@@ -1070,8 +1581,101 @@ function ovPresence(p) {
 }
 function ovNum(n, word, bad = true) {
   if (n === null || n === undefined) return `<span class="ov-warn">${esc(word)} unknown</span>`;
-  return `<span class="${n > 0 && bad ? "ov-bad" : ""}">${n} ${esc(word)}</span>`;
+  return `<span class="${n > 0 && bad ? "ov-bad" : ""}">${esc(n)} ${esc(word)}</span>`;
 }
+function overviewQueryDiagnosticHTML(source) {
+  if (source.overview_failure_boundary !== 'server_query_budget') return '';
+  const value = source.overview_query_diagnostic;
+  const phases = {
+    "query_start": [
+      null,
+      "Query startup"
+    ],
+    "overview": [
+      null,
+      "Overview reduction"
+    ],
+    "capture_config": [
+      null,
+      "Capture configuration"
+    ],
+    "heartbeat": [
+      null,
+      "Heartbeat read"
+    ],
+    "bot_directories": [
+      null,
+      "Bot directories"
+    ],
+    "fleet_actors": [
+      null,
+      "Fleet actors"
+    ],
+    "reader_module": [
+      null,
+      "Reader loading"
+    ],
+    "fleets": [
+      null,
+      "Fleet read"
+    ],
+    "presence": [
+      null,
+      "Presence reduction"
+    ],
+    "open_assignments": [
+      "OPEN_ASSIGNMENTS_AT_SQL",
+      "Open assignments"
+    ],
+    "task_summary": [
+      null,
+      "Task summary"
+    ],
+    "newest_report": [
+      "_NEWEST_REPORT_SQL",
+      "Newest report"
+    ],
+    "reports_since": [
+      "_REPORTS_SINCE_SQL",
+      "Report count"
+    ],
+    "newest_ack": [
+      null,
+      "Newest acknowledgement"
+    ],
+    "post_ack_report_rows": [
+      null,
+      "Post-acknowledgement reports"
+    ],
+    "post_ack_reduce": [
+      null,
+      "Post-acknowledgement reduction"
+    ],
+    "provenance": [
+      null,
+      "Provenance read"
+    ],
+    "host_samples": [
+      null,
+      "Host samples"
+    ],
+    "recorder_state": [
+      null,
+      "Recorder state"
+    ]
+  };
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).sort().join() !== 'elapsed_ms,phase,phase_elapsed_ms,progress_callbacks,statement,version' ||
+      value.version !== 1 || typeof value.phase !== 'string' || !Object.hasOwn(phases,value.phase) ||
+      value.statement !== phases[value.phase][0]) return '';
+  for (const [key,max] of [['elapsed_ms',86400000],['phase_elapsed_ms',86400000],['progress_callbacks',1000000]]) {
+    if (!Number.isSafeInteger(value[key]) || value[key] < 0 || value[key] > max) return '';
+  }
+  if (value.phase_elapsed_ms > value.elapsed_ms) return '';
+  const [statement,label] = phases[value.phase];
+  return `<div class="ov-line">Active at budget check: ${label} (${statement === null ? 'helper' : 'statement'}). Request elapsed: ${value.elapsed_ms} ms; active phase: ${value.phase_elapsed_ms} ms. SQLite progress callbacks: ${value.progress_callbacks}. Wall time does not isolate SQL cost; a helper may contain several statements.</div>`;
+}
+
 function renderOverview(env) {
   const el = $("overview");
   if (!el) return;
@@ -1100,8 +1704,8 @@ function renderOverview(env) {
       <details class="ov-team-details"${typeof f.uid === "string" && f.uid ? ` data-team-details="${esc(f.uid)}"${overviewDetails.has(f.uid) ? ' open' : ''}` : ''}>
         <summary>Team details</summary>
       <div class="ov-line">
-        <span>${f.bots} recorded bot${f.bots === 1 ? "" : "s"}${
-          f.provisional ? ` <small title="actors no registry scan has confirmed yet — a mistyped dispatch target mints one">(${f.provisional} unconfirmed identities)</small>` : ""}</span>
+        <span>${esc(f.bots)} recorded bot${f.bots === 1 ? "" : "s"}${
+          f.provisional ? ` <small title="actors no registry scan has confirmed yet — a mistyped dispatch target mints one">(${esc(f.provisional)} unconfirmed identities)</small>` : ""}</span>
         <small>${esc(f.capture)} capture</small></div>
       <div class="ov-line">${ovPresence(f.presence)}</div>
       <div class="ov-line">
@@ -1110,7 +1714,7 @@ function renderOverview(env) {
       <div class="ov-line">
         <span>${f.newest_report_at
           ? `last report ${esc(ago(f.newest_report_at))}` : "no reports"}${
-          f.reports_24h ? ` · ${f.reports_24h} in 24h` : ""}${
+          f.reports_24h ? ` · ${esc(f.reports_24h)} in 24h` : ""}${
           f.unacked === null || f.unacked === undefined
             ? ` · <span class="ov-warn" title="${esc(f.unacked_reason || "")}">no ack recorded</span>`
             : ` · ${ovNum(f.unacked, "unacked")} <small title="${esc(f.acked_at || "")}">acked by ${
@@ -1123,12 +1727,17 @@ function renderOverview(env) {
       <div class="ov-head"><b>${esc(s.label)}</b><span>${esc(connectionLabel(s.connection_state))}</span></div>
       <div class="ov-line">Team summary: ${s.overview_retained ? `refreshing; showing the last read ${esc(s.overview_read_at ? ago(s.overview_read_at) : 'at an unknown time')}` : s.state === 'ok' ? 'readable' : esc(s.state)}. Connection and reads are checked separately.</div>
       <div class="ov-line">${(s.state === 'ok' || s.overview_retained) && s.host
-        ? `${Number.isSafeInteger(s.host.rows) ? `${s.host.rows} rows · ` : ''}${s.host.spool_files ?? 'unknown'} spooled · recorder ${s.host.daemon_serving === true ? 'up' : s.host.daemon_serving === false ? 'DOWN' : 'unknown'}`
+        ? `${Number.isSafeInteger(s.host.rows) ? `${s.host.rows} rows · ` : ''}${esc(s.host.spool_files ?? 'unknown')} spooled · recorder ${s.host.daemon_serving === true ? 'up' : s.host.daemon_serving === false ? 'DOWN' : 'unknown'}`
         : s.connection_state === 'not_connected' ? 'Choose Connect above to read this computer. Its teams and bot states have not been checked.'
         : esc(s.remediation || 'Team summary unavailable. Activity and tasks are read separately.')}</div>
       <div class="ov-line">${s.overview_retained ? 'Summary refresh is in progress; activity and tasks refresh independently.' : s.connection_state === 'ready' && s.state !== 'ok'
         ? 'Team summary unavailable; activity and task records remain independent.' : 'Separate source snapshot; recent windows are per source.'}</div>
       ${s.overview_retry_paused ? `<div class="ov-line">Automatic summary retries paused. Timeout recorded ${esc(s.overview_checked_at || 'at an unknown time')}.${s.overview_read_at ? ` Last successful summary ${esc(s.overview_read_at)}.` : ' No successful summary recorded in this connection.'}</div>
+        <details class="ov-team-details"><summary>Summary diagnostics</summary><div class="ov-line">${s.overview_failure_boundary === 'server_query_budget'
+          ? 'Computer query budget expired. The server returned a timeout response.'
+          : s.overview_failure_boundary === 'carrier_deadline'
+          ? 'Browser read deadline expired. No server timeout response was established.'
+          : 'Timeout boundary not identified.'} This does not identify the slow query or imply a connection failure.</div>${overviewQueryDiagnosticHTML(s)}</details>
         ${typeof interactionApi.retryOverview === 'function' && s.connection_state === 'ready' ? `<button type="button" class="pill ghost" data-overview-retry="${esc(s.key)}" aria-label="Retry summary for ${esc(s.label)}">Retry summary</button>` : ''}` : ''}
     </div>`).join('');
     return;
@@ -1212,7 +1821,7 @@ function pushDebugRow(row) {
 function renderDebugRail() {
   $("debug").innerHTML = [...debugRing].reverse().map((row) =>
     `<div class="evt"><span>${esc(ago(row.ingested_at))}</span>`
-    + `<b>${esc(row.family)}</b><span>seq ${row.ingest_seq}</span></div>`
+    + `<b>${esc(row.family)}</b><span>seq ${esc(row.ingest_seq)}</span></div>`
   ).join("");
 }
 
@@ -1356,8 +1965,9 @@ async function refreshBoards() {
   const conversation = Promise.all([
     panel(channelUrl(), value => { renderChannel(value); workLoop.updateChannel(value); }),
     (async () => {
-      const value = await jget("/api/tasks" + q, partial => { if (current()) acceptTaskPoll(partial,false); });
-      return current() ? acceptTaskPoll(value,true) : value;
+      const recordState = {};
+      const value = await jget("/api/tasks" + q, partial => { if (current()) acceptTaskPoll(partial,false,recordState); });
+      return current() ? acceptTaskPoll(value,true,recordState) : value;
     })(),
   ]).then(([ch, tk]) => {
     // Partial paints never replace the work-loop's paired canonical snapshots.
@@ -1365,7 +1975,10 @@ async function refreshBoards() {
   });
   await Promise.all([
     conversation,
-    panel("/api/identities" + q, value => { renderFleet(value); renderFleetTabs(); }),
+    panel("/api/identities" + q, value => {
+      renderFleet(value); renderFleetTabs();
+      if (typeof syncRoomProof === "function") syncRoomProof();
+    }),
     panel("/api/summary", renderSummary),
   ]);
   if (!current()) return;
@@ -1429,7 +2042,7 @@ function openStream() {
       invalidateOverview();
       scheduleRefresh();
       renderSummary(env);
-      renderState($("channel"), env);
+      renderChannel(env);
       workLoop.updateChannel(env);
     } catch { /* next refresh corrects */ }
   });
@@ -1543,8 +2156,73 @@ function channelUrl() {
   return `/api/channel?limit=120${fleetQuery("&")}`;
 }
 
+// One team on one computer: workspace.css folds the teams list and the computer's parts to one line each under
+// main[data-teams="1"][data-computers="1"]. markTeams marks how many teams the view has, hidden ones included, while
+// connected-workspace.js marks the computers it lists; a view that lists none (before its account check, or once it
+// has retired) has neither mark.
+// The Computers & status drawer opens itself when its computer asks for attention (onConnectionAttention below).
+// In the fold, a drawer the page opened that way closes again once connected-workspace.js says that attention
+// cleared (onConnectionAttentionCleared below), or, if the fold is not showing yet then, as soon as it is. It stays
+// open once the person has used it: a pointer press, a wheel or trackpad scroll or keyboard focus in it, or a close of
+// their own. A drawer the person opened is never closed for them, and outside the fold nothing closes it.
+let computersAttention = null;   // null, or "raised"/"cleared" for a drawer the page opened for attention
+function openComputersForAttention() {
+  const options = $("room-options");
+  if (options) options.textContent = "Connection & filters";
+  const details = $("computers-details");
+  if (details && !details.open) { details.open = true; computersAttention = "raised"; }
+  else if (computersAttention === "cleared") computersAttention = "raised";
+}
+// The person used the drawer, so it is theirs. toggle also fires after the page's own opening: only a close counts.
+function keepComputersOpen() { computersAttention = null; }
+// In the fold the line scrolls to show the drawer's card: a wheel there, or a press on the line itself (its scrollbar), is use too.
+function keepComputersOpenOnLine(event) { if (event.type === "wheel" || event.target === event.currentTarget) keepComputersOpen(); }
+function computersToggled(event) { if (!event.target.open) computersAttention = null; else showComputerCard(); }
+// In the fold on a wide screen the line scrolls inside itself, and an opened Computers & status drops below it: bring
+// its computer's card, from its name to its Connect, Check connection or Disconnect, into view by scrolling the line
+// itself (never scrollIntoView, which can move the page around the frame). When the line cannot show all of that, the
+// buttons win. A phone's line does not scroll, so nothing moves there.
+function showComputerCard() {
+  const main = typeof document === "undefined" ? null : document.querySelector?.("main");
+  const line = $("rail-fleet"), details = $("computers-details");
+  if (main?.dataset?.teams !== "1" || main?.dataset?.computers !== "1" || !line || !details?.open) return;
+  if (!(line.scrollHeight > line.clientHeight)) return;
+  const card = [...(details.querySelectorAll?.(".connection-card") || [])].find(node => !node.hidden);
+  if (!card) return;
+  const origin = line.getBoundingClientRect().top + (line.clientTop || 0) - line.scrollTop;
+  const top = card.getBoundingClientRect().top - origin, view = line.clientHeight;
+  const end = (card.querySelector?.(".connection-actions") || card).getBoundingClientRect().bottom - origin;
+  if (end - top > view) line.scrollTop = end - view;
+  else if (end > line.scrollTop + view) line.scrollTop = Math.min(top, end - view + 8);
+  else if (top < line.scrollTop) line.scrollTop = top;
+}
+function closeComputersAfterAttention() {
+  const main = typeof document === "undefined" ? null : document.querySelector?.("main");
+  const details = $("computers-details"), teams = Number(main?.dataset?.teams || 0);
+  if (computersAttention !== "cleared") return;
+  // More computers or teams keep today's layout, where the drawer stays as it is; with no team yet, wait for the fold.
+  if (!details?.open || main?.dataset?.computers !== "1" || teams > 1) { computersAttention = null; return; }
+  if (teams !== 1) return;
+  computersAttention = null;
+  if (!details.contains(document.activeElement)) details.open = false;
+}
+function attentionCleared() {
+  const options = $("room-options");
+  if (options) options.textContent = "Filters & teams";
+  if (computersAttention === "raised") computersAttention = "cleared";
+  closeComputersAfterAttention();
+}
+function markTeams() {
+  const main = typeof document === "undefined" ? null : document.querySelector?.("main");
+  if (!main?.dataset) return;
+  if (main.dataset.computers === undefined) delete main.dataset.teams;
+  else main.dataset.teams = String(fleets.length);
+  closeComputersAfterAttention();
+}
+
 function renderFleetTabs() {
   if (typeof updateRoomHeading === "function") updateRoomHeading();
+  if (typeof markTeams === "function") markTeams();
   const el = $("fleet-tabs");
   if (!fleets.length) { el.innerHTML = ""; return; }
   const hidden = hiddenTeams(), hiddenCount = fleets.filter(f => hidden.has(f.uid)).length;
@@ -1594,12 +2272,16 @@ function applyFleetVisibility() {
 // ONE pick path — the tab row and the overview strip's cards (U3) both
 // land here, so a card click can never drift from a tab click.
 function pickFleet(f) {
-  if (currentFleet !== f && typeof resetTaskFilters === "function") resetTaskFilters();
-  if (currentFleet !== f && typeof closeRoomBot === "function") closeRoomBot();
-  if (currentFleet !== f && typeof resetConversationFocus === "function") resetConversationFocus();
-  if (currentFleet !== f) { ++generation; closeEquipment(); }
+  const pickChanged = currentFleet !== f;
+  if (pickChanged) {
+    if (typeof closeRoomBot === "function") closeRoomBot();
+    if (typeof resetConversationFocus === "function") resetConversationFocus();
+    ++generation;
+    closeEquipment();
+  }
   currentFleet = f;
-  syncWorkRoom();
+  // An explicit pick can select the same room the roster already inferred.
+  if (!syncWorkRoom() && pickChanged && typeof resetTaskFilters === "function") resetTaskFilters();
   savePick(currentFleet);
   renderFleetTabs();
   applyFleetVisibility();
@@ -1844,17 +2526,26 @@ function renderPresenceStrip(counts, recordedDown) {
   el.hidden = parts.length === 0;
 }
 
+function setRoomOptions(open) {
+  document.body.classList.toggle("room-options-open", open);
+  $("room-options")?.setAttribute?.("aria-expanded", String(open));
+}
+
 function setView(view) {
   if (view !== "channel" && typeof closeRoomBot === "function") closeRoomBot();
   const wasDirectory = agentDirectoryVisible();
   if (view !== "fleet") closeEquipment();
   currentView = view;
+  if (view !== "channel" && typeof closeRoomInfo === "function") closeRoomInfo(false);
+  setRoomOptions(false);
   if (workLoop) workLoop.setView(view);
+  document.body.classList.toggle("rooms-view", view === "channel");
   document.body.classList.toggle("agent-directory-view", agentDirectoryVisible());
   $("channel").hidden = view !== "channel";
+  if (view === "channel" && typeof syncRoomProof === "function") syncRoomProof();
   $("rail-right").hidden = view !== "tasks";
-  $("room-focus").hidden = view !== "channel";
-  $("search").hidden = view !== "channel";
+  $("room-focus").hidden = view !== "channel" || typeof directConversation !== "undefined" && !!directConversation;
+  $("search").hidden = view !== "channel" || typeof directConversation !== "undefined" && !!directConversation;
   $("search-results").hidden = true;   // any view switch closes results
   if (view !== "channel") $("search").value = "";
   $("grid").hidden = view !== "grid";
@@ -1900,6 +2591,9 @@ async function pollTrust() {
   if (gen !== trustGen || currentView !== "trust" || document.hidden) return;
   renderTrust(env);
 }
+$("room-options")?.setAttribute("aria-controls", "room-focus rail-fleet search");
+setRoomOptions(false);
+$("room-options")?.addEventListener("click", event => setRoomOptions(event.currentTarget.getAttribute("aria-expanded") !== "true"));
 document.querySelectorAll("#view-nav button").forEach((b) =>
   b.addEventListener("click", () => setView(b.dataset.view)));
 
@@ -2097,7 +2791,7 @@ function renderSearch(env) {
 let searchTimer = null;
 $("search").addEventListener("input", () => {
   clearTimeout(searchTimer);
-  const q = $("search").value.trim();
+  const q = directConversation ? "" : $("search").value.trim();
   if (!q) {
     $("search-results").hidden = true;
     $("channel").hidden = false;
@@ -2137,11 +2831,29 @@ function showLoading() {
 }
 showLoading();
 let workLoop = null;
-workLoop = mountWorkLoop({ api: interactionApi, renderThread: thread => threadArticle(thread, false), refresh: scheduleRefresh, onActionsChange() { refreshEquipmentAction(); refreshRosterActions(); paintConversationFocus(); refreshRoomBot(); } });
+workLoop = mountWorkLoop({ api: interactionApi, renderThread: thread => threadArticle(thread, false), refresh: scheduleRefresh,
+  onMessageRecipientActivate: activateRoomRecipient,
+  onActionsChange() {
+    refreshEquipmentAction(); refreshRosterActions(); paintConversationFocus(); refreshRoomBot(); syncRoomProof();
+  }
+});
+$("room-history-view").onclick = selectPersonalHistory;
+document.addEventListener("keydown", personalHistoryEscape);
+$("channel").addEventListener("click", openRoomInfo);
+$("room-message-info-close").addEventListener("click", () => closeRoomInfo());
+$("room-message-info").addEventListener("close", roomInfoClosed);
+$("room-message-info-body").addEventListener("click", event => {
+  const key = roomInfo?.key;
+  if (key && event.target.closest("[data-task-open]")
+      && workLoop.openRoomTask(event, () => messageInfoTrigger(key))) closeRoomInfo(false);
+});
+
 let workRoom;
 function syncWorkRoom() {
   const room = activeRoom();
   if (workRoom === room) return false;
+  if (directConversation) resetConversationFocus();
+  if (typeof resetTaskFilters === "function") resetTaskFilters();
   workRoom = room;
   workLoop.setRoom(room);
   showLoading();
@@ -2152,7 +2864,8 @@ function activeRoom() {
 }
 const ownerSession = typeof interactionApi.mountSessionControls === "function"
   ? interactionApi.mountSessionControls({ document, element: $("owner-session"),
-      onConnectionAttention() { const details = $("computers-details"); if (details) details.open = true; },
+      onConnectionAttention: openComputersForAttention,
+      onConnectionAttentionCleared: attentionCleared,
       onPause() {
         sessionPaused = true;
         if (typeof resetConversationFocus === "function") resetConversationFocus();
@@ -2175,7 +2888,11 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onResume: resumeOwnerReads,
       onActionPause(scope, kind, recipient) { workLoop.invalidate(undefined, scope, kind, recipient); },
       onActionSourceChange(source) { workLoop.refreshActions(source); },
+      onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
+for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
+  ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });
+for (const type of ["pointerdown", "wheel"]) $("rail-fleet")?.addEventListener(type, keepComputersOpenOnLine, { passive: true });
 
 // Injected multi-source transports own their streams; disposal never signs out a host.
 if (typeof interactionApi.dispose === 'function') {
@@ -2541,7 +3258,7 @@ async function openRoomBot(identity) {
     ${value?.state !== "ok" ? '<p class="note">Presence is unavailable. No running or idle state is inferred.</p>' : ''}
     <div class="room-bot-actions"><button type="button" class="pill ghost rb-refresh">Refresh status</button>
     <button type="button" class="pill ghost rb-conversation" disabled>View conversation</button>
-    <button type="button" class="pill ghost ed-message" disabled>Message this bot</button>
+    ${interactionApi.readOnlyWorkspaceEntry ? "" : '<button type="button" class="pill ghost ed-message" disabled>Message this bot</button>'}
     ${typeof interactionApi.dispose !== "function" ? '<button type="button" class="pill ghost rb-equipment">Equipment details</button>' : ''}</div>`;
   connectClose();
   panel.querySelector(".rb-refresh").onclick = () => {
@@ -2552,14 +3269,14 @@ async function openRoomBot(identity) {
     if (!conversation.isConnected || ticket !== roomBotEpoch || !currentRoomBot(snapshot)) return;
     const actor = conversationIdentity(snapshot.identity.uid);
     if (!actor) { refreshRoomBot(); return; }
+    directConversation = null; directNotice = "";
     conversationFocus = {bot:actor.alias,other:""};
-    clearTimeout(searchTimer); searchTimer = null;
-    $("search").value = ""; $("search-results").hidden = true; $("channel").hidden = false;
+    clearRoomSearch();
     closeRoomBot(); renderChannel(conversationSnapshot);
     $("room-bot")?.focus(); $("channel").scrollIntoView({block:"nearest"});
   };
   const message = panel.querySelector(".ed-message");
-  message.onclick = () => {
+  if (message) message.onclick = () => {
     if (!message.isConnected || ticket !== roomBotEpoch || !currentRoomBot(snapshot)) return;
     if (workLoop.selectMessageRecipient(roomBotRecipient())) { closeRoomBot(); $("work-loop").scrollIntoView({block:"nearest"}); }
     else refreshRoomBot();

@@ -72,6 +72,19 @@ LOG="$LOG_DIR/claude-update.log"
 # Stamped at write time: how long an install ran is evidence when one goes wrong.
 log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 
+# --- A browser installation's pinned binary is not this job's to update -------
+# Website setup installs one hash-checked Claude at provider-bin/claude and the
+# fleet launches exactly that file (fleet_provider_claude). npm cannot update it
+# (that account has no node or npm, and an npm install would not be the pinned
+# bytes); its version changes only through website setup. So the job stops
+# here, before any measurement or alert, and says why in its log: no daily
+# binary_update_failed for a binary that is working as pinned.
+_pinned_claude="$(fleet_provider_claude || true)"
+if [ -n "$_pinned_claude" ] && [ "$(fleet_claude_bin)" = "$_pinned_claude" ]; then
+    log "UPDATE skipped — this fleet launches the pinned Claude that website setup installed ($_pinned_claude); setup owns its version, so nothing was measured or installed"
+    exit 0
+fi
+
 # Loud failure: raise it through the shared emit_failure_alert primitive (fleet
 # event + manager tmux nudge + Telegram escalation) — the same alert path
 # Mechanism 1's reload-fleet.sh uses, so neither mechanism forks it — then exit
@@ -90,14 +103,14 @@ update_failed() {
 fleet_claude() { fleet_claude_path "${CLAUDE_UPDATE_FLEET_PATH:-}"; }
 
 # --- Every verdict below is a BOUNDED --version measurement -------------------
-# Without timeout/gtimeout, measure_claude_version refuses to run the binary at
-# all. That is this job's missing prerequisite, not a binary that cannot run:
+# Without timeout/gtimeout or the admitted managed Mac Python, the version
+# reader refuses to run the binary at all. That is this job's missing prerequisite, not a binary that cannot run:
 # never raise binary_unrunnable/binary_update_failed for it, and never install
 # a binary this run could not verify. Skip, and say why distinctly.
-if [ -z "$_TIMEOUT_BIN" ]; then
-    log "UPDATE skipped — the claude version probe cannot be bounded here: timeout/gtimeout unavailable. Install coreutils (macOS: brew install coreutils) to enable verified updates; nothing was measured or installed."
+if ! claude_version_bounder_available; then
+    log "UPDATE skipped — the claude version probe cannot be bounded here: timeout/gtimeout unavailable and no admitted managed Python. Restore the admitted runtime to enable verified updates; nothing was measured or installed."
     emit_fleet_notice "$BOTS_DIR" "binary_update_skipped" \
-        "claude updates are skipped on this host: timeout/gtimeout is unavailable, so the installed binary cannot be verified (this does not mean it cannot run). Install coreutils (macOS: brew install coreutils); nothing was installed"
+        "claude updates are skipped on this host: timeout/gtimeout and admitted managed Python are unavailable, so the installed binary cannot be verified (this does not mean it cannot run); nothing was installed"
     exit 0
 fi
 

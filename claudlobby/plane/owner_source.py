@@ -234,16 +234,40 @@ def authority_only_plane(root: Path, *, allow_absent: bool = False) -> None:
             return
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise SourceUnavailable("fresh owner storage unavailable")
-        names = {path.name for path in entries}
-        if ("owner-access.db" not in names or names - {
-                "owner-access.db", "owner-access.db-wal", "owner-access.db-shm", "owner-access.db-journal"}):
-            raise SourceUnavailable("fresh owner storage unavailable")
-        for path in entries:
-            info = path.lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or stat.S_IMODE(info.st_mode) != 0o600):
+        directory_info = info
+        access = OwnerAccess(root)
+        primary_info = access.path.lstat()  # A missing primary is never transient.
+        sidecars = {"owner-access.db-wal", "owner-access.db-shm", "owner-access.db-journal"}
+
+        def check_entries(entries):
+            names = {path.name for path in entries}
+            if "owner-access.db" not in names or names - {"owner-access.db", *sidecars}:
                 raise SourceUnavailable("fresh owner storage unavailable")
-        OwnerAccess(root).validate_storage()
+            disappeared = False
+            for path in entries:
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    if path.name not in sidecars:
+                        raise
+                    disappeared = True
+                    continue
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or stat.S_IMODE(info.st_mode) != 0o600):
+                    raise SourceUnavailable("fresh owner storage unavailable")
+            return disappeared
+
+        if check_entries(entries):
+            # SQLite may unlink a journal/WAL sidecar during commit/close.
+            # Re-enumerate once to refuse new foreign or unsafe entries; only
+            # permitted sidecars may disappear again. This is not a retry loop.
+            check_entries(list(directory.iterdir()))
+        access.validate_storage()
+        for path, before in ((directory, directory_info), (access.path, primary_info)):
+            after = path.lstat()
+            if ((after.st_dev, after.st_ino, after.st_uid, after.st_mode)
+                    != (before.st_dev, before.st_ino, before.st_uid, before.st_mode)):
+                raise SourceUnavailable("fresh owner storage unavailable")
     except (OSError, ValueError, sqlite3.Error) as exc:
         raise SourceUnavailable("fresh owner storage unavailable") from exc
 
@@ -264,6 +288,72 @@ def fresh_owner_setup(root: Path, *, allow_absent: bool = False) -> None:
         authority_only_plane(root, allow_absent=allow_absent)
     except (OSError, ValueError) as exc:
         raise SourceUnavailable("fresh owner setup unavailable") from exc
+
+
+def started_without_team(root: Path, installation) -> bool:
+    """Committed configuration lists no team, no team runtime holds anything, recorder bound.
+
+    Reads only. The host's own runtime (`runtime/_host`) is not a team's.
+    """
+    from ..active_config import read_current_config
+    from ..config_plan import PlanError
+    from ..paths import _iter_fleet_dirs
+
+    root = Path(root).absolute()
+    try:
+        if read_current_config(root, installation=installation)["fleets"]:
+            return False
+        runtime = root / "runtime"
+        if os.path.lexists(runtime):
+            if runtime.resolve() != runtime or not runtime.is_dir():
+                return False
+            if any(path.name != "_host" for path in runtime.iterdir()):
+                return False
+        for overlay in _iter_fleet_dirs(root / "local"):
+            path = overlay / "runtime"
+            if os.path.lexists(path) and (path.resolve() != path or not path.is_dir()
+                                          or next(path.iterdir(), None) is not None):
+                return False
+        inspect_source(root)
+    except (PlanError, SourceUnavailable, SourceDenied, OSError, ValueError):
+        return False
+    return True
+
+
+def start_state(root: Path, installation) -> str:
+    """`fresh`, `starting`, `started` or `other`: where a no-team start stands. Reads only.
+
+    `starting` is an unfinished start record, by the update record's own rule:
+    not `done`, or `done` with health errors. It also covers a start that was
+    prepared and never dispatched (a run killed between the two). `start()`,
+    which holds the update lock to tell the two apart, reports that one
+    `failed` with its request id, and it is continued by that id. Any
+    other unfinished record is an ordinary update: a started computer with no
+    team stays `started` while one is in flight or after it ends with health
+    errors, and any other computer reads `other`.
+    """
+    from ..git_update import UpdateError, read_update
+
+    root = Path(root).absolute()
+    try:
+        record = read_update(installation)
+    except FileNotFoundError:
+        record = None
+    except (UpdateError, OSError, ValueError):
+        return "other"
+    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        scope = record.get("initialization_scope")
+        if isinstance(scope, dict) and scope.get("manifests") == []:
+            return "starting"
+    if started_without_team(root, installation):
+        return "started"
+    if record is None:
+        try:
+            fresh_owner_setup(root, allow_absent=True)
+        except SourceUnavailable:
+            return "other"
+        return "fresh"
+    return "other"
 
 
 def inspect_owner_setup(root: Path) -> str:
