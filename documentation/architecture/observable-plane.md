@@ -112,8 +112,9 @@ The prototype's contract:
   closes a stream on refusal. The state module itself has no HTTP behavior.
 - Credentials contain 256 random bits; only SHA-256 digests are stored. Token
   fields are omitted from object representations. Each store permits at most
-  32 pending challenges and 32 sessions, cleaning expired records on the next
-  corresponding write. Grant-change history remains local. Storage is durable
+  32 pending challenges and 32 sessions. A verified principal can have four
+  challenges pending at once. The next corresponding write cleans up expired
+  records. Grant-change history remains local. Storage is durable
   SQLite with explicit transactions; authorization reads are query-only.
   Initialization publishes a complete private database atomically, without
   replacing existing authority; interrupted preparation can leave only a
