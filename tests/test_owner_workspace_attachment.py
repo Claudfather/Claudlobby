@@ -206,3 +206,110 @@ def test_attachment_inspection_refuses_a_different_issuer(carrier):
     _, _, workspace, profile, _, _, _ = carrier
     with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
         guide.inspect_attachment({**workspace, "issuer": "https://other.example.test"}, profile)
+
+
+def test_withdraw_only_the_retained_native_member(carrier, monkeypatch):
+    from claudlobby.plane import owner_connector_observation as provider
+    from claudlobby.plane import workspace_entry_preflight
+
+    root, directory, workspace, profile, proof, _, policy = carrier
+    approvals, effects = [], []
+    member = ("1001", "nWorkspaceCarrier")
+    monkeypatch.setattr(guide, "connector_login_offer", lambda **_: ("ready", None))
+    monkeypatch.setattr(guide, "observe_connector", lambda **_: member)
+    channel = SimpleNamespace(approve=lambda action, scope, **_: approvals.append((action, scope)), check_cancel=lambda: None)
+    guide.prepare_attachment(root, channel, workspace, proof(), profile)
+    store = SimpleNamespace(root=root, path=root / "absent-owner-database")
+    selector = {"attachment_id": policy.attachment_id, "attachment_generation": policy.attachment_generation}
+    observed = [provider.CarrierStatus((1, 2, 3), "Stopped", *member, False, False, False, "claudlobby-workspace-connector")]
+    monkeypatch.setattr(provider, "carrier_status", lambda: observed[0])
+    monkeypatch.setattr(workspace_entry_preflight, "inspect_workspace_entry", lambda *_, **__: "same")
+    def change(expected, *, operation, before_dispatch):
+        assert expected == observed[0]
+        before_dispatch()
+        effects.append(operation)
+        observed[0] = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, False, False, expected.hostname)
+        return observed[0]
+    monkeypatch.setattr(provider, "change_carrier", change)
+    from dataclasses import replace
+    healthy = observed[0]
+    for unrelated in (replace(healthy, tagged=True), replace(healthy, node="nUnrelated")):
+        observed[0] = unrelated
+        with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
+            guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "withdraw"}, profile)
+    observed[0] = healthy
+    with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
+        guide.carrier_lifecycle(store, channel, workspace, {**selector, "attachment_generation": str(uuid4()),
+                                "operation": "withdraw"}, profile)
+    assert guide.carrier_lifecycle(store, channel, workspace, {**selector, "operation": "withdraw"}, profile) == {
+        "state": "workspace_attachment_withdrawn"}
+    assert effects == ["withdraw"]
+    assert [action for action, _ in approvals] == ["seal_workspace_attachment", "withdraw_workspace_attachment"]
+    assert not (directory / "receipt.json").exists()
+    assert not (root / "state/owner/workspace-read-entry.json").exists()
+
+
+def test_pending_tag_only_clears_with_exact_consent_and_keeps_unknown_receipt(carrier, monkeypatch):
+    from claudlobby.plane import owner_connector_observation as provider
+    from claudlobby.plane import workspace_entry_preflight
+    from claudlobby.plane.owner_access import AccessDenied
+
+    root, directory, workspace, profile, _, _, _ = carrier
+    owner_database = root / "fixture-owner"
+    owner_database.touch()
+    binding = SimpleNamespace(generation=str(uuid4()))
+    connector = SimpleNamespace(status=lambda: None, current=lambda *_, **__: (binding, None))
+    store = SimpleNamespace(root=root, path=owner_database, connected=lambda: SimpleNamespace(connector=connector))
+    pending = provider.CarrierStatus((1, 2, 3), "NeedsMachineAuth", None, None, False, True, True,
+                                     "claudlobby-workspace-connector")
+    monkeypatch.setattr(provider, "carrier_status", lambda: pending)
+    monkeypatch.setattr(workspace_entry_preflight, "inspect_workspace_entry", lambda *_, **__: "same")
+    dispatches = []
+    def uncertain(expected, *, operation, before_dispatch):
+        assert expected == pending
+        before_dispatch()
+        dispatches.append(operation)
+        raise AccessDenied("workspace_connector_effect_unknown")
+    monkeypatch.setattr(provider, "change_carrier", uncertain)
+    channel = SimpleNamespace(approve=lambda *_a, **_k: None, check_cancel=lambda: None)
+    connector.status = lambda: object()
+    with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
+        guide.carrier_lifecycle(store, channel, workspace, {"operation": "clear-trial"}, profile)
+    assert dispatches == []
+    connector.status = lambda: None
+    for _ in range(2):
+        with pytest.raises(StdioRefused, match="workspace_attachment_withdrawal_unknown"):
+            guide.carrier_lifecycle(store, channel, workspace, {"operation": "clear-trial"}, profile)
+    assert dispatches == ["clear-trial"]
+    assert (directory / "withdrawal.json").exists()
+
+
+def test_local_lifecycle_uses_supported_socket_operations_and_checks_before_dispatch(monkeypatch):
+    from claudlobby.plane import owner_connector_observation as provider
+    from claudlobby.plane.owner_access import AccessDenied
+
+    current = provider.CarrierStatus((1, 2, 3), "NeedsLogin", None, None, False, True, True,
+                                     "claudlobby-workspace-connector")
+    def observe():
+        return current
+    monkeypatch.setattr(provider, "carrier_status", observe)
+    calls = []
+    persisted = [b'{"ID":"retained"}']
+    def request(expected, method, endpoint, status, body=None, *, before_dispatch=None):
+        assert expected == current
+        if before_dispatch:
+            before_dispatch()
+        calls.append((method, endpoint, status, body))
+        return persisted[0]
+    monkeypatch.setattr(provider, "_carrier_request", request)
+    mark = lambda: calls.append("dispatch")
+    with pytest.raises(AccessDenied):
+        provider.change_carrier(current, operation="clear-trial", before_dispatch=mark)
+    assert calls == [("GET", "profiles/current", 200, None)]
+    calls.clear()
+    persisted[0] = b'{"ID":""}'
+    provider.change_carrier(current, operation="clear-trial", before_dispatch=mark)
+    assert calls == [("GET", "profiles/current", 200, None), "dispatch", ("PUT", "profiles/", 201, None)]
+    calls.clear()
+    provider.change_carrier(current, operation="withdraw", before_dispatch=mark)
+    assert calls == ["dispatch", ("POST", "logout", 204, None)]

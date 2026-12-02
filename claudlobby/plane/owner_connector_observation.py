@@ -1,6 +1,9 @@
 """Observe the fixed trial connector from its daemon and the owner's native WhoIs."""
 
 import asyncio
+from contextlib import contextmanager
+import http.client
+import json
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
@@ -84,7 +87,8 @@ def observe_workspace_member(source):
     return asyncio.run(resolver.workspace_member(source))
 
 
-def _login_socket_identity():
+@contextmanager
+def _login_socket():
     if sys.platform != "linux":
         raise AccessDenied("workspace_connector_identity_refused")
     _private_socket(CONNECTOR_SOCKET)
@@ -96,9 +100,112 @@ def _login_socket_identity():
         peer.settimeout(2)
         peer.connect(str(CONNECTOR_SOCKET))
         pid, actual_uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    if pid <= 0 or uid != actual_uid or not os.path.samefile(f"/proc/{pid}/exe", "/usr/sbin/tailscaled"):
+        if pid <= 0 or uid != actual_uid or not os.path.samefile(f"/proc/{pid}/exe", "/usr/sbin/tailscaled"):
+            raise AccessDenied("workspace_connector_socket_refused")
+        identity = endpoint.st_dev, endpoint.st_ino, pid
+        def require_current():
+            current = CONNECTOR_SOCKET.lstat()
+            if (current.st_dev, current.st_ino) != identity[:2] or current.st_uid != uid:
+                raise AccessDenied("workspace_connector_socket_refused")
+        require_current()
+        yield peer, identity
+        require_current()
+
+
+def _login_socket_identity():
+    with _login_socket() as (_, identity):
+        return identity
+
+
+@dataclass(frozen=True)
+class CarrierStatus:
+    daemon: tuple
+    state: str
+    user: str | None
+    node: str | None
+    expired: bool
+    tagged: bool
+    pending: bool
+    hostname: str
+
+
+async def _carrier_status(dedicated, identity):
+    from .owner_ingress import _CONTROL_URL
+
+    prefs = await dedicated._command("debug", "prefs")
+    status = await dedicated._command("status", "--json", "--peers=false")
+    node = status.get("Self")
+    if node is None:
+        node = {}
+    state, url = status.get("BackendState"), status.get("AuthURL")
+    if (prefs.get("ControlURL") not in ("", _CONTROL_URL) or type(node) is not dict
+            or state not in ("Running", "Stopped", "NeedsLogin", "NeedsMachineAuth", "Starting", "NoState")
+            or url and not _provider_url(url) or prefs.get("AdvertiseTags") not in (None, [], [CONNECTOR_TAG])
+            or type(prefs.get("Hostname", "")) is not str):
+        raise AccessDenied("workspace_connector_identity_refused")
+    user, stable = node.get("UserID"), node.get("ID")
+    live_tags = node.get("Tags", [])
+    if live_tags not in (None, [], [CONNECTOR_TAG]) or not isinstance(stable, (str, type(None))):
+        raise AccessDenied("workspace_connector_identity_refused")
+    if stable:
+        ConnectorPeer(stable)
+        if type(user) is not int or not 0 < user < 2**63 or prefs.get("ControlURL") != _CONTROL_URL:
+            raise AccessDenied("workspace_connector_identity_refused")
+    if type(node.get("Expired", False)) is not bool:
+        raise AccessDenied("workspace_connector_identity_refused")
+    return CarrierStatus(identity, state, str(user) if stable else None, stable or None, node.get("Expired", False),
+        live_tags == [CONNECTOR_TAG] or prefs.get("AdvertiseTags") == [CONNECTOR_TAG], bool(url), prefs.get("Hostname", ""))
+
+
+def carrier_status():
+    identity = _login_socket_identity()
+    dedicated = NativePrincipalResolver(tailscale_binary=_BINARY, tailscale_socket=CONNECTOR_SOCKET)
+    result = asyncio.run(dedicated._bounded(lambda: _carrier_status(dedicated, identity)))
+    if _login_socket_identity() != identity:
         raise AccessDenied("workspace_connector_socket_refused")
-    return endpoint.st_dev, endpoint.st_ino, pid
+    return result
+
+
+def _carrier_request(expected, method, resource, status, body=None, *, before_dispatch=None):
+    with _login_socket() as (endpoint, identity):
+        if identity != expected.daemon:
+            raise AccessDenied("workspace_connector_socket_refused")
+        conn = http.client.HTTPConnection("local-tailscaled.sock", timeout=2)
+        conn.sock = endpoint
+        try:
+            if before_dispatch is not None:
+                before_dispatch()
+            conn.request(method, "/localapi/v0/" + resource,
+                         body=json.dumps(body) if body is not None else None,
+                         headers={"Content-Type": "application/json"})
+            with conn.getresponse() as response:
+                data = response.read(8193)
+                if response.status != status or len(data) > 8192:
+                    raise AccessDenied("workspace_connector_effect_unknown")
+                return data
+        except (OSError, http.client.HTTPException) as exc:
+            raise AccessDenied("workspace_connector_effect_unknown") from exc
+        finally:
+            conn.close()
+
+
+def change_carrier(expected, *, operation, before_dispatch=None):
+    """Use only the already-authenticated dedicated daemon socket."""
+    if carrier_status() != expected:
+        raise AccessDenied("workspace_connector_changed")
+    if operation == "withdraw":
+        _carrier_request(expected, "POST", "logout", 204, before_dispatch=before_dispatch)
+    elif operation == "clear-trial":
+        # Switching from the disposable unsigned profile cancels pending
+        # interactive login. No profile deletion or provider login occurs.
+        current = json.loads(_carrier_request(expected, "GET", "profiles/current", 200))
+        if (current is not None and (type(current) is not dict or current.get("ID") != "")
+                or carrier_status() != expected):
+            raise AccessDenied("workspace_connector_changed")
+        _carrier_request(expected, "PUT", "profiles/", 201, before_dispatch=before_dispatch)
+    else:
+        raise ValueError("unknown carrier lifecycle operation")
+    return carrier_status()
 
 
 def _provider_url(url):
