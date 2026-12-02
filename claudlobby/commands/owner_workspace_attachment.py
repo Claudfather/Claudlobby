@@ -37,7 +37,7 @@ def _carrier_origins(profile):
     native = profile.origin()
     if (type(job) is not dict or job.get("enroll") is not True or job.get("unit") != "service"
             or job.get("script") != "$CLAUDLOBBY_CLI" or job.get("origin") != native):
-        raise AccessDenied()
+        raise AccessDenied("workspace_attachment_unavailable")
     return job.get("workspace_issuer"), job.get("workspace_origin"), native + ":8443"
 
 
@@ -49,7 +49,7 @@ def inspect_attachment(workspace, profile):
     try:
         issuer, operational, entry = _carrier_origins(profile)
         if workspace["issuer"] != issuer or not all(_origin(x, False) for x in (issuer, operational, entry)):
-            raise AccessDenied()
+            raise AccessDenied("workspace_attachment_unavailable")
     except (AccessDenied, AccessUnavailable, OSError, ValueError):
         raise StdioRefused("workspace_attachment_unavailable") from None
     return {"state": "workspace_attachment_candidate", "origin": entry}
@@ -59,14 +59,14 @@ def _candidate(workspace, ticket, origins):
     import jwt
 
     if type(ticket) is not str or not ticket.isascii() or not 1 <= len(ticket) <= 8192:
-        raise AccessDenied()
+        raise AccessDenied("workspace_attachment_unavailable")
     try:
         claims = jwt.decode(ticket, options={"verify_signature": False})
     except (jwt.PyJWTError, RecursionError):
-        raise AccessDenied() from None
+        raise AccessDenied("workspace_attachment_unavailable") from None
     issuer, operational, entry = origins
     if workspace["issuer"] != issuer:
-        raise AccessDenied()
+        raise AccessDenied("workspace_attachment_unavailable")
     return ExpectedAttachment(issuer, workspace["subject"], workspace["workspace_id"],
         claims.get("attachment_id"), claims.get("attachment_generation"), claims.get("previous_attachment_generation"), operational, entry)
 
@@ -99,27 +99,27 @@ def prepare_attachment(root, channel, workspace, attachment, profile):
     claim = directory / "claim.json"
     try:
         if profile.runtime is not None or directory.resolve() != directory:
-            raise AccessDenied()
+            raise AccessDenied("workspace_attachment_unavailable")
         origins = _carrier_origins(profile)
         ticket, response = attachment["ticket"], attachment["response"]
         expected = _candidate(workspace, ticket, origins)
         proof = verify_attachment_ticket(ticket, _keys(expected.issuer, ticket), expected=expected)
         if (not _canonical_32_bytes(response) or not hmac.compare_digest(
                 hashlib.sha256(base64.urlsafe_b64decode(response + "=")).hexdigest(), proof.response_sha256)):
-            raise AccessDenied()
+            raise AccessDenied("workspace_attachment_unavailable")
         directory.mkdir(mode=0o700, exist_ok=True)
         parent = _private_directory(directory)
         with _listener_lease(receipt, parent):
             identity = asdict(expected)
             if os.path.lexists(claim) and _json(claim) != identity:
-                raise AccessDenied()
+                raise AccessDenied("workspace_attachment_unavailable")
             scope = {**workspace, "attachment_id": expected.attachment_id,
                      "attachment_generation": expected.attachment_generation,
                      "previous_attachment_generation": expected.previous_attachment_generation, "entry_origin": expected.entry_origin}
 
             def require_current():
                 if (_private_directory(directory) != parent or _carrier_origins(profile) != origins or time.time() >= proof.expires_at):
-                    raise AccessDenied()
+                    raise AccessDenied("workspace_attachment_unavailable")
 
             state, url = connector_login_offer(carrier=True)
             if state == "new":
@@ -135,7 +135,7 @@ def prepare_attachment(root, channel, workspace, attachment, profile):
             if state == "pending":
                 return {"state": "workspace_attachment_login_pending"}
             if state != "ready":
-                raise AccessDenied()
+                raise AccessDenied("workspace_attachment_unavailable")
 
             user, node = observe_connector(carrier=True)
             binding = {"workspace": identity, "native_user_id": user, "stable_node_id": node}
@@ -143,17 +143,17 @@ def prepare_attachment(root, channel, workspace, attachment, profile):
             if os.path.lexists(receipt):
                 previous = _json(receipt)
                 if type(previous) is not dict or previous.get("binding") != binding:
-                    raise AccessDenied()
+                    raise AccessDenied("workspace_attachment_unavailable")
                 if previous.get("ticket_sha256") == digest and previous.get("response") == response:
                     return {"state": "workspace_attachment_staged"}
                 if type(previous.get("expires_at")) is not int or previous["expires_at"] > time.time():
-                    raise AccessDenied()
+                    raise AccessDenied("workspace_attachment_unavailable")
             channel.approve("seal_workspace_attachment", {**scope, "native_user_id": user, "stable_node_id": node},
                             expires_at=proof.expires_at)
             channel.check_cancel()
             require_current()
             if observe_connector(carrier=True) != (user, node) or time.time() >= proof.expires_at:
-                raise AccessDenied()
+                raise AccessDenied("workspace_attachment_unavailable")
             if not os.path.lexists(claim):
                 _persist(claim, identity)
             from .owner_read_entry import persist_installed_config
