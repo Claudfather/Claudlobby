@@ -4233,8 +4233,22 @@ _pane_utf8_locale() {
     return 1
 }
 
+# _held_box_region <pane_text>
+# The input box as held_delivery_match reads it: from the last line whose
+# prompt glyph sits at column 0 to the end of the capture. Claude Code indents
+# every row of the box under its first, so a ">" or a quoted glyph that the
+# wrap puts at the start of a row (a quoted line, a redirect, a diff line)
+# cannot start the box here, as it starts pane_input_region's indented match,
+# which the menus and pickers need (#3041). Empty when the box's first line is
+# out of view. The glyph is matched as bytes under LC_ALL=C.
+_held_box_region() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        { line[NR] = $0; if ($0 ~ /^(\342\235\257|>)/) last = NR }
+        END { if (last) for (i = last; i <= NR; i++) print line[i] }'
+}
+
 # _held_box_squeezed <region>
-# The input box's own text, from pane_input_region's first line (the glyph line)
+# The input box's own text, from _held_box_region's first line (the glyph line)
 # to the rule drawn under the box, with the glyph and every blank (space, tab,
 # CR, NBSP) removed, so the TUI's wrapping cannot change it. Under LC_ALL=C: the
 # glyph (U+276F) and the rule (U+2500) are matched as bytes on every platform.
@@ -4281,7 +4295,9 @@ held_delivery_match() {
     local pane="$1" msg_id="$2" before="${3:-}" region box trailer rest lines
     if pane_is_busy "$pane"; then printf busy; return 1; fi
     if ! pane_is_held "$pane"; then printf not-held; return 1; fi
-    region=$(pane_input_region "$pane")
+    # The box from its own first line. pane_is_held above keeps the indented
+    # anchor of pane_input_region, where a menu draws its pointer.
+    region=$(_held_box_region "$pane")
     # Repair Enter requires stronger menu exclusion than a new-send refusal.
     # Even authored exit words are ambiguous here: never choose a dialog.
     case "$region" in

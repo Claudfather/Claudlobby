@@ -144,6 +144,30 @@ check_before unknown "chip-unproven: the box could not be read before the send" 
 check_before "" "chip-unproven: no read of the box before the send" 1 chip-unproven "$(box "[Pasted text #3 +2 lines]")"
 check_before held "text: the trailer names the message, whatever the box held" 0 text "$(box "$ENVELOPE body" "$TRAILER")"
 
+# --- the box starts at the line whose glyph sits at column 0 (#3041) -------------
+# A '>' or a quoted glyph that the wrap puts at the start of a row is not the
+# box's first line (see _held_box_region).
+check "text: a quoted '>' line the wrap puts at a row's start" 0 text \
+    "$(box "$ENVELOPE Part 5 of 5. Your rule, quoted:" "> a pinned note is evidence, so nothing else is written into it." "$TRAILER")"
+check "text: a quoted prompt glyph the wrap puts at a row's start" 0 text \
+    "$(box "$ENVELOPE The prompt line read:" "❯ a pinned note is evidence." "$TRAILER")"
+check "text: redirects and a diff line at the starts of rows" 0 text \
+    "$(box "$ENVELOPE Run the check" "> run.out 2> run.err, then read" "> the RESULT line. A diff hunk:" "> old line, < new line." "$TRAILER")"
+check "glued: text before the envelope, a '>' row under it" 1 glued \
+    "$(box "notes I was typing $ENVELOPE quoted:" "> a pinned note" "$TRAILER")"
+check "glued: another delivery ahead of this one, a '>' row between" 1 glued \
+    "$(box "[Claudlobby ordinary message] Message: $OTHER first" "> quoted" "⟦plane:${OTHER}⟧" "$ENVELOPE second" "$TRAILER")"
+
+# Frames whose pointer is indented read as before: the captured menus and
+# slash-command pickers, and a menu drawn under a box that holds this delivery,
+# where the box's glyph at column 0 sits above the menu's indented pointer.
+check "not-held: the captured menu, its pointer indented" 1 not-held "$(cat "$FIXTURE_DIR/menu-option.txt")"
+check "not-held: the captured usage-limit menu, a prompt line above it" 1 not-held "$(cat "$FIXTURE_DIR/usage-limit-menu.txt")"
+check "not-shown: the captured slash-command picker" 1 not-shown "$(cat "$FIXTURE_DIR/compact-typed.txt")"
+check "not-shown: the captured picker before a compaction" 1 not-shown "$(cat "$FIXTURE_DIR/compact-at-pre-compact.txt")"
+check "not-held: a menu's indented pointer under this delivery" 1 not-held \
+    "$(box "$ENVELOPE body" "$TRAILER"; printf '%s\n' "" "  ❯ 1. Yes, try it" "    2. Not now" "" "  Enter to confirm · Esc to cancel")"
+
 echo ""
 echo "=== $passed/$total passed ==="
 [ "$failed" -eq 0 ]
