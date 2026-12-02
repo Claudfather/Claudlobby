@@ -16,7 +16,7 @@ import anyio
 import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from .owner_access import AccessDenied
+from .owner_access import AccessDenied, AccessUnavailable
 from .owner_connected_http import (
     BINDING_PRECONDITION, ENROLLMENT_ACTION, PREFIX, ConnectedReadHTTP, _token, _validate_issue_payload,
 )
@@ -399,3 +399,75 @@ class WorkspaceReadEntry:
         else:
             return
         await JSONResponse(body, status, headers=headers)(scope, receive, send)
+
+
+@dataclass(frozen=True)
+class AttachmentEntryConfig:
+    ticket: "ExpectedAttachment"
+    connector_socket: str
+
+    def __post_init__(self):
+        from .owner_connector_observation import CONNECTOR_SOCKET
+        from .workspace_entry_assertion import ExpectedAttachment
+
+        if type(self.ticket) is not ExpectedAttachment or self.connector_socket != str(CONNECTOR_SOCKET):
+            raise ValueError("invalid workspace attachment entry")
+
+
+class AttachmentReadEntry:
+    """The existing listener's receipt-only mode has no relay or control app."""
+
+    def __init__(self, config, root):
+        self.config = config
+        self.root = root
+        self.authority = urlsplit(config.ticket.entry_origin).netloc
+        self.keys = WorkspaceKeyset(config.ticket.issuer)
+
+    async def __call__(self, scope, receive, send):
+        from dataclasses import asdict
+        from ..commands.owner_workspace_attachment import _json
+        from ..commands.owner_stdio import StdioRefused
+        from .owner_connector_observation import observe_connector
+        from .owner_ingress import _NAMESPACE
+        from .owner_server import OwnerServerConfigurationError, _private_directory
+        from .workspace_entry_assertion import verify_attachment_ticket
+
+        if scope["type"] != "http":
+            return
+        headers = {"Cache-Control": "private, no-store"}
+        try:
+            if (scope["path"] != ENROLLMENT_PATH or _header(scope, b"host") != self.authority
+                    or _header(scope, b"origin") != self.config.ticket.issuer
+                    or _header(scope, b"cookie") is not None):
+                raise AccessDenied()
+            _enrollment_route(scope)
+            ticket = _header(scope, TICKET_HEADER)
+            if not ticket or not 1 <= len(ticket) <= 8192:
+                raise AccessDenied()
+            await asyncio.wait_for(_require_empty_body(receive), timeout=2)
+            proof = verify_attachment_ticket(ticket, await self.keys.get(ticket), expected=self.config.ticket)
+            directory = self.root / "state/workspace-attachment"
+            if directory.resolve() != directory:
+                raise AccessDenied()
+            _private_directory(directory)
+            record = _json(directory / "receipt.json")
+            if (record["binding"]["workspace"] != asdict(self.config.ticket)
+                    or record["expires_at"] != proof.expires_at
+                    or not hmac.compare_digest(record["ticket_sha256"], hashlib.sha256(ticket.encode("ascii")).hexdigest())):
+                raise AccessDenied()
+            user, node = await asyncio.wait_for(asyncio.to_thread(observe_connector, carrier=True), timeout=5)
+            if (user, node) != (record["binding"]["native_user_id"], record["binding"]["stable_node_id"]):
+                raise AccessDenied()
+            data = _verified_enrollment_response(json.dumps({"response": record["response"]}), proof.response_sha256)
+            member = json.dumps([_NAMESPACE, user, node], separators=(",", ":"))
+            data["native_peer_sha256"] = hashlib.sha256(member.encode("ascii")).hexdigest()
+            if time.time() >= proof.expires_at:
+                raise AccessDenied()
+        except (AccessDenied, AssertionRefused, InvalidRequest, OwnerServerConfigurationError,
+                StdioRefused, OSError, TypeError, ValueError, KeyError):
+            await JSONResponse({"state": "denied"}, 403, headers=headers)(scope, receive, send)
+            return
+        except (AccessUnavailable, AssertionUnavailable, asyncio.TimeoutError):
+            await JSONResponse({"state": "unavailable"}, 503, headers=headers)(scope, receive, send)
+            return
+        await JSONResponse(data, 200, headers=headers)(scope, receive, send)

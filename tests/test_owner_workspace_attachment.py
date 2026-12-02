@@ -1,0 +1,202 @@
+"""Real site signature and private state, with bounded native provider fixtures."""
+from dataclasses import asdict
+import base64
+import hashlib
+import json
+import os
+from types import SimpleNamespace
+from uuid import uuid4
+
+import jwt
+import pytest
+
+from claudlobby.commands import owner_workspace_attachment as guide
+from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.plane.workspace_entry_assertion import ATTACHMENT_PURPOSE, ENROLLMENT_PATH, ExpectedAttachment
+from tests.test_owner_stdio import pipes, start, wire
+from tests.test_plane_workspace_assertion import profile
+
+
+@pytest.fixture
+def carrier(tmp_path, profile, monkeypatch):
+    root = tmp_path.resolve()
+    directory = root / "state/workspace-attachment"
+    (root / "state/owner").mkdir(mode=0o700, parents=True)
+    issuer = "https://website.example.test"
+    operational = "https://plane.example.test"
+    origin = "https://carrier.example.ts.net"
+    policy = ExpectedAttachment(issuer, str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), operational, origin + ":8443")
+    from claudlobby import config
+    jobs = {"plane-owner": {"enroll": True, "unit": "service", "script": "$CLAUDLOBBY_CLI",
+                            "origin": origin, "workspace_issuer": issuer, "workspace_origin": operational}}
+    monkeypatch.setattr(config, "load_host_jobs", lambda: jobs)
+
+    current = [profile[3]["iat"]]
+    monkeypatch.setattr(guide, "time", SimpleNamespace(time=lambda: current[0]))
+    def keys(supplied, _):
+        assert supplied == issuer
+        return json.dumps({"keys": [profile[1]]}).encode()
+
+    monkeypatch.setattr(guide, "_keys", keys)
+    response = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+
+    def proof(**changes):
+        claims = {"iss": issuer, "sub": policy.subject, "workspace_id": policy.workspace_id,
+            "attachment_id": policy.attachment_id, "attachment_generation": policy.attachment_generation,
+            "previous_attachment_generation": policy.previous_attachment_generation,
+            "operational_origin": operational, "purpose": ATTACHMENT_PURPOSE, "aud": policy.entry_origin + ENROLLMENT_PATH,
+            "iat": current[0], "nbf": current[0], "exp": current[0] + 120, "jti": str(uuid4()),
+            "response_sha256": hashlib.sha256(bytes(range(32))).hexdigest(), **changes}
+        signed = jwt.encode(claims, profile[0], algorithm="EdDSA", headers={"kid": profile[1]["kid"]})
+        return {"ticket": signed, "response": response}
+
+    workspace = {name: getattr(policy, name) for name in ("issuer", "subject", "workspace_id")}
+    scope = SimpleNamespace(runtime=None, origin=lambda: origin)
+    return root, directory, workspace, scope, proof, jobs, policy
+
+
+def test_stages_exact_attachment_before_any_target_or_owner_grant(carrier, monkeypatch):
+    root, directory, workspace, profile, proof, _, policy = carrier
+    approvals = []
+    calls = []
+    phase = ["new"]
+
+    def login(*, start=False, carrier):
+        assert carrier
+        calls.append(start)
+        if start:
+            phase[0] = "approval"
+        return phase[0], "https://login.tailscale.com/a/fixture" if phase[0] == "approval" else None
+
+    monkeypatch.setattr(guide, "connector_login_offer", login)
+    monkeypatch.setattr(guide, "observe_connector", lambda *, carrier: ("1001", "nSyntheticCarrier"))
+    channel = SimpleNamespace(approve=lambda action, scope, **_: approvals.append((action, scope)), check_cancel=lambda: None)
+    request = proof()
+    assert guide.prepare_attachment(root, channel, workspace, request, profile)["state"] == "workspace_attachment_login_required"
+    assert (directory / "claim.json").is_file()
+    assert not (directory / "receipt.json").exists()
+    phase[0] = "ready"
+    assert guide.prepare_attachment(root, channel, workspace, request, profile)["state"] == "workspace_attachment_staged"
+    assert calls == [False, True, False]
+    assert [action for action, _ in approvals] == ["start_workspace_attachment_login", "seal_workspace_attachment"]
+    receipt = directory / "receipt.json"
+    record = json.loads(receipt.read_text())
+    assert record["binding"] == {"workspace": asdict(policy), "native_user_id": "1001", "stable_node_id": "nSyntheticCarrier"}
+    assert record["ticket_sha256"] == hashlib.sha256(request["ticket"].encode()).hexdigest()
+    assert record["response"] == request["response"] and request["ticket"] not in receipt.read_text()
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    assert not (root / "state/plane").exists()
+
+
+@pytest.mark.parametrize("reason", ["unconfigured", "wrong_workspace", "stale_generation", "wrong_origin", "node_changed"])
+def test_refuses_unadmitted_or_changed_attachment(carrier, monkeypatch, reason):
+    root, directory, workspace, profile, proof, jobs, policy = carrier
+    calls = []
+    monkeypatch.setattr(guide, "connector_login_offer", lambda **_: calls.append(True) or ("ready", None))
+    peers = iter([("1001", "nSyntheticCarrier"), ("1001", "nReplacement")])
+    monkeypatch.setattr(guide, "observe_connector", lambda **_: next(peers))
+    channel = SimpleNamespace(approve=lambda *_args, **_kwargs: None, check_cancel=lambda: None)
+    request = proof()
+    if reason == "unconfigured":
+        jobs.clear()
+    if reason == "wrong_workspace":
+        workspace = {**workspace, "workspace_id": str(uuid4())}
+    if reason == "stale_generation":
+        directory.mkdir(mode=0o700)
+        claim = directory / "claim.json"
+        claim.write_text(json.dumps(asdict(policy)))
+        claim.chmod(0o600)
+        request = proof(attachment_generation=str(uuid4()))
+    if reason == "wrong_origin":
+        profile.origin = lambda: "https://unrelated.example.ts.net"
+    with pytest.raises(StdioRefused, match="workspace_attachment_unavailable"):
+        guide.prepare_attachment(root, channel, workspace, request, profile)
+    assert not (directory / "receipt.json").exists()
+    assert bool(calls) == (reason == "node_changed")
+
+
+def test_attachment_envelope_is_only_accepted_on_existing_login_guide(carrier, pipes):
+    from claudlobby.commands.owner_stdio import OwnerStdio
+
+    _, _, workspace, _, proof, _, _ = carrier
+    incoming, outgoing, client, _ = pipes
+    for operation in ("login", "status"):
+        channel = OwnerStdio(incoming, outgoing)
+        packet = start(channel.session_id, workspace=workspace, attachment=proof())
+        os.write(client, wire(packet))
+        if operation == "login":
+            assert channel.start(connector=operation) == packet
+        else:
+            with pytest.raises(StdioRefused):
+                channel.start(connector=operation)
+
+
+def test_native_carrier_requires_matching_official_user_and_stable_node():
+    import asyncio
+
+    from claudlobby.plane.owner_access import AccessDenied
+    from claudlobby.plane.owner_connector import ConnectorPeer
+    from claudlobby.plane.owner_connector_observation import _observe
+    from tests.test_plane_owner_connector_first_grant import SOURCE
+
+    node = {"ID": "nWorkspaceCarrier", "UserID": 1001, "TailscaleIPs": [SOURCE], "Tags": []}
+
+    async def dedicated_status():
+        return {"BackendState": "Running", "Self": node}
+
+    async def native_status():
+        return {"BackendState": "Running", "Self": {"ID": "nNativeCarrierHost"}}
+
+    async def user_node(source):
+        assert str(source) == SOURCE
+        return "1001", ConnectorPeer("nWorkspaceCarrier")
+
+    native = SimpleNamespace(server_status=native_status, user_node=user_node)
+    dedicated = SimpleNamespace(server_status=dedicated_status)
+    assert asyncio.run(_observe(dedicated, native, carrier=True)) == ("1001", "nWorkspaceCarrier")
+    node["UserID"] = 1002
+    with pytest.raises(AccessDenied):
+        asyncio.run(_observe(dedicated, native, carrier=True))
+
+
+def test_existing_entry_redeems_only_the_staged_attachment_without_any_target(carrier, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from claudlobby.commands.owner_read_entry import load_config
+    from claudlobby.plane import owner_connector_observation
+    from claudlobby.plane.owner_read_entry import AttachmentReadEntry
+
+    root, _, workspace, profile, proof, _, policy = carrier
+    monkeypatch.setattr(guide, "connector_login_offer", lambda **_: ("ready", None))
+    peer = [("1001", "nWorkspaceCarrier")]
+    monkeypatch.setattr(guide, "observe_connector", lambda **_: peer[0])
+    monkeypatch.setattr(owner_connector_observation, "observe_connector", lambda **_: peer[0])
+    channel = SimpleNamespace(approve=lambda *_args, **_kwargs: None, check_cancel=lambda: None)
+    prepared = proof()
+    guide.prepare_attachment(root, channel, workspace, prepared, profile)
+    config = load_config(root / "state/owner/workspace-read-entry.json")
+    app = AttachmentReadEntry(config, root)
+
+    async def keys(ticket):
+        return guide._keys(policy.issuer, ticket)
+
+    app.keys.get = keys
+    client = TestClient(app, base_url=policy.entry_origin)
+    headers = {"Origin": policy.issuer, "X-Claudlobby-Workspace-Access": prepared["ticket"]}
+    digest = hashlib.sha256(b'["tailscale:controlplane.tailscale.com","1001","nWorkspaceCarrier"]').hexdigest()
+    assert client.post(ENROLLMENT_PATH, headers=headers).json() == {
+        "response": prepared["response"], "native_peer_sha256": digest}
+    assert client.post(ENROLLMENT_PATH, headers={**headers, "Origin": policy.operational_origin}).status_code == 403
+    assert client.post(ENROLLMENT_PATH, headers={**headers, "X-Claudlobby-Workspace-Access": proof()["ticket"]}).status_code == 403
+    assert client.get("/api/owner/connected/read/tasks", headers=headers).status_code == 403
+    assert client.post("/api/owner/connected/actions/message", headers=headers).status_code == 403
+    peer[0] = ("1001", "nWrongCarrier")
+    assert client.post(ENROLLMENT_PATH, headers=headers).status_code == 403
+
+
+def test_inspection_returns_only_native_candidate_and_starts_nothing(carrier, monkeypatch):
+    root, _, workspace, profile, _, _, policy = carrier
+    monkeypatch.setattr(guide, "connector_login_offer", lambda **_: pytest.fail("inspection has no effects"))
+    assert guide.inspect_attachment(workspace, profile) == {
+        "state": "workspace_attachment_candidate", "origin": policy.entry_origin}
+    assert not (root / "state/workspace-attachment").exists()

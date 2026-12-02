@@ -27,15 +27,16 @@ class ConnectorObservation:
     source: str
 
 
-async def _observe(dedicated, native):
+async def _observe(dedicated, native, *, carrier=False):
     status = await dedicated.server_status()
     owner_status = await native.server_status()
     try:
         node = status["Self"]
         peer = ConnectorPeer(node["ID"])
         owner = ConnectorPeer(owner_status["Self"]["ID"])
+        tag = [] if carrier else [CONNECTOR_TAG]
         if (status["BackendState"] != "Running" or owner_status["BackendState"] != "Running"
-                or peer == owner or node.get("Expired", False) is not False or node["Tags"] != [CONNECTOR_TAG]):
+                or peer == owner or node.get("Expired", False) is not False or node.get("Tags", []) != tag):
             raise ValueError
         addresses = node["TailscaleIPs"]
         if type(addresses) is not list or not 1 <= len(addresses) <= 32:
@@ -45,10 +46,15 @@ async def _observe(dedicated, native):
         source = min((ip_address(value) for value in addresses), key=lambda ip: (ip.version, int(ip)))
     except (KeyError, TypeError, ValueError):
         raise AccessDenied("workspace_connector_identity_refused") from None
-    actual = await native.tagged_peer(source, CONNECTOR_TAG)
+    if carrier:
+        user, actual = await native.user_node(source)
+        if type(node.get("UserID")) is not int or str(node["UserID"]) != user:
+            raise AccessDenied("workspace_connector_identity_refused")
+    else:
+        actual = await native.tagged_peer(source, CONNECTOR_TAG)
     if actual != peer:
         raise AccessDenied("workspace_connector_identity_refused")
-    return ConnectorObservation(peer, str(source))
+    return (user, peer.node_id) if carrier else ConnectorObservation(peer, str(source))
 
 
 def _private_socket(path):
@@ -61,13 +67,13 @@ def _private_socket(path):
         raise AccessDenied("workspace_connector_socket_refused")
 
 
-def observe_connector():
+def observe_connector(*, carrier=False):
     if sys.platform != "linux":
         raise AccessDenied("workspace_connector_identity_refused")
     _private_socket(CONNECTOR_SOCKET)
     dedicated = NativePrincipalResolver(tailscale_binary=_BINARY, tailscale_socket=CONNECTOR_SOCKET)
     native = NativePrincipalResolver(tailscale_binary=_BINARY, tailscale_socket=_OWNER_SOCKET)
-    return asyncio.run(_observe(dedicated, native))
+    return asyncio.run(_observe(dedicated, native, carrier=carrier))
 
 
 def _login_socket_identity():
@@ -92,11 +98,11 @@ def _provider_url(url):
             re.fullmatch(r"https://(?:login|controlplane)\.tailscale\.com/a/[A-Za-z0-9_-]+", url))
 
 
-async def _start_login(dedicated):
+async def _start_login(dedicated, *, carrier=False):
     from .owner_ingress import _ENV, _bounded_read, _stop
 
-    args = ("up", "--json", "--timeout=8s", "--advertise-tags=" + CONNECTOR_TAG,
-            "--hostname=claudlobby-workspace-connector", "--accept-routes=false",
+    tags = () if carrier else ("--advertise-tags=" + CONNECTOR_TAG,)
+    args = ("up", "--json", "--timeout=8s", *tags, "--hostname=claudlobby-workspace-connector", "--accept-routes=false",
             "--accept-dns=false", "--shields-up=true", "--ssh=false")
     proc = await asyncio.create_subprocess_exec(dedicated.binary, dedicated.socket_option, *args,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -113,11 +119,12 @@ async def _start_login(dedicated):
         await _stop(proc, kill=proc.returncode is None)
 
 
-async def _login_offer(dedicated, *, start, identity):
+async def _login_offer(dedicated, *, start, identity, carrier=False):
     from .owner_ingress import _CONTROL_URL
 
     check = await dedicated._bounded(lambda: dedicated._command("debug", "prefs"))
-    if check.get("ControlURL") not in ("", _CONTROL_URL):
+    if (check.get("ControlURL") not in ("", _CONTROL_URL)
+            or carrier and check.get("AdvertiseTags") not in (None, [])):
         raise AccessDenied("workspace_connector_identity_refused")
     status = await dedicated._bounded(lambda: dedicated._command("status", "--json", "--peers=false"))
     if status.get("BackendState") == "Running":
@@ -132,24 +139,25 @@ async def _login_offer(dedicated, *, start, identity):
         raise AccessDenied("workspace_connector_login_unavailable")
     url = status.get("AuthURL")
     if url:
-        if check.get("ControlURL") != _CONTROL_URL or check.get("AdvertiseTags") != [CONNECTOR_TAG] or not _provider_url(url):
+        tags = (None, []) if carrier else ([CONNECTOR_TAG],)
+        if check.get("ControlURL") != _CONTROL_URL or check.get("AdvertiseTags") not in tags or not _provider_url(url):
             raise AccessDenied("workspace_connector_login_unavailable")
         return "approval", url
     if not start:
         return "new", None
     if _login_socket_identity() != identity:
         raise AccessDenied("workspace_connector_socket_refused")
-    await _start_login(dedicated)
-    state, url = await _login_offer(dedicated, start=False, identity=identity)
+    await _start_login(dedicated, carrier=carrier)
+    state, url = await _login_offer(dedicated, start=False, identity=identity, carrier=carrier)
     if state == "new":
         raise AccessDenied("workspace_connector_login_unavailable")
     return state, url
 
 
-def connector_login_offer(*, start=False):
+def connector_login_offer(*, start=False, carrier=False):
     identity = _login_socket_identity()
     dedicated = NativePrincipalResolver(tailscale_binary=_BINARY, tailscale_socket=CONNECTOR_SOCKET)
-    result = asyncio.run(_login_offer(dedicated, start=start, identity=identity))
+    result = asyncio.run(_login_offer(dedicated, start=start, identity=identity, carrier=carrier))
     if _login_socket_identity() != identity:
         raise AccessDenied("workspace_connector_socket_refused")
     return result

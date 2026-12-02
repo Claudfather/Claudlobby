@@ -9,6 +9,7 @@ from .workspace_assertion import (
 
 PURPOSE = "claudfather-workspace-entry-read-v1"
 ENROLLMENT_PURPOSE = "claudfather-workspace-entry-enroll-v1"
+ATTACHMENT_PURPOSE = "claudfather-workspace-attachment-enroll-v1"
 ENROLLMENT_PATH = "/api/workspace-entry/enrollment"
 ENROLLMENT_LIFETIME = 120
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -52,12 +53,40 @@ def verify_entry_enrollment_ticket(ticket, public_jwks, *, expected):
     return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
 
 
-def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
-    if not isinstance(ticket, str) or not ticket.isascii() or not 1 <= len(ticket) <= 8192:
-        raise AssertionRefused()
-    import jwt
+@dataclass(frozen=True)
+class ExpectedAttachment:
+    issuer: str
+    subject: str
+    workspace_id: str
+    attachment_id: str
+    attachment_generation: str
+    previous_attachment_generation: str
+    operational_origin: str
+    entry_origin: str
 
-    keys = _public_keys(public_jwks, jwt)
+    def __post_init__(self):
+        if (not all(_origin(origin, False) for origin in
+                    (self.issuer, self.operational_origin, self.entry_origin))
+                or len({self.issuer, self.operational_origin, self.entry_origin}) != 3
+                or not all(_canonical_uuid(value) for value in
+                           (self.subject, self.workspace_id, self.attachment_id, self.attachment_generation,
+                            self.previous_attachment_generation))
+                or self.attachment_generation == self.previous_attachment_generation):
+            raise ValueError("invalid pre-admitted workspace attachment")
+
+
+def verify_attachment_ticket(ticket, public_jwks, *, expected):
+    claims = _verify_claims(ticket, public_jwks, {
+        "iss": expected.issuer, "sub": expected.subject, "workspace_id": expected.workspace_id,
+        "attachment_id": expected.attachment_id, "attachment_generation": expected.attachment_generation,
+        "previous_attachment_generation": expected.previous_attachment_generation,
+        "operational_origin": expected.operational_origin, "purpose": ATTACHMENT_PURPOSE,
+        "aud": expected.entry_origin + ENROLLMENT_PATH,
+    }, ENROLLMENT_LIFETIME)
+    return EntryEnrollmentProof(claims["exp"], claims["response_sha256"])
+
+
+def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
     fixed_claims = {
         "iss": expected.issuer,
         "sub": expected.subject,
@@ -68,8 +97,21 @@ def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
         "purpose": purpose,
         "aud": expected.entry_origin + path,
     }
-    claims_set = set(fixed_claims) | set(_TIMES) | {"jti", "context_generation"}
-    if purpose == ENROLLMENT_PURPOSE:
+    return _verify_claims(ticket, public_jwks, fixed_claims, lifetime)
+
+
+def _verify_claims(ticket, public_jwks, fixed_claims, lifetime):
+    if not isinstance(ticket, str) or not ticket.isascii() or not 1 <= len(ticket) <= 8192:
+        raise AssertionRefused()
+    import jwt
+
+    keys = _public_keys(public_jwks, jwt)
+    purpose = fixed_claims["purpose"]
+    enrollment = purpose in (ENROLLMENT_PURPOSE, ATTACHMENT_PURPOSE)
+    claims_set = set(fixed_claims) | set(_TIMES) | {"jti"}
+    if purpose != ATTACHMENT_PURPOSE:
+        claims_set.add("context_generation")
+    if enrollment:
         claims_set.add("response_sha256")
     try:
         header = jwt.get_unverified_header(ticket)
@@ -82,15 +124,16 @@ def _verify_ticket(ticket, public_jwks, *, expected, purpose, path, lifetime):
             raise AssertionUnavailable()
         # The entry ticket has an exact expiry and accepts no clock leeway.
         claims = jwt.decode_complete(ticket, key, algorithms=["EdDSA"],
-            audience=fixed_claims["aud"], issuer=expected.issuer,
+            audience=fixed_claims["aud"], issuer=fixed_claims["iss"],
             options={"require": sorted(claims_set), "strict_aud": True})["payload"]
         if (set(claims) != claims_set or any(claims[name] != value for name, value in fixed_claims.items())
-                or type(claims["revision"]) is not int
-                or not all(_canonical_uuid(claims[name]) for name in ("jti", "context_generation"))
+                or "revision" in claims and type(claims["revision"]) is not int
+                or not all(_canonical_uuid(claims[name]) for name in ("jti", "context_generation")
+                           if name in claims)
                 or not all(type(claims[name]) is int and 0 < claims[name] < 2**53 for name in _TIMES)
                 or claims["iat"] != claims["nbf"]
                 or not 0 < claims["exp"] - claims["iat"] <= lifetime
-                or purpose == ENROLLMENT_PURPOSE and (not isinstance(claims["response_sha256"], str)
+                or enrollment and (not isinstance(claims["response_sha256"], str)
                     or not SHA256.fullmatch(claims["response_sha256"]))):
             raise AssertionRefused()
         return claims

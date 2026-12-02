@@ -30,8 +30,8 @@ def test_fresh_login_requests_fixed_tag_and_returns_only_current_approval_url(mo
     dedicated = Dedicated()
     monkeypatch.setattr(observed, "_login_socket_identity", lambda: "same")
 
-    async def start(current):
-        assert current is dedicated
+    async def start(current, *, carrier):
+        assert current is dedicated and carrier is False
         current.state = "NeedsLogin"
         current.control = ORIGIN
         current.tags = [observed.CONNECTOR_TAG]
