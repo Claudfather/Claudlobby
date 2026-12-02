@@ -21,7 +21,7 @@ def test_workspace_peer_projection_keeps_linux_return_targets_and_qualifies_setu
         info = {"Hostname": name, "OS": platform}
         if ssh_keys := details.pop("ssh_keys", None):
             info["sshHostKeys"] = ssh_keys
-        return {"Hostinfo": info, "Addresses": ["100.64.0.5/32"], "User": 42, **details}
+        return {"Hostinfo": info, "Addresses": ["192.0.2.5/32"], "User": 42, **details}
 
     observed = {"Cached": False, "SelfNode": {"StableID": "nMember", "MachineAuthorized": True}, "Peers": [
         peer("online-linux", "linux", ssh_keys=["fixture"], Online=True, StableID="nLinux"),
@@ -62,7 +62,7 @@ def test_duplicate_display_names_stay_separate_only_with_exact_dns_and_provider_
         {"name": "fixture", "os": "macOS", "availability": "online", "peer_id": "nSecond",
          "dns_name": "fixture.second.ts.net", "setup_eligible": True},
     ]
-    for name in ("100.64.0.2", "::1", "fixture.invalid.", "fixture.ts.net:443", "*.ts.net."):
+    for name in ("192.0.2.2", "::1", "fixture.invalid.", "fixture.ts.net:443", "*.ts.net."):
         assert view._canonical_dns(name) is None
 
 
