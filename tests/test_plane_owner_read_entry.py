@@ -424,22 +424,19 @@ def test_issue_uses_ticket_budget_and_rejects_duplicate_input(entry, connected_h
 
 def test_ticket_deadline_releases_a_blocked_client_send(entry, connected_http, monkeypatch):
     import asyncio
-    from time import monotonic
-    from claudlobby.plane import owner_read_entry
 
     _, config, _, _ = entry
+    private_body = b'{"private":"data"}'
     sent = []
     cancelled = []
     wall = connected_http[3][0]
 
     async def relay(request):
         return httpx.Response(200, headers={BINDING: config.binding, "Content-Type": "application/json"},
-                              stream=Chunks([b'{"private":"data"}']))
+                              stream=Chunks([private_body]))
 
-    gateway, _ = _clocked_gateway(entry, connected_http, monkeypatch, relay)
-    start = monotonic()
-    monkeypatch.setattr(owner_read_entry, "monotonic", monotonic)
-    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: wall + .75 + (monotonic() - start)))
+    gateway, clock = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    clock.wall += .75
     request_headers = headers(entry, connected_http, token="A" * 43, exp=int(wall) + 1)
     request_headers["Host"] = "entry.example.test"
 
@@ -447,24 +444,45 @@ def test_ticket_deadline_releases_a_blocked_client_send(entry, connected_http, m
         return {"type": "http.request", "body": b"", "more_body": False}
 
     async def blocked_send(message):
-        if message.get("body"):
-            try:
-                await asyncio.sleep(2)
-            finally:
-                cancelled.append(True)
-        sent.append(message)
+        if message.get("body") != private_body:
+            sent.append(message)
+            return
+
+        loop = asyncio.get_running_loop()
+        stalled = loop.create_future()
+
+        def release_if_pending():
+            if not stalled.done():
+                stalled.set_result(None)
+
+        def expire_while_blocked():
+            clock.wall += 1
+            clock.monotonic += 1
+            # Give the deadline timer a loop turn before releasing a
+            # broken send so the regression fails instead of hanging.
+            loop.call_soon(loop.call_soon, release_if_pending)
+
+        loop.call_soon(expire_while_blocked)
+        try:
+            await stalled
+        except asyncio.CancelledError:
+            cancelled.append(private_body)
+            raise
+        pytest.fail("expired private send was not cancelled")
 
     async def run():
-        try:
-            await gateway({"type": "http", "method": "GET", "path": PREFIX + "read/summary",
-                           "headers": [(key.lower().encode(), value.encode())
-                                       for key, value in request_headers.items()]}, receive, blocked_send)
-        finally:
-            await gateway.client.aclose()
+        with monkeypatch.context() as loop_clock:
+            loop_clock.setattr(asyncio.get_running_loop(), "time", lambda: clock.monotonic)
+            try:
+                await gateway({"type": "http", "method": "GET", "path": PREFIX + "read/summary",
+                               "headers": [(key.lower().encode(), value.encode())
+                                           for key, value in request_headers.items()]}, receive, blocked_send)
+            finally:
+                await gateway.client.aclose()
 
     asyncio.run(run())
-    assert len(sent) == 1 and sent[0]["type"] == "http.response.start"
-    assert cancelled == [True] and gateway._active[False] == 0
+    assert len(sent) == 1 and sent[0]["type"] == "http.response.start" and sent[0]["status"] == 200
+    assert cancelled == [private_body] and gateway._active[False] == 0
 
 
 ENROLL_RESPONSE_BYTES = bytes(range(32))
