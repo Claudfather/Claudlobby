@@ -49,13 +49,6 @@ class ManagedConsentConfig:
     def workspace(self):
         return {"issuer": self.issuer, "subject": self.subject, "workspace_id": self.workspace_id}
 
-    def require_scope(self, expected):
-        from ..plane.owner_access import AccessDenied
-
-        if (any(getattr(expected, key) != value for key, value in self.workspace.items())
-                or (expected.issuer, expected.operational_origin, expected.entry_origin) != self.origins):
-            raise AccessDenied("workspace_attachment_denied")
-
 
 def _require(condition):
     if not condition:
@@ -188,6 +181,26 @@ def _ensure_manifest_directory(directory):
     _require(bool(directory.lstat().st_mode & 0o001))
 
 
+def _ensure_lock(path):
+    if os.path.lexists(path):
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".holder-lock-", delete=False) as staged:
+        temporary = Path(staged.name)
+        try:
+            # The mode change applies only to the new inode, even if
+            # another installer publishes its own lock before we do.
+            os.fchmod(staged.fileno(), 0o600)
+            os.fsync(staged.fileno())
+            try:
+                _publish_unit(temporary, path)
+            except FileExistsError:
+                pass
+            else:
+                _sync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def provision_installed_holder(*, service_account, issuer, subject, workspace_id, operational_origin, entry_origin):
     """Publish exactly one workspace from a clean tree. Repeating it is harmless."""
     _require(os.geteuid() == 0)
@@ -196,8 +209,10 @@ def provision_installed_holder(*, service_account, issuer, subject, workspace_id
                                   operational_origin=operational_origin, entry_origin=entry_origin))
     directory = HOLDER_MANIFEST.parent
     _ensure_manifest_directory(directory)
-    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    with os.fdopen(os.open(directory / ".workspace-holder.lock", flags, 0o600), "rb+") as lock:
+    lock_path = directory / ".workspace-holder.lock"
+    _ensure_lock(lock_path)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(lock_path, flags), "rb+") as lock:
         info = os.fstat(lock.fileno())
         _require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
                  and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
@@ -228,6 +243,8 @@ def _provision(config, account, uid, gid):
         _stage(pending, {"account": service, "scope": scope,
                          "state": list(_identity(CONNECTOR_STATE.lstat()))}, gid)
     value, info = _read(pending)
+    if type(value) is not dict or value.get("account") != service or value.get("scope") != scope:
+        raise ValueError("workspace holder provisioning is pending for another scope")
     state_info = CONNECTOR_STATE.lstat()
     _require(value == {"account": service, "scope": scope, "state": list(_identity(state_info))}
              and info.st_gid == gid and stat.S_ISDIR(state_info.st_mode)
