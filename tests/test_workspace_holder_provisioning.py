@@ -96,6 +96,41 @@ def test_existing_private_config_directory_is_never_widened(install):
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
 
+def test_lock_creation_sets_private_mode_under_restrictive_umask(install, monkeypatch):
+    path = install.manifest.with_name(".workspace-holder.lock")
+
+    def publish(source, target):
+        assert target == path and not target.exists()
+        assert stat.S_IMODE(source.stat().st_mode) == 0o600
+        source.rename(target)
+
+    monkeypatch.setattr(holder, "_publish_unit", publish)
+    previous = os.umask(0o277)
+    try:
+        holder._ensure_lock(path)
+    finally:
+        os.umask(previous)
+    identity = path.stat().st_ino
+    holder._ensure_lock(path)
+    assert path.stat().st_ino == identity
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_competing_lock_inode_is_not_replaced_or_chmodded(install, monkeypatch):
+    path = install.manifest.with_name(".workspace-holder.lock")
+
+    def competing_publish(_source, target):
+        target.write_text("foreign lock bytes")
+        target.chmod(0o400)
+        raise FileExistsError
+
+    monkeypatch.setattr(holder, "_publish_unit", competing_publish)
+    holder._ensure_lock(path)
+    assert path.read_text() == "foreign lock bytes"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o400
+    assert not list(path.parent.glob(".holder-lock-*"))
+
+
 def test_exact_replay_keeps_original_state_and_refuses_workspace_change(install):
     provision(install)
     original = install.manifest.read_bytes()
@@ -171,6 +206,37 @@ def test_matching_pending_manifest_recovers_interrupted_publish(install, monkeyp
     provision(install)
     assert install.manifest.read_bytes() == pending_bytes
     assert not pending.exists()
+
+
+def test_other_scope_cannot_take_over_a_pending_install(install, monkeypatch):
+    replace = os.replace
+
+    def interrupt(source, target):
+        if target == install.manifest:
+            raise OSError("interrupted before publishing")
+        replace(source, target)
+
+    with monkeypatch.context() as interposition:
+        interposition.setattr(holder.os, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            provision(install)
+    pending = install.manifest.with_name(".workspace-holder.pending")
+    def custody(path):
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode
+
+    pending_identity = custody(pending)
+    state_identity = custody(install.state)
+    contents = pending.read_bytes()
+    changed = holder._manifest_config({**asdict(install.config), "workspace_id": str(uuid4())})
+    with pytest.raises(ValueError, match="pending for another scope"):
+        holder._provision(changed, install.account, install.uid, install.gid)
+    assert pending.read_bytes() == contents
+    assert custody(pending) == pending_identity
+    assert custody(install.state) == state_identity
+    assert not install.manifest.exists()
+    provision(install)
+    assert install.manifest.read_bytes() == contents
 
 
 def test_live_holder_requires_same_process_identity_manifest_state_and_socket(install, monkeypatch):
