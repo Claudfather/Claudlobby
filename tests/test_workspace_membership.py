@@ -23,7 +23,7 @@ def test_workspace_peer_projection_keeps_linux_return_targets_and_qualifies_setu
             info["sshHostKeys"] = ssh_keys
         return {"Hostinfo": info, "Addresses": ["192.0.2.5/32"], "User": 42, **details}
 
-    observed = {"Cached": False, "SelfNode": {"StableID": "nMember", "MachineAuthorized": True}, "Peers": [
+    observed = {"Cached": False, "SelfNode": {"StableID": "nMember", "MachineAuthorized": True, "User": 42}, "Peers": [
         peer("online-linux", "linux", ssh_keys=["fixture"], Online=True, StableID="nLinux"),
         peer("offline-mac", "macOS", Online=False, StableID="nOffline"),
         peer("unknown-mac", "macOS", StableID="nUnknown"),
@@ -51,8 +51,9 @@ def test_workspace_peer_projection_keeps_linux_return_targets_and_qualifies_setu
 
 
 def test_duplicate_display_names_stay_separate_only_with_exact_dns_and_provider_ids():
-    base = {"Hostinfo": {"Hostname": "fixture", "OS": "macOS"}, "Online": True, "Addresses": ["127.0.0.1/32"]}
-    observed = {"Cached": False, "SelfNode": {"StableID": "nMember", "MachineAuthorized": True}, "Peers": [
+    base = {"Hostinfo": {"Hostname": "fixture", "OS": "macOS"}, "Online": True, "Addresses": ["127.0.0.1/32"],
+            "User": 42}
+    observed = {"Cached": False, "SelfNode": {"StableID": "nMember", "MachineAuthorized": True, "User": 42}, "Peers": [
         {**base, "Name": "fixture.second.ts.net.", "StableID": "nSecond"},
         {**base, "Name": "fixture.first.ts.net.", "StableID": "nFirst"},
     ]}
@@ -64,6 +65,35 @@ def test_duplicate_display_names_stay_separate_only_with_exact_dns_and_provider_
     ]
     for name in ("192.0.2.2", "::1", "fixture.invalid.", "fixture.ts.net:443", "*.ts.net."):
         assert view._canonical_dns(name) is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "macOS"])
+@pytest.mark.parametrize("member,peer,eligible", [
+    ({"User": 1}, {"User": 1}, True),
+    ({"User": 1}, {"User": 1, "Tags": []}, True),
+    ({"User": 1}, {"User": 2}, False),
+    ({"User": 1}, {"User": 1, "Tags": ["tag:fixture"]}, False),
+    ({}, {"User": 1}, False),
+    ({"User": 1}, {}, False),
+    ({"User": 0}, {"User": 0}, False),
+    ({"User": True}, {"User": 1}, False),
+    ({"User": 1}, {"User": True}, False),
+    ({"User": 1}, {"User": "1"}, False),
+    ({"User": 1}, {"User": 1, "Tags": None}, False),
+    ({"User": 1}, {"User": 1, "Tags": ""}, False),
+    ({"User": 2**63}, {"User": 2**63}, False),
+])
+def test_visible_peer_setup_requires_same_native_owner_and_no_tags(platform, member, peer, eligible):
+    observed = {
+        "Cached": False,
+        "SelfNode": {"StableID": "nMember", "MachineAuthorized": True, **member},
+        "Peers": [{"Hostinfo": {"Hostname": "fixture", "OS": platform, "sshHostKeys": ["fixture"]},
+                   "Online": True, "StableID": "nFixture", **peer}],
+    }
+    assert view._peers(observed, "nMember") == [
+        {"name": "fixture", "os": platform, "availability": "online", "peer_id": "nFixture",
+         "dns_name": None, "setup_eligible": eligible},
+    ]
 
 
 @pytest.mark.parametrize("change", ["cached", "identity", "too_many"])
