@@ -92,6 +92,8 @@ def _peers(netmap, expected_node):
             or netmap.get("TKAEnabled") is True and not self_node.get("KeySignature")
             or type(peers) is not list or len(peers) > MAX_PEERS):
         raise AccessUnavailable("workspace_visibility_unknown")
+    self_user = self_node.get("User")
+    known_owner = type(self_user) is int and 0 < self_user < 2**63
     rows = []
     for peer in peers:
         if type(peer) is not dict:
@@ -113,7 +115,13 @@ def _peers(netmap, expected_node):
         ssh_keys = info.get("sshHostKeys")
         linux_ssh = (type(ssh_keys) is list and bool(ssh_keys)
                      and all(type(key) is str and bool(key.strip()) for key in ssh_keys))
-        setup_eligible = online is True and peer_id is not None and (os_name == "macOS" or linux_ssh)
+        # The native setup selector requires the same user and an untagged
+        # target. Native JSON omits Tags when the list is empty.
+        user = peer.get("User")
+        tags = peer.get("Tags", [])
+        same_owner = known_owner and type(user) is int and user == self_user
+        setup_eligible = (online is True and peer_id is not None and (os_name == "macOS" or linux_ssh)
+                          and same_owner and type(tags) is list and not tags)
         rows.append({"name": name, "os": os_name, "availability": availability,
                      "dns_name": dns_name, "peer_id": peer_id, "setup_eligible": setup_eligible})
     return sorted(rows, key=lambda row: (row["name"], row["os"], row["dns_name"] or "", row["peer_id"] or ""))
