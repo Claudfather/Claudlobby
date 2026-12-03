@@ -130,6 +130,7 @@ def config_document(config):
 def serve(config, socket_path, *, root=None):
     import uvicorn
     from ..plane.owner_read_entry import AttachmentEntryConfig, AttachmentReadEntry, WorkspaceReadEntry
+    from ..preinstall.workspace_holder_provisioning import InstalledHolder
 
     class EntryServer(uvicorn.Server):
         @contextmanager
@@ -143,7 +144,14 @@ def serve(config, socket_path, *, root=None):
                 for sig, handler in previous.items():
                     signal.signal(sig, handler)
 
-    app = AttachmentReadEntry(config, root) if type(config) is AttachmentEntryConfig else WorkspaceReadEntry(config)
+    if isinstance(config, InstalledHolder):
+        from ..plane.owner_managed_attachment import ManagedConsentEntry
+
+        app = ManagedConsentEntry(config)
+    elif type(config) is AttachmentEntryConfig:
+        app = AttachmentReadEntry(config, root)
+    else:
+        app = WorkspaceReadEntry(config)
     with private_listener(socket_path) as listener:
         server = EntryServer(uvicorn.Config(app, log_level="warning", access_log=False,
             proxy_headers=False, limit_concurrency=24, timeout_graceful_shutdown=5))
@@ -156,7 +164,7 @@ def serve(config, socket_path, *, root=None):
             raise OwnerServerConfigurationError("workspace read entry failed to start")
 
 
-def _installed_launcher_config(root, config_path):
+def _require_installed_launcher(root):
     from ..installation import read_installation
 
     directory = os.environ.get("CLAUDLOBBY_INSTALLATION")
@@ -165,9 +173,30 @@ def _installed_launcher_config(root, config_path):
     installation = read_installation(Path(directory))
     if (Path(root) != installation.data_root
             or os.environ.get("CLAUDLOBBY_ROOT") != str(installation.data_root)
-            or Path(sys.argv[0]).absolute() != installation.cli
-            or config_path != _installed_config_paths(installation.data_root)[0]):
+            or Path(sys.argv[0]).absolute() != installation.cli):
         raise ValueError
+
+
+def _entry_config(root, config_path, socket_path):
+    from ..preinstall.workspace_holder_provisioning import HOLDER_MANIFEST, load_installed_holder
+    from ..preinstall.workspace_trial_units import ENTRY_SOCKET
+
+    if root is not None:
+        _require_installed_launcher(root)
+    if config_path == HOLDER_MANIFEST:
+        if socket_path != ENTRY_SOCKET:
+            raise ValueError
+        return load_installed_holder()
+
+    if root is not None and config_path != _installed_config_paths(Path(root))[0]:
+        raise ValueError
+    config = load_config(config_path)
+    if root is not None:
+        from ..plane.owner_connector_observation import CONNECTOR_SOCKET
+
+        if getattr(config, "connector_socket", None) != str(CONNECTOR_SOCKET):
+            raise ValueError
+    return config
 
 
 def dispatch(args):
@@ -179,14 +208,7 @@ def dispatch(args):
     if any(getattr(args, key, None) for key in ("fleet", "seed", "json")):
         raise CommandFailure("invalid_argument", "workspace read entry uses only its explicit entry configuration")
     try:
-        if args.root is not None:
-            _installed_launcher_config(args.root, args.config)
-        config = load_config(args.config)
-        if args.root is not None:
-            from ..plane.owner_connector_observation import CONNECTOR_SOCKET
-
-            if config.connector_socket != str(CONNECTOR_SOCKET):
-                raise ValueError
+        config = _entry_config(args.root, args.config, args.socket)
     except (InstallationError, OSError, ValueError, RecursionError):
         raise CommandFailure("invalid_argument", "workspace read entry requires an exact owner-only configuration") from None
     except ImportError:

@@ -128,6 +128,7 @@ class CarrierStatus:
     tagged: bool
     pending_approval_sha256: str | None = field(repr=False)
     hostname: str
+    online: bool = field(default=False, compare=False)
 
 
 async def _carrier_status(dedicated, identity):
@@ -157,7 +158,7 @@ async def _carrier_status(dedicated, identity):
     tagged = live_tags == [CONNECTOR_TAG] or prefs.get("AdvertiseTags") == [CONNECTOR_TAG]
     pending_approval = hashlib.sha256(url.encode("ascii")).hexdigest() if url else None
     return CarrierStatus(identity, state, str(user) if stable else None, stable or None, node.get("Expired", False),
-                         tagged, pending_approval, prefs.get("Hostname", ""))
+                         tagged, pending_approval, prefs.get("Hostname", ""), node.get("Online") is True)
 
 
 def carrier_status():
@@ -237,7 +238,7 @@ async def _start_login(dedicated, *, carrier=False):
         await _stop(proc, kill=proc.returncode is None)
 
 
-async def _login_offer(dedicated, *, start, identity, carrier=False):
+async def _login_offer(dedicated, *, start, identity, carrier=False, before_start=None):
     from .owner_ingress import _CONTROL_URL
 
     check = await dedicated._bounded(lambda: dedicated._command("debug", "prefs"))
@@ -265,6 +266,10 @@ async def _login_offer(dedicated, *, start, identity, carrier=False):
         return "new", None
     if _login_socket_identity() != identity:
         raise AccessDenied("workspace_connector_socket_refused")
+    if before_start is not None:
+        before_start(identity)
+        if _login_socket_identity() != identity:
+            raise AccessDenied("workspace_connector_socket_refused")
     await _start_login(dedicated, carrier=carrier)
     state, url = await _login_offer(dedicated, start=False, identity=identity, carrier=carrier)
     if state == "new":
@@ -272,10 +277,11 @@ async def _login_offer(dedicated, *, start, identity, carrier=False):
     return state, url
 
 
-def connector_login_offer(*, start=False, carrier=False):
+def connector_login_offer(*, start=False, carrier=False, before_start=None):
     identity = _login_socket_identity()
     dedicated = NativePrincipalResolver(tailscale_binary=_BINARY, tailscale_socket=CONNECTOR_SOCKET)
-    result = asyncio.run(_login_offer(dedicated, start=start, identity=identity, carrier=carrier))
+    result = asyncio.run(_login_offer(dedicated, start=start, identity=identity, carrier=carrier,
+                                      before_start=before_start))
     if _login_socket_identity() != identity:
         raise AccessDenied("workspace_connector_socket_refused")
     return result

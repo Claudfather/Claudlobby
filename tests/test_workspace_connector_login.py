@@ -42,6 +42,17 @@ def test_fresh_login_requests_fixed_tag_and_returns_only_current_approval_url(mo
     assert asyncio.run(observed._login_offer(dedicated, start=True, identity="same")) == ("approval", URL)
 
 
+def test_managed_login_checks_native_socket_again_after_persisting_claim(monkeypatch):
+    identities = iter(("same", "replaced"))
+    monkeypatch.setattr(observed, "_login_socket_identity", lambda: next(identities))
+    monkeypatch.setattr(observed, "_start_login", lambda *_args, **_kwargs: pytest.fail("login dispatched"))
+    claimed = []
+    with pytest.raises(AccessDenied, match="workspace_connector_socket_refused"):
+        asyncio.run(observed._login_offer(Dedicated(), start=True, identity="same",
+                                          carrier=True, before_start=claimed.append))
+    assert claimed == ["same"]
+
+
 @pytest.mark.parametrize("dedicated", [
     Dedicated("NeedsLogin", "https://login.tailscale.com/a/fixture?q=unexpected", control=ORIGIN,
               tags=[observed.CONNECTOR_TAG]),
