@@ -62,6 +62,24 @@ async def _proof(ticket, expected, target):
     return verify_target_enrollment_ticket(ticket, keys, expected=expected, target=target)
 
 
+# Exclude the legacy Tailscale zone and common local namespaces from managed HTTPS.
+_PRIVATE_SUFFIXES = ("ts.net", "home.arpa", "local", "localhost", "localdomain", "internal", "lan", "onion")
+
+
+def _target_enrollment_origin(entry_origin, reserved_origins):
+    """Check audience shape before issuer verification, without using it to dial."""
+    if not _origin(entry_origin, False):
+        return False
+    url = urlsplit(entry_origin)
+    host = url.hostname
+    if url.port == 8443 and host.endswith(".ts.net"):
+        return True
+    return (url.port is None and len(host) <= 253 and "." in host
+            and host.rsplit(".", 1)[-1][0].isalpha()
+            and not any(host == suffix or host.endswith("." + suffix) for suffix in _PRIVATE_SUFFIXES)
+            and all(host != urlsplit(origin).hostname for origin in reserved_origins))
+
+
 def _scope(workspace, reference, ticket, binding, origin):
     import jwt
 
@@ -70,8 +88,7 @@ def _scope(workspace, reference, ticket, binding, origin):
     if type(audience) is not str or not audience.endswith(ENROLLMENT_PATH):
         raise AccessDenied("workspace_target_enrollment_unavailable")
     entry_origin = audience.removesuffix(ENROLLMENT_PATH)
-    if (not _origin(entry_origin, False) or urlsplit(entry_origin).port != 8443
-            or not urlsplit(entry_origin).hostname.endswith(".ts.net")):
+    if not _target_enrollment_origin(entry_origin, (binding.issuer, binding.operational_origin, origin)):
         raise AccessDenied("workspace_target_enrollment_unavailable")
     expected = ExpectedEntryTicket(**workspace, reference_id=reference["id"], revision=reference["revision"],
         operational_origin=binding.operational_origin, entry_origin=entry_origin)
