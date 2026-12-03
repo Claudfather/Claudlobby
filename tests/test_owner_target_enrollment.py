@@ -20,6 +20,7 @@ from tests.test_plane_workspace_assertion import profile
 
 PRIVATE = "https://host.example.ts.net"
 CARRIER = "https://carrier.example.ts.net:8443"
+MANAGED = "https://managed.workspace.example"
 
 
 @pytest.fixture
@@ -44,7 +45,8 @@ def candidate(connected_http, monkeypatch):
         return {"ticket": jwt.encode({**claim, **changes}, signing[0], algorithm="EdDSA",
                                     headers={"kid": signing[1]["kid"]}), "response": response}
 
-    async def keys(_, __):
+    async def keys(keyset, _):
+        assert keyset.url == binding.issuer + "/api/auth/jwks"
         return json.dumps({"keys": [signing[1]]}).encode()
 
     calls = []
@@ -61,13 +63,13 @@ def candidate(connected_http, monkeypatch):
     return SimpleNamespace(app=app, store=store, binding=binding, workspace=workspace, reference=reference,
                            peer=peer, signed=signed, body=claim, found=found, calls=calls, profile=profile)
 
-
-def test_normal_target_guide_stages_receipt_for_only_the_exact_member(candidate):
+@pytest.mark.parametrize("entry", [CARRIER, MANAGED])
+def test_normal_target_guide_stages_receipt_for_only_the_exact_member(candidate, entry):
     item = candidate
     c = item.store.connected().connector
     got = []
     channel = SimpleNamespace(approve=lambda action, scope, **_: got.append((action, scope)), check_cancel=lambda: None)
-    request = item.signed()
+    request = item.signed(aud=entry + ENROLLMENT_PATH)
     assert guide.inspect_target(item.store, item.workspace, item.profile) == {
         "state": "workspace_target_candidate", "host_uid": item.body["host_uid"],
         "binding_generation": item.body["binding_generation"], "binding_revision": item.body["binding_revision"]}
@@ -100,12 +102,53 @@ def test_normal_target_guide_stages_receipt_for_only_the_exact_member(candidate)
         assert post(client, "enrollment", {"ticket_sha256": digest}, extra=headers).status_code == 403
 
 
-@pytest.mark.parametrize("field", ["private_origin", "workspace_id", "reference_id", "host_uid", "binding_generation"])
-def test_target_enrollment_refuses_wrong_signed_selection(candidate, field):
+@pytest.mark.parametrize("entry", [CARRIER, MANAGED])
+@pytest.mark.parametrize("field", ["iss", "sub", "private_origin", "workspace_id", "reference_id", "host_uid", "binding_generation"])
+def test_target_enrollment_refuses_wrong_signed_selection(candidate, field, entry):
+    item = candidate
+    channel = SimpleNamespace(approve=lambda *_args, **_kwargs: pytest.fail("unexpected approval"))
+    request = item.signed(aud=entry + ENROLLMENT_PATH, **{field: str(uuid4())})
+    with pytest.raises(StdioRefused):
+        guide.enroll_target(item.store, channel, item.workspace, item.reference, request, item.profile)
+    assert not item.calls and item.store.connected().connector.status() is None
+
+
+@pytest.mark.parametrize("entry", [
+    "http://managed.workspace.example", MANAGED + ":443", MANAGED + ":8443", MANAGED + ".",
+    "https://Managed.workspace.example", "https://127.0.0.1", "https://[::1]", "https://localhost",
+    "https://holder.home.arpa", "https://holder.internal", "https://carrier.example.ts.net",
+    PRIVATE, "https://bad-.workspace.example", "https://workspace.12abc",
+])
+def test_target_enrollment_refuses_noncanonical_managed_audiences(candidate, entry):
     item = candidate
     channel = SimpleNamespace(approve=lambda *_args, **_kwargs: pytest.fail("unexpected approval"))
     with pytest.raises(StdioRefused):
-        guide.enroll_target(item.store, channel, item.workspace, item.reference, item.signed(**{field: str(uuid4())}), item.profile)
+        guide.enroll_target(item.store, channel, item.workspace, item.reference,
+                            item.signed(aud=entry + ENROLLMENT_PATH), item.profile)
+    assert not item.calls and item.store.connected().connector.status() is None
+
+
+@pytest.mark.parametrize("origin_key", ["issuer", "operational_origin"])
+def test_managed_audience_cannot_reuse_a_reserved_hostname(candidate, origin_key):
+    item = candidate
+    origin = getattr(item.binding, origin_key)
+    channel = SimpleNamespace(approve=lambda *_args, **_kwargs: pytest.fail("unexpected approval"))
+    with pytest.raises(StdioRefused):
+        guide.enroll_target(item.store, channel, item.workspace, item.reference,
+                            item.signed(aud=origin + ENROLLMENT_PATH), item.profile)
+    assert not item.calls and item.store.connected().connector.status() is None
+
+
+def test_target_enrollment_refuses_unsigned_audience_substitution(candidate):
+    item = candidate
+    request = item.signed(aud=MANAGED + ENROLLMENT_PATH)
+    header, _, signature = request["ticket"].split(".")
+    claims = {**item.body, "aud": "https://other.workspace.example" + ENROLLMENT_PATH}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    request["ticket"] = ".".join((header, payload, signature))
+    channel = SimpleNamespace(approve=lambda *_args, **_kwargs: pytest.fail("unexpected approval"))
+    with pytest.raises(StdioRefused):
+        guide.enroll_target(item.store, channel, item.workspace, item.reference, request, item.profile)
     assert not item.calls and item.store.connected().connector.status() is None
 
 
