@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from claudlobby.plane import owner_connector_observation, owner_managed_attachment as managed, workspace_membership as membership
 from claudlobby.plane.owner_connector_observation import CarrierStatus
+from claudlobby.preinstall.workspace_holder_provisioning import ManagedConsentConfig
 from tests.test_owner_workspace_attachment import carrier
 from tests.test_plane_workspace_assertion import profile
 
@@ -24,7 +25,7 @@ def _setup(carrier, monkeypatch):
     directory = root / "managed"
     directory.mkdir(mode=0o700)
     origin = "https://dedicated.example.test"
-    config = managed.ManagedConsentConfig(**workspace, operational_origin=policy.operational_origin, entry_origin=origin)
+    config = ManagedConsentConfig(**workspace, operational_origin=policy.operational_origin, entry_origin=origin)
     monkeypatch.setattr(managed, "CONNECTOR_STATE", directory)
     for module in (managed, owner_connector_observation):
         monkeypatch.setattr(module, "_BINARY", sys.executable)

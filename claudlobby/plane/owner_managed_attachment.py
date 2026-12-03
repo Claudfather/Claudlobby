@@ -10,7 +10,6 @@ from starlette.responses import JSONResponse
 
 from ..commands.owner_stdio import StdioRefused
 from ..commands.owner_workspace_attachment import _candidate, _json, _persist
-from ..preinstall.workspace_holder_provisioning import ManagedConsentConfig as ManagedConsentConfig
 from ..preinstall.workspace_trial_units import CONNECTOR_STATE
 from .owner_access import AccessDenied, AccessUnavailable
 from .owner_connector_observation import CONNECTOR_SOCKET, _BINARY, carrier_status, connector_login_offer
@@ -54,7 +53,8 @@ class _ManagedAttachmentRead(AttachmentReadEntry):
         self.entry = entry
 
     def _attachment_record(self):
-        self.entry.require_custody()
+        # The outer entry checks custody before dispatch. Delegated handlers
+        # re-read the receipt instead of holding a snapshot across issuer requests.
         state = self.entry.record()
         if (state is None or state["workspace"] != asdict(self.config.ticket)
                 or state.get("invalidated") or not state.get("receipt")):
@@ -98,7 +98,7 @@ class ManagedConsentEntry:
             if claim is not None:
                 if claim["daemon"] != list(status.daemon):
                     raise AccessDenied(_DENIED)
-                self._invalidate_changed_approval(claim, status.pending_approval_sha256)
+                self._invalidate_changed_approval(claim, claim["approval_sha256"], status.pending_approval_sha256)
             return status
 
         self.require_custody()
@@ -114,6 +114,7 @@ class ManagedConsentEntry:
             latest = await asyncio.to_thread(observe)
             if latest != status:
                 raise AccessDenied(_DENIED)
+            # CarrierStatus equality excludes the volatile online flag.
             if not latest.online:
                 raise AccessUnavailable(_UNAVAILABLE)
         self.require_custody()
@@ -123,7 +124,10 @@ class ManagedConsentEntry:
             if _private_directory(self.directory) != self.directory_identity:
                 raise AccessDenied(_DENIED)
             state = _json(self.path)
-            self.config.require_scope(ExpectedAttachment(**state["workspace"]))
+            expected = ExpectedAttachment(**state["workspace"])
+            if (any(getattr(expected, key) != value for key, value in self.config.workspace.items())
+                    or (expected.issuer, expected.operational_origin, expected.entry_origin) != self.config.origins):
+                raise AccessDenied(_DENIED)
             return state
         except FileNotFoundError:
             return None
@@ -161,8 +165,7 @@ class ManagedConsentEntry:
         _persist(self.path, {**state, "receipt": {"binding": binding, **challenge}})
         return 200, {"state": "staged"}
 
-    def _invalidate_changed_approval(self, state, *observations):
-        witness = state["approval_sha256"]
+    def _invalidate_changed_approval(self, state, witness, *observations):
         if witness and any(digest and not hmac.compare_digest(witness, digest) for digest in observations):
             _persist(self.path, {**state, "invalidated": True})
             raise AccessDenied(_DENIED)
@@ -174,7 +177,7 @@ class ManagedConsentEntry:
         self.require_custody()
         status = carrier_status()
         if state is not None and not state.get("receipt") and state["daemon"] == list(status.daemon):
-            self._invalidate_changed_approval(state, status.pending_approval_sha256)
+            self._invalidate_changed_approval(state, state["approval_sha256"], status.pending_approval_sha256)
         if status.tagged or status.expired:
             raise AccessDenied(_DENIED)
         started_offer = None
@@ -210,12 +213,9 @@ class ManagedConsentEntry:
         if latest.daemon != status.daemon:
             raise AccessDenied(_DENIED)
         digest = _digest(approval) if disposition == "approval" and approval is not None else None
-        self._invalidate_changed_approval(state, digest, latest.pending_approval_sha256)
-        if started_offer is not None and digest is not None and any(
-                observed and not hmac.compare_digest(digest, observed)
-                for observed in (status.pending_approval_sha256, latest.pending_approval_sha256)):
-            _persist(self.path, {**state, "invalidated": True})
-            raise AccessDenied(_DENIED)
+        witness = digest if started_offer is not None else state["approval_sha256"]
+        self._invalidate_changed_approval(state, witness, digest, status.pending_approval_sha256,
+                                          latest.pending_approval_sha256)
         if latest.tagged or latest.expired:
             raise AccessDenied(_DENIED)
         deadline.require_live()
@@ -251,10 +251,10 @@ class ManagedConsentEntry:
                 status, data = await self._enroll(scope, receive, length)
             else:
                 self.require_custody()
-                state = self.record()
-                if state is None or state.get("invalidated") or not state.get("receipt"):
-                    raise AccessDenied(_DENIED)
                 if self.reader is None:
+                    state = self.record()
+                    if state is None or state.get("invalidated") or not state.get("receipt"):
+                        raise AccessDenied(_DENIED)
                     self.reader = _ManagedAttachmentRead(self, ExpectedAttachment(**state["workspace"]))
                 return await self.reader(scope, receive, send)
         except (AccessDenied, AssertionRefused, InvalidRequest, ValueError, RecursionError):

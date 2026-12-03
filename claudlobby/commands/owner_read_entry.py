@@ -184,6 +184,9 @@ def _entry_config(root, config_path, socket_path):
     if root is not None:
         _require_installed_launcher(root)
     if config_path == HOLDER_MANIFEST:
+        # The application service may use the package CLI without an installed
+        # Git launcher. Its authority comes from the fixed root-owned manifest
+        # and the reserved service identity, independent of a customer root.
         if socket_path != ENTRY_SOCKET:
             raise ValueError
         return load_installed_holder()
