@@ -1063,23 +1063,25 @@ def trial_config(selection, dns):
                     "trial_config_refused")
             raw = stream.read(8193)
         config = decode(raw)
-        require(len(raw) <= 8192 and type(config) is dict and set(config) == {
-                "issuer", "subject", "workspace_id", "reference_id", "revision", "operational_origin",
-                "entry_origin", "private_origin", "host_uid", "binding_generation", "connector_socket"}
-                and config["private_origin"] == "https://" + dns
+        common = {"issuer", "subject", "workspace_id", "operational_origin", "entry_origin", "connector_socket"}
+        attachment = type(config) is dict and set(config) == common | {
+            "attachment_id", "attachment_generation", "previous_attachment_generation"}
+        target = type(config) is dict and set(config) == common | {
+            "reference_id", "revision", "private_origin", "host_uid", "binding_generation"}
+        require(len(raw) <= 8192 and (attachment or target and config["private_origin"] == "https://" + dns)
                 and config["entry_origin"] == "https://" + dns + ":8443"
                 and config["connector_socket"] == f"/run/{CONNECTOR}/tailscaled.sock", "trial_config_refused")
         origin = config["operational_origin"]
         require(type(origin) is str and re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?", origin),
                 "trial_config_refused")
-        return hashlib.sha256(raw).hexdigest(), origin
+        return hashlib.sha256(raw).hexdigest(), origin, attachment
     finally:
         os.close(directory)
 
 
 def trial_entry_responds(selection, proposal):
     """Test the existing no-data preflight on the current verified unit process."""
-    config_digest, origin = trial_config(selection, proposal["binding"]["dns"])
+    config_digest, origin, attachment = trial_config(selection, proposal["binding"]["dns"])
     if config_digest != proposal["config_sha256"]:
         return False
     name = ENTRY + ".service"
@@ -1101,14 +1103,22 @@ def trial_entry_responds(selection, proposal):
         actual_pid, uid, _gid = struct.unpack("3i", peer)
         if (actual_pid, uid) != (int(pid), selection["uid"]):
             return False
-        connection.request("OPTIONS", "/api/owner/connected/challenge", headers={
-            "Host": proposal["binding"]["dns"] + ":8443",
-            "Origin": origin, "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "content-type,x-claudlobby-owner,x-claudlobby-workspace-access",
-        })
-        response = connection.getresponse()
-        if response.status != 204 or response.getheader("Access-Control-Allow-Origin") != origin:
-            return False
+        if attachment:
+            connection.request("POST", "/api/workspace-entry/enrollment", body=b"", headers={
+                "Host": proposal["binding"]["dns"] + ":8443"})
+            response = connection.getresponse()
+            if (response.status != 403 or response.getheader("Cache-Control") != "private, no-store"
+                    or response.read(65) != b'{"state":"denied"}'):
+                return False
+        else:
+            connection.request("OPTIONS", "/api/owner/connected/challenge", headers={
+                "Host": proposal["binding"]["dns"] + ":8443",
+                "Origin": origin, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,x-claudlobby-owner,x-claudlobby-workspace-access",
+            })
+            response = connection.getresponse()
+            if response.status != 204 or response.getheader("Access-Control-Allow-Origin") != origin:
+                return False
     except (OSError, http.client.HTTPException):
         return False
     finally:
@@ -1166,7 +1176,7 @@ def inspect_trial(kind, selection, api):
         require(units[CONNECTOR + ".service"] and unit_state(CONNECTOR + ".service").get("ActiveState") == "active",
                 "trial_connector_not_running")
         try:
-            result["config_sha256"], _ = trial_config(selection, bound["dns"])
+            result["config_sha256"], _, _ = trial_config(selection, bound["dns"])
         except (OSError, ValueError):
             raise Refusal("trial_config_refused") from None
     return result

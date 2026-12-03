@@ -15,8 +15,9 @@ from ..plane.owner_server import OwnerServerConfigurationError, private_listener
 
 
 def load_config(path, *, _expected_links=1):
-    from ..plane.owner_read_entry import ExpectedEntryTicket, WorkspaceReadEntryConfig
+    from ..plane.owner_read_entry import AttachmentEntryConfig, ExpectedEntryTicket, WorkspaceReadEntryConfig
     from ..plane.workspace_assertion import _unique_object
+    from ..plane.workspace_entry_assertion import ExpectedAttachment
 
     if not path.is_absolute():
         raise ValueError
@@ -30,6 +31,11 @@ def load_config(path, *, _expected_links=1):
     if len(raw) > 8192:
         raise ValueError
     value = json.loads(raw, object_pairs_hook=_unique_object)
+    if type(value) is dict and "attachment_id" in value:
+        names = {field.name for field in fields(ExpectedAttachment)}
+        if set(value) != names | {"connector_socket"}:
+            raise ValueError
+        return AttachmentEntryConfig(ExpectedAttachment(**{key: value[key] for key in names}), value["connector_socket"])
     ticket_fields = {field.name for field in fields(ExpectedEntryTicket)}
     private_fields = {"private_origin", "host_uid", "binding_generation"}
     required = ticket_fields | private_fields
@@ -121,9 +127,9 @@ def config_document(config):
     return {**ticket, **values}
 
 
-def serve(config, socket_path):
+def serve(config, socket_path, *, root=None):
     import uvicorn
-    from ..plane.owner_read_entry import WorkspaceReadEntry
+    from ..plane.owner_read_entry import AttachmentEntryConfig, AttachmentReadEntry, WorkspaceReadEntry
 
     class EntryServer(uvicorn.Server):
         @contextmanager
@@ -137,7 +143,7 @@ def serve(config, socket_path):
                 for sig, handler in previous.items():
                     signal.signal(sig, handler)
 
-    app = WorkspaceReadEntry(config)
+    app = AttachmentReadEntry(config, root) if type(config) is AttachmentEntryConfig else WorkspaceReadEntry(config)
     with private_listener(socket_path) as listener:
         server = EntryServer(uvicorn.Config(app, log_level="warning", access_log=False,
             proxy_headers=False, limit_concurrency=24, timeout_graceful_shutdown=5))
@@ -186,7 +192,13 @@ def dispatch(args):
     except ImportError:
         raise CommandFailure("unavailable", "workspace read entry requires the optional [plane-ui] dependencies") from None
     try:
-        serve(config, args.socket)
+        from ..plane.owner_read_entry import AttachmentEntryConfig
+        if type(config) is AttachmentEntryConfig:
+            if args.root is None:
+                raise ValueError
+            serve(config, args.socket, root=Path(args.root))
+        else:
+            serve(config, args.socket)
     except ImportError:
         raise CommandFailure("unavailable", "workspace read entry requires the optional [plane-ui] dependencies") from None
     except (OSError, ValueError):

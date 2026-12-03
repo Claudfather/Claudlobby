@@ -20,9 +20,12 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,8 +75,21 @@ def user_scope():
         pytest.skip(f"no systemd user manager to make a scope: {probe.stderr.strip()[:200]}")
 
 
+@pytest.fixture(scope="session")
+def stub_chromium(tmp_path_factory) -> str:
+    """What the stub browsers run under. The runner tells a browser by its executable
+    (/proc/PID/exe), so on Linux this is a copy of the system's python3 named chromium;
+    elsewhere python3 itself."""
+    if not LINUX:
+        return "python3"
+    src = Path("/usr/bin/python3") if Path("/usr/bin/python3").exists() else Path(shutil.which("python3"))
+    path = tmp_path_factory.mktemp("stub-browser") / "chromium"
+    shutil.copy2(src.resolve(), path)
+    return str(path)
+
+
 @pytest.fixture()
-def rs(tmp_path):
+def rs(tmp_path, stub_chromium):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "cross").write_text(CROSS)
@@ -93,7 +109,9 @@ def rs(tmp_path):
         FLEET_NAME="testfleet",
         BOT_ID="alpha",
         STUB_DIR=tmp_path,
+        STUB_CHROMIUM=stub_chromium,
         PLANE_EMIT_DISABLED="1",
+        HEAVY_SLOT_POLICY_ROOT=tmp_path / "policy-root",
         TZ="UTC",
     )
     for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):  # the user's own manager makes the scope
@@ -714,16 +732,19 @@ def test_a_render_record_it_cannot_read_refuses(rs, text):
 
 
 # --- what a render reaches ------------------------------------------------------
-# A render reaches only its page's own host: the profile composes the browser's
-# command line with its background networking off and every other host mapped to
-# nothing, whatever the caller passed, and refuses a browser run whose page it cannot
-# tell. A script starts a browser of its own and is not yet held: it runs as given,
+# A render reaches only its page's own origin: the profile composes the browser's
+# command line with its background networking off and every connection pointed at the
+# run's proxy, whatever the caller passed, and refuses a browser run whose page it
+# cannot tell. A script starts a browser of its own and is not kept to it: it runs as given,
 # reach "open". None of these starts a scope: a composition is a function, a refusal
 # comes before the slot, and a systemd-run that cannot make a scope still shows the
 # command the keeper would have started.
 
 hs_page = load_lib_module("heavy-slot")
 PAGE_MAP = "--host-resolver-rules=MAP * ^NOTFOUND"
+PORT = 41000  # a proxy port, for a composition
+PROXY_MAP = PAGE_MAP + ", EXCLUDE 127.0.0.1"
+PROXY = [f"--proxy-server=http://127.0.0.1:{PORT}", "--proxy-bypass-list=<-loopback>"]
 # a systemd-run that records what it was asked to start and makes no scope
 FAKE_SCOPE = """#!/bin/sh
 printf '%s\\n' "$@" > "$STUB_DIR/systemd-run-argv"
@@ -731,13 +752,28 @@ echo 'Failed to connect to bus: No medium found' >&2
 exit 1
 """
 # a browser that records the command line it was given
-STUB_BROWSER = """#!/bin/sh
+STUB_BROWSER = """#!/bin/bash
 printf '%s\\n' "$@" > "$STUB_DIR/browser-argv"
+exec -a chromium "$STUB_CHROMIUM" -I -c 'import time; time.sleep(1)' "$@"
 """
 
 
 def _composed(*argv: str, allow: str = None):
-    return hs_page.compose_render(list(argv), allow)
+    return hs_page.compose_render(list(argv), allow, PORT)[:3]
+
+
+def _origins(*argv: str, allow: str = None) -> list:
+    return hs_page.compose_render(list(argv), allow, PORT)[3]
+
+
+def _proxy_port(argv: list) -> int:
+    (word,) = _switches(argv, "--proxy-server")
+    return int(word.rsplit(":", 1)[1])
+
+
+def _proxy_host(argv: list) -> str:
+    (word,) = _switches(argv, "--proxy-server")
+    return word.split("//", 1)[1].rsplit(":", 1)[0]
 
 
 def _switches(out: list, name: str) -> list:
@@ -767,16 +803,21 @@ def _wrapper(rs, *args: str) -> subprocess.CompletedProcess:
                           timeout=60)
 
 
-def test_a_page_on_a_host_reaches_that_host_and_nothing_else():
+def test_a_page_reaches_its_origin_through_the_run_s_proxy_and_nothing_else():
     out, reach, dropped = _composed("chromium", "--headless", "--dump-dom",
                                     "http://127.0.0.1:8000/p")
-    assert reach == "page-host" and dropped == []
+    assert reach == "page-origin" and dropped == []
     assert out[:4] == ["chromium", "--headless", "--dump-dom", "http://127.0.0.1:8000/p"]
-    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE 127.0.0.1"]
+    assert _switches(out, "--host-resolver-rules") == [PROXY_MAP]
+    assert [w for w in out if w.startswith("--proxy-")] == PROXY
+    assert "--no-proxy-server" not in out
     for flag in hs_page.RENDER_QUIET:
-        assert out.count(flag) == 1, flag
+        assert out.count(flag) == (flag != "--no-proxy-server"), flag
     (features,) = _switches(out, "--disable-features")
     assert set(features.split("=", 1)[1].split(",")) == set(hs_page.RENDER_DISABLED_FEATURES)
+    assert _origins("chromium", "http://127.0.0.1:8000/p") == [("http", "127.0.0.1", 8000)]
+    with pytest.raises(ValueError):  # a page render needs its proxy's port
+        hs_page.compose_render(["chromium", "http://127.0.0.1:8000/p"])
 
 
 def test_the_profile_s_switches_hold_whatever_the_caller_passes():
@@ -786,13 +827,16 @@ def test_the_profile_s_switches_hold_whatever_the_caller_passes():
     out, reach, dropped = _composed(
         "chromium", "--host-resolver-rules=MAP * 192.0.2.1", "-host-rules=MAP * 192.0.2.1",
         "--force-webrtc-ip-handling-policy=default", "--webrtc-ip-handling-policy=default",
-        "--disable-features=Foo,Translate",
+        "--disable-features=Foo,Translate", "--no-proxy-server", "--proxy-pac-url=data:,x",
+        "--proxy-auto-detect", "--proxy-server=http://192.0.2.1:3128", "--proxy-bypass-list=*",
         "--disable-background-networking", "--enable-features=MediaRouter",
         "https://example.com/")
-    assert reach == "page-host"
+    assert reach == "page-origin"
     assert dropped == ["force-webrtc-ip-handling-policy", "host-resolver-rules", "host-rules",
-                       "webrtc-ip-handling-policy"]
-    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+                       "no-proxy-server", "proxy-auto-detect", "proxy-bypass-list",
+                       "proxy-pac-url", "proxy-server", "webrtc-ip-handling-policy"]
+    assert _switches(out, "--host-resolver-rules") == [PROXY_MAP]
+    assert [w for w in out if w.startswith(("--proxy-", "--no-proxy"))] == PROXY
     assert not [w for w in out if w.split("=", 1)[0] in ("-host-rules", "--host-rules")]
     for policy in ("--webrtc-ip-handling-policy", "--force-webrtc-ip-handling-policy"):
         assert _switches(out, policy) == [policy + "=disable_non_proxied_udp"]
@@ -805,10 +849,32 @@ def test_the_profile_s_switches_hold_whatever_the_caller_passes():
     assert "--enable-features=MediaRouter" in out
 
 
+def test_the_browser_s_own_startup_requests_are_turned_off():
+    """Chromium 147 starts requests of its own at startup: the network time, AI
+    Mode's eligibility check, a preconnect to the default search engine and the
+    account reconcilor's account list. A render's browser starts with each off."""
+    out, _, dropped = _composed("chromium", "--headless", "--dump-dom",
+                                "http://127.0.0.1:8000/p")
+    assert dropped == []
+    (features,) = _switches(out, "--disable-features")
+    names = features.split("=", 1)[1].split(",")
+    for name in ("NetworkTimeServiceQuerying", "AimEnabled", "PreconnectToSearch"):
+        assert names.count(name) == 1, name
+    assert _switches(out, "--allow-browser-signin") == ["--allow-browser-signin=false"]
+
+
+def test_a_caller_s_browser_sign_in_switch_is_dropped():
+    out, _, dropped = _composed("chromium", "--allow-browser-signin=true",
+                                "https://example.com/")
+    assert dropped == ["allow-browser-signin"]
+    assert _switches(out, "--allow-browser-signin") == ["--allow-browser-signin=false"]
+
+
 def test_the_profile_s_switches_go_before_a_switch_terminator():
     out, _, _ = _composed("chromium", "--headless", "--", "https://example.com/")
     assert out[-2:] == ["--", "https://example.com/"]
-    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+    assert _switches(out, "--host-resolver-rules") == [PROXY_MAP]
+    assert out.index(PROXY[0]) < out.index("--")
 
 
 @pytest.mark.parametrize("head", [["timeout", "-k", "10", "90"], ["env", "LANG=C"],
@@ -818,23 +884,32 @@ def test_a_runner_in_front_of_the_browser_stays_in_front(head):
                               "https://example.com/")
     assert out[:len(head) + 3] == [*head, "/opt/browser/chromium", "--headless",
                                    "https://example.com/"]
-    assert reach == "page-host"
+    assert reach == "page-origin"
 
 
-@pytest.mark.parametrize("page, rules, reach", [
-    ("https://Example.COM:8443/x", ", EXCLUDE example.com", "page-host"),
-    ("http://[::1]:9/", ", EXCLUDE ::1", "page-host"),
-    ("http://localhost:3000/", ", EXCLUDE localhost", "page-host"),
-    ("file:///srv/page.html", "", "no-host"),
-    ("file://localhost/srv/page.html", "", "no-host"),
-    ("/srv/a page.html", "", "no-host"),
-    ("data:text/html,<p>a page</p>", "", "no-host"),
-    ("about:blank", "", "no-host"),
+@pytest.mark.parametrize("page, origin", [
+    ("https://Example.COM:8443/x", ("https", "example.com", 8443)),
+    ("https://example.com/", ("https", "example.com", 443)),
+    ("http://example.com/", ("http", "example.com", 80)),
+    ("http://example.com:080/", ("http", "example.com", 80)),
+    ("http://[::1]:9/", ("http", "::1", 9)),
+    ("http://localhost:3000/", ("http", "localhost", 3000)),
+    ("file:///srv/page.html", None),
+    ("file://localhost/srv/page.html", None),
+    ("/srv/a page.html", None),
+    ("data:text/html,<p>a page</p>", None),
+    ("about:blank", None),
 ])
-def test_the_page_names_what_the_render_reaches(page, rules, reach):
+def test_the_page_names_the_origin_the_render_reaches(page, origin):
     out, got, _ = _composed("chromium", "--headless", page)
-    assert got == reach and _switches(out, "--host-resolver-rules") == [PAGE_MAP + rules]
     assert page in out
+    if origin is None:  # no origin, no proxy: every host maps to nothing
+        assert got == "no-host" and _origins("chromium", page) == []
+        assert _switches(out, "--host-resolver-rules") == [PAGE_MAP]
+        assert "--no-proxy-server" in out and not _switches(out, "--proxy-server")
+    else:
+        assert got == "page-origin" and _origins("chromium", page) == [origin]
+        assert _switches(out, "--host-resolver-rules") == [PROXY_MAP]
 
 
 @pytest.mark.parametrize("argv, why", [
@@ -849,6 +924,7 @@ def test_the_page_names_what_the_render_reaches(page, rules, reach):
     (["chromium", "https://user:pw@example.com/"], "page"),
     (["chromium", "https://example.com\\@example.org/"], "page"),
     (["chromium", "https://example.com:99999/"], "page"),
+    (["chromium", "http://127.0.0.1:0/"], "page"),
     (["chromium", "file://example.org/srv/page.html"], "page"),
     (["chromium", "https://127.1/"], "host"),
     (["chromium", "https://bücher.example/"], "host"),
@@ -861,25 +937,46 @@ def test_a_render_it_cannot_hold_to_its_page_is_refused(argv, why):
     assert refused.value.why == why, str(refused.value)
 
 
-def test_one_more_host_is_allowed_for_the_run():
-    out, reach, _ = _composed("chromium", "https://example.com/", allow="CDN.example.net")
-    assert reach == "page-host+allow"
-    assert _switches(out, "--host-resolver-rules") == [
-        PAGE_MAP + ", EXCLUDE example.com, EXCLUDE cdn.example.net"]
-    out, reach, _ = _composed("chromium", "https://example.com/", allow="example.com")
-    assert reach == "page-host"
-    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+@pytest.mark.parametrize("allow, more, reach", [
+    ("https://CDN.example.net", [("https", "cdn.example.net", 443)], "page-origin+allow"),
+    ("https://cdn.example.net/", [("https", "cdn.example.net", 443)], "page-origin+allow"),
+    ("http://cdn.example.net:8080", [("http", "cdn.example.net", 8080)], "page-origin+allow"),
+    ("https://[::1]:8443", [("https", "::1", 8443)], "page-origin+allow"),
+    ("https://example.com", [], "page-origin"),  # the page's own origin
+    ("https://example.com:443", [], "page-origin"),
+    # a bare host: its two default origins, and no other port
+    ("cdn.example.net", [("https", "cdn.example.net", 443), ("http", "cdn.example.net", 80)],
+     "page-origin+allow"),
+    ("example.com", [("http", "example.com", 80)], "page-origin+allow"),
+])
+def test_one_more_origin_is_allowed_for_the_run(allow, more, reach):
+    out, got, _ = _composed("chromium", "https://example.com/", allow=allow)
+    assert got == reach
+    assert _origins("chromium", "https://example.com/", allow=allow) == [
+        ("https", "example.com", 443), *more]
+    assert _switches(out, "--host-resolver-rules") == [PROXY_MAP]
 
 
 @pytest.mark.parametrize("page, allow, why", [
     ("file:///srv/page.html", "example.com", "allow"),
-    ("about:blank", "example.com", "allow"),
+    ("about:blank", "https://example.com", "allow"),
     ("https://example.com/", "*.example.net", "host"),
-    ("https://example.com/", "https://example.net", "host"),
     ("https://example.com/", "example.net:443", "host"),
     ("https://example.com/", "", "host"),
+    ("https://example.com/", "ftp://example.net", "allow"),
+    ("https://example.com/", "wss://example.net", "allow"),
+    ("https://example.com/", "https://example.net/path", "allow"),
+    ("https://example.com/", "https://example.net/?q=1", "allow"),
+    ("https://example.com/", "https://example.net?", "allow"),
+    ("https://example.com/", "https://example.net#top", "allow"),
+    ("https://example.com/", "https://user:pw@example.net", "allow"),
+    ("https://example.com/", "https://example.net:0", "allow"),
+    ("https://example.com/", "https://example.net:99999", "allow"),
+    ("https://example.com/", "https://", "allow"),
+    ("https://example.com/", "https://exa mple.net", "allow"),
+    ("https://example.com/", "https://under_score.example", "host"),
 ])
-def test_an_allow_names_one_host_for_a_page_that_reaches_one(page, allow, why):
+def test_an_allow_names_one_origin_for_a_page_that_reaches_one(page, allow, why):
     with pytest.raises(hs_page.RenderRefused) as refused:
         hs_page.compose_render(["chromium", page], allow)
     assert refused.value.why == why, str(refused.value)
@@ -889,6 +986,7 @@ def test_a_browser_that_opens_no_page_reaches_no_host():
     """A version read opens no page: it is held to no host, and takes no allow."""
     out, reach, _ = _composed("chromium", "--version")
     assert reach == "no-host" and _switches(out, "--host-resolver-rules") == [PAGE_MAP]
+    assert "--no-proxy-server" in out and not _switches(out, "--proxy-server")
     with pytest.raises(hs_page.RenderRefused) as refused:
         hs_page.compose_render(["chromium", "--version"], "example.com")
     assert refused.value.why == "allow"
@@ -897,10 +995,10 @@ def test_a_browser_that_opens_no_page_reaches_no_host():
 @pytest.mark.parametrize("argv", [["node", "render.mjs", "https://example.com/"],
                                   ["sh", "-c", "chromium --headless https://example.com/"],
                                   ["python3", "-I", "render.py"]])
-def test_a_script_is_not_yet_held_to_its_page(argv):
+def test_a_script_is_not_kept_to_its_page(argv):
     """A script starts a browser of its own, which the profile cannot compose: it runs
     as given and is recorded as open, and an allow, which it could not use, is refused."""
-    assert hs_page.compose_render(argv) == (argv, "open", [])
+    assert hs_page.compose_render(argv) == (argv, "open", [], [])
     with pytest.raises(hs_page.RenderRefused) as refused:
         hs_page.compose_render(argv, "example.com")
     assert refused.value.why == "allow"
@@ -914,9 +1012,9 @@ def test_a_caller_s_own_host_map_never_outlasts_the_profile_s():
             "--host-resolver-rules=MAP * 127.0.0.1", "--window-size=1280,800",
             "--screenshot=/srv/out.png", "https://example.com/"]
     out, reach, dropped = _composed(*argv)
-    assert reach == "page-host" and dropped == ["host-resolver-rules"]
+    assert reach == "page-origin" and dropped == ["host-resolver-rules"]
     passed_on = _launcher_order(out)
-    assert _switches(passed_on, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE example.com"]
+    assert _switches(passed_on, "--host-resolver-rules") == [PROXY_MAP]
     # without the drop, the caller's copy would be the last one, and the one kept
     naive = _launcher_order(argv + ["--host-resolver-rules=" + PAGE_MAP[22:]])
     assert _switches(naive, "--host-resolver-rules")[-1] == "--host-resolver-rules=MAP * 127.0.0.1"
@@ -938,7 +1036,7 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
     argv = ["node", "render.mjs", "https://example.com/"]
     r = _render(rs, *argv)
     assert r.returncode == 2, r.stderr  # the stub makes no scope
-    assert "does not yet hold to its page" in r.stderr and "reach: open" in r.stderr, r.stderr
+    assert "does not hold to its page" in r.stderr and "reach: open" in r.stderr, r.stderr
     given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
     assert given[given.index("_keep") + 6:] == argv
     (acquired,) = _of(rs, "heavy_slot_acquired")
@@ -963,34 +1061,41 @@ def test_the_scope_is_asked_to_start_the_composed_command(rs):
     _stub(rs, "systemd-run", FAKE_SCOPE)
     argv = ["chromium", "--headless", "--host-resolver-rules=MAP * 192.0.2.1", "--dump-dom",
             "http://127.0.0.1:8000/p"]
-    r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "cdn.example.net", "--", *argv)
+    r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "http://127.0.0.2:8001", "--",
+                 *argv)
     assert r.returncode == 2, r.stderr
     assert "sets --host-resolver-rules itself" in r.stderr, r.stderr
     given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
     keep = given.index("_keep")
     assert given[keep + 5] == "--"
-    assert given[keep + 6:] == hs_page.compose_render(argv, "cdn.example.net")[0]
+    port, host = _proxy_port(given[keep + 6:]), _proxy_host(given[keep + 6:])
+    assert host.startswith("127.") and host != "127.0.0.1", host
+    assert given[keep + 6:] == hs_page.compose_render(argv, "http://127.0.0.2:8001", port, host)[0]
     (acquired,) = _of(rs, "heavy_slot_acquired")
-    assert acquired["reach"] == "page-host+allow" and _record(rs)["reach"] == "page-host+allow"
+    assert acquired["reach"] == "page-origin+allow" and _record(rs)["reach"] == "page-origin+allow"
+    assert _record(rs)["proxy"]["origins"] == ["http://127.0.0.1:8000", "http://127.0.0.2:8001"]
 
 
 def test_a_browser_through_plain_run_is_held_to_its_page(rs):
     """The hook sends a browser command typed in Bash through plain run, and it is
     held to its page there as a render is."""
     _stub(rs, "chromium", STUB_BROWSER)
-    argv = ["chromium", "--headless", "--screenshot=out.png", "https://example.com/"]
+    argv = ["chromium", "--headless", "--screenshot=out.png", "https://127.0.0.1:8443/"]
     r = _wrapper(rs, "run", "--", *argv)
     assert r.returncode == 0, r.stderr
     given = (rs.tmp / "browser-argv").read_text().splitlines()
-    assert ["chromium", *given] == hs_page.compose_render(argv)[0]
+    host = _proxy_host(given)
+    assert (host.startswith("127.") and host != "127.0.0.1") if LINUX else host == "127.0.0.1", host
+    assert ["chromium", *given] == hs_page.compose_render(argv, None, _proxy_port(given), host)[0]
     (acquired,) = _of(rs, "heavy_slot_acquired")
-    assert acquired["reach"] == "page-host"
-    # a version read opens no page: it runs, held to no host
+    assert acquired["reach"] == "page-origin"
+    # a version read opens no page: it runs, kept to no host, with no proxy
     r = _wrapper(rs, "run", "--", "chromium", "--version")
     assert r.returncode == 0, r.stderr
     given = (rs.tmp / "browser-argv").read_text().splitlines()
     assert given[0] == "--version" and _switches(given, "--host-resolver-rules") == [PAGE_MAP]
-    assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-host", "no-host"]
+    assert "--no-proxy-server" in given
+    assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-origin", "no-host"]
 
 
 # --- what a render's processes may gain -------------------------------------------
@@ -1128,3 +1233,550 @@ def test_a_sandboxed_chromium_the_keeper_starts_still_renders(tmp_path):
         return
     pytest.skip("no Chromium here renders with its sandbox on even without the keeper: "
                 + "; ".join(why))
+
+
+# --- the run's proxy --------------------------------------------------------------
+# A page render's browser connects only through the proxy its runner starts for the
+# run. Here a stub browser (a script run under the browser's name, as a browser that a
+# wrapper script starts is once the wrapper has replaced itself with it) asks that
+# proxy for pages, as a browser does, from page servers of the test's own. Plain run
+# runs it with no scope; the render profile runs it in its scope where the host can
+# make one.
+
+STUB_PY = r"""
+import json, os, signal, socket, sys, time
+args = sys.argv[1:]
+out = os.environ.get("STUB_OUT") or os.environ["STUB_DIR"]
+said = {"argv": args, "env": sorted(os.environ), "fetched": {}, "socket_fds": None}
+if os.path.isdir("/proc/self/fd"):
+    fds = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink("/proc/self/fd/" + fd).startswith("socket:"):
+                fds.append(fd)
+        except OSError:
+            pass
+    said["socket_fds"] = fds
+proxy = [a.split("=", 1)[1] for a in args if a.startswith("--proxy-server=")]
+for url in os.environ.get("STUB_FETCH", "").split():
+    host, port = proxy[-1][len("http://"):].rsplit(":", 1)
+    with socket.create_connection((host, int(port)), timeout=10) as s:
+        s.sendall(("GET " + url + " HTTP/1.1\r\nHost: x\r\n\r\n").encode())
+        data = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    said["fetched"][url] = data.split(b" ", 2)[1].decode() if data else "closed"
+
+
+def ppid(pid):
+    stat = open("/proc/%d/stat" % pid).read()
+    return int(stat[stat.rindex(")") + 2:].split()[1])
+
+
+if os.environ.get("STUB_KILL_PROXY"):
+    near = {os.getppid(), ppid(os.getppid())}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                cmd = open("/proc/%s/cmdline" % name, "rb").read().split(b"\0")
+                if ppid(int(name)) in near and b"_proxy" in cmd:  # the step's own word
+                    os.kill(int(name), signal.SIGKILL)
+                    said["killed"] = int(name)
+            except OSError:
+                pass
+with open(os.path.join(out, "stub.json"), "w") as f:
+    json.dump(said, f)
+time.sleep(float(os.environ.get("STUB_SLEEP") or 1))  # a render reads it before it ends
+"""
+# the stub under the browser's own name, with `extra` switches before the composed ones
+LAUNCHER = '#!/bin/bash\nexec -a chromium "$STUB_CHROMIUM" -I "$STUB_DIR/stub.py" {extra} "$@"\n'
+
+
+class _Page(BaseHTTPRequestHandler):
+    """Answers every GET with the port it serves on, and keeps what it was sent."""
+
+    def do_GET(self):  # noqa: N802 (the handler's own name)
+        self.server.seen.append(self.path)
+        body = f"port {self.server.server_address[1]}".encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@pytest.fixture()
+def pages():
+    """Two page servers on the loopback address: a page's origin, and another port."""
+    servers = []
+    for _ in range(2):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+        server.daemon_threads = True
+        server.seen = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+    yield [server.server_address[1] for server in servers], servers
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def _browser(rs, extra: str = "") -> None:
+    (rs.tmp / "stub.py").write_text(STUB_PY)
+    _stub(rs, "chromium", LAUNCHER.format(extra=extra))
+
+
+def _plain(rs, *args, **extra) -> subprocess.CompletedProcess:
+    return subprocess.run([str(WRAPPER), "run", *args],
+                          env={**rs.env, **{k: str(v) for k, v in extra.items()}},
+                          capture_output=True, text=True, timeout=90)
+
+
+def _stub_said(rs, where: Path = None) -> dict:
+    return json.loads(((where or rs.tmp) / "stub.json").read_text())
+
+
+def test_a_render_reaches_its_page_s_origin_and_names_each_origin_it_refused(rs, pages):
+    (a, b), (page, other) = pages
+    _browser(rs)
+    fetch = f"http://127.0.0.1:{a}/x http://127.0.0.1:{b}/ http://127.0.0.1:{b}/again"
+    r = _plain(rs, "--", "chromium", "--headless", f"http://127.0.0.1:{a}/", STUB_FETCH=fetch)
+    assert r.returncode == 0, r.stderr
+    assert _stub_said(rs)["fetched"] == {f"http://127.0.0.1:{a}/x": "200",
+                                         f"http://127.0.0.1:{b}/": "403",
+                                         f"http://127.0.0.1:{b}/again": "403"}
+    assert page.seen == ["/x"] and other.seen == []
+    refused = [f"http://127.0.0.1:{b} (2)"]
+    assert f"the render refused 1 origin(s): http://127.0.0.1:{b} (2)." in r.stderr, r.stderr
+    (released,) = _of(rs, "heavy_slot_released")
+    assert released["refused"] == refused
+    assert (released["refused_more"], released["malformed"], released["over_cap"]) == (0, 0, 0)
+    rec = _record(rs)
+    assert rec["refused"] == refused and rec["reached"] == [f"http://127.0.0.1:{a} (1)"]
+    assert rec["reach"] == "page-origin"
+    assert rec["proxy"]["origins"] == [f"http://127.0.0.1:{a}"]
+
+
+def test_a_render_s_browser_runs_without_the_caller_s_proxy_settings(rs, pages):
+    (a, _), _ = pages
+    _browser(rs)
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", http_proxy="http://192.0.2.1:3",
+               HTTPS_PROXY="http://192.0.2.1:3", ALL_PROXY="socks5://192.0.2.1:3", NO_PROXY="*",
+               STUB_FETCH=f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    said = _stub_said(rs)
+    assert said["fetched"] == {f"http://127.0.0.1:{a}/": "200"}
+    assert not [k for k in said["env"]
+                if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")]
+    if said["socket_fds"] is not None:  # where /proc says: the proxy's socket stays its own
+        assert said["socket_fds"] == []
+
+
+def test_two_renders_at_once_each_reach_only_their_own_page(rs, pages):
+    (a, b), _ = pages
+    (rs.state / "slots").write_text("2\n")
+    _browser(rs)
+    runs = []
+    for mine, theirs, name in ((a, b, "one"), (b, a, "two")):
+        (rs.tmp / name).mkdir()
+        env = {**rs.env, "STUB_OUT": str(rs.tmp / name), "STUB_SLEEP": "1",
+               "STUB_FETCH": f"http://127.0.0.1:{mine}/ http://127.0.0.1:{theirs}/"}
+        runs.append((subprocess.Popen([str(WRAPPER), "run", "--", "chromium",
+                                       f"http://127.0.0.1:{mine}/"], env=env,
+                                      stderr=subprocess.PIPE, text=True), mine, theirs, name))
+    for proc, mine, theirs, name in runs:
+        err = proc.communicate(timeout=90)[1]
+        assert proc.returncode == 0, err
+        assert _stub_said(rs, rs.tmp / name)["fetched"] == {f"http://127.0.0.1:{mine}/": "200",
+                                                            f"http://127.0.0.1:{theirs}/": "403"}
+        assert f"refused 1 origin(s): http://127.0.0.1:{theirs} (1)." in err, err
+
+
+def test_an_allow_admits_its_one_origin_and_a_bare_host_its_two(rs, pages):
+    (a, b), (_, other) = pages
+    _browser(rs)
+    r = _plain(rs, "--allow-host", f"http://127.0.0.1:{b}", "--", "chromium",
+               f"http://127.0.0.1:{a}/", STUB_FETCH=f"http://127.0.0.1:{b}/ http://127.0.0.2:{b}/")
+    assert r.returncode == 0, r.stderr
+    assert _stub_said(rs)["fetched"] == {f"http://127.0.0.1:{b}/": "200",
+                                         f"http://127.0.0.2:{b}/": "403"}
+    assert other.seen == ["/"] and "bare host" not in r.stderr
+    r = _plain(rs, "--allow-host", "127.0.0.2", "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "--allow-host 127.0.0.2 is a bare host, so it admits two origins" in r.stderr
+    assert _record(rs)["proxy"]["origins"] == [f"http://127.0.0.1:{a}", "https://127.0.0.2:443",
+                                               "http://127.0.0.2:80"]
+    assert [e["reach"] for e in _of(rs, "heavy_slot_acquired")] == ["page-origin+allow"] * 2
+
+
+@pytest.mark.parametrize("folder, name", [
+    ("etc/chromium/policies/managed", "policy.json"),
+    ("etc/opt/chrome/policies/managed", "any-name"),
+    ("Library/Managed Preferences", "com.google.Chrome.plist"),
+])
+def test_a_page_render_does_not_run_beside_a_managed_browser_policy(rs, pages, folder, name):
+    (a, _), _ = pages
+    _browser(rs)
+    where = rs.tmp / "policy-root" / folder
+    where.mkdir(parents=True)
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr  # an empty folder sets nothing
+    (where / name).write_text("{}")
+    (rs.tmp / "stub.json").unlink()
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 2 and "managed browser policy" in r.stderr, r.stderr
+    assert not (rs.tmp / "stub.json").exists()
+    assert _of(rs, "heavy_slot_refused") == [{"where": "page", "shape": "chromium",
+                                              "why": "policy"}]
+    # a version read reaches no host and has no proxy: it runs as before
+    r = _plain(rs, "--", "chromium", "--version")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("page, extra, said", [
+    ("http://nonexistent-host.invalid/", {}, "nonexistent-host.invalid could not be looked up"),
+    ("http://127.0.0.1:{a}/", {"HEAVY_SLOT_PROXY_DELAY_S": "8"},
+     "the render's proxy was not ready within 5 s"),
+])
+def test_a_render_whose_proxy_is_not_ready_is_refused_and_lets_its_slot_go(rs, pages, page,
+                                                                          extra, said):
+    (a, _), _ = pages
+    _browser(rs)
+    r = _plain(rs, "--", "chromium", page.format(a=a), **extra)
+    assert r.returncode == 2, r.stderr
+    assert said in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
+    assert not (rs.tmp / "stub.json").exists() and _record(rs) == {}
+    assert _of(rs, "heavy_slot_refused") == [{"where": "proxy", "shape": "chromium", "why": "host"}]
+    assert not _of(rs, "heavy_slot_acquired")
+    # the slot was let go: the next render takes it
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+
+
+@needs_linux
+@pytest.mark.parametrize("extra, switch", [
+    ("--no-proxy-server", "--no-proxy-server"),
+    ("--proxy-pac-url=http://192.0.2.9/p.pac", "--proxy-pac-url"),
+    ("--proxy-auto-detect", "--proxy-auto-detect"),
+    ("--proxy-server=http://192.0.2.9:3128", "--proxy-server"),
+    ("--proxy-bypass-list=192.0.2.9", "--proxy-bypass-list"),
+    ("--host-rules=MAP*192.0.2.9", "--host-rules"),
+    ("--load-extension=/srv/192.0.2.9", "--load-extension"),
+    ("--disable-extensions-except=/srv/192.0.2.9", "--disable-extensions-except"),
+])
+def test_a_browser_whose_own_command_line_differs_from_the_composed_one_is_stopped(
+        rs, pages, extra, switch):
+    """A launcher's own switches reach the browser after the runner composed it: the
+    runner reads the browser's own command line and stops the render, naming the
+    switch, never its value."""
+    (a, _), _ = pages
+    _browser(rs, extra)
+    began = time.monotonic()
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="60")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert time.monotonic() - began < 30
+    stop = _record(rs)["stop"]
+    assert stop["line"] == "reach" and switch in stop["reading"], stop
+    assert "(reach)" in r.stderr and "run STOPPED" in r.stderr, r.stderr
+    assert "192.0.2.9" not in stop["reading"] and "192.0.2.9" not in r.stderr
+    (stopped,) = _of(rs, "heavy_slot_stopped")
+    assert stopped["line"] == "reach" and "192.0.2.9" not in json.dumps(_events(rs))
+
+
+@needs_linux
+def test_a_wrapper_script_is_read_once_it_has_become_the_browser(rs, pages):
+    (a, _), _ = pages
+    (rs.tmp / "stub.py").write_text(STUB_PY)
+    _stub(rs, "chromium", '#!/bin/bash\nsleep 1\nexec -a chromium "$STUB_CHROMIUM" -I "$STUB_DIR/stub.py" '
+                          '"$@"\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="2",
+               STUB_FETCH=f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs) and _stub_said(rs)["fetched"] == {
+        f"http://127.0.0.1:{a}/": "200"}
+
+
+@needs_linux
+def test_a_job_that_never_becomes_a_browser_is_stopped(rs, pages):
+    (a, _), _ = pages
+    _stub(rs, "chromium", "#!/bin/sh\nsleep 30\n")
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach",
+        "reading": "no browser command line could be read within 3 s of the job's start"}
+
+
+@needs_linux
+def test_a_render_whose_proxy_ends_early_is_stopped(rs, pages):
+    (a, _), _ = pages
+    _browser(rs)
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_KILL_PROXY="1",
+               STUB_SLEEP="60")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert "killed" in _stub_said(rs)
+    assert _record(rs)["stop"] == {"line": "proxy",
+                                   "reading": "the run's proxy ended before its browser did"}
+    assert _record(rs)["refused"] == [] and _record(rs)["malformed"] == "unknown"
+
+
+@needs_linux
+def test_a_render_in_its_scope_reaches_only_its_page_s_origin(rs, user_scope, pages):
+    (a, b), (page, other) = pages
+    _browser(rs)
+    r = _render(rs, "chromium", f"http://127.0.0.1:{a}/",
+                STUB_FETCH=f"http://127.0.0.1:{a}/in http://127.0.0.1:{b}/")
+    assert r.returncode == 0, r.stderr
+    assert page.seen == ["/in"] and other.seen == []
+    (released,) = _of(rs, "heavy_slot_released")
+    assert released["refused"] == [f"http://127.0.0.1:{b} (1)"] and released["ended"] == "done"
+
+
+@needs_linux
+def test_a_render_whose_proxy_ends_is_stopped_and_not_counted_as_a_kill(rs, user_scope, pages):
+    """The proxy is the runner's: its end stops the render, and the retry rule, which
+    weighs renders, does not count it."""
+    (a, _), _ = pages
+    _browser(rs)
+    r = _render(rs, "chromium", f"http://127.0.0.1:{a}/", STUB_KILL_PROXY="1", STUB_SLEEP="60")
+    assert r.returncode == EX_STOPPED, r.stderr
+    rec = _record(rs)
+    assert rec["ended"] == "killed" and rec["stop"]["line"] == "proxy", rec
+    assert _render_record(rs) == [] and "No render starts before" not in r.stderr, r.stderr
+    (stopped,) = _of(rs, "heavy_slot_stopped")
+    assert stopped["line"] == "proxy" and stopped["hold"] is False
+    r = _render(rs, "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr  # no retry wait follows it
+
+
+@needs_linux
+def test_a_render_s_browser_is_read_in_its_scope(rs, user_scope, pages):
+    (a, _), _ = pages
+    _browser(rs, "--no-proxy-server")
+    r = _render(rs, "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="60")
+    assert r.returncode == EX_STOPPED, r.stderr
+    rec = _record(rs)
+    assert rec["ended"] == "killed" and rec["stop"]["line"] == "reach", rec
+    assert "--no-proxy-server" in rec["stop"]["reading"]
+    assert _render_record(rs) == [] and "No render starts before" not in r.stderr, r.stderr
+
+
+@needs_linux
+@pytest.mark.parametrize("title, switch", [
+    ("/usr/lib/chromium/chromium $* --no-proxy-server", "--no-proxy-server"),
+    ("/usr/lib/chromium/chromium --proxy-server=http://192.0.2.9:3128 $*", "--proxy-server"),
+])
+def test_a_browser_line_that_reads_as_one_spaced_word_is_still_judged(rs, pages, title, switch):
+    """Chromium on Linux rewrites its process title, after which /proc gives its command
+    line as one string, the words joined by spaces. The runner judges that string too:
+    a switch that undoes the proxy by its word, the render's own switches by their text."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", f'#!/bin/bash\nexec -a "{title}" cat < <(sleep 30)\n')
+    began = time.monotonic()
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert time.monotonic() - began < 20
+    stop = _record(rs)["stop"]
+    assert stop["line"] == "reach" and switch in stop["reading"], stop
+    assert "192.0.2.9" not in stop["reading"] and "192.0.2.9" not in r.stderr
+
+
+@needs_linux
+def test_a_spaced_line_as_composed_with_the_stock_launcher_s_empty_switches_runs(rs, pages):
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
+                          'exec -a "/usr/lib/chromium/chromium --load-extension= '
+                          '--disable-extensions-except= $*" "$STUB_DIR/real/chromium" < <(sleep 2)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs)
+
+
+@needs_linux
+def test_a_process_whose_executable_is_a_browser_is_read_whatever_it_calls_itself(rs, pages):
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
+                          'exec -a "renamed --headless" "$STUB_DIR/real/chromium" < <(sleep 30)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {"line": "reach",
+                                   "reading": "the browser runs without the render's --proxy-server"}
+
+
+@needs_linux
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_job_that_ends_before_its_browser_is_read_does_not_end_done(rs, pages, code):
+    """The window rule waits 3 s for a browser's line; a job that ends sooner, its browser
+    never read, is stopped on the same line, not passed as done, and the reading names
+    the job's own exit."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", f"#!/bin/sh\nexit {code}\n")
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach",
+        "reading": f"the job ended (exit {code}) before its browser's command line was read"}
+
+
+@needs_linux
+def test_the_stock_launcher_s_empty_extension_switches_do_not_stop_a_render(rs, pages):
+    """Debian's chromium launcher adds --load-extension= or --disable-extensions-except=
+    with an empty list when no system extension is installed: neither loads anything."""
+    (a, _), _ = pages
+    _browser(rs, "--load-extension= --disable-extensions-except=")
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="1",
+               STUB_FETCH=f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs)
+    assert _stub_said(rs)["fetched"] == {f"http://127.0.0.1:{a}/": "200"}
+
+
+@pytest.mark.parametrize("raw, words", [
+    (b"chromium\0--headless\0http://x/\0", ["chromium", "--headless", "http://x/"]),
+    (b"\0--no-proxy-server\0--headless\0", ["", "--no-proxy-server", "--headless"]),
+    (b"chromium\0\0--headless\0", ["chromium", "", "--headless"]),
+    (b"/usr/lib/chromium/chromium --headless\0\0\0\0", ["/usr/lib/chromium/chromium --headless"]),
+    (b"", None),
+    (b"\0\0\0", None),
+])
+def test_a_command_line_keeps_each_word_in_its_place(raw, words):
+    """/proc ends a command line with a NUL, and a rewritten title may be padded with
+    more: those go, and every other word keeps its place, an empty one too."""
+    assert hs_page._cmdline_words(raw) == words
+
+
+def test_a_browser_named_with_an_empty_word_is_judged_from_its_first_switch():
+    composed = [*PROXY, PROXY_MAP]
+    trip = hs_page._Tripwire(["chromium", *composed, "http://127.0.0.1:8000/p"], 0.1)
+    raw = b"\0".join(w.encode() for w in ["", "--no-proxy-server", *composed]) + b"\0"
+    assert trip.judge(hs_page._cmdline_words(raw)) == (
+        "the browser runs with --no-proxy-server, which the render does not set")
+
+
+def test_a_rewritten_title_is_read_past_a_double_dash():
+    """A -- in a title may belong to a value, so the words after it are judged too; a
+    command line given word by word ends its switches at its --."""
+    composed = [*PROXY, PROXY_MAP]
+    trip = hs_page._Tripwire(["chromium", *composed, "http://127.0.0.1:8000/p"], 0.1)
+    title = " ".join(["/usr/lib/chromium/chromium", *composed, "--user-agent=a", "--", "b",
+                      "--no-proxy-server"])
+    assert trip.judge([title]) == (
+        "the browser runs with --no-proxy-server, which the render does not set")
+    assert trip.judge(["chromium", *composed, "--user-agent=a -- b", "--", "--no-proxy-server"]) is None
+
+
+@needs_linux
+def test_a_browser_that_calls_itself_sh_is_judged_by_its_executable(rs, pages):
+    """A shell is told by its executable, so a browser started under the name sh is read
+    at once, not taken for a wrapper script until the window ends."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
+                          'exec -a sh "$STUB_DIR/real/chromium" < <(sleep 30)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {"line": "reach",
+                                   "reading": "the browser runs without the render's --proxy-server"}
+
+
+@needs_linux
+def test_a_runner_s_line_does_not_count_as_its_browser_s(rs, pages):
+    """timeout carries the browser's composed switches on its own command line, and is
+    read as a shell is, not yet: a program behind it that is no browser leaves the
+    render's browser unread, and the window rule stops the render."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/renamed"\n'
+                          'exec "$STUB_DIR/real/renamed" < <(sleep 8)\n')
+    r = _plain(rs, "--", "timeout", "30", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach", "reading": "no browser command line could be read within 3 s of the job's start"}
+
+
+@needs_linux
+@pytest.mark.parametrize("switch", ["--load-extension=/x", "--disable-extensions-except=/x"])
+@pytest.mark.parametrize("form", ["argv", "title"])
+def test_an_extension_switch_with_a_list_stops_a_render(rs, pages, switch, form):
+    """Only an empty list loads nothing: a list with a path in it stops the render, read
+    word by word or from a rewritten title."""
+    (a, _), _ = pages
+    if form == "argv":
+        _browser(rs, switch)
+    else:
+        _stub(rs, "chromium", '#!/bin/bash\nmkdir -p "$STUB_DIR/real" && cp "$STUB_CHROMIUM" "$STUB_DIR/real/chromium"\n'
+                              f'exec -a "/usr/lib/chromium/chromium $* {switch}" "$STUB_DIR/real/chromium" '
+                              '< <(sleep 30)\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_SLEEP="30")
+    assert r.returncode == EX_STOPPED, r.stderr
+    name = switch.split("=")[0]
+    assert _record(rs)["stop"] == {"line": "reach",
+                                   "reading": f"the browser runs with {name}, which the render does not set"}
+
+
+@needs_linux
+def test_a_job_that_ends_before_its_browser_is_read_in_its_scope_is_stopped(rs, user_scope, pages):
+    """The scope's own end rule: the keeper reports the job's exit before any browser line
+    was judged, and the render stops on line reach, the reading naming that exit."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", "#!/bin/sh\nexit 3\n")
+    r = _render(rs, "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == EX_STOPPED, r.stderr
+    assert _record(rs)["stop"] == {
+        "line": "reach", "reading": "the job ended (exit 3) before its browser's command line was read"}
+
+
+@needs_linux
+def test_a_browser_whose_executable_cannot_be_read_is_told_by_its_first_word(rs, pages):
+    """A process that is not dumpable hides /proc/PID/exe: the runner then goes by the
+    line's first word, so a browser named so is read and the render runs."""
+    (a, _), _ = pages
+    _stub(rs, "chromium", '#!/bin/bash\nexec -a chromium python3 -I -c "import ctypes, time; '
+                          'ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); time.sleep(4)" "$@"\n')
+    r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
+    assert r.returncode == 0, r.stderr
+    assert "stop" not in _record(rs)
+
+
+def _tcp_row(n: int, local: str, remote: str, state: str) -> str:
+    def hexed(addr: str) -> str:
+        ip, port = addr.rsplit(":", 1)
+        return "%08X:%04X" % (int.from_bytes(socket.inet_aton(ip), sys.byteorder), int(port))
+    return f"{n:4}: {hexed(local)} {hexed(remote)} {state} 00000000:00000000 00:00000000 00000000  1000 0 {n}"
+
+
+def test_the_proxy_s_address_is_picked_away_from_127_0_0_1_and_from_a_listener(tmp_path, monkeypatch):
+    """On Linux a page render's proxy listens on a loopback address picked for the run,
+    never 127.0.0.1 and none a listening TCP socket is bound to; elsewhere on 127.0.0.1."""
+    tcp = tmp_path / "tcp"
+    tcp.write_text("\n".join([
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+        _tcp_row(0, "127.0.0.5:8080", "0.0.0.0:0", "0A"),
+        _tcp_row(1, "127.0.0.6:8080", "127.0.0.1:5", "01")]) + "\n")
+    assert hs_page._tcp_listeners(tcp.read_text()) == {"127.0.0.5"}
+    picks = iter([0, 0, 0, 0, 0, 4, 0, 7, 9])  # 127.0.0.1, 127.0.0.5 (a listener's), 127.0.7.10
+    monkeypatch.setattr(hs_page.secrets, "randbelow", lambda n: next(picks))
+    assert hs_page._render_proxy_host(str(tcp)) == ("127.0.7.10" if LINUX else "127.0.0.1")
+
+
+def test_a_page_render_is_composed_with_the_proxy_address_it_is_given():
+    out = hs_page.compose_render(["chromium", "http://127.0.0.1:8000/p"], None, PORT, "127.9.8.7")[0]
+    assert _switches(out, "--proxy-server") == [f"--proxy-server=http://127.9.8.7:{PORT}"]
+    assert _switches(out, "--host-resolver-rules") == [PAGE_MAP + ", EXCLUDE 127.9.8.7"]
+
+
+@pytest.mark.parametrize("missing", ["--proxy-bypass-list", "--host-resolver-rules"])
+@pytest.mark.parametrize("form", ["argv", "title"])
+def test_a_browser_line_without_one_of_the_composed_switches_stops(missing, form):
+    """The proxy, its loopback rule and the host map are each composed: a browser line
+    without any one of them stops, read word by word or as a rewritten title."""
+    composed = [*PROXY, PROXY_MAP]
+    trip = hs_page._Tripwire(["chromium", *composed, "http://127.0.0.1:8000/p"], 0.1)
+    words = ["/usr/lib/chromium/chromium", *[w for w in composed if not w.startswith(missing + "=")]]
+    assert trip.judge(words if form == "argv" else [" ".join(words)]) == (
+        f"the browser runs without the render's {missing}")
+    full = ["/usr/lib/chromium/chromium", *composed]
+    assert trip.judge(full if form == "argv" else [" ".join(full)]) is None

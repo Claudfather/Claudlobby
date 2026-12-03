@@ -1845,7 +1845,17 @@ def test_trial_entry_config_rejects_wrong_origin_and_links(tmp_path, monkeypatch
     raw = module.canonical(value)
     path.write_bytes(raw)
     path.chmod(0o600)
-    assert module.trial_config(selected, dns) == (hashlib.sha256(raw).hexdigest(), value["operational_origin"])
+    assert module.trial_config(selected, dns) == (hashlib.sha256(raw).hexdigest(), value["operational_origin"], False)
+    attachment = {k: v for k, v in value.items() if k not in {
+        "reference_id", "revision", "private_origin", "host_uid", "binding_generation"}}
+    attachment.update(attachment_id="fixture", attachment_generation="fixture", previous_attachment_generation="fixture")
+    carrier_raw = module.canonical(attachment)
+    path.write_bytes(carrier_raw)
+    assert module.trial_config(selected, dns) == (hashlib.sha256(carrier_raw).hexdigest(), value["operational_origin"], True)
+    path.write_bytes(module.canonical({**attachment, "reference_id": "unexpected"}))
+    with pytest.raises(module.Refusal, match="trial_config_refused"):
+        module.trial_config(selected, dns)
+    path.write_bytes(raw)
     with pytest.raises(module.Refusal, match="trial_config_refused"):
         module.trial_config(selected, "other.example.ts.net")
     external = tmp_path / "external"
@@ -1864,7 +1874,8 @@ def test_trial_remove_refuses_active_ingress_without_writing():
         module.require_trial_unpublished(api)
 
 
-def test_entry_worker_requires_same_responding_process_before_completion(monkeypatch):
+@pytest.mark.parametrize("attachment", [False, True])
+def test_entry_worker_requires_same_responding_process_before_completion(monkeypatch, attachment):
     import struct
     from types import SimpleNamespace
 
@@ -1873,9 +1884,11 @@ def test_entry_worker_requires_same_responding_process_before_completion(monkeyp
     approved = {"config_sha256": "a" * 64, "binding": {"dns": "fixture.example.ts.net"}}
     origin = "https://plane.fixture.example"
     observed = {"ActiveState": "active", "MainPID": "42", "InvocationID": "a" * 32}
-    monkeypatch.setattr(module, "trial_config", lambda *args: (approved["config_sha256"], origin))
+    monkeypatch.setattr(module, "trial_config", lambda *args: (approved["config_sha256"], origin, attachment))
     monkeypatch.setattr(module, "unit_state", lambda name, timeout: dict(observed))
-    response = SimpleNamespace(status=204, getheader=lambda key: origin if key == "Access-Control-Allow-Origin" else None)
+    response = SimpleNamespace(status=403 if attachment else 204,
+        getheader=lambda key: {"Access-Control-Allow-Origin": origin, "Cache-Control": "private, no-store"}.get(key),
+        read=lambda limit: b'{"state":"denied"}')
     received = []
     peer = [42, chosen["uid"], chosen["gid"]]
     sock = SimpleNamespace(settimeout=lambda _: None, connect=lambda path: received.append(path),
@@ -1887,12 +1900,15 @@ def test_entry_worker_requires_same_responding_process_before_completion(monkeyp
     monkeypatch.setattr(module, "http", SimpleNamespace(client=SimpleNamespace(
         HTTPConnection=lambda *args, **kwargs: fake, HTTPException=Exception)))
     assert module.trial_entry_responds(chosen, approved) is True
-    assert received[1][0] == ("OPTIONS", "/api/owner/connected/challenge")
-    assert received[1][1]["headers"]["Origin"] == origin
+    if attachment:
+        assert received[1][0] == ("POST", "/api/workspace-entry/enrollment")
+    else:
+        assert received[1][0] == ("OPTIONS", "/api/owner/connected/challenge")
+        assert received[1][1]["headers"]["Origin"] == origin
     peer[0] = 77
     assert module.trial_entry_responds(chosen, approved) is False
     peer[0] = 42
-    response.status = 403
+    response.status = 204 if attachment else 403
     assert module.trial_entry_responds(chosen, approved) is False
     monkeypatch.setattr(module, "trial_entry_responds", lambda *_: False)
     clock = iter((0, 5))
