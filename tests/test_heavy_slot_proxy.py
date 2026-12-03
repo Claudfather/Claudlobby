@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import load_lib_module
+
 REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "claudlobby/_runtime_scripts" / "heavy-slot.py"
 LINUX = sys.platform.startswith("linux")
@@ -488,3 +490,27 @@ def test_a_signal_ends_the_proxy_with_its_counts(pages, start):
     while proxy.said(1.0) and not any("end" in m for m in proxy.lines):
         pass
     assert any("end" in m for m in proxy.lines)
+
+
+def test_the_proxy_keeps_its_first_open_times_and_counts_every_open():
+    """The proxy keeps PROXY_TIMINGS_KEPT open times for the 95th percentile, and
+    counts every open and the largest past them. Its server object is built in
+    this process: no proxy is started."""
+    hs = load_lib_module("heavy-slot")
+    server = hs._ProxyServer(None, -1, -1, [], 1.0, 1.0)
+    try:
+        assert server.counts()["hop"] == {"connects": 0, "connect_ms_p95": None,
+                                          "connect_ms_max": None, "largest_bytes": 0,
+                                          "largest_mb_s": None}
+        kept = hs.PROXY_TIMINGS_KEPT
+        assert kept == 4096  # the number the fragment and the commit message state
+        for _ in range(kept):
+            server.timed(1.0)
+        for _ in range(1000):
+            server.timed(9000.0)
+        assert len(server.connect_ms) == kept
+        assert server.counts()["hop"] == {"connects": kept + 1000, "connect_ms_p95": 1.0,
+                                          "connect_ms_max": 9000.0, "largest_bytes": 0,
+                                          "largest_mb_s": None}
+    finally:
+        server.sel.close()
