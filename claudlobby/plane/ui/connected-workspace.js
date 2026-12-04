@@ -541,8 +541,11 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       return {note, ready:true, attention:note ? 'warning' : null};
     }
     if (status?.state === 'signed_out') return {note:'Disconnected from this workspace.', retry:true};
-    const note = continuity?.reconnectRequired ? 'Your workspace connection expired.' : 'Could not connect to your workspace.';
-    return {note:note + ' Open Computers & status and choose Reconnect to continue.', attention:'unavailable', retry:true};
+    if (continuity?.reconnectRequired) {
+      return {note:'Your workspace connection expired. Choose Reconnect to continue.', attention:'unavailable', retry:true, expired:true};
+    }
+    return {note:'Could not connect to your workspace. Open Computers & status and choose Reconnect to continue.',
+      attention:'unavailable', retry:true};
   }
   function renderEntry({document, element}) {
     if (!mount.entryControls) {
@@ -553,7 +556,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       const button = (label, select) => {
         const control = document.createElement('button'); control.type = 'button'; control.className = 'pill ghost';
         control.textContent = label;
-        control.addEventListener('click', () => { if (control.isConnected && !control.disabled && !control.hidden) select(); });
+        control.addEventListener('click', () => {
+          if (control.isConnected && !control.disabled && !control.hidden && control.getAttribute('aria-disabled') !== 'true') select();
+        });
         buttons.append(control); return control;
       };
       mount.entryControls = {note, retry:button('Reconnect', () => void act(0,'connect')),
@@ -563,11 +568,21 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     }
     const controls = mount.entryControls, {note,retry,keep,disconnect,account} = controls;
     const row = clients[0], status = row?.client.snapshot(), continuity = row?.client.continuity?.();
-    const view = entryStatus(status, continuity, pending.get(0));
+    const operation = pending.get(0);
+    const view = entryStatus(status, continuity, operation);
+    const wasRecovering = element.dataset.reconnectRequired !== undefined;
+    const reconnecting = wasRecovering && operation === 'connect';
+    const retrying = wasRecovering && view.retry && view.attention === 'unavailable';
+    const showRecovery = view.expired || reconnecting || retrying;
     const lead = status?.state === 'ready' ? (row.label || computerLabel(row.reference)) + ' · Read-only workspace. You can view Rooms and Tasks.' : '';
-    const text = [lead,view.note].filter(Boolean).join(' ');
+    const guidance = retrying && !view.expired ? 'Could not reconnect to your workspace. Choose Reconnect to try again.' : view.note;
+    const text = [lead,guidance].filter(Boolean).join(' ');
     if (note.textContent !== text) note.textContent = text;
-    retry.hidden = !view.retry;
+    if (wasRecovering && !showRecovery && document.activeElement === retry) document.getElementById('room-options')?.focus();
+    retry.hidden = !view.retry && !reconnecting;
+    retry.setAttribute('aria-disabled', String(reconnecting));
+    if (showRecovery) element.dataset.reconnectRequired = '';
+    else delete element.dataset.reconnectRequired;
     keep.hidden = disconnect.hidden = status?.state !== 'ready';
     keep.disabled = disconnect.disabled = !view.ready;
     account.hidden = !view.account;
