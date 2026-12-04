@@ -17,9 +17,8 @@ Composed by the managed Git update — unconditionally, on every run, for any
 fleet (see [Composition & enrollment](#composition--enrollment)). Applying it with
 `host update apply FULL_COMMIT` enrolls those host and fleet units together
 ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). A first fleet is prepared with `fleet setup --plan-only`, and ordinary
-`fleet setup` dispatches; see [Getting started](getting-started.md). There is **no dedicated `claudlobby config validate` or
-`claudlobby host doctor` coverage of this file** — see
-[Validation & visibility](#validation--visibility).
+`fleet setup` dispatches; see [Getting started](getting-started.md). Validation is partial; the fleet validator and host switch table cover different
+parts of the configuration. See [Validation & visibility](#validation--visibility).
 
 ## Top-level shape
 
@@ -597,26 +596,21 @@ used throughout the codebase, and it's worth keeping them distinct:
 
 ## Validation & visibility
 
-- **`claudlobby config validate`** has exactly one gate that touches
-  `system.yaml`-sourced content: `_validate_timers` (`validator.py`)
-  re-checks the **merged** `fleet.defaults.jobs.*.script` values for
-  un-anchored absolute paths — the same L1 source guard `generate` itself
-  enforces — gated on `fleet.system_defaults.enabled`/`.timers` so it never
-  flags a job `generate` wouldn't emit. It covers `defaults.jobs` only. There
-  is **no validation of `host.jobs` at all** — host jobs bypass `fleet.yaml`
-  (and therefore `validate`) entirely, by the same `load_host_jobs()`
-  property that makes them un-armable from a fleet.
-- **`claudlobby host doctor`** has **zero system-defaults awareness** as of this
-  writing (`grep -c "system.default" claudlobby/doctor.py` returns 0). A
-  2026-06-09 plan proposed four checks — `system-defaults-loaded`,
-  `fleet-timers-installed`, `system-defaults-overrides`,
-  `system-defaults-disabled` — none of which were built; see
-  [`plans/2026-06-09-system-defaults-tier.md`](plans/2026-06-09-system-defaults-tier.md)
-  for the full history and its own re-audit notes.
-- **`claudlobby config diff`** *does* cover fleet-level drift: `diff_fleet_timers`
-  compares a fleet's composed `defaults.jobs` units against what `generate`
-  would produce today. There's no equivalent for `host.jobs` — host timer
-  drift isn't part of any fleet's diff.
+- `claudlobby config validate` checks the merged fleet configuration, including
+  fleet job script paths, startup delay ranges, manager-checkin eligibility and
+  alert configuration. The checks are not a full validation of `system.yaml` or
+  of host-job behavior. `_validate_timers` follows the fleet's system-default
+  and timer gates.
+- `claudlobby host doctor --switches` shows the resolved switch table, including
+  host jobs and their enrollment policy. It is not proof that a native unit is
+  healthy or that a scheduled job ran. The host-override loader separately
+  rejects malformed job fields and non-boolean `enroll`; unknown job names are
+  warned and ignored.
+- Unfiltered `claudlobby config diff` compares the committed owned generated
+  outputs with disk; it does not regenerate a preview of edited source or verify
+  native service health. `config diff FINGERPRINT` reads the retained Git render
+  for that fingerprint. See [Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)
+  for review and update status.
 
 ## History
 

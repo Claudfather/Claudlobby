@@ -2161,7 +2161,7 @@ One plan per PR beside this file, each with `epic:` pointing here. P4 and the co
 | 5 | 7 | `2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md` | clauDNA | M (nearer S–M); Task 1's `segment` object is `{sealed_at, sealed_by, counts}` (A-F6 declined) |
 | 6 | 3 (Task 1 Steps 1–2), 7 (6b), 8 (6a) | `2026-10-04-runtime-neutral-observability-p3-claudlobby-summaries.md` | Claudlobby | ~~M → L (eight tasks; seam after the Claudron pin)~~ **M → L** for the reason plan 6 now gives — Task 4's wedge-proofing (ironclad cycle 2) — in three PRs: order 3 (Task 1 Steps 1–2; Step 2 the operator-run canary-root check and F14(a)'s seal), 6b (Task 1 Steps 3–11, Tasks 2, 4–7, 7c and 8; Task 7's runbook document ships in 6b and the operator runs it after 6b), then 6a S (Task 3, the pin bump) |
 
-**Measured P4 plan:** [Lobby hook conformance](2026-10-16-runtime-neutral-p4-lobby-hook-conformance.md) (S; C1 recorded 2026-10-16). Owner plans follow their own measured dependencies.
+**Measured P4 plan:** [Lobby hook conformance at the recorded source commit](https://github.com/Claudfather/Claudlobby/blob/94088c2bdf61c9daa72561e3d34ef6a28383068a/documentation/plans/2026-10-16-runtime-neutral-p4-lobby-hook-conformance.md) (S; C1 recorded 2026-10-16). Owner plans follow their own measured dependencies.
 
 Plan 2 splits at its marked seam: Half A carries the vocabulary, the derivation, the F18 mission text, Task 7b and
 Task 9b — which P3 clauDNA's Task 5, P2-a1 and P3 Claudlobby consume — and Half B the doors (F1(c)) with the

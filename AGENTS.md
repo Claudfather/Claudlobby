@@ -4,7 +4,7 @@ Composes and supervises agent-CLI fleets. Each fleet runs on one Linux or macOS 
 
 **North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. See [the mission, approval gates and proposed roadmap](PROJECT_MISSION.md).
 
-**New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the clone-to-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
+**New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the managed-installation and first-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
 
 **This file is an index.** Detail lives beside what it describes: [`claudlobby/_runtime_scripts/CLAUDE.md`](claudlobby/_runtime_scripts/CLAUDE.md) (the shell authoring rules), [`documentation/runtime-script-reference.md`](documentation/runtime-script-reference.md) (the runtime scripts in depth and the contracts of the public-CLI commands that replaced scripts), [`harness/CLAUDE.md`](harness/CLAUDE.md) (validation and measurement instruments), the other nested `CLAUDE.md` files, script headers, and `documentation/`. Read "Instruction files" below before adding to this one.
 
