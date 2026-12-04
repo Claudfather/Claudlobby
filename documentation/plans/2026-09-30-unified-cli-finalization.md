@@ -2,11 +2,17 @@
 
 This batch follows `cc63d665` in #1989. #1985 remains unchanged review history;
 #1980 and #1985 are ancestors of #1989, which is the sole landing vehicle. The
-[main-integration record](2026-09-30-unified-cli-main-integration.md) keeps the
+[main-integration record at the landing commit](https://github.com/Claudfather/Claudlobby/blob/c4682f7ace169ae69b2337eaabdfcbc12e64001e/documentation/plans/2026-09-30-unified-cli-main-integration.md) keeps the
 per-port owner/test table for all 19 upstream commits (main
 `dd789c524281f2b315dcbe8682fdc6216304207e`). This document covers subsequent
 review corrections and CI failures. It does not claim completion of the migration,
 merge readiness or approval to deploy.
+
+This is a historical review record. The sealed activation implementation it
+discusses was later retired in commit `ec7cea595ac0561191e3dde0b165846eee758f14`;
+the links below are pinned to the landing commit and are not current operating
+instructions. See [fleet update lifecycle](../fleet-update-lifecycle.md) for
+the current update path.
 
 ## Review corrections
 
@@ -53,9 +59,9 @@ restored the parked units.
 Running and first-adoption activation now call a read-only
 `preflight_canonical_handoffs` under the activation lock. It runs before phase
 membership, the external-caller check, `store.prepare` and any pause or handoff
-([`activation.py`](../../claudlobby/activation.py) `_running_activation`). The
+([`activation.py` at the landing commit](https://github.com/Claudfather/Claudlobby/blob/c4682f7ace169ae69b2337eaabdfcbc12e64001e/claudlobby/activation.py) `_running_activation`). The
 preflight shares its predicates with the quiesced writer
-([`activation_handoffs.py`](../../claudlobby/activation_handoffs.py)):
+([`activation_handoffs.py` at the landing commit](https://github.com/Claudfather/Claudlobby/blob/c4682f7ace169ae69b2337eaabdfcbc12e64001e/claudlobby/activation_handoffs.py)):
 
 - manager coverage (now applied to first-adoption rosters too);
 - assignees that are stopped or uninstalled;

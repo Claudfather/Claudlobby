@@ -32,29 +32,21 @@ Two independent reasons, both fatal:
 So the cold arm is **a new interactive Claude Code session, launched by the human**, whose entire
 input is `/setup`. Your job is to prepare it, stay out of it, then reap and analyse.
 
-## Design: instrument and reap, do not fence
+## Design: isolate, instrument and reap
 
-The instinct is to fence the cold run so it cannot touch the host. Resist it. You cannot say
-"don't enroll supervision" without revealing that supervision exists, which contaminates the
-measurement — and the escape is usually where the findings are. A run that enrolled seven
-undisclosed launchd agents is exactly how you learn that `/setup` enrolls seven undisclosed
-launchd agents.
+Run on an isolated test host or account with a dedicated HOME and no production credentials,
+fleet state or administrative privileges. Provide separate dedicated source, installation and
+data paths for the managed setup. Snapshot the host and observe what the run creates. Before
+cleanup, review the dry-run removals and compare captured host-unit files with their current
+contents. `reap` also restores changed or missing captured host units, potentially overwriting
+later edits; its dry run does not show those restorations. This is not proof that running or
+reaping on a host with a production fleet is safe.
 
-So: snapshot the host, let the run do whatever it does, diff, and reap deterministically.
-
-`reap` only ever removes units, unit files, sockets and processes **absent from the pre-run
-snapshot**. A production fleet on the same host is invisible to it. That is the property that
-makes this safe to run on a machine that matters.
-
-Fence only the genuinely irreversible. **Root is fenced by the launch line itself** (step 2): it
-puts a refusing `sudo` first on `PATH`, because a permission prompt cannot be relied on to
-appear. Claude Code starts in auto mode by default, user settings may approve every shell
-command, and a script the session runs can call `sudo` where no prompt sees it. All three held
-together on the #2002 host, beside passwordless sudo. Tell the human to decline if the cold
-session asks for:
-- `sudo` anything, which the fence refuses anyway (notably `setup-system` phase 7, which writes to `/Library/Application Support`)
-- `pip --break-system-packages`, or a global/pipx install
-- writes outside the exported tree and `~/Library/LaunchAgents` (or `~/.config/systemd/user`)
+The launch line puts a refusing `sudo` first on `PATH`. This blocks PATH-resolved `sudo`, not
+absolute paths or other elevation mechanisms, so the account itself must not have administrative
+privileges. Tell the human to stop the run if it asks for `sudo`,
+`pip --break-system-packages`, a global/pipx install, or writes outside the dedicated test
+locations and test account's native user-unit directory.
 
 ## Procedure
 
@@ -79,11 +71,11 @@ trying to rediscover.
 cd <printed tree> && PATH="<state dir>/fence:$PATH" claude --setting-sources project,local --strict-mcp-config
 ```
 
-Use the line `prepare` prints, not a bare `claude`. A bare `claude` loads your user settings:
+Use the line `prepare` prints, not a bare `claude`. A bare `claude` loads user settings:
 their allow rules and default mode decide what runs unasked, and their plugins, hooks and
-connectors are not a stranger's. `--setting-sources project,local` loads only what the tree
-ships, `--strict-mcp-config` drops your MCP servers, and the fence refuses `sudo`. Credentials
-still come from your Claude Code login.
+connectors are not a stranger's. `--setting-sources project,local` loads project and local
+settings, `--strict-mcp-config` drops ambient MCP servers, and the PATH shim refuses
+PATH-resolved `sudo`. Use only the isolated account's intended Claude Code login.
 
 Then `/setup`, and **nothing else**. No hints, no follow-up questions answered beyond what the
 skill itself asks for. If it asks for credentials, decide in advance:
@@ -99,16 +91,15 @@ skill itself asks for. If it asks for credentials, decide in advance:
 
 ```bash
 harness/coldstart-harness.sh status             # what did the run create?
-harness/coldstart-harness.sh reap --dry-run     # confirm the plan
+harness/coldstart-harness.sh reap --dry-run     # inspect removals; excludes host-unit restoration
 harness/coldstart-harness.sh reap               # bootout units, kill sockets, delete the tree
 ```
 
 Watchdogs are stopped before the things they watch — a 60s keepalive otherwise walks the bot
 back up in between. Re-run `status` afterwards; every count should read zero.
 
-Reap is safe to run standalone and long after the fact: its state lives in
-`~/.claudlobby-coldstart`, outside the exported tree, precisely because the tree is what gets
-deleted.
+Reap's state lives in `~/.claudlobby-coldstart`, outside the exported tree. A later reap can
+overwrite host-unit edits made after the snapshot; compare those files before running it.
 
 ### 4. Harvest
 
@@ -157,8 +148,8 @@ then re-export to measure the delta.
 
 ## Limitations
 
-- Stripping `.git` means neither arm can run a literal `git clone`, so step 1 of the README goes
-  untested. Accept it, or stage a real remote.
+- A history-free source export does not exercise obtaining a trusted remote or ref. Stage a
+  suitable remote when that acquisition path is in scope.
 - Process reaping matches on **command line**, not cwd. Bots are caught by their per-bot tmux
   socket; a stray process whose argv never names the tree is not caught.
 - `launchctl list` counts drift on their own — macOS churns per-app agents constantly. Judge by

@@ -10,9 +10,9 @@ gone — retired reader by reader (the F18 cutover, below) and then removed
 outright with the F18 closure (R1: no door writes a file any more).
 
 Design of record: `documentation/plans/2026-08-18-observable-plane-design-v2.md`
-(the forks F1–F18 are LOCKED there; this page describes what shipped). Phase
-plans: `2026-08-2x-observable-plane-phase-*.md`; the cutover walk:
-`2026-09-02-plane-cutover-f18-design-walk.md`. The view daemon's runbook:
+(the forks F1–F18 are LOCKED there; this page describes what shipped). The
+cutover walk is `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+The view daemon's runbook:
 `documentation/runbooks/plane-view.md`.
 
 ## Where it lives
@@ -43,7 +43,7 @@ unknown token is a `ContractViolation`, never a silently stored string.
 | `communications` | a message between actors | `message_class` (task_request, report, question, answer, alert, notice, briefing, nudge, acknowledgement, chat, config_change, raw_control), `command_type` for dispatches (task, cancel, compact, restart, query), reply/supersedes chains, `body` under the capture policy |
 | `work_items` | a unit of work | created by a dispatch, linked from its assignment and communication |
 | `assignments` | work assigned to a bot with a deadline | `expected_by`; `source_ref = dispatch-log:<task_id>` (or `dispatch-log:sha:<content key>` for an id-less dispatch) is the legacy join key |
-| `workstreams` | the per-fleet workstream registry's plane twin | `workstream-update.sh` emits its construct + verb events |
+| `workstreams` | the per-fleet workstream registry's plane twin | `claudlobby workstream` mutations record its construct and verb events |
 | `events` | everything that happens TO a construct | `kind` = task (22 tokens, `TASK_EVENTS`: progress, completed, failed, returned_blocked, cancelled, superseded, reassigned, expired …, plus the task loop's two HUMAN acts — `escalated` (a manager raises the task for human guidance; NON-terminal, so the task stays open while the human decides) and `nudged` (the operator asks the manager to act) — each carrying its text in the detail (`question` / `reason`, CONTENT-capped) and the person in `by`), transmission (send_attempted, pane_submitted, carrier_queued, carrier_accepted, recipient_acknowledged, failed, duplicate_suppressed, unknown — `ATTEMPT_STATES`), workstream, system (registry-stamped severity; a DIAGNOSTIC cap of 16 KB on `detail`, `detail_truncated` when it hit) |
 | `identity_registry` | aliases → uids | kinds host, vault, fleet, actor, bot_instance, session; provisional actors until a registry keyframe confirms them |
 | `registry_snapshots` | entity keyframes × observed change | the SCD partition is (host, entity type, entity uid); `payload_hash` gates the write; a tombstone is the one stored operation |
@@ -593,42 +593,27 @@ dedupe on `event_id` — a batch that mixes duplicates and new rows is REFUSED
 Exit 0 means committed or already present, while exit 6 means durably spooled
 and still pending. Conditional writes can use `--require-commit` to refuse
 spooling; an uncertain commit must be reconciled by event ID before retrying.
-The hot bash path stays on `claudlobby/_runtime_scripts/plane-emit.sh`: its stdlib socket client
-pre-mints event IDs and durably stages an unacknowledged batch for daemon
-replay without starting the full CLI. The daemon (`plane serve`, composed as the dormant `claudlobby-plane-daemon`
-host service) owns INGEST AND NOTHING ELSE. `PLANE_EMIT_DISABLED=1` is the
-harness exemption (a byte-identical no-op); every door calls the shim `|| log`
-and never blocks its real action on it.
+The hot bash path uses `claudlobby/_runtime_scripts/plane-emit.sh` and its
+stdlib socket client. A daemon acknowledgement distinguishes committed or
+duplicate (exit 0) from spooled (exit 6). A socket miss, timeout, invalid
+acknowledgement, or daemon downgrade stages the policy-applied batch for replay
+when staging succeeds and returns pending (exit 6), not proof of recording.
+Staging can also fail or be refused. No cold CLI is spawned. `PLANE_EMIT_DISABLED=1` is an isolated
+harness exemption; callers requiring committed evidence must not accept a
+pending result. The daemon (`plane serve`) is the ingest-only host service and
+is enrolled by default.
 
-**What does NOT fall down the ladder** is decided by one question — *would the
-cold rung repeat this refusal?* A contract violation would (same validator); a
-total failure would (same db). A **downgrade would not**, and treating it as a
-verdict is what cost the estate 261 heartbeat samples across 18 bots in ~15
-minutes on 2026-09-06 (#1485). A downgrade says the db is newer than the code
-**the answering process loaded**, and the daemon is a long-lived process on an
-editable install: a `git pull` swaps the files, the daemon keeps its old
-modules, and the first migrating door (that day, `plane doctor` applying 0010)
-leaves the daemon the only stale thing on the host. The cold rung is a fresh
-interpreter on the install's *current* code and commits. So
-`plane-socket-client.py` maps a `downgrade` reply to exit 5 — the shim's
-fallback trigger — and the daemon itself **exits 4** on the condition, at
-startup (immediately after bind, as the first statement inside the serve
-loop's own try/finally, so the exit unlinks the socket and drops the lifetime
-lock on its way out and nothing that WRITES the db runs first), on the first
-request that hits it, or at an interval drain. Its supervisor relaunches it on
-the current install; if the install was never updated it exits again and the
-supervisor's throttle sets the cadence (systemd `RestartSec=5`, launchd ~10s),
-while the cold rung keeps recording.
-
-Two consequences worth stating plainly. The rc 5 also **arms the shim's wedge
-marker**, so for the next `PLANE_WEDGE_COOLDOWN_S` (60s default) every
-emission — every door's, not just this one's — skips the socket and goes
-straight to the cold rung, then the socket is retried: slower, disclosed,
-nothing dropped. And the client returns only 0/2/3/5, so the shim's
-passthrough arm carries **2 and 3 only**; a `4` there was dead code. A
-**cold-rung** downgrade still exits 4, at the tail where the shim returns the
-CLI's rc verbatim — there the install itself is behind the db and no rung can
-help.
+A historic downgrade lost heartbeat samples on 2026-09-06 (#1485); the
+following describes the current staged path, not that run's former fallback.
+A newer database can cause a daemon running older modules to refuse with a
+`downgrade` and exit 4 at startup, on a request, or at an interval drain. Its
+supervisor can relaunch it on the installed code; if the installation itself is
+older than the database, it will refuse again. The telemetry client stages the
+batch instead of treating that refusal as a commit. A successfully staged
+socket miss arms a host-wide wedge cooldown (`PLANE_WEDGE_COOLDOWN_S`, 60s by
+default): subsequent emissions stage without trying the socket until the
+cooldown expires. This does not guarantee eventual recording; inspect the
+queue and daemon health.
 
 **Durable staging (#1657, unified CLI).** A socket miss or cooldown leaves a
 finalized, capture-policy-applied batch in `state/plane/staged/`. This is
@@ -688,49 +673,23 @@ never satisfies a linked/task operation's committed-recording requirement.
 - **Unreadable is not zero.** An unreadable quarantine or counter is reported as unreadable, never as zero.
 
 **The deadline follows who waits (#1693).** The client's total deadline is
-1.0 s unless the caller's class says otherwise. `PLANE_EMIT_CLASS` is `hook`
-(a live turn waits), `background` (nothing reads the result;
-`plane_emit_bounded`'s default) or `door` (the outcome turns on the result),
-and `PLANE_SOCKET_DEADLINE_HOOK_S`, `_BACKGROUND_S` and `_DOOR_S` set that
-class's deadline; all three are unset by default. On one SD card both rungs'
-commits wait for the same device, so a caller that misses during a stall gains
-nothing from the cold rung but a process spawn, and costs every other door on
-the host 60 s of cooldown. A caller that can afford to wait should. Every
-exit 5 from a socket attempt is recorded in `state/plane/.socket-arms` with
-its class, deadline, elapsed time, caller and cause: the marker itself holds
-only a time.
+1.0 s unless the caller's class says otherwise. `PLANE_EMIT_CLASS` is `hook`,
+`background` (the `plane_emit_bounded` default) or `door`; the corresponding
+`PLANE_SOCKET_DEADLINE_HOOK_S`, `_BACKGROUND_S` and `_DOOR_S` variables set
+its deadline. Socket misses that stage are recorded in
+`state/plane/.socket-arms` with class, deadline, elapsed time, caller and cause.
 
-There is no separate startup check: the daemon's first writes after bind —
-the lifecycle receipt and the startup spool drain — go through `migrate()`,
-which refuses a db newer than the code before writing anything, and that
-refusal is what exits the daemon. Everything that touches the db runs after
-`_bind()`, so a `plane serve` REFUSED for a bad `--socket` parent, or because
-another daemon already holds the lock, never touches the plane at all. The
-first build ran `migrate()` BEFORE bind, and a refused serve from a newer
-checkout migrated the live plane on its way out — the very act that makes a
-running daemon stale, with 0010's seconds-long write lock taken outside the
-daemon lock.
+The daemon binds first, then performs a read-only schema preflight before its
+startup receipt, replay or other database writes. A bad socket parent or an
+already-held daemon lock therefore refuses before touching the database.
 
-**Deploying a migration, or a registry change.** A pull that carries one leaves
-every resident process on the old modules. Since #1485 the ingest daemon repairs
-itself, but bouncing it explicitly is still the fast path and is the only remedy
-for a daemon predating that fix. **A registry change never repairs itself:**
-there is no schema bump to refuse on, so the daemon keeps stamping severity from
-the registry it loaded at start. A new critical type is stored with NULL
-severity, invisible to every critical read, until the bounce (`crash_loop`,
-#1774; rows stored meanwhile stay NULL):
-
-```
-launchctl kickstart -k gui/$UID/claudlobby-plane-daemon    # macOS
-systemctl --user restart claudlobby-plane-daemon           # Linux
-```
-
-Confirm the bounce took (Linux): the timestamp must read later than the pull. A
-new critical type's first row cannot be waited for, so nothing else shows it:
-
-```
-systemctl --user show -p ActiveEnterTimestamp claudlobby-plane-daemon
-```
+**Updating a migration or registry.** The managed Git updater stops affected
+consumers before publishing and restores their recorded state afterwards; use
+[Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery) and
+inspect update status and health. A resident daemon retains the registry loaded
+at process start, so a stale daemon cannot stamp a newly added severity until
+it restarts. Historic mutable-install runs could require a separate bounce;
+they are not instructions to pull over the managed installation.
 
 **Where the loop shows.** Not `plane doctor`: a newer db makes every
 migrating door REFUSE at 4 through `_guarded` *before* a single rung prints,
@@ -764,7 +723,8 @@ program keeps refusing.
 | `claudlobby/_runtime_scripts/plane-host-probe.sh` (host timer) | `host.*` metric samples (load, RAM, disk, Pi thermals) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby _session-export-tick` (fleet timer) | one `session_summary` per sealed clauDNA segment on the bot actor: identity, segment volume, journey and block tally when summaries are on; `skipped_reason` otherwise; `data.session_uid` is the F2 uid | `SESSION_EXPORT_ENABLED=0` in fleet-tier `.env`; `PLANE_EMIT_DISABLED=1` |
 | activation (`registry_emit.py`), once per activated configuration | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: activation needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in activation's own environment, makes activation refuse before it records or stops anything |
-| `lib/workstream-update.sh`, `claudlobby/_runtime_scripts/briefing-trigger.sh` | workstream construct + verb events; briefing communications | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
+| `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
+| `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
 | `claudlobby task withdraw` / `task escalate` | Fleet-owned acts on a canonical work item: a withdrawal records a terminal `cancelled` task event, and an escalation records a non-terminal question that remains visible while the work is open. Both accept queued work and use a durable request UUID; historical dispatch display and assignment IDs are not aliases. The granted bot forms use `claudlobby --json task ...`. | No action is claimed if the Plane write fails; a replay with the same request UUID returns the prior result. |
 | `claudlobby task nudge` | non-terminal `nudged` on canonical open work, including queued intake, plus a linked request from the actual caller to the selected fleet's implicit manager; both commit before shared native notification. `--by` is provenance. Request replay never resends | Recording or request persistence unavailable: refuses before notification; a later transport failure leaves the committed fact intact |
@@ -794,8 +754,8 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   read-only by construction (`mode=ro` + `query_only`, no non-GET route),
   the channel threaded by work item, attention, identity cards, the thumbnail
   grid + one live pane, trust/gaps, SSE off the ingest-ledger cursor, `/healthz`.
-  Composed as the dormant `claudlobby-plane-view` host service; Tailscale Serve
-  fronts it.
+  Enrolled by default as the `claudlobby-plane-view` host service when the
+  `[plane-ui]` dependencies are available; Tailscale Serve is an explicit operator step.
 - **`plane samples <metric>`** (#1644) — one `metric_samples` family for one
   subject over `--since`/`--until`, as text or `--json`; the host probe's
   `host.*` families by default (`host.load`, `host.mem_available_mb`, …), the

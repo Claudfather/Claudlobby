@@ -2,7 +2,7 @@
 
 Project documentation for claudlobby. Each subdirectory has a specific purpose:
 
-- `getting-started.md` — Clone-to-fleet walkthrough (entry point for new users)
+- `getting-started.md` — Managed installation and first-fleet walkthrough (entry point for new users)
 - `system-yaml-schema.md` — Every config field in system.yaml
 - `fleet-yaml-schema.md` — Every config field in fleet.yaml
 - `projects-yaml-schema.md` — Every config field in projects.yaml
@@ -16,7 +16,8 @@ Project documentation for claudlobby. Each subdirectory has a specific purpose:
 - `baselines/` — Dated JSON snapshots consumed by gates such as `naked-bot-observe.py --baseline` (recorded output, not hand-authored)
 - `screenshots/` — Issue/PR reference images (committed on asset branches for private repos)
 - `integrations/` — External service integration guides
-- `reflections/` — Dated session retrospectives (`type: knowledge`)
-- `archive/` — Not used: a completed or superseded doc is deleted, and git history keeps it
+- `specs/` — Reserved for system specifications
+- `testing/` — Testing procedures and native evidence
+- `archive/` — Reserved for archived documentation; `plans/archive/` retains archived plans where present
 
 Top-level files are general guides. Categorized content goes in subdirectories.

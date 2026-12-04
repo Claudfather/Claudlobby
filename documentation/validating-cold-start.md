@@ -15,8 +15,9 @@ Three independent blind spots, all pointing the same way:
 | CI installs on `ubuntu-latest` via `setup-python` — never externally-managed | PEP 668 cannot fire, so the blocker is invisible to the suite |
 | An agent auditing its own project may carry prior knowledge in memory | It routes around gaps silently and reports success |
 
-The observed cost of that combination: `pip install -e .`, the **first command in the README**,
-failed on both first-class host families for months, against a fully green test suite (#947).
+Historically, `pip install -e .` was the first command in the README and failed on both
+first-class host families for months, against a fully green test suite (#947). The current
+managed-installation walkthrough uses a different bootstrap.
 
 ## The metric is exploration, not success
 
@@ -39,12 +40,12 @@ instead. Report the total as a headline number.
 
 `tests/test_cold_start_contract.py` runs inside the normal `pytest` invocation and enforces:
 
-- no bare `pip` in any onboarding doc (Homebrew ships `pip3` only)
-- every doc that installs the package first creates a venv (PEP 668)
-- README, getting-started, and the `/setup` skill all name the same first-run template
-- the CLI resolver probes a submodule that pulls the deps, and prefers `$CLAUDLOBBY_ROOT/.venv`
-- placeholders are errors, not warnings
-- `setup-system --dry-run` reports state it verified rather than post-conditions it skipped
+- the README, getting-started guide and setup skill name the managed preparation and original update route
+- the getting-started Python probe creates and runs an independent venv, and the bootstrap names its explicit inputs
+- credential and agent-start gates are separate
+- onboarding docs avoid bare or system `pip install` and use obviously fake example IDs
+- the seed retains placeholders and fails validation on them
+- documented host-wide staging and activation, and bot removal, use the required root and fleet flags
 
 This is a **floor, not a substitute.** It catches inconsistency; it cannot tell you a doc is
 confusing, circular, or missing a step.
@@ -136,18 +137,14 @@ this fleet has a Railway integration this recipe doesn't know about. Any fleet-s
 your own `.env` declares needs its own `-u`, or check what's actually resolving with
 `claudlobby host credentials reconcile` before trusting the scrub blind.
 
-**This only applies to running the exercise from inside an existing bot session** — the only
-case where any of this can leak, because it's the only case with a `bot.conf` to leak from. A
-genuine first-time stranger's terminal has no `CLAUDLOBBY_ROOT`, no composed variables, and
-nothing to derive or scrub; this section is for a bot (or an operator working inside a bot's
-shell) measuring its own onboarding path, not for the stranger the measurement is standing in
-for.
+**The derived list covers variables in a bot session, not every possible source of
+contamination.** An operator shell can also inherit configuration or credentials; inspect and
+scrub the actual environment before the first documented command. Do not print secret values.
 
-**Deliberately not scrubbed: `~/.env`.** It can hold real tokens on the host running the
-exercise, and the right move is to disclose it as a bound, not hide it — a real stranger's cold
-start also runs under a real `$HOME` with whatever is already in it. The goal is a *realistic*
-cold start, not a *sterile* one: scrub what would misattribute the measurement to the wrong tree
-or leak a credential into a report, not everything merely ambient.
+**Home-directory inputs also matter.** An inherited `~/.env`, Claude settings, or other
+configuration can affect the exercise or expose credentials. Use an isolated test account and
+HOME with no production credentials or fleet state, and disclose any inputs deliberately provided
+to the run. Scrubbing environment variables alone does not isolate files under HOME.
 
 **This is not covered by `tests/test_cold_start_contract.py`, and can't be.** That gate runs
 inside the maintainer's or CI's own process and either does static analysis of doc text or drives
@@ -161,16 +158,18 @@ subagent inherits the parent's registry and can only read the exported `SKILL.md
 can never invoke `/setup`. Since the invocation is what is under test, the arm must be a fresh
 interactive session whose entire input is `/setup`.
 
-**Instrument, do not fence.** You cannot tell a blind run "do not enroll supervision" without
-revealing that supervision exists. So snapshot the host, let the run do whatever it does, and
-diff. `reap` removes only what is *absent from the pre-run snapshot*, which is what makes this
-safe to run on a host carrying a production fleet. Fence only the irreversible: no `sudo`, no
-`--break-system-packages`, no writes outside the tree and the user unit directory. **Root is
-fenced structurally, because a prompt cannot be relied on:** `prepare`'s launch line loads no
+**Isolate and instrument the run.** Snapshot the test host and compare what the run creates.
+`reap` removes newly observed resources and restores captured host-unit files that changed or
+disappeared, which can overwrite later edits. Its dry run does not show those restorations;
+compare captured host units with their current contents before cleanup. This is not proof of
+safety on a host carrying a production fleet. Use an isolated test host or account with dedicated source,
+installation and data paths. Do not expose production fleet state. The launch line loads no
 user settings (`--setting-sources project,local --strict-mcp-config`) and puts a refusing `sudo`
-first on `PATH`. On the #2002 host, Claude Code's default auto mode, a user-level bare `Bash`
-allow rule and passwordless sudo were all present at once; together they would have let a blind
-run act as root without asking.
+first on `PATH`. This blocks a PATH-resolved `sudo`; it is not a privilege boundary against
+absolute paths or other elevation mechanisms. The test account itself must lack administrative
+privileges. On the #2002 host, Claude Code's default auto mode, a user-level bare `Bash` allow
+rule and passwordless sudo were all present at once; together they would have let a blind run
+act as root without asking.
 
 Stop at the credential gate. Needing real tokens is not a reason to skip the exercise —
 essentially every onboarding defect lives before it. Going *past* it exercises generate,
@@ -196,8 +195,8 @@ about whether your changes caused the success.
 
 ### Known limitations
 
-- Stripping `.git` means neither arm can execute a literal `git clone`, so step 1 of the README
-  goes untested. Accept it, or stage a real remote.
+- A history-free source export does not itself exercise obtaining a trusted remote or ref.
+  Stage a suitable remote when that acquisition path is in scope.
 - Agents report their own sandbox failures as project failures. Ask them to label harness
   artifacts explicitly, and discount those.
 - Findings can be **stale rather than wrong** — an agent may report a defect that an earlier
