@@ -5757,17 +5757,20 @@ test('workspace entry restores recovery attention and gives a monotonic expiry w
   h.overrides.set(path,()=>reply(503,{}));
   const attention=[], cleared=[];
   h.mount({onConnectionAttention:e=>attention.push(e.state),onConnectionAttentionCleared:e=>cleared.push(e.state)});
-  const card=()=>h.ui.get('owner-session').children[0];
+  const session=h.ui.get('owner-session');
+  const card=()=>session.children[0];
   const reconnect=()=>card().children[1].children[0];
   try {
     assert.equal(await h.api.checkAccount(),true);
     await flush();
     assert.deepEqual(attention,['unavailable']);
     assert.equal(reconnect().hidden,false);
+    assert.equal(session.dataset.reconnectRequired,undefined);
     assert.match((await h.api.jget('/api/channel')).remediation,/choose Reconnect/);
     h.overrides.delete(path);
     reconnect().click(); await flush();
     assert.deepEqual(cleared,['ready']);
+    assert.equal(session.dataset.reconnectRequired,undefined);
     const held=deferred();
     h.overrides.set(h.doc.workspace_entry.connector_origin+'/api/owner/connected/logout',()=>held.promise);
     const loggingOut=h.api.act(0,'logout'); await flush();
@@ -5778,9 +5781,35 @@ test('workspace entry restores recovery attention and gives a monotonic expiry w
     reconnect().click(); await flush();
     h.time=100001;
     const timer=h.timers.find(t=>t.active && t.ms===100000);
-    assert.ok(timer); timer.fn();
+    assert.ok(timer); h.timer(timer.ms);
     assert.equal(attention.at(-1),'warning');
     assert.match(card().children[0].textContent,/expires soon.*Keep connected/);
+    assert.equal(session.dataset.reconnectRequired,undefined);
+    h.time=120001;
+    h.timer(120000);
+    await flush();
+    assert.equal(session.dataset.reconnectRequired,'');
+    assert.equal(reconnect().hidden,false);
+    assert.match(card().children[0].textContent,/connection expired\. Choose Reconnect/);
+    const challenge=h.doc.workspace_entry.connector_origin+'/api/owner/connected/challenge';
+    const challengeReply=deferred();
+    h.overrides.set(challenge,()=>challengeReply.promise);
+    reconnect().focus();
+    reconnect().click(); await flush();
+    assert.equal(session.dataset.reconnectRequired,'');
+    assert.equal(reconnect().hidden,false);
+    assert.equal(reconnect().getAttribute('aria-disabled'),'true');
+    assert.equal(h.ui.document.activeElement,reconnect());
+    assert.match(card().children[0].textContent,/Connecting to your workspace/);
+    challengeReply.resolve(reply(503,{}));
+    await flush();
+    assert.equal(session.dataset.reconnectRequired,'');
+    assert.equal(reconnect().getAttribute('aria-disabled'),'false');
+    assert.equal(h.ui.document.activeElement,reconnect());
+    h.overrides.delete(challenge);
+    reconnect().click(); await flush();
+    assert.equal(session.dataset.reconnectRequired,undefined);
+    assert.equal(reconnect().hidden,true);
   } finally {h.api.dispose();}
 });
 

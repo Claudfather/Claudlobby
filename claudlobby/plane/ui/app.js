@@ -2529,6 +2529,7 @@ function renderPresenceStrip(counts, recordedDown) {
 function setRoomOptions(open) {
   document.body.classList.toggle("room-options-open", open);
   $("room-options")?.setAttribute?.("aria-expanded", String(open));
+  if (!open && $("owner-session")?.dataset.reconnectRequired !== undefined) $("computers-details").open = true;
 }
 
 function setView(view) {

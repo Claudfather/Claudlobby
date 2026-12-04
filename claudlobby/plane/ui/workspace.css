@@ -1089,6 +1089,11 @@ textarea.setup-input { min-height:96px; resize:vertical; }
   html:not([data-workspace-view="setup"]) .plane-workspace.rooms-view main { flex:1 1 0; height:auto; min-height:0; gap:8px; padding-top:8px; }
   html:not([data-workspace-view="setup"]) .plane-workspace.rooms-view #rail-fleet { flex:none; }
   html:not([data-workspace-view="setup"]) .plane-workspace.rooms-view:not(.room-options-open) #rail-fleet { display:none; }
+  /* Keep the existing Reconnect card in Rooms while its connection needs attention. */
+  html:not([data-workspace-view="setup"]) .plane-workspace.rooms-view:not(.room-options-open) #rail-fleet:has(#owner-session[data-reconnect-required]) { display:block; }
+  .plane-workspace.rooms-view:not(.room-options-open) #rail-fleet:has(#owner-session[data-reconnect-required]) > :not(#computers-details),
+  .plane-workspace.rooms-view:not(.room-options-open) #computers-details:has(#owner-session[data-reconnect-required]) > :not(#owner-session) { display:none; }
+  .plane-workspace.rooms-view #owner-session[data-reconnect-required] .connection-actions button { min-height:44px; }
   html:not([data-workspace-view="setup"]) body.plane-workspace.rooms-view.room-options-open { overflow:auto; }
   .plane-workspace.rooms-view.room-options-open #channel { min-height:180px; }
   html:not([data-workspace-view="setup"]) .plane-workspace.rooms-view #rail-channel { flex:1 1 0; min-height:0; }
