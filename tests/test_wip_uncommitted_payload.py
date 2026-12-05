@@ -28,6 +28,7 @@ the row the plane actually holds.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -206,3 +207,28 @@ def test_how_long_the_condition_has_been_true_is_reported_and_RESETS(wip_root, *
     assert moved["unchanged_for_s"] == 0, (
         "a CHANGED status must reset the clock; a stale stamp must not survive "
         "it")
+
+
+def test_the_check_READS_without_writing_in_the_repo(wip_root, *, scratch_plane_env):
+    """#3274: a plain `git status` creates `.git/index.lock` on every run, even
+    when the index is current, so every sweep wrote in every bot's repos, and a
+    bot's own `git add`, `commit` or `checkout` there at that moment failed on
+    the lock. The check now reads with `--no-optional-locks`, which takes none.
+
+    The `.git` folder's mtime is set back an hour first, so a coarse clock
+    cannot hide a write; and the repo holds a tracked edit, so the row the run
+    emits proves the check read this repo in the same run."""
+    root, repo = wip_root
+    (repo / "tracked.md").write_text("edited\n")
+    git_dir = repo / ".git"
+    an_hour_ago = time.time() - 3600
+    os.utime(git_dir, (an_hour_ago, an_hour_ago))
+    before = git_dir.stat().st_mtime_ns
+
+    data = _one_row(root, scratch_plane_env=scratch_plane_env)
+
+    assert any(p.strip().startswith("M") and "tracked.md" in p
+               for p in data["paths"]), data
+    assert not (git_dir / "index.lock").exists()
+    assert git_dir.stat().st_mtime_ns == before, (
+        "the sweep wrote in the repo's .git folder: an index.lock came and went")
