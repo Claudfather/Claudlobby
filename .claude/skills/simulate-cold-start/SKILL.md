@@ -1,6 +1,6 @@
 ---
 name: simulate-cold-start
-description: "Run the onboarding path exactly as a brand-new user would — export a history-free tree, drive /setup from a blind session, then reap everything it created. Use before merging any change to README, getting-started, the setup skill, host setup / fleet setup, fleet.yaml.seed, or .env.seed.example."
+description: "Run the onboarding path exactly as a brand-new user would: export a history-free tree, drive /setup from a blind session, then reap what it created. Use before merging any change to README, getting-started, the setup skill, host setup / fleet setup, fleet.yaml.seed, or .env.seed.example."
 argument-hint: "[prepare|reap|report] [--ref REF]"
 ---
 
@@ -92,7 +92,7 @@ skill itself asks for. If it asks for credentials, decide in advance:
 ```bash
 harness/coldstart-harness.sh status             # what did the run create?
 harness/coldstart-harness.sh reap --dry-run     # inspect removals; excludes host-unit restoration
-harness/coldstart-harness.sh reap               # bootout units, kill sockets, delete the tree
+harness/coldstart-harness.sh reap               # bootout units, kill sockets and tree processes, delete the tree, restore captured host units
 ```
 
 Watchdogs are stopped before the things they watch — a 60s keepalive otherwise walks the bot

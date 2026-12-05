@@ -57,6 +57,9 @@
 # Arm a host job in the override selected by CLAUDLOBBY_HOST_SYSTEM_YAML.
 # When unset, the default is ~/.config/claudlobby/system.yaml. The override
 # applies to host.jobs per job and per field (config.load_host_jobs).
+# Arming a host job is one-way today: once an update commits its unit, a
+# later update that sets enroll: false again is refused, and
+# `host supervision stop --host-job` takes only plane-daemon and plane-owner.
 # Host jobs deliberately bypass the fleet defaults merge, so fleet.yaml cannot
 # reach one; and a host-local edit to THIS file dirties the install's tree.
 
@@ -157,6 +160,7 @@ host:
     # This opt-in host job mutates operator source. Arm it in the host's
     # selected override, then use the operator
     # procedure in documentation/fleet-update-lifecycle.md.
+    # Arming is one-way today: see the enroll notes at the top of this file.
     #   host: { jobs: { update-siblings: { enroll: true } } }
     # notify-behind REPORTS regardless, so #1009's blind spot is closed even
     # with this dormant; enrolling only automates the remedy.
@@ -187,6 +191,7 @@ host:
     # DORMANT. Armed, it COMMITS AND PUSHES on every host it runs on -- the
     # "mutates operator source" category the defaults rule reserves for opt-in.
     # Arm it in the selected host override. Host jobs read that file directly.
+    # Arming is one-way today: see the enroll notes at the top of this file.
     #   host: { jobs: { vault-sync: { enroll: true } } }
     # Apply the override through the managed Git updater. Arm one host and
     # watch vault.sync_ok for a week before arming the second. See
@@ -303,6 +308,7 @@ host:
     # Opt-in host job. Use an independent installation to observe recorder
     # behavior before arming it on a running fleet. An unarmed host job emits
     # no unit. Arm it in the selected host override.
+    # Arming is one-way today: see the enroll notes at the top of this file.
     #   host:
     #     jobs:
     #       boot-capture: { enroll: true }
