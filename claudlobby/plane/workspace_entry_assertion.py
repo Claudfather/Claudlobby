@@ -140,7 +140,7 @@ def _verify_claims(ticket, public_jwks, fixed_claims, lifetime):
     return claims
 
 
-def verify_workspace_ticket(ticket, public_jwks, *, fixed_claims, claims_set, lifetime):
+def verify_workspace_ticket(ticket, public_jwks, *, fixed_claims, claims_set, lifetime, allow_session_id=False):
     if not isinstance(ticket, str) or not ticket.isascii() or not 1 <= len(ticket) <= 8192:
         raise AssertionRefused()
     import jwt
@@ -161,6 +161,10 @@ def verify_workspace_ticket(ticket, public_jwks, *, fixed_claims, claims_set, li
             options={"require": sorted(claims_set), "strict_aud": True})["payload"]
         # A valid signature still does not make duplicate JSON members unambiguous.
         json.loads(jwt.utils.base64url_decode(ticket.split(".")[1]), object_pairs_hook=_unique_object)
+        if allow_session_id and "sid" in claims:
+            if not _canonical_uuid(claims["sid"]):
+                raise AssertionRefused()
+            claims_set = claims_set | {"sid"}
         if (set(claims) != claims_set or any(claims[name] != value for name, value in fixed_claims.items())
                 or not _canonical_uuid(claims["jti"])
                 or not all(type(claims[name]) is int and 0 < claims[name] < 2**53 for name in _TIMES)

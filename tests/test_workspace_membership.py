@@ -163,10 +163,11 @@ def receiver(monkeypatch, tmp_path):
     return scope, ticket, call, calls, provider, statuses
 
 
-def test_exact_workspace_http_read_rechecks_fixed_issuer_and_never_forwards_browser_headers(receiver):
+@pytest.mark.parametrize("session_claim", [{}, {"sid": "abcde123-0000-4000-8000-000000000001"}])
+def test_exact_workspace_http_read_rechecks_fixed_issuer_and_never_forwards_browser_headers(receiver, session_claim):
     scope, ticket, call, checks, native_reads, statuses = receiver
     statuses.extend((204, 204))
-    auth = "Bearer " + ticket()
+    auth = "Bearer " + ticket(**session_claim)
     response = call(headers={"Origin": scope.issuer, "Authorization": auth})
     assert response.status_code == 200
     assert response.headers["Access-Control-Allow-Origin"] == scope.issuer
@@ -183,6 +184,14 @@ def test_exact_workspace_http_read_rechecks_fixed_issuer_and_never_forwards_brow
 def test_signed_wrong_identity_refuses_before_any_issuer_or_native_read(receiver, changed):
     scope, ticket, call, checks, native_reads, _ = receiver
     response = call(headers={"Origin": scope.issuer, "Authorization": "Bearer " + ticket(**{changed: str(uuid4())})})
+    assert response.status_code == 403 and not checks and not native_reads
+
+
+@pytest.mark.parametrize("changes", [{"sid": None}, {"sid": 1}, {"sid": "ABCDe123-0000-4000-8000-000000000001"},
+    {"sid": "not-a-session-id"}, {"sid": "abcde123-0000-4000-8000-000000000001", "extra": True}])
+def test_directory_refuses_invalid_session_claim_or_extra_fields(receiver, changes):
+    scope, ticket, call, checks, native_reads, _ = receiver
+    response = call(headers={"Origin": scope.issuer, "Authorization": "Bearer " + ticket(**changes)})
     assert response.status_code == 403 and not checks and not native_reads
 
 
