@@ -2,7 +2,7 @@
 
 Composes and supervises agent-CLI fleets. Each fleet runs on one Linux or macOS host. Claude Code execution ships today. Codex execution awaits its adapter (#2149).
 
-**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. See [the mission, approval gates and proposed roadmap](PROJECT_MISSION.md).
+**North star.** Give a small organization a specialist team that can own a recurring business responsibility on cheap hardware it controls. The team keeps work moving through interruptions, brings people the decisions that need them, and explains what changed, how it was checked at the project's declared rigor, and whether it helped. **Long-running is the precondition for the rest:** a fleet that cannot survive a restart with its context intact cannot hold a goal (#974). See [the mission, approval gates and proposed roadmap](PROJECT_MISSION.md).
 
 **New here?** See [`documentation/getting-started.md`](documentation/getting-started.md) for the managed-installation and first-fleet walkthrough and [`documentation/fleet-yaml-schema.md`](documentation/fleet-yaml-schema.md) for every config field.
 

@@ -58,7 +58,7 @@ The local Plane monitor serves a read-only view on `127.0.0.1:8899`, and the rec
 - **The sandbox is off in the seed** (`sandbox: enabled: false` in `fleet.yaml.seed`). The `sandbox:` block turns Claude Code's sandbox on (`documentation/fleet-yaml-schema.md`).
 - **Your tokens' scope.** A bot can do on GitHub, Telegram or any other service what the token it holds allows.
 
-Run the fleet under a dedicated OS account to limit access to your files and credentials. Account privileges still apply, including `sudo`, privileged groups and desktop policies. Give the fleet scoped tokens and limit Telegram groups to people trusted to direct the agents.
+Run the fleet under a dedicated OS account to limit access to your files and credentials. Account privileges still apply, including `sudo`, privileged groups and desktop policies, so that account should have no `sudo` rules, be in none of the root-equivalent groups above, and not be the account logged in at the desktop. Give the fleet scoped tokens, limit Telegram groups to people trusted to direct the agents, and turn the sandbox on.
 
 ## Quick start
 

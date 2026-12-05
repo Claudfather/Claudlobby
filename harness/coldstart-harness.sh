@@ -2,7 +2,7 @@
 # coldstart-harness.sh — mechanical half of the cold-start simulation (documentation/validating-cold-start.md).
 #
 # Builds a history-free export of the repo, records what the host looked like
-# before a cold run, and afterwards reaps everything the run created.
+# before a cold run, and afterwards reaps what the run created.
 #
 # Usage:
 #   coldstart-harness.sh prepare [--ref REF] [--dir DIR]
@@ -15,9 +15,14 @@
 # which contaminates the very thing being measured. So the run is left free and
 # the host is diffed around it. The escape is the finding.
 #
-# Safety property: reap only ever removes units, sockets and processes that are
-# ABSENT from the pre-run snapshot. A pre-existing production fleet on the same
-# host is invisible to it and cannot be torn down by it.
+# What reap changes: it stops and removes the units, unit files and tmux
+# sockets that are absent from the pre-run snapshot, kills processes whose
+# command line names the exported tree, and deletes that tree unless
+# --keep-tree is given. It then writes each pre-existing claudlobby-* host
+# unit the run changed or deleted back from its snapshot copy, which replaces
+# any later edit to that file; --dry-run lists the removals but not these
+# restorations. That is not proof that reaping on a host with a production
+# fleet is safe.
 
 set -euo pipefail
 

@@ -124,7 +124,14 @@ decides whether to approve agent startup and run `host update continue` from
 their shell using the same CLI and data root. An existing differing manifest
 requires an explicit replacement decision.
 
-For later updates, use the operator procedure in
+For a later change to `$DATA/local/<fleet-name>/fleet.yaml`, validate it before
+handing the update to the operator:
+
+```bash
+"$CLI" --root "$DATA" --fleet <fleet-name> config validate
+```
+
+Then use the operator procedure in
 `documentation/fleet-update-lifecycle.md`. The operator reviews the authored
 changes and full commit before dispatching an update. When diagnosing an
 interruption, read `host update status --full --json` with the explicit data
@@ -136,7 +143,11 @@ If validation fails, read the error and help fix it. Common issues:
 - Missing env var → guide the user to add it to `.env`
 - Invalid YAML → identify the syntax issue
 
-## Step 5: Verify the selected fleet
+## Step 5: Warm the cache and verify the selected fleet
+
+```bash
+"$CLI" --root "$DATA" --fleet <fleet-name> host cache warm
+```
 
 Check the retained update and observed bot state before claiming that the fleet
 is running.
