@@ -49,19 +49,31 @@ and, when approving, includes a short, usable excerpt from the artifact if it
 can be shared with the requester. For non-text artifacts or material that cannot
 be quoted, share a concrete outcome you verified and can disclose.
 
-Only the lead completes the task after accepting independent review. Put the
-reviewed result and its project-relative path in a short, single-line
-`assignment complete` summary. Reply to the original human message with a new
-request UUID distinct from the acknowledgement.
+Only the lead completes the task after accepting independent review. Use a
+short, single-line `assignment complete` summary with the reviewed result and
+its project-relative path. The reply goes to the original human message with a
+new request UUID distinct from the acknowledgement.
 
 If the request calls for the complete text result (for example, include the
-checklist in the reply) and the whole reviewed artifact is appropriate to share, use
-`claudlobby --json message reply MESSAGE_ID --file "./mounts/project/RELATIVE_PATH" --request-id UUID`
-as one line. Use the existing file through the approved project mount only after
-confirming it is the unchanged, independently reviewed version, that its path
-stays inside the selected project without further redirection, and that it is a
-regular UTF-8 file of at most 16,384 bytes. The reply contains the file contents. The completion summary
-keeps the relative path.
+checklist in the reply), use native `Read` on the exact reviewed path in the
+approved project mount. Proceed only when the version is unchanged and the whole
+artifact is appropriate to share. Use the literal mounted path unchanged and
+stop if it redirects elsewhere or its provenance is unclear. Pass it as one
+single-quoted argument to this one-line command. If the path contains a single
+quote or a line break, stop and report the blocker.
+
+`claudlobby --json message reply MESSAGE_ID --file './mounts/project/RELATIVE_PATH' --request-id UUID`
+
+The reply CLI requires a regular UTF-8 file of at most 16,384 bytes. It does
+not enforce project containment. Go directly from native `Read` to this
+command without a Bash, Python, or other shell preflight.
+
+When a full reply is required, wait for `recording: committed` before completing
+the assignment. If the CLI refuses the file, report what you verified and why
+the full result could not be sent. Leave the assignment open. If recording is
+uncertain, keep the original request UUID. Check the recorded reply by its
+message ID when available, or follow the CLI's retry guidance with the original
+UUID and unchanged file. Do not send a substitute while recording is uncertain.
 
 For an excerpt or non-text result that fulfills the request, reply with the
 verified outcome and relative path in a short, single-line `--text` reply. If
