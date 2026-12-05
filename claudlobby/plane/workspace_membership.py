@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import re
 import time
@@ -16,7 +17,7 @@ from .owner_connector_observation import _private_socket
 from .owner_ingress import NativePrincipalResolver
 from .owner_workspace_http import _header
 from .owner_workspace_jwks import WorkspaceKeyset
-from .workspace_assertion import AssertionUnavailable, _KID, _canonical_uuid, _origin, _public_keys
+from .workspace_assertion import AssertionUnavailable, _KID, _canonical_uuid, _origin, _public_keys, _unique_object
 
 
 PATH = "/api/workspace/network"
@@ -71,6 +72,11 @@ def _verify(ticket, jwks, expected):
             raise refused
         claims = jwt.decode(ticket, key, algorithms=["EdDSA"], audience=fixed["aud"], issuer=fixed["iss"],
                             options={"require": sorted(fields), "strict_aud": True})
+        if "sid" in claims:
+            if not _canonical_uuid(claims["sid"]):
+                raise refused
+            json.loads(jwt.utils.base64url_decode(ticket.split(".")[1]), object_pairs_hook=_unique_object)
+            fields.add("sid")
         if (set(claims) != fields or any(claims[key] != value for key, value in fixed.items())
                 or not _canonical_uuid(claims["jti"])
                 or not all(type(claims[key]) is int and 0 < claims[key] < 2**53 for key in TIMES)

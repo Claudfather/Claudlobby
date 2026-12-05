@@ -103,11 +103,12 @@ def relay(monkeypatch):
     return gateway, issue, queries, targets, decisions, closed
 
 
-def test_one_attachment_reads_two_verified_targets(relay):
+@pytest.mark.parametrize("session_claim", [{}, {"sid": "abcde123-0000-4000-8000-000000000001"}])
+def test_one_attachment_reads_two_verified_targets(relay, session_claim):
     gateway, issue, queries, targets, _, _ = relay
     with TestClient(gateway, base_url=ENTRY) as client:
         for label in ("one", "two"):
-            proof = issue(f"https://{label}.example.ts.net")
+            proof = issue(f"https://{label}.example.ts.net", **session_claim)
             response = client.get(PREFIX + "read/identities", headers=proof)
             assert response.status_code == 200, response.text
             assert response.json() == {"target": f"{label}.example.ts.net"}
@@ -119,6 +120,8 @@ def test_one_attachment_reads_two_verified_targets(relay):
     {"workspace_id": uid()}, {"generation": uid()}, {"sub": uid()},
     {"registration_id": ""}, {"binding_revision": False}, {"revision": True}, {"private_origin": "https://one.example.ts.net:444"},
     {"private_origin": "https://127.0.0.1"}, {"purpose": "legacy"}, {"unrecognized": "field"},
+    {"sid": None}, {"sid": 1}, {"sid": "ABCDe123-0000-4000-8000-000000000001"},
+    {"sid": "not-a-session-id"}, {"sid": "abcde123-0000-4000-8000-000000000001", "unrecognized": "field"},
 ])
 def test_wrong_or_malformed_signed_scope_denied_before_issuer_and_dial(relay, overrides):
     gateway, issue, queries, targets, _, _ = relay

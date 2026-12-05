@@ -65,7 +65,8 @@ class AttachmentTargetRead(WorkspaceReadAdmission):
         keys = await self.keys.get(ticket)
         admitted_at, wall_at_admission = monotonic(), time.time()
         claims = verify_workspace_ticket(ticket, keys, fixed_claims=self._fixed_claims,
-                                        claims_set=self._fixed_claims.keys() | _CLAIMS, lifetime=30)
+                                        claims_set=self._fixed_claims.keys() | _CLAIMS, lifetime=30,
+                                        allow_session_id=True)
         private_origin = claims["private_origin"]
         binding_revision = claims["binding_revision"]
         if (type(binding_revision) is not int or not 0 < binding_revision < 2**53
