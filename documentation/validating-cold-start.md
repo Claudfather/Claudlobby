@@ -45,7 +45,7 @@ instead. Report the total as a headline number.
 - credential and agent-start gates are separate
 - onboarding docs avoid bare or system `pip install` and use obviously fake example IDs
 - the seed retains placeholders and fails validation on them
-- documented host-wide staging and activation, and the switch table's arm and disarm lines, pass no `--fleet` or `--seed`; documented bot removal passes both `--root` and `--fleet`
+- documented host-wide staging and activation commands (`config plan`, `config diff PLAN_ID` and `host activate`), in the docs and in the switch table's arm and disarm lines, pass no `--fleet` or `--seed`; documented bot removal passes both `--root` and `--fleet`
 
 This is a **floor, not a substitute.** It catches inconsistency; it cannot tell you a doc is
 confusing, circular, or missing a step.
