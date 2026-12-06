@@ -646,6 +646,22 @@ def current_context(paths, fleet, bot_id: str, *, cap: int = CONTEXT_TAIL_BYTES,
     return context_in(source.directory, cap=cap, head_cap=head_cap)
 
 
+def main_call(obj) -> tuple[int, datetime, str | None] | None:
+    """A main-chain call's context from one transcript row: (tokens, time, model) for an
+    assistant row no sidechain wrote, with nonzero input and cache tokens and a time;
+    None for any other row (a <synthetic> row Claude Code writes for an error or an
+    interrupt carries zero usage). current_context and the compaction pass (#2206) both
+    read calls through it, so the two agree."""
+    if (not isinstance(obj, dict) or obj.get("type") != "assistant"
+            or obj.get("isSidechain")):
+        return None
+    values, at = _row_usage(obj), _row_instant(obj)
+    tokens = values[0] + values[2] + values[3] if values else 0
+    if not tokens or at is None:
+        return None
+    return tokens, at, _text(obj["message"].get("model"))
+
+
 def context_in(directory: Path, *, cap: int = CONTEXT_TAIL_BYTES,
                head_cap: int = SESSION_HEAD_BYTES) -> dict:
     """``current_context`` for a bot whose transcript directory is known: what it
@@ -675,18 +691,11 @@ def context_in(directory: Path, *, cap: int = CONTEXT_TAIL_BYTES,
                     continue
                 if b'"assistant"' not in line:
                     continue
-                obj = _loads(line)
-                if (not isinstance(obj, dict) or obj.get("type") != "assistant"
-                        or obj.get("isSidechain")):
-                    continue
-                values, at = _row_usage(obj), _row_instant(obj)
-                tokens = values[0] + values[2] + values[3] if values else 0
-                # A row Claude Code writes itself for an error or an interrupt
-                # (model <synthetic>) carries zero usage: no call, so no context.
-                if tokens and at is not None:
+                call = main_call(_loads(line))
+                if call is not None:
+                    tokens, at, model = call
                     return {**result, "tokens": tokens, "at": at.isoformat(),
-                            "model": _text(obj["message"].get("model")),
-                            "bytes_read": tail.bytes_read}
+                            "model": model, "bytes_read": tail.bytes_read}
     except OSError:
         return {**result, "reason": "unreadable_transcript_file",
                 "bytes_read": tail.bytes_read if tail else 0}

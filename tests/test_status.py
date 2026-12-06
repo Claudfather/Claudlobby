@@ -1034,3 +1034,104 @@ class TestContextInStatus:
         context = bots["alice"].context
         assert (context["tokens"], context["model"], context["reason"]) == (
             None, None, "context_read_failed: RuntimeError")
+
+    def _land_first_call(self, mock_paths, row, boundary, session):
+        """A plane holding alice's heartbeat (so the plane answers for the
+        fleet) and one first-call event for `session`; every outcome committed."""
+        from claudlobby.compactions import first_call_event
+        from claudlobby.plane.emit_api import emit_batch
+        from claudlobby.transcript_usage import main_call
+
+        _land_heartbeats(mock_paths.root, "test-fleet", "alice", ["IDLE"])
+        event = first_call_event("test-fleet", "alice", boundary, main_call(row), session,
+                                 datetime.now(timezone.utc).isoformat())
+        out = emit_batch(mock_paths.root, [event])
+        assert all(o.status == "committed" for o in out), out
+
+    def _recent(self, mock_paths):
+        """A call row a few minutes old, and a boundary just before it."""
+        now = datetime.now(timezone.utc)
+        row = self._row("m")
+        row["timestamp"] = (now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._transcript(mock_paths, "alice", [row])
+        boundary = {"at": (now - timedelta(minutes=4)).isoformat(), "trigger": "manual",
+                    "pre_tokens": 600000, "post_tokens": 17666, "session": "s1", "uuid": "u1"}
+        return row, boundary
+
+    def test_a_recorded_first_call_rides_the_context_of_its_session(self, mock_fleet, mock_paths):
+        row, boundary = self._recent(mock_paths)
+        self._land_first_call(mock_paths, row, boundary, "s1")
+        bots, results = self._collect(mock_fleet, mock_paths)
+        first = bots["alice"].context["compaction_first_call"]
+        assert (first["tokens"], first["pre_tokens"], first["post_tokens"]) == (
+            503386, 600000, 17666)
+        assert first["compacted_at"] == boundary["at"]
+        assert bots["bob"].context["compaction_first_call"] is None
+        # No compact_boundary row sits in alice's transcript, so the detail shows the first call.
+        assert "its first call 503,386 tokens" in format_bot_detail(bots["alice"])
+        rows = {r["name"]: r for r in json.loads(format_json(results, "f"))["bots"]}
+        assert rows["alice"]["context"]["compaction_first_call"]["tokens"] == 503386
+
+    def test_a_first_call_of_another_session_is_not_shown(self, mock_fleet, mock_paths):
+        row, boundary = self._recent(mock_paths)
+        self._land_first_call(mock_paths, row, {**boundary, "session": "s0"}, "s0")
+        bots, _ = self._collect(mock_fleet, mock_paths)
+        assert bots["alice"].context["compaction_first_call"] is None
+
+
+# -- the first call after a compaction (#2206) --------------------------------
+
+
+def _first_call_row(bot, ts, session="s1", tokens=40000):
+    return {"ts": ts, "ts_local": ts.replace("Z", "+00:00"), "bot": bot,
+            "type": "compaction_first_call", "source": "compactions",
+            "data": {"tokens": tokens, "model": "m", "compacted_at": "2026-10-06T20:33:29+00:00",
+                     "trigger": "manual", "pre_tokens": 500000, "post_tokens": 17666,
+                     "boundary": "u1", "session": session}}
+
+
+class TestFirstCallInContext:
+    def test_the_newest_row_per_bot_wins_whatever_the_bot_case(self):
+        from claudlobby.status import _newest_first_calls
+
+        rows = [_first_call_row("Alice", "2026-10-06T21:00:00Z", tokens=2),
+                _first_call_row("alice", "2026-10-06T20:00:00Z", tokens=1),
+                _first_call_row("bob", "2026-10-06T19:00:00Z", tokens=3)]
+        newest = _newest_first_calls(rows)
+        assert newest["alice"]["data"]["tokens"] == 2
+        assert newest["bob"]["data"]["tokens"] == 3
+
+    def test_a_row_is_kept_only_for_the_session_context_reads(self):
+        from claudlobby.status import _first_call_of
+
+        row = _first_call_row("alice", "2026-10-06T21:00:00Z", session="s1")
+        kept = _first_call_of(row, "s1")
+        assert kept["tokens"] == 40000 and kept["at"] == "2026-10-06T21:00:00+00:00"
+        assert kept["compacted_at"] == "2026-10-06T20:33:29+00:00"
+        assert _first_call_of(row, "s2") is None
+        assert _first_call_of(None, "s1") is None
+
+    def test_the_detail_labels_postTokens_and_shows_the_first_call(self):
+        from claudlobby.status import _context_detail
+
+        base = {"tokens": 50000, "at": "2026-10-06T22:00:00+00:00", "model": "m"}
+        after = {"at": "2026-10-06T21:30:00+00:00", "pre_tokens": 500000, "post_tokens": 17666}
+        compacted = _context_detail({**base, "compacted_after": after})
+        assert ("; compacted after it at 2026-10-06T21:30:00+00:00, 500,000 -> 17,666 "
+                "(Claude Code's postTokens)") in compacted
+        first = _first_call_of_row()
+        shown = _context_detail({**base, "compacted_after": None, "compaction_first_call": first})
+        assert ("; last compacted at 2026-10-06T20:33:29+00:00, 500,000 -> 17,666 "
+                "(Claude Code's postTokens); its first call 40,000 tokens at "
+                "2026-10-06T21:00:00+00:00") in shown
+        assert "first call" not in _context_detail(
+            {**base, "compacted_after": None, "compaction_first_call": None})
+        # While a compaction is the newest thing, the first call is not shown.
+        assert "its first call" not in _context_detail(
+            {**base, "compacted_after": after, "compaction_first_call": first})
+
+
+def _first_call_of_row():
+    from claudlobby.status import _first_call_of
+
+    return _first_call_of(_first_call_row("alice", "2026-10-06T21:00:00Z"), "s1")

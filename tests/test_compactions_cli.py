@@ -33,21 +33,35 @@ def test_the_public_command_records_a_compaction_once_on_a_selected_root(active,
         "parentUuid": None, "logicalParentUuid": "p0", "isSidechain": False, "type": "system",
         "subtype": "compact_boundary", "content": "Conversation compacted", "level": "info",
         "compactMetadata": {"trigger": "manual", "preTokens": 503386, "postTokens": 17666},
-        "uuid": "u1", "timestamp": at, "sessionId": "s1"}])
+        "uuid": "u1", "timestamp": at, "sessionId": "s1"},
+        {"type": "assistant", "isSidechain": False, "sessionId": "s1", "timestamp": at,
+         "message": {"role": "assistant", "model": "m", "content": [],
+                     "usage": {"input_tokens": 3, "cache_creation_input_tokens": 17000,
+                               "cache_read_input_tokens": 900, "output_tokens": 9}}}])
 
     code, first = _call(capsys, "--root", str(root), "--json", "fleet", "compactions", "record")
     assert code == 0, first
     assert first["command"] == "fleet.compactions.record" and first["data"]["recorded"] == 1
     rows = {row["bot"]: row for row in first["data"]["bots"]}
     assert rows["worker"]["recorded"] == 1
+    assert (first["data"]["first_calls"], rows["worker"]["first_calls"],
+            rows["worker"]["pending"]) == (1, 1, [])
     # The manager has no transcript: named, and nothing recorded for it.
     assert rows["manager"]["reason"] == "transcript_directory_missing_or_untrusted"
 
     code, again = _call(capsys, "--root", str(root), "--json", "fleet", "compactions", "record")
-    assert (code, again["data"]["recorded"]) == (0, 0)
+    assert (code, again["data"]["recorded"], again["data"]["first_calls"]) == (0, 0, 0)
+    # The text names the first calls beside the compactions.
+    code = main(["--root", str(root), "fleet", "compactions", "record"])
+    text = capsys.readouterr().out
+    assert code == 0 and "0 compaction(s) recorded, 0 first call(s) recorded" in text
 
     rows = [json.loads(line) for line in read_fleet_events(root).splitlines()
             if '"type":"compaction"' in line]
     assert [(row["bot"], row["data"]) for row in rows] == [
         ("worker", {"trigger": "manual", "pre_tokens": 503386, "post_tokens": 17666,
                     "session": "s1"})]
+    calls = [json.loads(line) for line in read_fleet_events(root).splitlines()
+             if '"type":"compaction_first_call"' in line]
+    assert [(row["bot"], row["data"]["tokens"], row["data"]["boundary"]) for row in calls] == [
+        ("worker", 17903, "u1")]
