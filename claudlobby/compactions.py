@@ -43,6 +43,15 @@ since the last pass, never more than READ_CAP per transcript; at a bot's first
 pass, the session heads that name its own, at most SESSION_WALK_LIMIT of them.
 No new reads for the first call: while a boundary is pending, one more substring
 test per appended line, and a row is parsed only on a hit.
+
+A dry run (``record --dry-run``, ``preview_compactions``, #3281) reads what a
+pass would read, from the same cursor, and records nothing: it calls no emit and
+never saves the cursor, so a missing cursor stays missing and an unreadable one
+stays in place. Only the plane can tell a new row from one it already holds, so a
+dry run counts the events a pass would send (``found``) and leaves ``recorded``,
+``first_calls`` and ``duplicates`` null. A bot with no cursor yet reads what its
+first pass would read, its own newest session from at most FIRST_READ bytes
+before the end, on every dry run until a pass saves its cursor.
 """
 
 from __future__ import annotations
@@ -255,17 +264,11 @@ def _read_bot(paths, fleet, bot: str, state: dict, started_ns: int, observed_at:
     return out, events, {"pass_ns": started_ns, "files": files, "pending": waiting}
 
 
-def record_compactions(paths, fleet, *, emit, read_cap: int = READ_CAP,
-                       first_read: int = FIRST_READ) -> dict:
-    """One pass over the selected fleet's declared bots. ``emit`` takes a list
-    of raw requests and returns one outcome (``.status``) for each. Each bot's
-    row counts ``recorded`` (``compaction`` events) and ``first_calls``
-    (``compaction_first_call`` events) the plane took as new, ``duplicates`` of
-    either kind, and its ``pending`` boundaries after the pass."""
-    started_ns = time.time_ns()
-    observed_at = datetime.now(timezone.utc).isoformat()
-    state_file = Path(paths.fleet_state) / CURSOR_FILE
-    cursor, reset = _load(state_file)
+def _read_fleet(paths, fleet, cursor: dict, started_ns: int, observed_at: str,
+                read_cap: int, first_read: int) -> tuple[list, list, dict]:
+    """Every declared bot's read from the cursor, as a pass makes it: the result
+    rows, the events (one per event id) and each read bot's next cursor state.
+    Writes nothing."""
     rows, events, nexts = [], [], {}
     for bot in sorted(fleet.bots):
         state = cursor.get(bot) if isinstance(cursor.get(bot), dict) else {}
@@ -277,7 +280,22 @@ def record_compactions(paths, fleet, *, emit, read_cap: int = READ_CAP,
             nexts[bot] = nxt
     # The same row in two transcripts (a session copied on resume) is one event:
     # a batch carrying an id twice is refused whole.
-    unique = list({event["event_id"]: event for event in events}.values())
+    return rows, list({event["event_id"]: event for event in events}.values()), nexts
+
+
+def record_compactions(paths, fleet, *, emit, read_cap: int = READ_CAP,
+                       first_read: int = FIRST_READ) -> dict:
+    """One pass over the selected fleet's declared bots. ``emit`` takes a list
+    of raw requests and returns one outcome (``.status``) for each. Each bot's
+    row counts ``recorded`` (``compaction`` events) and ``first_calls``
+    (``compaction_first_call`` events) the plane took as new, ``duplicates`` of
+    either kind, and its ``pending`` boundaries after the pass."""
+    started_ns = time.time_ns()
+    observed_at = datetime.now(timezone.utc).isoformat()
+    state_file = Path(paths.fleet_state) / CURSOR_FILE
+    cursor, reset = _load(state_file)
+    rows, unique, nexts = _read_fleet(paths, fleet, cursor, started_ns, observed_at,
+                                      read_cap, first_read)
     error = None
     if unique:
         try:
@@ -311,3 +329,46 @@ def record_compactions(paths, fleet, *, emit, read_cap: int = READ_CAP,
             "recorded": sum(row["recorded"] for row in rows),
             "first_calls": sum(row["first_calls"] for row in rows),
             "cursor": str(state_file), "bots": rows}
+
+
+def _saved_row(state) -> dict | None:
+    """A bot's saved cursor, for a dry run's row: the time of its last pass and
+    each followed transcript's offset; None when the cursor holds nothing for it."""
+    if not isinstance(state, dict):
+        return None
+    pass_ns = state.get("pass_ns") if type(state.get("pass_ns")) is int else None
+    files = state.get("files") if isinstance(state.get("files"), dict) else {}
+    return {"pass_at": None if pass_ns is None
+            else datetime.fromtimestamp(pass_ns / 10**9, timezone.utc).isoformat(),
+            "offsets": {name: offset for name, offset in sorted(files.items())
+                        if type(offset) is int}}
+
+
+def preview_compactions(paths, fleet, *, read_cap: int = READ_CAP,
+                        first_read: int = FIRST_READ) -> dict:
+    """A pass's read without the pass (#3281): each declared bot's row as a pass
+    would make it, the events it would send by kind (``found``), the boundaries
+    it would leave pending, and the saved cursor (each row's ``cursor``). It calls
+    no emit and never saves the cursor. ``recorded``, ``first_calls`` and
+    ``duplicates`` are None: only the plane can tell a new row from one it holds."""
+    started_ns = time.time_ns()
+    observed_at = datetime.now(timezone.utc).isoformat()
+    state_file = Path(paths.fleet_state) / CURSOR_FILE
+    cursor, reset = _load(state_file)
+    rows, unique, nexts = _read_fleet(paths, fleet, cursor, started_ns, observed_at,
+                                      read_cap, first_read)
+    found = {row["bot"]: {"compactions": 0, "first_calls": 0} for row in rows}
+    for event in unique:
+        kind = ("first_calls" if event["payload"]["event"] == "compaction_first_call"
+                else "compactions")
+        found[event["payload"]["subject"].rsplit("/", 1)[1]][kind] += 1
+    for row in rows:
+        saved = cursor.get(row["bot"]) if isinstance(cursor.get(row["bot"]), dict) else None
+        row.update(recorded=None, first_calls=None, duplicates=None, found=found[row["bot"]],
+                   pending=_pending_rows(nexts.get(row["bot"], saved)),
+                   cursor=_saved_row(saved))
+    return {"fleet": fleet.name, "dry_run": True, "error": None, "cursor_reset": reset,
+            "recorded": None, "first_calls": None,
+            "found": {kind: sum(row["found"][kind] for row in rows)
+                      for kind in ("compactions", "first_calls")},
+            "cursor": str(state_file), "cursor_exists": state_file.exists(), "bots": rows}
