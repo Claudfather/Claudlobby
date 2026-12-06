@@ -43,7 +43,14 @@ runs a headless render through its render profile:
     ``grace_s`` at most ``stopped_within_s``. Its one off is the line
     ``stop = off``, and then nothing stops the run, which is still read. A file
     it cannot read, or whose values break its bounds, refuses every plain run at
-    exit 2 (#2221, #2790).
+    exit 80 (#2221, #2790).
+
+    Exit codes of `run`: the job's own code when the job ran; 75 (EX_TEMPFAIL)
+    when nothing started and a later try can run it; 79 (EX_STOPPED) when the
+    wrapper stopped its job at a stop line, or a render at its time limit; 80
+    (EX_REFUSED) when the job never started: the wrapper refused the run, or a
+    render could not start it (#3280). A job's own 75, 79 or 80 passes through as
+    well, so the code narrows the doubt and does not remove it.
 
     Every run's ``heavy_slot_released`` row, a render's too, says what it drew
     and how long it waited (#1645): ``waited_s``, from its ticket's issue to its
@@ -65,18 +72,18 @@ runs a headless render through its render profile:
     host name itself. ``--allow-host ORIGIN`` admits one more origin, for that run
     only: scheme://host[:port] admits that origin alone, and a bare host its two
     default origins, https://HOST:443 and http://HOST:80. The proxy must be ready
-    within 5 s of the slot's take, or the render is refused at exit 2 with the
+    within 5 s of the slot's take, or the render is refused at exit 80 with the
     slot let go. The record and the ``heavy_slot_released`` row name each origin
     the proxy refused (``refused``), with counts. A file, data: or about:blank
     page reaches no host, and so does a browser run with no page (a version read):
-    neither gets a proxy. A run whose page it cannot tell is refused at exit 2 with
+    neither gets a proxy. A run whose page it cannot tell is refused at exit 80 with
     nothing started, and so is a page render on a host where a managed browser
     policy is set. A script starts a browser of its own, so it is not kept to a
     page: it runs as before, says so on stderr, and its record and
     ``heavy_slot_acquired`` row carry ``reach: open``. A browser that plain
     ``run`` runs, as the hook sends a browser command there, is held to its page
     the same way, on Linux; on any other host a plain ``run`` refuses a browser at
-    exit 2, naming it, with nothing started, as a render is refused there. The
+    exit 80, naming it, with nothing started, as a render is refused there. The
     render starts only inside the host's render start line, read
     in this process before the slot is asked for (MemAvailable at or above
     4820 MiB, the 1-minute load under 16, no stop line crossed); a closed one
@@ -98,7 +105,7 @@ runs a headless render through its render profile:
     ends before that line could be read (line ``reach``). After a kill no
     render starts for 30 minutes, and two kills in one local day hold renders
     until someone lifts the hold: the runner refuses both itself, from the
-    render record (exit 75 for the 30 minutes, 2 for a hold). A stop on line
+    render record (exit 75 for the 30 minutes, 80 for a hold). A stop on line
     ``proxy`` or ``reach`` is not a kill to that rule. Linux only.
 
 ``lift-hold --by NAME [--reason TEXT]``
@@ -172,6 +179,7 @@ from typing import List, Optional, Tuple
 
 EX_TEMPFAIL = 75  # every slot is taken, or a render's start line does not hold: retry later
 EX_STOPPED = 79  # the wrapper stopped its job at a stop line (or a render at its time limit)
+EX_REFUSED = 80  # the job never started: refused, or a render could not start it (#3280)
 COMMAND_CAP = 200  # characters of a command kept in a record or event
 
 
@@ -2399,7 +2407,7 @@ def _rule_refusal(d: Path, n: int, shape: str) -> Optional[int]:
     except RecordError as e:
         print(f"heavy-slot: NOT RUN: {e}. No render starts until the record reads (#2221).",
               file=sys.stderr)
-        return 2
+        return EX_REFUSED
     hold = rule["hold"]
     if hold is not None:
         why = _hold_text(hold)
@@ -2409,7 +2417,7 @@ def _rule_refusal(d: Path, n: int, shape: str) -> Optional[int]:
                                      "why": why})
         print(f"heavy-slot: NOT RUN: {why}. Tell your manager; retrying does not help until the "
               "hold is lifted.", file=sys.stderr)
-        return 2
+        return EX_REFUSED
     if rule["retry_at"] is not None:
         last = rule["last"]
         why = (f"a render was killed at {_clock(last['epoch'])} ({last.get('line') or '?'}), and "
@@ -3983,7 +3991,7 @@ class _Render:
             rc = report["exit"] if isinstance(report.get("exit"), int) else 1
             return "done", (rc if rc >= 0 else 128 - rc)
         if "pid" not in report:
-            return "not-started", 2
+            return "not-started", EX_REFUSED
         return "killed", EX_STOPPED
 
 
@@ -4025,14 +4033,14 @@ def _render_admission(shape: str):
     why = _scope_unavailable()
     if why:
         print(f"heavy-slot: NOT RUN: {why} (#2221)", file=sys.stderr)
-        return 2
+        return EX_REFUSED
     d = slot_dir()
     try:
         lines, _ = render_lines(d)
     except LinesError as e:
         print(f"heavy-slot: NOT RUN: {e}. No render starts until the file reads, inside "
               "its bounds.", file=sys.stderr)
-        return 2
+        return EX_REFUSED
     refused = _rule_refusal(d, slot_count(d)[0], shape)
     if refused is not None:
         return refused
@@ -4040,7 +4048,7 @@ def _render_admission(shape: str):
         start = host_readings()
     except (OSError, ValueError) as e:
         print(f"heavy-slot: NOT RUN: the render start line cannot be read: {e}", file=sys.stderr)
-        return 2
+        return EX_REFUSED
     closed = _gate_refusal(start, lines)
     if closed is None:
         return lines, start
@@ -4069,7 +4077,7 @@ def _start_proxy(proxy: _RenderProxy, fd: int, shape: str, profile: Optional[str
     _emit("heavy_slot_refused", refused)
     print(f"heavy-slot: NOT RUN: {failed}. A page render starts only once its proxy has looked "
           "its hosts up and is ready; the slot is let go.", file=sys.stderr)
-    return 2
+    return EX_REFUSED
 
 
 def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, tool: str,
@@ -4506,11 +4514,11 @@ def cmd_run(args: List[str]) -> int:
     if not argv:
         print("usage: heavy-slot.py run [--profile render] [--allow-host ORIGIN] -- COMMAND "
               "[ARGS...]", file=sys.stderr)
-        return 2
+        return EX_REFUSED
     if profile not in (None, "render"):
         print(f"heavy-slot: unknown profile {profile!r}: the one profile is `render` (#2221)",
               file=sys.stderr)
-        return 2
+        return EX_REFUSED
     shape = _shape_argv(argv)
     lines = start = reach = proxy = None
     browser = _classify(_toks(argv), lenient=True) == "chromium"
@@ -4520,7 +4528,7 @@ def cmd_run(args: List[str]) -> int:
         print(f"heavy-slot: NOT RUN: `{name}` is a browser, and a plain run starts a browser "
               f"on Linux only, as a render runs on Linux only (this host: {sys.platform})",
               file=sys.stderr)
-        return 2
+        return EX_REFUSED
     if profile == "render" or browser:
         # A render, or a browser the hook sent through plain run: held to its page.
         try:
@@ -4548,7 +4556,7 @@ def cmd_run(args: List[str]) -> int:
             _emit("heavy_slot_refused", refused)
             print(f"heavy-slot: NOT RUN: {e}. A render reaches only its page's origin, so a run "
                   "that cannot be kept to it is refused, never run open.", file=sys.stderr)
-            return 2
+            return EX_REFUSED
         if origins:
             proxy.origins = origins
         else:
@@ -4569,16 +4577,18 @@ def cmd_run(args: List[str]) -> int:
     elif allows:
         print("heavy-slot: --allow-host is for a render: `heavy-slot.py run --profile render "
               "--allow-host ORIGIN -- chromium ... URL`", file=sys.stderr)
-        return 2
+        return EX_REFUSED
     if profile == "render":
         admitted = _render_admission(shape)
         if isinstance(admitted, int):
             return admitted
         lines, start = admitted
     elif not heavy_family(argv):
-        print(f"heavy-slot: `{shape}` is not a heavy job, so the slot does not run it; run it "
-              "directly (#1686)", file=sys.stderr)
-        return 2
+        print(f"heavy-slot: NOT RUN: `{shape}` is not a heavy job, so the slot does not run it; "
+              "run it directly (#1686)", file=sys.stderr)
+        _emit("heavy_slot_refused", {"where": "family", "shape": shape,
+                                     "why": "not a heavy job (#1686)"})
+        return EX_REFUSED
     d = slot_dir()
     stop_lines = lines_from = None
     if profile is None:
@@ -4588,7 +4598,7 @@ def cmd_run(args: List[str]) -> int:
             print(f"heavy-slot: NOT RUN: {e}. No plain heavy run starts until the file reads, "
                   "inside its bounds (#2221).", file=sys.stderr)
             _emit("heavy_slot_refused", {"where": "lines", "shape": shape, "why": str(e)})
-            return 2
+            return EX_REFUSED
     n, _ = slot_count(d)
     tool = _tool(argv)
     got, slots, mine, order, why, read = _decide(d, n, tool, take=True)
@@ -4910,9 +4920,10 @@ def main(argv: List[str]) -> int:
         if verb == "lift-hold":
             return cmd_lift_hold(rest)
     except NoDataRoot as why:
-        # The hook's caller fails open on a nonzero exit; run, status and lift-hold refuse.
+        # The hook's caller fails open on a nonzero exit; run refuses at EX_REFUSED (#3280),
+        # status and lift-hold at 2.
         print(str(why), file=sys.stderr)
-        return 1 if verb == "hook" else 2
+        return 1 if verb == "hook" else EX_REFUSED if verb == "run" else 2
     print(f"heavy-slot.py: unknown verb {verb!r}", file=sys.stderr)
     return 2
 

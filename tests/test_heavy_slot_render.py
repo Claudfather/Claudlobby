@@ -38,6 +38,7 @@ WRAPPER = REPO / "claudlobby/_runtime_scripts" / "heavy-slot.py"
 LINUX = sys.platform.startswith("linux")
 EX_TEMPFAIL = 75
 EX_STOPPED = 79
+EX_REFUSED = 80  # the wrapper refused the run and started nothing (#3280)
 
 needs_linux = pytest.mark.skipif(not LINUX, reason="a render runs in a systemd user scope: Linux only")
 browser_needs_linux = pytest.mark.skipif(not LINUX, reason="a plain run starts a browser on Linux only")
@@ -332,7 +333,7 @@ def test_the_host_sets_its_own_lines(rs):
 def test_a_lines_file_it_cannot_read_refuses(rs, text):
     (rs.state / "render-lines").write_text(text)
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2, r.stderr
+    assert r.returncode == EX_REFUSED, r.stderr
     assert not (rs.tmp / "ran").exists()
     assert "render-lines" in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
 
@@ -357,7 +358,7 @@ def test_a_lines_file_outside_its_bounds_is_refused(tmp_path, text, said):
 def test_a_lines_file_outside_its_bounds_refuses_the_render(rs):
     (rs.state / "render-lines").write_text("poll_s = 6.5\n")
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2, r.stderr
+    assert r.returncode == EX_REFUSED, r.stderr
     assert not (rs.tmp / "ran").exists()
     assert "breaks its bounds" in r.stderr and "notice_within_s" in r.stderr, r.stderr
     assert _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
@@ -366,14 +367,14 @@ def test_a_lines_file_outside_its_bounds_refuses_the_render(rs):
 def test_an_unknown_profile_is_refused(rs):
     r = subprocess.run([str(WRAPPER), "run", "--profile", "nope", "--", "sh", "-c", 'touch "$STUB_DIR/ran"'],
                        env=rs.env, capture_output=True, text=True, timeout=60)
-    assert r.returncode == 2 and "unknown profile" in r.stderr, r.stderr
+    assert r.returncode == EX_REFUSED and "unknown profile" in r.stderr, r.stderr
     assert not (rs.tmp / "ran").exists()
 
 
 @pytest.mark.skipif(LINUX, reason="checks a host with no systemd")
 def test_refused_where_there_is_no_systemd(rs):
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2 and "systemd user scope" in r.stderr, r.stderr
+    assert r.returncode == EX_REFUSED and "systemd user scope" in r.stderr, r.stderr
     assert not (rs.tmp / "ran").exists()
 
 
@@ -385,7 +386,7 @@ def test_no_scope_no_render(rs):
     fake.write_text("#!/bin/sh\necho 'Failed to connect to bus: No medium found' >&2\nexit 1\n")
     fake.chmod(0o755)
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2, r.stderr
+    assert r.returncode == EX_REFUSED, r.stderr
     assert not (rs.tmp / "ran").exists()
     rec = _record(rs)
     assert rec["state"] == "released" and rec["ended"] == "not-started", rec
@@ -665,7 +666,7 @@ def test_two_kills_in_one_local_day_hold_renders_until_the_manager_lifts_the_hol
     day = _noon(3)
     _write_render_record(rs, _kill(day), _kill(day + 600, "runner", "keeper"))
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2 and not (rs.tmp / "ran").exists(), r.stderr
+    assert r.returncode == EX_REFUSED and not (rs.tmp / "ran").exists(), r.stderr
     assert "on hold" in r.stderr and "lift-hold" in r.stderr, r.stderr
     assert time.strftime("%Y-%m-%d", time.gmtime(day)) in r.stderr, r.stderr
     assert _refused_at(rs) == ["hold"], _events(rs)
@@ -718,7 +719,7 @@ def test_a_lift_starts_the_count_again(rs):
     with (rs.state / "render-record").open("a") as fh:
         fh.write(json.dumps(_kill(day + 2400)) + "\n")
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2 and _refused_at(rs) == ["gate", "hold"], (r.stderr, _events(rs))
+    assert r.returncode == EX_REFUSED and _refused_at(rs) == ["gate", "hold"], (r.stderr, _events(rs))
     assert not (rs.tmp / "ran").exists()
 
 
@@ -728,7 +729,7 @@ def test_a_render_record_it_cannot_read_refuses(rs, text):
     _readings(rs.proc, 4189)
     (rs.state / "render-record").write_text(text)
     r = _render(rs, "sh", "-c", 'touch "$STUB_DIR/ran"')
-    assert r.returncode == 2 and not (rs.tmp / "ran").exists(), r.stderr
+    assert r.returncode == EX_REFUSED and not (rs.tmp / "ran").exists(), r.stderr
     assert "render-record" in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
 
 
@@ -1023,7 +1024,7 @@ def test_a_caller_s_own_host_map_never_outlasts_the_profile_s():
 
 def test_a_render_refused_for_its_page_starts_nothing_and_takes_no_ticket(rs):
     r = _render(rs, "chromium", "https://example.com/", "https://example.org/")
-    assert r.returncode == 2 and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
+    assert r.returncode == EX_REFUSED and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
     assert "a render checks one" in r.stderr
     assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
     # the plane row names the kind of refusal, never an argument
@@ -1036,7 +1037,7 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
     _stub(rs, "systemd-run", FAKE_SCOPE)
     argv = ["node", "render.mjs", "https://example.com/"]
     r = _render(rs, *argv)
-    assert r.returncode == 2, r.stderr  # the stub makes no scope
+    assert r.returncode == EX_REFUSED, r.stderr  # the stub makes no scope
     assert "does not hold to its page" in r.stderr and "reach: open" in r.stderr, r.stderr
     given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
     assert given[given.index("_keep") + 6:] == argv
@@ -1046,14 +1047,14 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
 
 def test_allow_host_is_for_a_render(rs):
     r = _wrapper(rs, "run", "--allow-host", "example.net", "--", "pytest", "-q")
-    assert r.returncode == 2 and "--allow-host is for a render" in r.stderr, r.stderr
+    assert r.returncode == EX_REFUSED and "--allow-host is for a render" in r.stderr, r.stderr
     assert not (rs.state / "slot-0.lock").exists()
 
 
 def test_a_render_takes_one_allow(rs):
     r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "example.net",
                  "--allow-host=example.org", "--", "chromium", "https://example.com/")
-    assert r.returncode == 2 and "one --allow-host" in r.stderr, r.stderr
+    assert r.returncode == EX_REFUSED and "one --allow-host" in r.stderr, r.stderr
     assert [e["why"] for e in _of(rs, "heavy_slot_refused")] == ["allow"]
 
 
@@ -1064,7 +1065,7 @@ def test_the_scope_is_asked_to_start_the_composed_command(rs):
             "http://127.0.0.1:8000/p"]
     r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "http://127.0.0.2:8001", "--",
                  *argv)
-    assert r.returncode == 2, r.stderr
+    assert r.returncode == EX_REFUSED, r.stderr
     assert "sets --host-resolver-rules itself" in r.stderr, r.stderr
     given = (rs.tmp / "systemd-run-argv").read_text().splitlines()
     keep = given.index("_keep")
@@ -1123,7 +1124,7 @@ def test_a_plain_run_off_linux_refuses_a_browser_and_names_it(monkeypatch, capsy
     for argv in ([program, "--headless", "--screenshot=out.png", "https://127.0.0.1:8443/"],
                  ["timeout", "60", program, "https://127.0.0.1:8443/"],
                  [program, "--version"]):
-        assert hs_page.cmd_run(["--", *argv]) == 2
+        assert hs_page.cmd_run(["--", *argv]) == EX_REFUSED
         err = capsys.readouterr().err
         assert err.startswith(f"heavy-slot: NOT RUN: `{name}` is a browser, and a plain run "
                               "starts a browser on Linux only"), err
@@ -1485,7 +1486,7 @@ def test_a_page_render_does_not_run_beside_a_managed_browser_policy(rs, pages, f
     (where / name).write_text("{}")
     (rs.tmp / "stub.json").unlink()
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/")
-    assert r.returncode == 2 and "managed browser policy" in r.stderr, r.stderr
+    assert r.returncode == EX_REFUSED and "managed browser policy" in r.stderr, r.stderr
     assert not (rs.tmp / "stub.json").exists()
     assert _of(rs, "heavy_slot_refused") == [{"where": "page", "shape": "chromium",
                                               "why": "policy"}]
@@ -1505,7 +1506,7 @@ def test_a_render_whose_proxy_is_not_ready_is_refused_and_lets_its_slot_go(rs, p
     (a, _), _ = pages
     _browser(rs)
     r = _plain(rs, "--", "chromium", page.format(a=a), **extra)
-    assert r.returncode == 2, r.stderr
+    assert r.returncode == EX_REFUSED, r.stderr
     assert said in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
     assert not (rs.tmp / "stub.json").exists() and _record(rs) == {}
     assert _of(rs, "heavy_slot_refused") == [{"where": "proxy", "shape": "chromium", "why": "host"}]

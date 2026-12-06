@@ -25,6 +25,8 @@ import pytest
 from tests.conftest import constructed_env, load_lib_module, read_fleet_events
 from tests.test_plane_events_door import _serving
 
+EX_REFUSED = 80  # the wrapper refused the run and started nothing (#3280)
+
 REPO = Path(__file__).resolve().parent.parent
 WRAPPER = REPO / "claudlobby/_runtime_scripts" / "heavy-slot.py"
 LINUX = sys.platform.startswith("linux")  # where /proc gives a process's PSS
@@ -193,6 +195,13 @@ class TestTheSlot:
         assert rec["state"] == "released" and rec["exit"] == 3
         assert rec["released_at"].endswith("Z") and rec["duration_s"] >= 0
 
+    def test_a_job_that_exits_2_is_told_apart_from_a_refusal(self, se):
+        # #3280: a job's own 2 passes through; a refusal that starts nothing is EX_REFUSED.
+        assert _run(se, "pytest", STUB_RC=2).returncode == 2
+        assert _record(se)["exit"] == 2
+        assert _run(se, "ls").returncode == EX_REFUSED
+        assert EX_REFUSED != 2
+
     def test_a_second_job_is_refused_naming_the_holder(self, se):
         p = _hold(se)
         second = se.tmp / "second"
@@ -306,8 +315,21 @@ class TestTheSlot:
 
     def test_the_wrapper_runs_only_heavy_jobs(self, se):
         r = _run(se, "ls")
-        assert r.returncode == 2 and "not a heavy job" in r.stderr
+        assert r.returncode == EX_REFUSED and "not a heavy job" in r.stderr
+        assert r.stderr.startswith("heavy-slot: NOT RUN: ")
+        (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
+        assert refused["data"]["where"] == "family" and refused["data"]["shape"] == "ls"
         assert not (se.state / "slot-0.lock").exists()
+
+    def test_a_run_without_a_data_root_is_refused_before_any_job_starts(self, se):
+        # #3280: no HEAVY_SLOT_DIR and no absolute CLAUDLOBBY_ROOT: refused, nothing written.
+        env = {k: v for k, v in se.env.items()
+               if k not in ("HEAVY_SLOT_DIR", "CLAUDLOBBY_ROOT")}
+        r = subprocess.run([str(WRAPPER), "run", "--", "pytest"], env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == EX_REFUSED and "CLAUDLOBBY_ROOT" in r.stderr, r.stderr
+        assert _ran(se.tmp) == []
+        assert not (WRAPPER.parent.parent / "state" / "heavy-slot").exists()
 
 
 class TestTheRecord:
@@ -794,7 +816,7 @@ class TestTheStopLine:
         else:
             _arm(se, text)
         r = _run(se, "pytest")
-        assert r.returncode == 2
+        assert r.returncode == EX_REFUSED
         assert "NOT RUN" in r.stderr and "2221" in r.stderr
         assert _ran(se.tmp) == []
         assert not (se.state / "slot-0.lock").exists()
@@ -999,7 +1021,7 @@ class TestTheHostsBounds:
     def test_a_refused_file_refuses_every_run_before_the_slot(self, se, text, said):
         _arm(se, text)
         r = _run(se, "pytest")
-        assert r.returncode == 2, r.stderr
+        assert r.returncode == EX_REFUSED, r.stderr
         assert "NOT RUN" in r.stderr and said in r.stderr, r.stderr
         assert _ran(se.tmp) == [] and not (se.state / "slot-0.lock").exists()
         (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
