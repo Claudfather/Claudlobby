@@ -6322,7 +6322,9 @@ repo_currency_target() {
 repo_pull_blocker() {
     local repo="${1:?repo_pull_blocker: <checkout> required}" branch ahead
     git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { printf 'not a git checkout'; return 0; }
-    [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
+    # A read that takes no lock (#3276): a plain `status` creates .git/index.lock
+    # on every run, so each check wrote in the repo it was only looking at.
+    [ -n "$(git --no-optional-locks -C "$repo" status --porcelain 2>/dev/null)" ] && { printf 'dirty working tree'; return 0; }
     branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null) \
         || { printf 'detached HEAD'; return 0; }
     git -C "$repo" rev-parse --verify --quiet "origin/$branch" >/dev/null 2>&1 \

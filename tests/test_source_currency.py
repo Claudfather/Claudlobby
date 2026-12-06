@@ -15,9 +15,11 @@ blocker" reads exactly like a guard that is working.
 from __future__ import annotations
 
 import atexit
+import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -218,6 +220,23 @@ class TestRepoPullBlocker:
         repo = self._with_upstream(tmp_path)
         (repo / "f.txt").write_text("edited but not committed")
         assert "dirty" in _sh(f'repo_pull_blocker "{repo}"')
+
+    def test_the_dirty_check_READS_without_writing_in_the_repo(self, tmp_path):
+        """#3276: a plain `git status` creates `.git/index.lock` on every run,
+        even when the index is current, and this check runs in every repo the
+        weekly sibling update and the scheduled pull look at. It reads with
+        `--no-optional-locks` now. The `.git` mtime is set back an hour so a
+        coarse clock cannot hide a write."""
+        repo = self._with_upstream(tmp_path)
+        (repo / "f.txt").write_text("edited but not committed")
+        git_dir = repo / ".git"
+        an_hour_ago = time.time() - 3600
+        os.utime(git_dir, (an_hour_ago, an_hour_ago))
+        before = git_dir.stat().st_mtime_ns
+        assert _sh(f'repo_pull_blocker "{repo}"') == "dirty working tree"
+        assert not (git_dir / "index.lock").exists()
+        assert git_dir.stat().st_mtime_ns == before, (
+            "the check wrote in the repo's .git folder: an index.lock came and went")
 
     def test_untracked_file_blocks(self, tmp_path):
         """`git status --porcelain` counts untracked, and it should: an

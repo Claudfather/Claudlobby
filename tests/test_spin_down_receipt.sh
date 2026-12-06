@@ -91,7 +91,7 @@ spin_down() {
         SPINDOWN_RECEIPT_ENABLED="${SPINDOWN_RECEIPT_ENABLED-1}" \
         NATIVE_OCCUPIED="${NATIVE_OCCUPIED:-0}" NATIVE_UNIT="t.p.$bot.service" TMUX_STALE="${TMUX_STALE:-0}" \
         PLANE_EMIT_DISABLED=0 PLANE_CAPTURE_BATCH="$SCRIPT_DIR/plane_capture_cli.sh" PLANE_CAPTURE="$CAPTURE" PLANE_SOCKET="$T/no.sock" \
-        bash "$LIB_DIR/spin-down-bot.sh" "$bdir" "$@" 2>&1 || true
+        bash "$LIB_DIR/spin-down-bot.sh" "$bdir" "$@" 2>&1 || { rc=$?; [ -z "${SPINDOWN_SHOW_RC:-}" ] || echo "spin-down rc=$rc"; }
 }
 
 # The LAST teardown row the plane received. Deliberately NOT anything under
@@ -261,6 +261,33 @@ assert_eq "purge refuses a nested repo with an unpushed commit" yes \
     "$(printf '%s\n' "$out" | grep -q 'purge refused: unpushed commits' && echo yes || echo no)"
 assert_eq "refused purge retains the local commit" yes \
     "$([ -f "$repo/work.txt" ] && echo yes || echo no)"
+
+# #3276: the purge guard read each nested repo with a plain `git status`, which
+# creates .git/index.lock on every run even when the index is current, so a
+# refused purge still wrote in the repo it refused to delete. It reads with
+# --no-optional-locks now. The .git mtime is set back an hour first, so a coarse
+# clock cannot hide a write; the repo is dirty so the guard reaches its verdict.
+reset
+repo="$ROOT/local/f1/runtime/bots/worker2/projects/org/repo"
+mkdir -p "$repo"
+git -C "$repo" init -q
+git -C "$repo" config user.name Test
+git -C "$repo" config user.email test@example.invalid
+printf 'local work\n' > "$repo/work.txt"
+git -C "$repo" add work.txt
+git -C "$repo" commit -qm local-only
+printf 'edited\n' > "$repo/work.txt"
+python3 -c 'import os,sys,time;t=time.time()-3600;os.utime(sys.argv[1],(t,t))' "$repo/.git"
+mtime_ns() { python3 -c 'import os,sys;print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
+before="$(mtime_ns "$repo/.git")"
+out="$(SPINDOWN_SHOW_RC=1 spin_down worker2 --purge)"
+assert_eq "purge refuses a nested repo with a tracked edit, exit 3" yes \
+    "$(grep -q 'spin-down rc=3' <<<"$out" && grep -q 'purge refused: dirty' <<<"$out" && echo yes || echo no)"
+assert_eq "refused purge retains the bot folder" yes \
+    "$([ -f "$repo/work.txt" ] && echo yes || echo no)"
+assert_eq "the purge guard leaves no index.lock" no \
+    "$([ -e "$repo/.git/index.lock" ] && echo yes || echo no)"
+assert_eq "the purge guard leaves the .git mtime alone" "$before" "$(mtime_ns "$repo/.git")"
 
 echo ""
 echo "=== $PASS/$TOTAL passed ==="

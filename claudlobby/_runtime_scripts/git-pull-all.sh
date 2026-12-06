@@ -82,7 +82,9 @@ for repo in "$DIR"/*/; do
             echo "$(ts_iso) $REPO_NAME: FAILED — $BEFORE" >> "$LOG"
             report_status "$REPO_NAME" failed
             FAILURES=$((FAILURES + 1))
-        elif ! DIRTY=$(git -C "$repo" status --porcelain 2>&1); then
+        # A read that takes no lock (#3276): a plain `status` creates
+        # .git/index.lock on every run, so each pull wrote in every repo.
+        elif ! DIRTY=$(git --no-optional-locks -C "$repo" status --porcelain 2>&1); then
             echo "$(ts_iso) $REPO_NAME: FAILED — $DIRTY" >> "$LOG"
             report_status "$REPO_NAME" failed
             FAILURES=$((FAILURES + 1))
