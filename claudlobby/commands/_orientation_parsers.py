@@ -127,6 +127,10 @@ def register_orientation_subparsers(sub):
                 "record", help="Record each compact_boundary row appended since the last pass, once,"
                 " and the first call after each boundary, once")
             record.add_argument("--json", action="store_true", help="One schema-1 result object")
+            record.add_argument(
+                "--dry-run", action="store_true",
+                help="Print what a pass would record now, the boundaries it would leave waiting"
+                     " and the cursor; record nothing and leave the cursor as it is")
             record.set_defaults(func=_compactions_dispatch,
                                 public_command="fleet.compactions.record")
             from ._setup_parsers import register_fleet_setup

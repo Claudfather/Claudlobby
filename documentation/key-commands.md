@@ -27,6 +27,7 @@ claudlobby host supervision reap-orphans --dry-run  # stale supervision units; -
 claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
 claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # explicit report acknowledgement
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
+claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot

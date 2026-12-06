@@ -1,0 +1,3 @@
+### Added — `fleet compactions record --dry-run` prints a pass and records nothing (#3281)
+
+`claudlobby fleet compactions record --dry-run` makes the read a pass would make, behind the same fleet, release and runtime checks, and records nothing: no event reaches the Plane, and the compaction cursor is neither created nor changed. It prints, for each bot, the compaction rows and first calls a pass would send now, the boundaries it would leave waiting for a first call, the bytes read and skipped, and the saved cursor: its file, and each bot's last pass and offsets. The counts only the Plane can give, new against already recorded, are null. A bot with no cursor yet is read as its first pass would read it, from at most 8 MiB before the end of its newest session.
