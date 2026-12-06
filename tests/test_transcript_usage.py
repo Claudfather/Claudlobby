@@ -1398,3 +1398,27 @@ class TestCallViewShapes:
         view = tu.calls_in(d, since, until)
         assert [call["message"] for call in view["calls"]] == ["m1", "m2"]
         assert view["calls"][-1]["context"] == tu.context_in(d)["tokens"] == 201
+
+
+# --- main_call: the one row test for a main-chain call (#2206) -------------
+
+
+class TestMainCall:
+    def test_an_assistant_call_reads_its_tokens_time_and_model(self):
+        call = tu.main_call(_usage("2026-10-06T20:31:02Z", 7, 300, 503079))
+        assert call == (503386, datetime(2026, 10, 6, 20, 31, 2, tzinfo=timezone.utc), MODEL)
+
+    def test_a_sidechain_row_is_not_a_main_call(self):
+        assert tu.main_call(_usage("2026-10-06T20:31:02Z", 7, 300, 503079, sidechain=True)) is None
+
+    def test_a_synthetic_row_with_zero_usage_is_not_a_call(self):
+        assert tu.main_call(_usage("2026-10-06T20:31:02Z", 0, 0, 0, model="<synthetic>")) is None
+
+    def test_an_untimed_row_is_not_a_call(self):
+        row = _usage("2026-10-06T20:31:02Z", 7, 300, 503079)
+        del row["timestamp"]
+        assert tu.main_call(row) is None
+
+    def test_a_row_that_is_not_an_assistant_row_is_not_a_call(self):
+        assert tu.main_call(_said("2026-10-06T20:31:02Z")) is None
+        assert tu.main_call(None) is None

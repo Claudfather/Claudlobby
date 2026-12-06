@@ -3,9 +3,11 @@
 The pulse runs this each tick; a manager may run it after ``bot compact`` to
 see the compaction at once. Each compact_boundary row a bot's transcripts
 appended since the last pass becomes one ``compaction`` event, once
-(``claudlobby.compactions``). A bot whose transcript cannot be read is named
-with its reason and records nothing; only a Plane that refused the events
-fails the command, and then no cursor moves.
+(``claudlobby.compactions``), and the first main-chain call after each boundary
+becomes one ``compaction_first_call`` event, in the pass that reads the call. A
+bot whose transcript cannot be read is named with its reason and records
+nothing; only a Plane that refused the events fails the command, and then no
+cursor moves.
 """
 
 from __future__ import annotations
@@ -43,11 +45,14 @@ def dispatch(args) -> CommandOutput:
                 selected.check(root, package=destination.paths.package)
                 return emit_api.emit_batch(root, raws)
             data = record_compactions(destination.paths, destination.fleet, emit=emit)
-        lines = (f"{data['fleet']}: {data['recorded']} compaction(s) recorded"
+        lines = (f"{data['fleet']}: {data['recorded']} compaction(s) recorded, "
+                 f"{data['first_calls']} first call(s) recorded"
                  + (f"; not recorded: {data['error']}" if data["error"] else "") + ".",
                  *(f"{row['bot']}: {row['rows']} row(s), {row['recorded']} new, "
-                   f"{row['duplicates']} already recorded; read {row['bytes_read']} bytes"
+                   f"{row['duplicates']} already recorded, {row['first_calls']} first call(s); "
+                   f"read {row['bytes_read']} bytes"
                    + (f", skipped {row['skipped_bytes']}" if row["skipped_bytes"] else "")
+                   + (f"; {len(row['pending'])} waiting for a first call" if row["pending"] else "")
                    + (f"; unread: {row['reason']}" if row["reason"] else "")
                    for row in data["bots"]))
         selected.check(root, package=destination.paths.package,

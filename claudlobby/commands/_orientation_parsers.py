@@ -124,7 +124,8 @@ def register_orientation_subparsers(sub):
                 "compactions", help="Record each bot's Claude Code compactions on the Plane")
             compaction_verbs = compactions.add_subparsers(dest="compactions_command", required=True)
             record = compaction_verbs.add_parser(
-                "record", help="Record each compact_boundary row appended since the last pass, once")
+                "record", help="Record each compact_boundary row appended since the last pass, once,"
+                " and the first call after each boundary, once")
             record.add_argument("--json", action="store_true", help="One schema-1 result object")
             record.set_defaults(func=_compactions_dispatch,
                                 public_command="fleet.compactions.record")

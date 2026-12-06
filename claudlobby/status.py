@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import FleetConfig
@@ -406,6 +406,40 @@ def _live_context(paths: Paths, fleet: FleetConfig, bot_id: str) -> dict:
                 "session": None, "compacted_after": None, "bytes_read": 0, "cap": None}
 
 
+_FIRST_CALL_WINDOW = timedelta(days=7)
+
+
+def _newest_first_calls(rows: list[dict]) -> dict[str, dict]:
+    """The newest ``compaction_first_call`` row per bot, keyed by the bot's
+    lower-cased name (a bot is matched case-insensitively, as its heartbeat is).
+    Rows without a readable time are passed over."""
+    newest: dict[str, tuple[datetime, dict]] = {}
+    for row in rows:
+        try:
+            at = datetime.fromisoformat(str(row["ts"]).replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            continue
+        key = str(row.get("bot") or "").lower()
+        if key and (key not in newest or at >= newest[key][0]):
+            newest[key] = (at, row)
+    return {key: row for key, (_at, row) in newest.items()}
+
+
+def _first_call_of(row: dict | None, session: str | None) -> dict | None:
+    """What ``context['compaction_first_call']`` carries: the recorded first
+    call after a compaction, only when it is of the session ``context`` reads
+    (another session's compaction says nothing of this one's context)."""
+    if row is None or not session:
+        return None
+    data = row.get("data") or {}
+    if data.get("session") != session:
+        return None
+    return {"compacted_at": data.get("compacted_at"), "trigger": data.get("trigger"),
+            "pre_tokens": data.get("pre_tokens"), "post_tokens": data.get("post_tokens"),
+            "at": row.get("ts_local") or row.get("ts"), "tokens": data.get("tokens"),
+            "model": data.get("model")}
+
+
 def collect_fleet_status(
     fleet: FleetConfig,
     paths: Paths,
@@ -426,6 +460,7 @@ def collect_fleet_status(
     # state) and the heartbeat series (utilization). Unreachable is not
     # empty — every bot then carries the reason and its columns say unknown.
     heartbeats: dict[str, tuple[datetime, str]] = {}
+    first_calls: dict[str, dict] = {}
     series: dict[str, list[tuple[datetime, str]]] = {}
     from .brief import plane_session
     presence: dict = {}
@@ -438,6 +473,11 @@ def collect_fleet_status(
             newest = _newest_heartbeat_rows(plane.conn, plane.fleet, {b.lower() for b in bots})
             heartbeats = _latest_heartbeats(plane.conn, plane.fleet, newest)
             series = fleet_heartbeat_series(plane.conn, plane.fleet, now, only)
+            # #2206: the first call after each compaction, newest per bot, of the
+            # last week: the context a compaction really left.
+            first_calls = _newest_first_calls(plane.pr.fleet_events(
+                plane.conn, plane.fleet, since=(now - _FIRST_CALL_WINDOW).isoformat(),
+                event_type="compaction_first_call"))
             # #1615: STATE comes from the SAME verdict TMUX does, so one row can
             # no longer carry two different "idle"s. derive_presence is the one
             # definition (plane/presence.py); liveness is this command's own
@@ -504,7 +544,12 @@ def collect_fleet_status(
             bs.busy_pct_24h = util.busy_pct_24h
             bs.busy_age_secs = util.busy_age_secs
             bs.idle_since = util.idle_since
-        bs.context = _live_context(paths, fleet, bot_id)
+        context = _live_context(paths, fleet, bot_id)
+        # Copied, not changed in place: a reader that returns one dict for every
+        # bot must not carry one bot's first call into another's.
+        bs.context = None if context is None else {
+            **context, "compaction_first_call": _first_call_of(
+                first_calls.get(bot_id.lower()), context.get("session"))}
 
         # STATE and TMUX now answer the SAME question from the SAME verdict.
         # A current blocked assignment decorates an observed idle presence;
@@ -748,8 +793,13 @@ def _context_detail(context: dict | None) -> str:
             f"(the newest main-chain call, model {context.get('model') or 'unknown'})")
     after = context.get("compacted_after")
     if after:
-        line += (f"; compacted after it at {after['at']}, "
-                 f"{_count(after['pre_tokens'])} -> {_count(after['post_tokens'])}")
+        line += (f"; compacted after it at {after['at']}, {_count(after['pre_tokens'])}"
+                 f" -> {_count(after['post_tokens'])} (Claude Code's postTokens)")
+    elif context.get("compaction_first_call"):
+        first = context["compaction_first_call"]
+        line += (f"; last compacted at {first['compacted_at']}, {_count(first['pre_tokens'])}"
+                 f" -> {_count(first['post_tokens'])} (Claude Code's postTokens); its first call "
+                 f"{_count(first['tokens'])} tokens at {first['at']}")
     return line
 
 

@@ -406,3 +406,187 @@ def test_each_pulse_records_the_fleets_compactions_through_the_cli(tmp_path, rc)
             in log.read_text().splitlines())
     if rc:
         assert "compactions not recorded" in proc.stderr and "stub refusal" in proc.stderr
+
+
+# --- the first call after each boundary (#2206) ----------------------------
+
+
+def _call(ts, inp=7, cc=300, cr=503079, *, sidechain=False, model="claude-opus-4-8",
+          session="s1"):
+    """A main-chain call's row: keys from a live 2.1 transcript, values invented."""
+    return {"type": "assistant", "isSidechain": sidechain, "sessionId": session,
+            "timestamp": ts,
+            "message": {"role": "assistant", "model": model, "content": [],
+                        "usage": {"input_tokens": inp, "cache_creation_input_tokens": cc,
+                                  "cache_read_input_tokens": cr, "output_tokens": 9}}}
+
+
+def _kind(plane, kind):
+    return [e["payload"]["data"]["data"] for e in plane.sent if e["payload"]["event"] == kind]
+
+
+def _one_bot(tmp_path):
+    fleet, paths = _fleet(tmp_path, "b")
+    return fleet, paths, _transcripts(tmp_path, paths, "b")
+
+
+def test_a_boundary_and_its_first_call_in_one_pass_record_both_events(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_said("2026-10-06T20:30:00Z"),
+                                 _boundary("2026-10-06T20:33:29.519Z", 503386, 17666, "u1"),
+                                 _call("2026-10-06T20:34:00Z", 3, 17000, 900)])
+    plane = Plane()
+    result = rec.record_compactions(paths, fleet, emit=plane)
+    assert sorted(e["payload"]["event"] for e in plane.sent) == [
+        "compaction", "compaction_first_call"]
+    (event,) = [e for e in plane.sent if e["payload"]["event"] == "compaction_first_call"]
+    assert event["occurred_at"] == "2026-10-06T20:34:00+00:00"
+    assert event["source_ref"].startswith("fleet-events:")
+    assert event["payload"]["subject"] == "bot:f/b"
+    assert event["payload"]["data"]["legacy_ts"] == "2026-10-06T20:34:00+00:00"
+    assert _kind(plane, "compaction_first_call") == [{
+        "tokens": 17903, "model": "claude-opus-4-8",
+        "compacted_at": "2026-10-06T20:33:29.519000+00:00", "trigger": "manual",
+        "pre_tokens": 503386, "post_tokens": 17666, "boundary": "u1", "session": "s1"}]
+    row = _bot(result, "b")
+    assert (row["recorded"], row["first_calls"], row["pending"]) == (1, 1, [])
+    assert (result["recorded"], result["first_calls"]) == (1, 1)
+
+
+def test_a_boundary_waits_in_the_cursor_for_a_call_a_later_pass_reads(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_said("2026-10-06T20:30:00Z"),
+                                 _boundary("2026-10-06T20:33:29Z", 500, 20, "u1")])
+    plane = Plane()
+    first = _bot(rec.record_compactions(paths, fleet, emit=plane), "b")
+    assert first["first_calls"] == 0
+    assert first["pending"] == [{"session": "s1", "boundary": "u1",
+                                 "compacted_at": "2026-10-06T20:33:29+00:00"}]
+    _append(d / "s1.jsonl", _call("2026-10-06T22:00:00Z", 1, 2, 3))
+    second = _bot(rec.record_compactions(paths, fleet, emit=plane), "b")
+    assert (second["first_calls"], second["recorded"], second["pending"]) == (1, 0, [])
+    assert [c["tokens"] for c in _kind(plane, "compaction_first_call")] == [6]
+
+
+def test_a_sidechain_a_synthetic_and_an_untimed_row_are_not_the_first_call(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    untimed = _call("2026-10-06T20:34:03Z", 9, 9, 9)
+    del untimed["timestamp"]
+    write_jsonl(d / "s1.jsonl", [
+        _boundary("2026-10-06T20:33:29Z", 500, 20, "u1"),
+        _call("2026-10-06T20:34:00Z", 5, 5, 5, sidechain=True),
+        _call("2026-10-06T20:34:01Z", 0, 0, 0, model="<synthetic>"),
+        untimed,
+        _call("2026-10-06T20:34:05Z", 1, 20, 300)])
+    plane = Plane()
+    rec.record_compactions(paths, fleet, emit=plane)
+    (call,) = _kind(plane, "compaction_first_call")
+    assert call["tokens"] == 321
+    (event,) = [e for e in plane.sent if e["payload"]["event"] == "compaction_first_call"]
+    assert event["occurred_at"] == "2026-10-06T20:34:05+00:00"
+
+
+def test_two_boundaries_before_any_call_give_the_second_one_first_call(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_boundary("2026-10-06T20:00:00Z", 500, 20, "u1"),
+                                 _boundary("2026-10-06T20:10:00Z", 600, 30, "u2"),
+                                 _call("2026-10-06T20:11:00Z", 1, 1, 1)])
+    plane = Plane()
+    result = rec.record_compactions(paths, fleet, emit=plane)
+    assert sorted(_kind(plane, "compaction")[i]["pre_tokens"] for i in range(2)) == [500, 600]
+    (call,) = _kind(plane, "compaction_first_call")
+    assert (call["boundary"], call["pre_tokens"]) == ("u2", 600)
+    assert _bot(result, "b")["pending"] == []
+
+
+def test_no_call_across_two_passes_records_no_first_call_and_keeps_the_boundary(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_boundary("2026-10-06T20:00:00Z", 500, 20, "u1")])
+    plane = Plane()
+    rec.record_compactions(paths, fleet, emit=plane)
+    _append(d / "s1.jsonl", _said("2026-10-06T20:05:00Z"))
+    result = rec.record_compactions(paths, fleet, emit=plane)
+    third = rec.record_compactions(paths, fleet, emit=plane)       # nothing appended
+    assert _kind(plane, "compaction_first_call") == []
+    for run in (result, third):
+        assert [p["boundary"] for p in _bot(run, "b")["pending"]] == ["u1"]
+
+
+def test_a_row_read_again_gives_the_first_call_the_same_event_id(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_boundary("2026-10-06T20:00:00Z", 500, 20, "u1"),
+                                 _call("2026-10-06T20:01:00Z", 1, 1, 1)])
+    plane = Plane()
+    rec.record_compactions(paths, fleet, emit=plane)
+    (paths.fleet_state / rec.CURSOR_FILE).unlink()
+    again = _bot(rec.record_compactions(paths, fleet, emit=plane), "b")
+    assert len(plane.sent) == 4 and len(plane.stored) == 2
+    assert (again["recorded"], again["first_calls"], again["duplicates"]) == (0, 0, 2)
+
+
+def test_a_refused_batch_keeps_the_pending_boundary_and_the_cursor(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_boundary("2026-10-06T20:00:00Z", 500, 20, "u1")])
+    plane = Plane()
+    rec.record_compactions(paths, fleet, emit=plane)
+    cursor_file = paths.fleet_state / rec.CURSOR_FILE
+    saved = cursor_file.read_bytes()
+    _append(d / "s1.jsonl", _call("2026-10-06T20:01:00Z", 1, 1, 1))
+
+    def refused(raws):
+        raise OSError("the plane is not there")
+
+    failed = rec.record_compactions(paths, fleet, emit=refused)
+    assert "the plane is not there" in failed["error"]
+    assert cursor_file.read_bytes() == saved
+    assert [p["boundary"] for p in _bot(failed, "b")["pending"]] == ["u1"]
+    ok = _bot(rec.record_compactions(paths, fleet, emit=plane), "b")
+    assert (ok["first_calls"], ok["pending"]) == (1, [])
+
+
+def test_bytes_skipped_past_the_cap_drop_a_pending_boundary(tmp_path):
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_boundary("2026-10-06T20:00:00Z", 500, 20, "u1")])
+    plane = Plane()
+    rec.record_compactions(paths, fleet, emit=plane, read_cap=4096)
+    _append(d / "s1.jsonl", _said("2026-10-06T20:05:00Z", "y" * 8000),
+            _call("2026-10-06T20:06:00Z", 1, 1, 1))
+    row = _bot(rec.record_compactions(paths, fleet, emit=plane, read_cap=4096), "b")
+    assert row["skipped_bytes"] > 0
+    assert (row["first_calls"], row["pending"]) == (0, [])
+    assert _kind(plane, "compaction_first_call") == []
+
+
+def test_the_first_call_lands_on_the_plane_once_and_reads_back_by_type(tmp_path):
+    from claudlobby.plane.db import connect, db_file
+    from claudlobby.plane.emit_api import emit_batch
+    from tests.plane_setup import initialize_plane
+
+    rec = _recorder()
+    fleet, paths, d = _one_bot(tmp_path)
+    initialize_plane(tmp_path)
+    write_jsonl(d / "s1.jsonl", [_boundary("2026-10-06T20:33:29.519Z", 503386, 17666, "u1"),
+                                 _call("2026-10-06T20:34:00Z", 3, 17000, 900)])
+
+    def plane(raws):
+        return emit_batch(tmp_path, raws, conn_factory=lambda: connect(db_file(tmp_path)))
+
+    rec.record_compactions(paths, fleet, emit=plane)
+    (paths.fleet_state / rec.CURSOR_FILE).unlink()      # read the rows a second time
+    rec.record_compactions(paths, fleet, emit=plane)
+    rows = [json.loads(line) for line in read_fleet_events(tmp_path).splitlines()
+            if '"type":"compaction_first_call"' in line]
+    assert len(rows) == 1
+    assert rows[0]["bot"] == "b"
+    assert rows[0]["data"] == {"tokens": 17903, "model": "claude-opus-4-8",
+                               "compacted_at": "2026-10-06T20:33:29.519000+00:00",
+                               "trigger": "manual", "pre_tokens": 503386,
+                               "post_tokens": 17666, "boundary": "u1", "session": "s1"}
