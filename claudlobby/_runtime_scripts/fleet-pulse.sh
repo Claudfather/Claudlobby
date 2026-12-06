@@ -1034,8 +1034,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
             [ -d "$repo_dir/.git" ] || continue
             # ONE call to git, not two: the old code ran `status` twice and the
             # first was `head -5`, so the count and the sample could disagree
-            # about a repo that changed between them.
-            wip=$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)
+            # about a repo that changed between them. And a read that takes no
+            # lock (#3274): a plain `status` creates .git/index.lock on every
+            # run, so each sweep wrote in every bot repo, and a git add, commit
+            # or checkout there at that moment failed on the lock. The output
+            # is the same.
+            wip=$(git --no-optional-locks -C "$repo_dir" status --porcelain 2>/dev/null || true)
             if [ -n "$wip" ]; then
                 repo_name=$(basename "$repo_dir")
                 emit_fleet_event "wip_uncommitted" "pulse" \
