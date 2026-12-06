@@ -186,6 +186,7 @@ class TestGitPullAllFleetGuard:
         bindir.mkdir()
         git = bindir / "git"
         git.write_text("""#!/bin/bash
+[ "$1" = --no-optional-locks ] && shift
 if [ "$1" = -C ]; then repo=$2; shift 2; else repo=$PWD; fi
 name=$(basename "$repo")
 case "$1" in

@@ -1,0 +1,3 @@
+### Fixed — the repos pull, the sibling update and the purge guard no longer take the index lock (#3276)
+
+The repos pull (`git-pull-all.sh`), `repo_pull_blocker` in `lib-common.sh` (which the repos pull and `update-siblings.sh` call) and the purge guard of `spin-down-bot.sh --purge` read a repo with a plain `git status`, which creates `.git/index.lock` on every run, even when the index is current. A `git add`, `commit` or `checkout` in that repo at that moment failed with `Unable to create '.../.git/index.lock': File exists`. Each read now runs `git --no-optional-locks status`, which takes no lock, as the pulse's check for uncommitted work does since #3274. Their output is the same, so what each of them pulls, skips or refuses is unchanged.
