@@ -282,7 +282,7 @@ mtime_ns() { python3 -c 'import os,sys;print(os.stat(sys.argv[1]).st_mtime_ns)' 
 before="$(mtime_ns "$repo/.git")"
 out="$(SPINDOWN_SHOW_RC=1 spin_down worker2 --purge)"
 assert_eq "purge refuses a nested repo with a tracked edit, exit 3" yes \
-    "$(printf '%s\n' "$out" | grep -q 'spin-down rc=3' && printf '%s\n' "$out" | grep -q 'purge refused: dirty' && echo yes || echo no)"
+    "$(grep -q 'spin-down rc=3' <<<"$out" && grep -q 'purge refused: dirty' <<<"$out" && echo yes || echo no)"
 assert_eq "refused purge retains the bot folder" yes \
     "$([ -f "$repo/work.txt" ] && echo yes || echo no)"
 assert_eq "the purge guard leaves no index.lock" no \
