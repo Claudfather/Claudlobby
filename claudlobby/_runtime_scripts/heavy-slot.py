@@ -48,9 +48,10 @@ runs a headless render through its render profile:
     Exit codes of `run`: the job's own code when the job ran; 75 (EX_TEMPFAIL)
     when nothing started and a later try can run it; 79 (EX_STOPPED) when the
     wrapper stopped its job at a stop line, or a render at its time limit; 80
-    (EX_REFUSED) when the job never started: the wrapper refused the run, or a
-    render could not start it (#3280). A job's own 75, 79 or 80 passes through as
-    well, so the code narrows the doubt and does not remove it.
+    (EX_REFUSED) when the wrapper refused the run, or a render could not start
+    its job (#3280); 127 or 126 when the slot was taken but the command could
+    not be found or executed. A job's own 75, 79 or 80 passes through as well,
+    so the code narrows the doubt and does not remove it.
 
     Every run's ``heavy_slot_released`` row, a render's too, says what it drew
     and how long it waited (#1645): ``waited_s``, from its ticket's issue to its
@@ -179,7 +180,7 @@ from typing import List, Optional, Tuple
 
 EX_TEMPFAIL = 75  # every slot is taken, or a render's start line does not hold: retry later
 EX_STOPPED = 79  # the wrapper stopped its job at a stop line (or a render at its time limit)
-EX_REFUSED = 80  # the job never started: refused, or a render could not start it (#3280)
+EX_REFUSED = 80  # the run was refused, or a render could not start its job (#3280)
 COMMAND_CAP = 200  # characters of a command kept in a record or event
 
 

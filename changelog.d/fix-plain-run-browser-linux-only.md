@@ -1,6 +1,6 @@
 ### Changed — a plain run starts a browser on Linux only
 
-On a host that is not Linux, `heavy-slot.py run -- COMMAND` now refuses a Chromium-family browser at exit 2 with nothing started, naming the browser and the host, as `run --profile render` is refused there; a version read is refused the same way. On Linux, a browser a plain run runs is kept to its page as before.
+On a host that is not Linux, `heavy-slot.py run -- COMMAND` now refuses a Chromium-family browser at exit 80 with nothing started, naming the browser and the host, as `run --profile render` is refused there; a version read is refused the same way. On Linux, a browser a plain run runs is kept to its page as before.
 
 ### Changed — a render's proxy keeps a bounded list of upstream open times
 
