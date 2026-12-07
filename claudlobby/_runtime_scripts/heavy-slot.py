@@ -49,9 +49,12 @@ runs a headless render through its render profile:
     when nothing started and a later try can run it; 79 (EX_STOPPED) when the
     wrapper stopped its job at a stop line, or a render at its time limit; 80
     (EX_REFUSED) when the wrapper refused the run, or a render could not start
-    its job (#3280); 127 or 126 when the slot was taken but the command could
-    not be found or executed. A job's own 75, 79 or 80 passes through as well,
-    so the code narrows the doubt and does not remove it.
+    its job (#3280); once a plain run has taken the slot, 127 when its command
+    is not found and 126 when it cannot be executed for any other reason, its
+    release recorded either way. A render gives 127 and 126 only for a command
+    not found or not permitted, and ends any other failure to execute it as not
+    started, 80. A job's own 75, 79 or 80 passes through as well, so the code
+    narrows the doubt and does not remove it.
 
     Every run's ``heavy_slot_released`` row, a render's too, says what it drew
     and how long it waited (#1645): ``waited_s``, from its ticket's issue to its
@@ -4680,6 +4683,9 @@ def cmd_run(args: List[str]) -> int:
         rc = 127
     except PermissionError:
         print(f"heavy-slot: {argv[0]}: permission denied", file=sys.stderr)
+        rc = 126
+    except OSError as e:  # any other failure to execute it, such as a file that is not a program
+        print(f"heavy-slot: {argv[0]}: cannot execute: {e.strerror or e}", file=sys.stderr)
         rc = 126
     if child is not None:
         for signum in pending:
