@@ -331,6 +331,16 @@ class TestTheSlot:
         assert _ran(se.tmp) == []
         assert not (WRAPPER.parent.parent / "state" / "heavy-slot").exists()
 
+    def test_a_run_with_no_command_is_refused_before_any_job_starts(self, se):
+        # #3280: nothing after `run`, or nothing after its `--`: the usage line, EX_REFUSED,
+        # and no slot taken.
+        for argv in (["run"], ["run", "--"]):
+            r = subprocess.run([str(WRAPPER), *argv], env=se.env, capture_output=True,
+                               text=True, timeout=60)
+            assert r.returncode == EX_REFUSED, (argv, r.returncode, r.stderr)
+            assert r.stderr.startswith("usage: heavy-slot.py run "), (argv, r.stderr)
+        assert not (se.state / "slot-0.lock").exists()
+
 
 class TestTheRecord:
     def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(self, se):
@@ -822,6 +832,19 @@ class TestTheStopLine:
         assert not (se.state / "slot-0.lock").exists()
         (refused,) = [e for e in _events(se) if e["type"] == "heavy_slot_refused"]
         assert refused["data"]["where"] == "lines"
+
+    def test_a_render_start_line_it_cannot_read_refuses_the_render(self, hs, tmp_path,
+                                                                  monkeypatch, capsys):
+        # #3280: a render whose start line (MemAvailable and the load) cannot be read is
+        # refused before the slot, at EX_REFUSED. The scope check is stubbed, so the start
+        # line is reached on any host.
+        (tmp_path / "state").mkdir()
+        monkeypatch.setenv("HEAVY_SLOT_DIR", str(tmp_path / "state"))
+        monkeypatch.setenv("HEAVY_SLOT_PROC", str(tmp_path / "no-proc"))
+        monkeypatch.setattr(hs, "_scope_unavailable", lambda: None)
+        assert hs._render_admission("chromium") == EX_REFUSED
+        err = capsys.readouterr().err
+        assert err.startswith("heavy-slot: NOT RUN: the render start line cannot be read: "), err
 
     def test_free_memory_under_the_line_stops_the_run_after_the_debounce(self, se):
         _arm(se)

@@ -595,4 +595,7 @@ def test_the_first_call_lands_on_the_plane_once_and_reads_back_by_type(tmp_path)
 def test_a_saved_pass_time_no_date_can_hold_reads_as_null():
     """A saved pass time no date can hold (a hand-edited cursor) reads as null in a
     dry run's row, as one that is not an integer does, instead of stopping the run."""
-    assert {_recorder()._saved_row({"pass_ns": ns})["pass_at"] for ns in (10**21, 10**30, 10**400)} == {None}
+    # One value per exception the row catches: ValueError (10**21), OSError on Linux
+    # (10**26), OverflowError (10**30 and 10**400).
+    assert {_recorder()._saved_row({"pass_ns": ns})["pass_at"]
+            for ns in (10**21, 10**26, 10**30, 10**400)} == {None}
