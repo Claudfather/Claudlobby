@@ -590,3 +590,9 @@ def test_the_first_call_lands_on_the_plane_once_and_reads_back_by_type(tmp_path)
                                "compacted_at": "2026-10-06T20:33:29.519000+00:00",
                                "trigger": "manual", "pre_tokens": 503386,
                                "post_tokens": 17666, "boundary": "u1", "session": "s1"}
+
+
+def test_a_saved_pass_time_no_date_can_hold_reads_as_null():
+    """A saved pass time no date can hold (a hand-edited cursor) reads as null in a
+    dry run's row, as one that is not an integer does, instead of stopping the run."""
+    assert {_recorder()._saved_row({"pass_ns": ns})["pass_at"] for ns in (10**21, 10**30, 10**400)} == {None}
