@@ -333,13 +333,19 @@ def record_compactions(paths, fleet, *, emit, read_cap: int = READ_CAP,
 
 def _saved_row(state) -> dict | None:
     """A bot's saved cursor, for a dry run's row: the time of its last pass and
-    each followed transcript's offset; None when the cursor holds nothing for it."""
+    each followed transcript's offset; None when the cursor holds nothing for it.
+    A pass time that is not an integer, or that no date can hold (a hand-edited
+    file), reads as None, so the row still prints."""
     if not isinstance(state, dict):
         return None
     pass_ns = state.get("pass_ns") if type(state.get("pass_ns")) is int else None
+    try:
+        pass_at = (None if pass_ns is None
+                   else datetime.fromtimestamp(pass_ns / 10**9, timezone.utc).isoformat())
+    except (OverflowError, OSError, ValueError):
+        pass_at = None
     files = state.get("files") if isinstance(state.get("files"), dict) else {}
-    return {"pass_at": None if pass_ns is None
-            else datetime.fromtimestamp(pass_ns / 10**9, timezone.utc).isoformat(),
+    return {"pass_at": pass_at,
             "offsets": {name: offset for name, offset in sorted(files.items())
                         if type(offset) is int}}
 
