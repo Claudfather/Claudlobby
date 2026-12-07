@@ -10,6 +10,7 @@ slot directory (HEAVY_SLOT_DIR) and writes its events to a file
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -312,6 +313,26 @@ class TestTheSlot:
         assert r.returncode == 127
         rec = _record(se)
         assert rec["state"] == "released" and rec["exit"] == 127
+
+    @pytest.mark.parametrize("err", [errno.ENOEXEC, errno.ENOTDIR],
+                             ids=["not-a-program", "through-a-file"])
+    def test_a_command_that_cannot_be_executed_is_released_with_126(self, se, err):
+        # Any other failure to execute it than not found or not permitted: a file that is
+        # not a program (Errno 8), a path that runs through a file (Errno 20). Each exits 126
+        # with its reason and no traceback, and the slot's record reads released.
+        if err == errno.ENOEXEC:
+            cmd = se.tmp / "not-a-program" / "pytest"
+            cmd.parent.mkdir()
+            cmd.write_text("this file is not a program\n")
+            cmd.chmod(0o755)
+        else:
+            (se.tmp / "a-file").write_text("")
+            cmd = se.tmp / "a-file" / "pytest"
+        r = _run(se, str(cmd))
+        assert r.returncode == 126, (r.returncode, r.stderr)
+        assert os.strerror(err) in r.stderr and "Traceback" not in r.stderr, r.stderr
+        rec = _record(se)
+        assert rec["state"] == "released" and rec["exit"] == 126
 
     def test_the_wrapper_runs_only_heavy_jobs(self, se):
         r = _run(se, "ls")
