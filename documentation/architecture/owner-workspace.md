@@ -194,12 +194,23 @@ replaced by that step; any other route on port 443 is refused as before. The
 owner service itself is unchanged.
 
 If System tools stopped after writing one unit file, the next System tools
-proposal reads the relay as `partial` and writes only the missing file. If the
+proposal reads the relay as `partial` and writes only the missing file. A file
+is written under a temporary `.claudlobby-*` name and then linked to its own
+name. If System tools stopped between the two, the file has a second name. The
+next proposal also reads that as `partial`, removes the temporary name and
+keeps the file. If the
 files were written but never loaded, the next run reloads the manager before it
 enables the socket. A unit file that is not exactly the one System tools writes
-is never completed or replaced (`relay_custom`). After the reload and before
-enabling the socket, System tools checks the units as the manager loaded them,
-so a drop-in or another fragment is never started.
+is never completed or replaced (`relay_custom`).
+
+Activation runs in this order: reload, check the units as the manager loaded
+them, enable the socket without starting it (`enable --no-reload`), reload
+again, check again, then `start`. Enabling a unit makes systemd report every
+unit as needing a reload until the next one, so the second reload is what lets
+the second check pass. `start` never reloads, so what starts is what the second
+check saw, and a drop-in or another fragment is never started. If the second
+check refuses, the run disables the socket again (`disable --no-reload`), so the
+next boot does not start what it refused.
 
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
@@ -215,7 +226,11 @@ unknown causality. Later requests are then not refused because of it, even
 after the route moves to the relay. A request whose route has never been
 observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
 daemon does not stop the earlier request's route from being recognised. Status
-reports the observation as `reconciled`.
+reports the observation as `reconciled`. Status's `context_continuity_observed`
+still compares the whole binding, the daemon included, so after a daemon
+restart it reads `false` beside `reconciled`. Read `reconciled` first: that
+receipt needs nothing more. The readiness probe's `uncertain` also leaves out
+a reconciled receipt.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner
