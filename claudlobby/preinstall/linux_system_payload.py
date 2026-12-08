@@ -494,7 +494,9 @@ def parse_simulation(text, architecture):
         require(not line.startswith(("Remv ", "Purg ")), "package_removal_refused")
         if not line.startswith("Inst "):
             continue
-        match = re.fullmatch(r"Inst ([a-z0-9][a-z0-9+.-]*)(?::([a-z0-9]+))?(?: \[([^ ]+)\])? \(([^ ]+) .*\[([a-z0-9]+)\]\)", line)
+        # apt appends " [pkg:arch ...]" (often " []") to entries it installs before their dependents.
+        match = re.fullmatch(r"Inst ([a-z0-9][a-z0-9+.-]*)(?::([a-z0-9]+))?(?: \[([^ ]+)\])? \(([^ ]+) .*\[([a-z0-9]+)\]\)"
+                             r"(?: \[(?:[a-z0-9][a-z0-9+.:-]* )*\])?", line)
         require(match is not None, "unparseable_package_plan")
         name, qualifier, old, new, arch = match.groups()
         require(not critical(name) and arch in (architecture, "all") and qualifier in (None, architecture)
