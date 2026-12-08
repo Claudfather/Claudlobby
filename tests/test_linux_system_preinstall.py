@@ -87,10 +87,29 @@ def test_apt_plan_discloses_exact_install_and_upgrade():
                     {"package": "libthing", "old": "1.0", "new": "1.1", "architecture": "amd64"}]
 
 
+def test_apt_plan_accepts_dependency_ordering_marks():
+    # Ubuntu 24.04 apt 2.8 output for python3-venv beside Python security updates.
+    module = payload()
+    rows = module.parse_simulation(
+        "Inst libexpat1 [2.6.1-2ubuntu0.6] (2.6.1-2ubuntu0.9 Ubuntu:24.04/noble-updates, "
+        "Ubuntu:24.04/noble-security [amd64])\n"
+        "Inst python3.12 [3.12.3-1ubuntu0.17] (3.12.3-1ubuntu0.18 Ubuntu:24.04/noble-updates, "
+        "Ubuntu:24.04/noble-security [amd64]) []\n"
+        "Inst python3.12-minimal [3.12.3-1ubuntu0.17] (3.12.3-1ubuntu0.18 Ubuntu:24.04/noble-updates, "
+        "Ubuntu:24.04/noble-security [amd64]) [libpython3.12-minimal:amd64 ]\n"
+        "Inst python3-pip-whl (24.0+dfsg-1ubuntu1.3 Ubuntu:24.04/noble-updates [all])\n", "amd64")
+    assert rows == [{"package": "libexpat1", "old": "2.6.1-2ubuntu0.6", "new": "2.6.1-2ubuntu0.9", "architecture": "amd64"},
+                    {"package": "python3-pip-whl", "old": "-", "new": "24.0+dfsg-1ubuntu1.3", "architecture": "all"},
+                    {"package": "python3.12", "old": "3.12.3-1ubuntu0.17", "new": "3.12.3-1ubuntu0.18", "architecture": "amd64"},
+                    {"package": "python3.12-minimal", "old": "3.12.3-1ubuntu0.17", "new": "3.12.3-1ubuntu0.18",
+                     "architecture": "amd64"}]
+
+
 @pytest.mark.parametrize("line", ["Remv unwanted [1.0]", "Inst systemd (255 Ubuntu [amd64])",
     "Inst libc6 (2.39 Ubuntu [amd64])", "Inst tailscale (1.0 Ubuntu [amd64])",
     "Inst linux-image-test (1.0 Ubuntu [amd64])", "Inst git (1.0 Ubuntu [arm64])",
-    "Inst git malformed", "Purg unwanted [1.0]"])
+    "Inst git malformed", "Purg unwanted [1.0]", "Inst git (1.0 Ubuntu [amd64]) [unclosed",
+    "Inst git (1.0 Ubuntu [amd64]) [Bad Name ]", "Inst git (1.0 Ubuntu [amd64]) [] extra"])
 def test_apt_refuses_removal_critical_foreign_and_unparseable_actions(line):
     module = payload()
     with pytest.raises(module.Refusal):
