@@ -55,12 +55,13 @@ const STATE_COPY = {
 
 // Render a non-ok state INTO the panel. Returns true when it rendered a
 // state (caller must not render data); false when envelope.state === "ok".
-// idleCopy ({label, detail}) replaces the idle words for this panel only.
+// idleCopy ({label, detail}) replaces the idle words for this panel only. Its words are for the person,
+// so its block carries no provenance line (source, last ingest, checked).
 export function renderState(el, envelope, { idleWhenEmpty = null, idleCopy = null } = {}) {
   if (envelope && envelope.state === "ok") {
     const empty = idleWhenEmpty !== null && idleWhenEmpty(envelope.data);
     if (!empty) return false;
-    el.innerHTML = stateBlock("idle", envelope.provenance, null, idleCopy);
+    el.innerHTML = stateBlock("idle", idleCopy ? null : envelope.provenance, null, idleCopy);
     return true;
   }
   const st = envelope ? envelope.state : "disconnected";

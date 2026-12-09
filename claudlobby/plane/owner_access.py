@@ -71,6 +71,16 @@ class AccessUnavailable(RuntimeError):
     """Missing, incompatible or unreadable authority is never permission."""
 
 
+class AccessPending(AccessDenied):
+    """A refusal that is expected to lift by itself: a card-approved Launch's finish has not yet written
+    this team's message grant (``OwnerAccess.messages_pending``). Still a refusal everywhere that does
+    not name it, so any handler that predates it fails closed; the action carriers answer it as
+    ``{"state": "pending", "code": "messages_pending"}`` with status 409."""
+
+    def __init__(self):
+        super().__init__("messages_pending")
+
+
 @dataclass(frozen=True)
 class PrincipalRef:
     """Namespaced identity supplied by a verifier, never by browser claims.
@@ -469,6 +479,33 @@ class OwnerAccess:
         """Local inspection only. Exposing this result requires its own gate."""
         with self._connection() as conn:
             return self._grant(conn)
+
+    def messages_pending(self, fleet: str) -> bool:
+        """Read only: whether this team's message grant is still owed by a card-approved Launch's finish.
+
+        True only while the retained setup approval stands (``allowed``: active, in its window, its
+        workspace binding current), carries the messages mark, names this team, has a dispatched Launch,
+        and its finish has recorded no outcome yet (no ``messages`` record, or ``in_progress``). A finish
+        that ended (allowed, kept, name taken, withdrawn, stale) or anything unreadable is False, and the
+        caller refuses as before. Never grants, writes or reads the finish's lock; ask it only after the
+        session was admitted and the grant row was found missing."""
+        from .owner_setup import OwnerSetup
+        try:
+            setup = OwnerSetup(self)
+            with self._connection() as conn:
+                retained = setup._retained_state(conn)
+                grant = retained.grant
+                if (retained.state != "allowed" or grant is None or grant.messages is None
+                        or grant.fleet != fleet or retained.launch_id is None):
+                    return False
+                row = conn.execute("SELECT payload FROM setup_previews WHERE generation=?",
+                                   (grant.generation,)).fetchone()
+                if row is None:
+                    return False
+                record = json.loads(row["payload"]).get("messages")
+        except Exception:
+            return False
+        return record is None or (isinstance(record, dict) and record.get("state") == "in_progress")
 
     def local_action_status(self) -> OwnerLocalStatus:
         """Read retained grants together; no active config, sessions or repair."""

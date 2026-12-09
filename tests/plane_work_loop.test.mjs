@@ -1172,8 +1172,9 @@ const unmarkedMessage={...context,simulation:false,actions:['message'],recipient
 for(const order of ['message first','lead first','after an automatic recheck'])
 test(`a new message goes to the team's lead by default: ${order}`,async()=>{
   const lead=ownerNudge.recipients[0].id,message=deferred(),nudge=deferred();
-  let allowed=order!=='after an automatic recheck';
-  const h=harness({interactionContext:()=>allowed?message.promise:null,nudgeContext:()=>allowed?nudge.promise:null});
+  const automatic=order==='after an automatic recheck';
+  let allowed=!automatic,nudgeReads=0;
+  const h=harness({interactionContext:()=>allowed?message.promise:null,nudgeContext:()=>{nudgeReads++;return allowed?nudge.promise:null;}});
   h.loop.setRoom('web');await settle();
   if(!allowed){
     assert.equal(h.get('work-form').hidden,true);assert.equal(h.get('work-check-access').hidden,true,'rechecks run without a button');
@@ -1183,6 +1184,10 @@ test(`a new message goes to the team's lead by default: ${order}`,async()=>{
   message.resolve(unmarkedMessage);await settle();
   if(order!=='lead first'){
     assert.equal(h.recipient(),'engineer','before the lead is known: the first bot, as before');
+    if(automatic){
+      assert.equal(nudgeReads,1,'an automatic recheck reads messages only');
+      h.loop.setRoom('web');await settle(); // An action refresh reads the task contexts again.
+    }
     nudge.resolve(ownerNudge);await settle();
   }
   assert.equal(h.get('work-form').hidden,false);assert.equal(h.recipient(),lead);
@@ -1244,8 +1249,12 @@ test(`feedback context waits for nudge and fences the originating epoch: ${trans
     h.open(nudgeTaskId);await settle();
     assert.match(h.get('task-action-note').textContent,/Checking task feedback access/);
     assert.doesNotMatch(h.get('task-action-note').textContent,/feedback.*unavailable/);
+    // Rooms leaves task-action checks to the access line about messages; Tasks names them.
+    assert.equal(h.get('work-mode').textContent,'');assert.equal(h.get('work-unavailable').textContent,'');
+    h.loop.setView('tasks');
     assert.equal(h.get('work-mode').textContent,'CHECKING ACTION ACCESS');
     assert.match(h.get('work-unavailable').textContent,/Checking task action access/);
+    h.loop.setView('channel');
   }
   if(transition==='room')h.loop.setRoom('other');
   if(transition==='session')h.loop.pause();
@@ -2151,8 +2160,13 @@ test(`explicit team action denials describe each action independently: feedback=
   const h=harness(nudgeOptions({interactionContext:refuse,nudgeContext:refuse,feedbackContext:feedback?()=>ownerFeedback:refuse}));
   h.loop.setRoom('web');await settle();h.open(nudgeTaskId);await settle();
   if(!feedback) {
+    // Rooms says it once, in the message access line; Tasks keeps the whole-team note.
+    assert.equal(h.get('work-unavailable').textContent,'');
+    assert.match(h.get('work-access-status').textContent,/aren’t allowed for this team\. Approve messages on the team’s computer, then choose Check again\./);
+    h.loop.setView('tasks');
     assert.match(h.get('work-unavailable').textContent,/not authorized.*Reading remains available.*host owner/);
     assert.equal(h.get('work-mode').textContent,'ACTION NOT AUTHORIZED');
+    h.loop.setView('channel');
     assert.match(h.get('task-action-note').textContent,/Task feedback is not authorized/);
   } else {
     assert.match(h.get('task-action-note').textContent,/Task feedback goes to this team’s lead/);
@@ -2267,7 +2281,11 @@ test(`action access check preserves the ${mode} and its exact task target`,async
 test('action access help distinguishes authorization, unavailable transport and disconnected reads',async()=>{
   const h=harness(nudgeOptions({interactionContext:()=>null,nudgeContext:()=>{throw actionDenied();}}));
   h.loop.setRoom('web');await settle();h.update();
-  assert.match(h.get('work-access-status').textContent,/^Turning on messages for this team…$/);
+  // A plain unavailable answer never claims messages are being turned on. Nudges refused by a messages-only
+  // approval are not news in Rooms: no tag, no builder note, only the message line, and no composer yet.
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…');
+  assert.equal(h.get('work-mode').textContent,'');assert.equal(h.get('work-unavailable').textContent,'');
+  assert.equal(h.get('work-form').hidden,true);
   const help=h.get('work-loop').innerHTML;
   assert.doesNotMatch(help,/--root DATA_ROOT|local operator terminal/);
   // The person's view carries no builder guide: no link to repository documentation.
@@ -2403,23 +2421,25 @@ test('collapsing during a send preserves one request and exposes its unconfirmed
 });
 
 for(const response of [null,{...context,version:99},'reject'])
-test(`unconfirmed action context offers neutral recovery without diagnosing a missing grant: ${response?.version||response}`,async()=>{
+test(`an unavailable message context is rechecked in plain words that never promise messages: ${response?.version||response}`,async()=>{
   const h=harness({interactionContext(){if(response==='reject')throw Error('temporary');return response;}});
   h.loop.setRoom('web');await settle();h.update();
   const words=()=>[h.get('work-notice').textContent,h.get('work-access-status').textContent,h.get('work-unavailable').textContent,
     h.get('work-check-access').textContent].join(' ');
   const builder=/local operator|incompatible|legitimately|configuration|compatibility|could not be confirmed|couldn’t be confirmed/i;
-  // While the page checks again on its own there is no button, and the words are plain.
-  assert.equal(h.get('work-notice').textContent,'This page checks again on its own while your team gets ready.');
-  assert.equal(h.get('work-access-status').textContent,'Turning on messages for this team…');
+  // While the page checks again on its own there is no button, and the words are plain. A host that is unavailable,
+  // a source that is not ready or a version mismatch is not "turning on" and not "yet".
+  assert.equal(h.get('work-notice').textContent,'This page checks again on its own for a few minutes.');
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…');
   assert.equal(h.get('work-check-access').hidden,true);
-  assert.doesNotMatch(words(),builder);assert.doesNotMatch(words(),/grant.*missing|approve.*access/i);
+  assert.doesNotMatch(words(),builder);assert.doesNotMatch(words(),/grant.*missing|approve.*access|turning on|yet/i);
   while(await h.timers.fire());
   // About 3, 10 and 30 seconds, then each minute, for about ten minutes in all.
   assert.deepEqual(h.timers.delays,[3000,10000,30000,...Array(9).fill(60000)]);
   assert.ok(h.timers.delays.reduce((a,b)=>a+b)<=600000);
   // Once they run out the person can check again, in the same plain words.
-  assert.equal(h.get('work-access-status').textContent,'Messages aren’t on for this team yet.');
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t available for this team right now.');
+  assert.doesNotMatch(words(),/turning on|yet/i);
   assert.equal(h.get('work-notice').textContent,'Choose Check again to look once more.');
   assert.equal(h.get('work-check-access').hidden,false);assert.equal(h.get('work-check-access').textContent,'Check again');
   assert.equal(h.get('work-check-access').disabled,false);
@@ -2463,8 +2483,52 @@ test('message rechecks wait while the page is hidden and end on a refusal',async
   assert.equal(reads,2,'shown again, it picks the schedule up');assert.equal(h.timers.pending.size,1);
   answer='deny';await h.timers.fire();
   assert.equal(reads,3);assert.equal(h.timers.pending.size,0,'a refusal ends the rechecks');
-  assert.equal(h.get('work-access-status').textContent,'Messages from this browser aren’t allowed for this team.');
+  assert.equal(h.get('work-access-status').textContent,REFUSED);
   assert.equal(h.get('work-check-access').hidden,false);
+});
+
+const REFUSED='Messages from this browser aren’t allowed for this team. Approve messages on the team’s computer, then choose Check again.';
+const messagesPending=()=>Object.assign(new Error('Not yet'),{code:'messages_pending'});
+test('a host that says messages are still being turned on is read again until the composer opens, with no click',async()=>{
+  let answers=['pending','pending'],reads=0;
+  const h=harness(nudgeOptions({interactionContext:()=>{reads++;const next=answers.shift();if(next==='pending')throw messagesPending();return {...context,simulation:false,actions:['message']};},
+    nudgeContext:()=>{throw actionDenied();}}));
+  h.loop.setRoom('web');await settle();h.update();
+  // Only the host's pending answer says "turning on"; the messages-only approval's nudge refusal is not shown in Rooms.
+  assert.equal(h.get('work-access-status').textContent,'Turning on messages for this team…');
+  assert.equal(h.get('work-notice').textContent,'This page checks again on its own while your team gets ready.');
+  assert.equal(h.get('work-mode').textContent,'');assert.equal(h.get('work-unavailable').textContent,'');
+  assert.equal(h.get('work-check-access').hidden,true);assert.equal(h.get('work-form').hidden,true);
+  assert.equal(h.timers.pending.size,1,'pending is not a refusal: the rechecks run');
+  await h.timers.fire();
+  assert.equal(reads,2);assert.equal(h.get('work-access-status').textContent,'Turning on messages for this team…');
+  await h.timers.fire();
+  assert.equal(reads,3);assert.equal(h.get('work-form').hidden,false,'the composer opens with no click');
+  assert.equal(h.recipient(),'lead');assert.equal(h.timers.pending.size,0);
+  assert.equal(h.get('work-mode').textContent,'');assert.equal(h.get('work-unavailable').textContent,'');
+  assert.doesNotMatch(h.get('work-loop').innerHTML+h.get('work-notice').textContent,/host owner|not authorized/i);
+  assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
+});
+
+test('a team still pending after the rechecks run out says not yet, and automatic rechecks read messages only',async()=>{
+  let nudgeReads=0;
+  const h=harness(nudgeOptions({interactionContext:()=>{throw messagesPending();},nudgeContext:()=>{nudgeReads++;return null;}}));
+  h.loop.setRoom('web');await settle();h.update();
+  while(await h.timers.fire());
+  assert.equal(nudgeReads,1,'automatic rechecks never read task contexts');
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t on for this team yet.');
+  assert.equal(h.get('work-check-access').hidden,false);
+  // A person's Check again reads every missing capability.
+  await h.get('work-check-access').onclick();await settle();
+  assert.equal(nudgeReads,2);
+});
+
+test('messages taken away mid-session are not described as not yet',async()=>{
+  const h=harness();h.loop.setRoom('web');await settle();h.update();
+  assert.equal(h.get('work-form').hidden,false);
+  h.loop.invalidate(undefined,context.scope,'message');await settle();
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t available for this team right now.');
+  assert.doesNotMatch(h.get('work-access-status').textContent,/yet|turning on/i);
 });
 
 // Document 03: once a team is ready the website's frame shows this message box. Without a message grant it says so
@@ -2473,7 +2537,7 @@ test('without message access the message box reports refusal and sends nothing',
   const h=harness({interactionContext:()=>{throw actionDenied();},protected:true});
   h.loop.setRoom('web');await settle();h.update();
   assert.equal(h.timers.pending.size,0,'a refusal is not read again on its own');
-  assert.equal(h.get('work-access-status').textContent,'Messages from this browser aren’t allowed for this team.');
+  assert.equal(h.get('work-access-status').textContent,REFUSED);
   assert.equal(h.get('work-mode').textContent,'ACTION NOT AUTHORIZED');
   assert.equal(h.get('work-form').hidden,true);assert.equal(h.get('work-send').disabled,true);
   await h.submit();

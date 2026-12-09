@@ -4400,11 +4400,15 @@ test('one team on one computer folds the teams list and the computer\'s parts st
   const wide='(min-width:761px)';
   assert.equal(foldDecl(rules,'','flex-direction',wide),'column');
   assert.deepEqual(['max-height','overflow','min-height'].map(p=>foldDecl(rules,' > #rail-fleet',p,wide)),['25%','auto','0']);
-  // 60-12: with a drawer open (Bots in this team, Computers & status) it may take up to 60%, so the drawer lists more
-  // than one row; the cap applies only on a wide screen and only while a drawer on the line is open.
-  assert.equal(foldDecl(rules,' > #rail-fleet:has(> details[open])','max-height',wide),'60%');
-  assert.equal(foldDecl(rules,' > #rail-fleet:has(> details[open])','max-height'),undefined);
-  assert.ok(parseFloat(foldDecl(rules,' > #rail-fleet:has(> details[open])','max-height',wide))<100,'the room keeps some of the column');
+  // 60-12: with Bots in this team open it may take up to 60%, so the drawer lists more than one bot; the cap applies
+  // only on a wide screen and only while that drawer is open. Computers & status keeps the quarter.
+  const bots=' > #rail-fleet:has(> details.sidebar-bots[open])';
+  assert.ok((await read('index.html')).includes('<details class="sidebar-bots"><summary>Bots in this team</summary>'));
+  assert.equal(foldDecl(rules,bots,'max-height',wide),'60%');
+  assert.equal(foldDecl(rules,bots,'max-height'),undefined);
+  assert.ok(parseFloat(foldDecl(rules,bots,'max-height',wide))<100,'the room keeps some of the column');
+  assert.ok(!rules.some(rule=>/details(\[open\]|#computers-details|\.workspace-diagnostics)/.test(rule.selector)&&rule.selector.includes(':has(')
+    &&Object.hasOwn(rule.decls,'max-height')),'Computers & status does not lift the cap');
   assert.deepEqual(['flex','min-height'].map(p=>foldDecl(rules,' > #rail-channel',p,wide)),['1 1 0','0']);
   // A drawer opens below the line, across it.
   assert.equal(foldDecl(rules,' > #rail-fleet > details[open]','flex'),'1 1 100%');

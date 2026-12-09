@@ -897,9 +897,9 @@ body.plane-workspace { padding:0 24px 24px; }
 @media(min-width:761px) {
   .plane-workspace main[data-teams="1"][data-computers="1"] { display:flex; flex-direction:column; align-items:stretch; gap:12px; }
   .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-fleet { flex:0 1 auto; height:auto; min-height:0; max-height:25%; overflow:auto; }
-  /* An open drawer (Bots in this team, Computers & status) gets room for more than one row; closing it gives the
-     room back. A browser without :has() keeps the quarter, which still scrolls. */
-  .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-fleet:has(> details[open]) { max-height:60%; }
+  /* An open Bots in this team drawer gets room for more than one bot; closing it gives the room back. Computers &
+     status keeps the quarter. A browser without :has() keeps the quarter, which still scrolls. */
+  .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-fleet:has(> details.sidebar-bots[open]) { max-height:60%; }
   .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-channel { flex:1 1 0; min-height:0; }
 }
 /* Phones: the line keeps the team's choice, with its status words, and the two drawers; the Teams heading goes. */

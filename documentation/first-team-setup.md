@@ -133,8 +133,7 @@ your canonical `human:` alias, confirm `REGISTER` if it is new, then explicitly
 confirm `ALLOW-ACTIONS` for messages only. Enter/skip, decline or EOF completes
 without a new message grant; already confirmed registration alone grants none.
 A storage failure or interrupted effect needs inspection, not automatic retry.
-The browser checks message access again on its own for about ten minutes after
-it first finds none; after that, choose **Check again**. Nothing is sent by
+Choose **Check again** in the browser after approval; nothing is sent by
 the guide. This does not approve nudges, feedback or permission decisions.
 The printed stable-CLI
 status command remains available for local recovery. In foreground-only mode,

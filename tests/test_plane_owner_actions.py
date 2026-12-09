@@ -277,6 +277,26 @@ def test_context_binding_errors_are_generic_and_recover_capacity(browser_actions
     assert app._action_workers == len(app._inflight) == 0
 
 
+@pytest.mark.parametrize("owed", [False, True])
+def test_a_message_grant_setup_still_owes_is_pending_not_refused(browser_actions, monkeypatch, owed):
+    from claudlobby.plane.owner_access import OwnerAccess
+    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+    calls = native_receiver(monkeypatch)
+    request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Not yet"}
+    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    asked = []
+    monkeypatch.setattr(OwnerAccess, "messages_pending", lambda self, fleet: asked.append(fleet) or owed)
+    response = post(client, "context", {"room": "example"})
+    expected = (409, {"state": "pending", "code": "messages_pending"}) if owed else (403, {"state": "denied"})
+    assert (response.status_code, response.json()) == expected and asked == ["example"]
+    # A send and a receipt never ask: they refuse exactly as before.
+    sent = post(client, "send", request)
+    assert (sent.status_code, sent.json()) == (403, {"state": "denied", "effect": "not_started"}) and calls == []
+    request.pop("body")
+    assert post(client, "receipt", request).status_code == 403 and asked == ["example"]
+    assert app._action_workers == len(app._inflight) == 0
+
+
 def test_historical_room_returns_generic_unavailable(browser_actions):
     app, client, *_ = browser_actions
     response = post(client, "context", {"room": "historical-room"})

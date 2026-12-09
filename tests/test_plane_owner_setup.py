@@ -3226,6 +3226,46 @@ def test_a_held_finish_lock_answers_in_progress_and_writes_nothing(setup_authori
     assert len(card.sent) == 1
 
 
+def _record_finish(access, grant, state):
+    import sqlite3
+    payload = preview_payload(access, grant)
+    payload["messages"] = {"state": state, "by": "page"}
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?", (json.dumps(payload), grant.generation))
+
+
+@pytest.mark.parametrize("finish_state,owed", [(None, True), ("in_progress", True), ("allowed", False),
+                                               ("kept", False), ("name_taken", False), ("revoked", False)])
+def test_messages_are_pending_only_while_a_marked_launch_finish_owes_the_grant(
+        setup_authority, monkeypatch, finish_state, owed):
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    if finish_state is not None:
+        _record_finish(access, grant, finish_state)
+    assert access.messages_pending(grant.fleet) is owed
+    assert access.messages_pending("another-team") is False  # Only the approved team is owed anything.
+    assert message_grants(access) == []  # Read only: asking never grants.
+
+
+@pytest.mark.parametrize("change", ["unmarked", "not_launched", "withdrawn", "expired", "unreadable"])
+def test_a_refusal_with_nothing_owed_is_never_pending(setup_authority, monkeypatch, change):
+    access, clock = setup_authority[1], setup_authority[4]
+    if change == "unmarked":
+        engine, grant, *_ = completed_setup(setup_authority, monkeypatch)
+    elif change == "not_launched":
+        setup_authority[0].allow(grant := replace(setup_authority[2], messages={"alias": ALIAS}))
+    else:
+        engine, grant, *_ = marked_setup(setup_authority, monkeypatch)
+        assert access.messages_pending(grant.fleet) is True
+        if change == "withdrawn":
+            OwnerSetup(access).revoke(grant)
+        elif change == "expired":
+            clock[0] = grant.expires_at + 1
+        else:
+            monkeypatch.setattr(OwnerSetup, "_retained_state", lambda *_: (_ for _ in ()).throw(AccessUnavailable("x")))
+    assert access.messages_pending(grant.fleet) is False
+
+
 def test_finish_can_claim_lock_after_transient_status_probe(tmp_path, monkeypatch):
     import fcntl
     import os

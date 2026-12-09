@@ -5,7 +5,7 @@ import time
 from starlette.responses import JSONResponse, Response
 
 from ..operation_context import OperationContextError, OperationContextUnavailableError
-from .owner_access import AccessDenied, AccessUnavailable, VerifiedReader
+from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
 from .owner_action_authorization import ConnectedActionAuthorization
 from .owner_actions import ActionNotStarted, OwnerActions
 from .owner_connected_http import _token
@@ -78,6 +78,10 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         except ActionNotStarted as exc:
             status = 503 if isinstance(exc.refusal, (AccessUnavailable, OperationContextUnavailableError)) else 403
             body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started"}
+        except AccessPending:
+            # Only a message context may say "not yet"; any other operation refuses as before.
+            status, body = (409, {"state": "pending", "code": "messages_pending"}) if operation == "context" \
+                else (403, {"state": "denied"})
         except (AccessDenied, OperationContextError, InvalidRequest) as exc:
             status = 503 if isinstance(exc, OperationContextUnavailableError) else 403
             body = {"state": "unavailable" if status == 503 else "denied"}

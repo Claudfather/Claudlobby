@@ -67,6 +67,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let notice = "Choose a team to see its available actions.";
   let showTaskComposer = false;
   let recheck = null; // This room selection's message-access rechecks: {epoch, step, timer, waiting, done}.
+  let messagePending = false; // The last message context answer was the host's "not yet" (messages_pending).
   let recipientMarkup = "", shownRecipient = null;
   root.innerHTML = `<div id="work-composer">
     <div class="work-composer-heading"><h3 id="work-composer-label" tabindex="-1">Message</h3><span id="work-composer-status"></span>
@@ -293,8 +294,19 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     && accessReaders().some(([action]) => action === "message")
     && !contextsByKind.has("message") && !deniedContexts.has("message");
   const rechecking = () => !!recheck && recheck.epoch === epoch && !recheck.done && messageWaiting();
-  const waitingNotice = () => rechecking() ? "This page checks again on its own while your team gets ready."
-    : "Choose Check again to look once more.";
+  const waitingNotice = () => !rechecking() ? "Choose Check again to look once more."
+    : messagePending ? "This page checks again on its own while your team gets ready."
+    : "This page checks again on its own for a few minutes.";
+  // Where messages stand in the Rooms view. "Turning on" only when the host said its grant is still being
+  // written (messages_pending); a plain unavailable answer never claims messages are on their way.
+  function messageStatus() {
+    if (checkingTaskContexts.has("message"))
+      return messagePending ? "Turning on messages for this team…" : "Checking for messages on this team…";
+    if (deniedContexts.has("message"))
+      return "Messages from this browser aren’t allowed for this team. Approve messages on the team’s computer, then choose Check again.";
+    if (messagePending) return rechecking() ? "Turning on messages for this team…" : "Messages aren’t on for this team yet.";
+    return rechecking() ? "Checking for messages on this team…" : "Messages aren’t available for this team right now.";
+  }
   function paintAccess() {
     const readers = accessReaders(), missing = missingAccess();
     const messageSupported = readers.some(([action]) => action === "message");
@@ -309,15 +321,32 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     $("work-access-status").textContent = view === "channel"
       ? !messageSupported ? "Messaging isn’t supported in this view."
         : readsPaused || readsUnavailable() ? "Check your team connection before checking message access."
-        : checkingTaskContexts.has("message") || rechecking() ? "Turning on messages for this team…"
-        : deniedContexts.has("message") ? "Messages from this browser aren’t allowed for this team."
-        : "Messages aren’t on for this team yet."
+        : messageStatus()
       : !room || room === "all" ? "Choose one team to check its action access."
       : readsPaused ? "Session access is paused. Check your session in Computers & status first."
       : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Computers & status first."
       : !readers.length ? "This view does not support browser actions. Reading does not grant action access."
       : [["message", "Messages"], ["nudge", "Nudges"], ["feedback", "Task feedback"]].map(([action, label]) =>
         `${label}: ${contextsByKind.has(action) ? "available" : checkingTaskContexts.has(action) ? "checking" : deniedContexts.has(action) ? "not authorized" : readers.some(([key]) => key === action) ? "unavailable" : "not supported in this view"}.`).join(" ");
+    paintAvailability();
+  }
+  // The composer's tag and its "unavailable" line. In Rooms, while messages are not available for one team, the
+  // access status line alone says where they stand; other actions' refusals (a messages-only approval refuses
+  // nudges and feedback) are not news there.
+  function paintAvailability() {
+    const usable = !!context && !!target;
+    const messageExplained = view === "channel" && !!room && room !== "all" && !contextsByKind.has("message")
+      && accessReaders().some(([action]) => action === "message");
+    $("work-mode").textContent = context?.simulation ? "EXAMPLE · NO REAL BOT DELIVERY"
+      : messageExplained && !deniedContexts.has("message") ? ""
+      : !contextsByKind.size && checkingTaskContexts.size ? "CHECKING ACTION ACCESS" : !contextsByKind.size && deniedContexts.size ? "ACTION NOT AUTHORIZED" : "";
+    $("work-unavailable").textContent = usable ? "" : contextsByKind.has("feedback")
+      ? "Open a task to give feedback to the lead. This does not approve or change the task."
+      : contextsByKind.has("nudge") ? "Open a task to ask its team lead about it. This does not approve or complete work."
+      : messageExplained ? ""
+      : checkingTaskContexts.size ? "Checking task action access…"
+      : deniedContexts.size ? deniedNote
+      : "Browser actions are unavailable for this view. Check the task and activity panels for read status.";
   }
   const recipientLabel = request => requestContext(request)?.recipients.find(r => r.id === request.target.recipient)?.label || request.target.recipient;
   function saveDraft() {
@@ -427,15 +456,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     $("work-form").hidden = !usable;
     $("work-open-task").hidden = !usable || !target.task_id;
     $("work-open-task").disabled = !canOpenComposerTask();
-    $("work-mode").textContent = context?.simulation ? "EXAMPLE · NO REAL BOT DELIVERY" : !contextsByKind.size && checkingTaskContexts.size ? "CHECKING ACTION ACCESS" : !contextsByKind.size && deniedContexts.size ? "ACTION NOT AUTHORIZED" : "";
     $("work-scope").textContent = roomLabel(context ? context.scope.fleet : (room || "All teams"));
-    $("work-unavailable").textContent = usable ? "" : contextsByKind.has("feedback")
-      ? "Open a task to give feedback to the lead. This does not approve or change the task."
-      : contextsByKind.has("nudge") ? "Open a task to ask its team lead about it. This does not approve or complete work."
-      : checkingTaskContexts.size ? "Checking task action access…"
-      : deniedContexts.size ? deniedNote
-      : messageWaiting() ? "" // The access status above says where messages stand.
-      : "Browser actions are unavailable for this view. Check the task and activity panels for read status.";
     paintRecipients(usable);
     if (usable) {
       $("work-task").textContent = target.task_id ? `Task: ${targetTitle || target.task_id}` : "";
@@ -534,7 +555,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     retainPresentation();
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
       rememberRecipient(context.scope);
-    ++epoch; stopRechecks();
+    ++epoch; stopRechecks(); messagePending = false;
     contextsByKind.clear(); deniedContexts.clear(); checkingTaskContexts.clear(); ++compositionEpoch;
     context = null; target = null; targetTitle = null;
     closeDetail();
@@ -553,6 +574,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     checkingTaskContexts.delete(action);
     if (error?.code === "action_not_authorized") deniedContexts.add(action);
     else deniedContexts.delete(action);
+    if (!taskKind) messagePending = error?.code === "messages_pending";
     const valid = selectedRoom !== "all" && (taskKind ? validTaskActionContext(value, taskKind) : validContext(value))
       && value.room === selectedRoom && value.scope.fleet === selectedRoom
       && typeof api.sendAction === "function" && typeof api.actionReceipt === "function"
@@ -573,10 +595,12 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       }
       notice = value.simulation ? "Example actions are recorded only by the test service. No real agents receive them." : "";
     } else {
-      // No message access yet and no refusal: read again on a bounded schedule rather than waiting for a click.
+      // No message access and no refusal (the host's "not yet", or a plain unavailable answer): read again
+      // on a bounded schedule rather than waiting for a click.
       if (!taskKind && error?.code !== "action_not_authorized") startRechecks();
       if (!contextsByKind.size) notice = selectedRoom === "all" ? "Choose a team to see its available actions."
-        : checkingTaskContexts.size && !rechecking() ? "Checking available actions…" : deniedContexts.size ? "" : waitingNotice();
+        : checkingTaskContexts.size && !rechecking() ? "Checking available actions…"
+        : messageWaiting() || !deniedContexts.size ? waitingNotice() : "";
     }
     if (selected) { $("task-detail-refresh").hidden = false; updateDetailActions(); }
     paint(); // An unrelated context result must not replace an authored draft.
@@ -588,7 +612,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
       rememberRecipient(context.scope);
     const token = ++epoch, selectedRoom = fleet || "all";
-    stopRechecks();
+    stopRechecks(); messagePending = false;
     ++compositionEpoch; room = selectedRoom; readsPaused = false;
     contextsByKind.clear(); deniedContexts.clear(); checkingTaskContexts.clear(); context = null; target = null; targetTitle = null; kind = "message";
     if (typeof api.interactionContext === "function") checkingTaskContexts.add("message");
@@ -1013,7 +1037,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // A hidden page reads nothing; it picks the schedule up where it left off when shown again.
     if (document.visibilityState === "hidden") { series.waiting = true; return; }
     // A busy moment (a send, a receipt or task read) skips this read; the schedule still ends on time.
-    if (messageWaiting() && canCheckAccess()) await recheckMissing();
+    if (messageWaiting() && canCheckAccess()) await recheckMissing({ automatic: true });
     scheduleRecheck(series);
   }
   document.addEventListener?.("visibilitychange", () => {
@@ -1021,9 +1045,13 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     recheck.waiting = false; void recheckTick(recheck);
   });
   $("work-check-access").onclick = () => recheckMissing();
-  async function recheckMissing() {
+  // A person's Check again reads every missing capability; an automatic recheck reads only messages,
+  // and never one this room already refused.
+  async function recheckMissing({ automatic = false } = {}) {
     if (!canCheckAccess()) return;
-    const token = epoch, selectedRoom = room, missing = missingAccess();
+    const token = epoch, selectedRoom = room;
+    const missing = missingAccess().filter(([action]) => !automatic || action === "message" && !deniedContexts.has(action));
+    if (!missing.length) return;
     for (const [action] of missing) checkingTaskContexts.add(action);
     paintAccess();
     // Recheck only absent capabilities. Existing contexts, composition, task
