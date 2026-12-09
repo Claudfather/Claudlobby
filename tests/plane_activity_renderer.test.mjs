@@ -202,7 +202,7 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   const state={...panel,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
     refreshInFlight:false,refreshPending:false,refreshTimer:null,fleetsSeen:true,clearTimeout(){},
     syncWorkRoom(){},fleetQuery:()=>'?fleet='+encodeURIComponent(state.currentFleet),channelUrl(){return '/api/channel?limit=120';},refreshOverview(){},
-    agentDirectoryVisible:()=>false,
+    agentDirectoryVisible:()=>false,activeRoom:()=>state.currentFleet,
     jget(url){reads.push(url);return url.startsWith('/api/channel')?held:Promise.resolve({state:'ok',data:{}});},
     renderFleet(){},renderTasks(){},acceptTaskPoll(v){return v;},renderSummary(){},renderFleetTabs(){},restartSafety(){},scheduleRefresh(){queued.push('refresh');},workLoop:{update(){},updateChannel(){}}};
   const retry=source.slice(source.indexOf('async function retryActivity()'),source.indexOf('async function refreshBoards()'));
@@ -241,7 +241,7 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
 
 test('activity recovery does not offer retries for paused, denied or unconnected sources',()=>{
   const document={documentElement:{style:{setProperty(){}}},getElementById:()=>({innerHTML:'',focus(){throw Error('unexpected focus');}})};
-  const view=runInNewContext(`${rendering}\n({renderChannel,control:()=>activityRecovery,pause(){sessionPaused=true;}})`,{...panel,document,sessionPaused:false,conversationTaskLink});
+  const view=runInNewContext(`${rendering}\n({renderChannel,control:()=>activityRecovery,pause(){sessionPaused=true;}})`,{...panel,document,sessionPaused:false,conversationTaskLink,activeRoom:()=>'all'});
   for(const state of ['denied','not_connected','disconnected']){
     view.renderChannel({state:'unavailable',data:{sources:[{state:'unavailable',connection_state:state}]}});
     assert.equal(view.control(),null);
@@ -1370,4 +1370,24 @@ test('delivery status distinguishes an unsuccessful send from an unconfirmed one
   assert.doesNotMatch(overdue, /original message receipt|task withdraw/);
   board.renderTasks({state:'ok', data:{tasks:[{...row, attention:false, attention_reason:null}], issue_count:0, truncated:false}});
   assert.doesNotMatch(nodes.tasks.innerHTML, /claudlobby --|original message receipt/);
+});
+
+// 60-11: a team's empty chat says what will appear in it, in plain words; All teams keeps the general words.
+test('an empty team chat says what will appear there, and no panel shows the machinery idle words',()=>{
+  const channelNode={innerHTML:'',children:[],focus(){}};
+  const document={documentElement:{style:{setProperty(){}}},activeElement:null,getElementById:()=>channelNode};
+  let room='north / team';
+  const view=runInNewContext(`${rendering}\n({renderChannel})`,{...panel,document,sessionPaused:false,conversationTaskLink,activeRoom:()=>room});
+  view.renderChannel({state:'ok',data:{threads:[]}});
+  assert.match(channelNode.innerHTML,/<div class="label">No messages yet<\/div>/);
+  assert.match(channelNode.innerHTML,/<div class="detail">Your goal and your team’s replies will appear here\.<\/div>/);
+  room='all';view.renderChannel({state:'ok',data:{threads:[]}});
+  assert.match(channelNode.innerHTML,/<div class="label">Nothing here yet<\/div>/);
+  assert.doesNotMatch(channelNode.innerHTML,/class="detail"|No messages yet/);
+  const el={};
+  assert.equal(panel.renderState(el,{state:'ok',data:[]},{idleWhenEmpty:d=>!d.length}),true);
+  assert.match(el.innerHTML,/Nothing here yet/);
+  for(const html of [el.innerHTML,channelNode.innerHTML,panel.stateBlock('idle')])
+    assert.doesNotMatch(html,/quiet|legitimately|source is healthy/);
+  assert.equal(panel.renderState(el,{state:'ok',data:[1]},{idleWhenEmpty:d=>!d.length,idleCopy:{label:'x',detail:'y'}}),false);
 });

@@ -34,7 +34,13 @@ export function conversationTaskLink(thread) {
   return link;
 }
 
-export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {}, onMessageRecipientActivate }) {
+// The page's own timers unless a caller injects others (tests drive message-access rechecks with their own).
+const pageTimers = { setTimeout: (run, ms) => globalThis.setTimeout(run, ms), clearTimeout: id => globalThis.clearTimeout(id) };
+// Right after launch a team's message grant can still be being written, so its first read finds nothing. While this
+// page is visible it reads again after about 3, 10 and 30 seconds and then each minute, for about ten minutes in all.
+const RECHECK_DELAYS = Object.freeze([3000, 10000, 30000, ...Array(9).fill(60000)]);
+
+export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {}, onMessageRecipientActivate, timers = pageTimers }) {
   const root = document.getElementById("work-loop");
   const dialog = document.getElementById("task-detail");
   const readOnlyWorkspaceEntry = api.readOnlyWorkspaceEntry === true;
@@ -60,6 +66,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let returnBoard = null, returnEpoch = 0, returnBusy = false, returnNotice = "";
   let notice = "Choose a team to see its available actions.";
   let showTaskComposer = false;
+  let recheck = null; // This room selection's message-access rechecks: {epoch, step, timer, waiting, done}.
   let recipientMarkup = "", shownRecipient = null;
   root.innerHTML = `<div id="work-composer">
     <div class="work-composer-heading"><h3 id="work-composer-label" tabindex="-1">Message</h3><span id="work-composer-status"></span>
@@ -68,11 +75,9 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     <div class="work-loop-head"><p id="work-scope"></p><span id="work-mode" class="tag"></span></div>
     <button id="work-manager" class="pill ghost" type="button" hidden>Talk to manager</button>
     <p id="work-unavailable" class="note"></p>
-    <button id="work-check-access" class="pill ghost" type="button" hidden>Check action access</button>
+    <button id="work-check-access" class="pill ghost" type="button" hidden>Check again</button>
     <div id="work-access-help" hidden>
       <p id="work-access-room" class="note" hidden></p><p id="work-access-status" class="note"></p>
-      <a class="work-access-link" href="https://github.com/Claudfather/Claudlobby/blob/main/documentation/first-team-setup.md#approve-team-actions-after-launch"
-        target="_blank" rel="noopener noreferrer">Action approval guide</a>
     </div>
     <form id="work-form" hidden>
       <div class="work-target"><fieldset id="work-recipient"><legend>To</legend>
@@ -283,22 +288,30 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   const readsUnavailable = () => (channel && channel.state !== "ok") || (board && board.state !== "ok");
   const canCheckAccess = () => !!room && room !== "all" && !readsPaused && !readsUnavailable()
     && !sending && !checkingReceipts.size && pendingDetail === null && !checkingTaskContexts.size && missingAccess().length > 0;
+  // Message access this page is still waiting for: one team, readable, neither granted nor refused.
+  const messageWaiting = () => !!room && room !== "all" && !readsPaused
+    && accessReaders().some(([action]) => action === "message")
+    && !contextsByKind.has("message") && !deniedContexts.has("message");
+  const rechecking = () => !!recheck && recheck.epoch === epoch && !recheck.done && messageWaiting();
+  const waitingNotice = () => rechecking() ? "This page checks again on its own while your team gets ready."
+    : "Choose Check again to look once more.";
   function paintAccess() {
     const readers = accessReaders(), missing = missingAccess();
     const messageSupported = readers.some(([action]) => action === "message");
     const messageAvailable = contextsByKind.has("message");
     const needsCheck = view === "channel" ? messageSupported && !messageAvailable : missing.length > 0;
-    $("work-check-access").hidden = !needsCheck && document.activeElement !== $("work-check-access");
+    // The person gets the button only once the automatic rechecks have run out.
+    $("work-check-access").hidden = (!needsCheck || rechecking()) && document.activeElement !== $("work-check-access");
     $("work-check-access").disabled = !canCheckAccess();
-    $("work-check-access").textContent = checkingTaskContexts.size ? "Checking action access…" : "Check action access";
+    $("work-check-access").textContent = checkingTaskContexts.size ? "Checking…" : "Check again";
     $("work-access-help").hidden = !room || room === "all" || view === "channel" && messageAvailable;
     $("work-access-room").textContent = `Current team: ${roomLabel(room || "All teams")}`;
     $("work-access-status").textContent = view === "channel"
       ? !messageSupported ? "Messaging isn’t supported in this view."
         : readsPaused || readsUnavailable() ? "Check your team connection before checking message access."
-        : checkingTaskContexts.has("message") ? "Checking message access…"
-        : deniedContexts.has("message") ? "The team hasn’t authorized messages from this browser."
-        : "Message access couldn’t be confirmed."
+        : checkingTaskContexts.has("message") || rechecking() ? "Turning on messages for this team…"
+        : deniedContexts.has("message") ? "Messages from this browser aren’t allowed for this team."
+        : "Messages aren’t on for this team yet."
       : !room || room === "all" ? "Choose one team to check its action access."
       : readsPaused ? "Session access is paused. Check your session in Computers & status first."
       : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Computers & status first."
@@ -421,6 +434,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       : contextsByKind.has("nudge") ? "Open a task to ask its team lead about it. This does not approve or complete work."
       : checkingTaskContexts.size ? "Checking task action access…"
       : deniedContexts.size ? deniedNote
+      : messageWaiting() ? "" // The access status above says where messages stand.
       : "Browser actions are unavailable for this view. Check the task and activity panels for read status.";
     paintRecipients(usable);
     if (usable) {
@@ -520,7 +534,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     retainPresentation();
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
       rememberRecipient(context.scope);
-    ++epoch;
+    ++epoch; stopRechecks();
     contextsByKind.clear(); deniedContexts.clear(); checkingTaskContexts.clear(); ++compositionEpoch;
     context = null; target = null; targetTitle = null;
     closeDetail();
@@ -558,8 +572,12 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         paint({ restoreDraft: true });
       }
       notice = value.simulation ? "Example actions are recorded only by the test service. No real agents receive them." : "";
-    } else if (!contextsByKind.size) notice = selectedRoom === "all" ? "Choose a team to see its available actions."
-      : checkingTaskContexts.size ? "Checking available actions…" : deniedContexts.size ? "" : "Actions could not be confirmed for this team. This may be temporary, an incompatible response, or recorded history for a team no longer configured. Check connection, then choose Check action access. If this persists, ask the local operator to check the current team configuration and connection compatibility.";
+    } else {
+      // No message access yet and no refusal: read again on a bounded schedule rather than waiting for a click.
+      if (!taskKind && error?.code !== "action_not_authorized") startRechecks();
+      if (!contextsByKind.size) notice = selectedRoom === "all" ? "Choose a team to see its available actions."
+        : checkingTaskContexts.size && !rechecking() ? "Checking available actions…" : deniedContexts.size ? "" : waitingNotice();
+    }
     if (selected) { $("task-detail-refresh").hidden = false; updateDetailActions(); }
     paint(); // An unrelated context result must not replace an authored draft.
   }
@@ -570,6 +588,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     if (context?.actions.includes("message") && kind === "message" && target?.task_id === null)
       rememberRecipient(context.scope);
     const token = ++epoch, selectedRoom = fleet || "all";
+    stopRechecks();
     ++compositionEpoch; room = selectedRoom; readsPaused = false;
     contextsByKind.clear(); deniedContexts.clear(); checkingTaskContexts.clear(); context = null; target = null; targetTitle = null; kind = "message";
     if (typeof api.interactionContext === "function") checkingTaskContexts.add("message");
@@ -967,7 +986,42 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     focusTarget.focus(); opener = null; openerIdentity = null;
   });
   $("work-body").addEventListener("input", () => { ++compositionEpoch; defaultTarget = null; saveDraft(); paintComposer(); });
-  $("work-check-access").onclick = async () => {
+  function stopRechecks() {
+    if (recheck?.timer != null) timers.clearTimeout(recheck.timer);
+    recheck = null;
+  }
+  function startRechecks() {
+    if (recheck?.epoch === epoch || !messageWaiting()) return; // One bounded series per room selection.
+    stopRechecks();
+    recheck = { epoch, step: 0, timer: null, waiting: false, done: false };
+    scheduleRecheck(recheck);
+  }
+  function scheduleRecheck(series) {
+    if (recheck !== series || series.epoch !== epoch) return;
+    if (!messageWaiting()) { stopRechecks(); paint(); return; }
+    if (series.step < RECHECK_DELAYS.length) {
+      series.timer = timers.setTimeout(() => void recheckTick(series), RECHECK_DELAYS[series.step++]);
+      return;
+    }
+    series.done = true; series.timer = null;
+    if (!contextsByKind.size && !deniedContexts.size) notice = waitingNotice();
+    paint();
+  }
+  async function recheckTick(series) {
+    series.timer = null;
+    if (recheck !== series || series.epoch !== epoch) return;
+    // A hidden page reads nothing; it picks the schedule up where it left off when shown again.
+    if (document.visibilityState === "hidden") { series.waiting = true; return; }
+    // A busy moment (a send, a receipt or task read) skips this read; the schedule still ends on time.
+    if (messageWaiting() && canCheckAccess()) await recheckMissing();
+    scheduleRecheck(series);
+  }
+  document.addEventListener?.("visibilitychange", () => {
+    if (!recheck?.waiting || document.visibilityState === "hidden") return;
+    recheck.waiting = false; void recheckTick(recheck);
+  });
+  $("work-check-access").onclick = () => recheckMissing();
+  async function recheckMissing() {
     if (!canCheckAccess()) return;
     const token = epoch, selectedRoom = room, missing = missingAccess();
     for (const [action] of missing) checkingTaskContexts.add(action);
@@ -987,7 +1041,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       for (const [action] of missing) checkingTaskContexts.delete(action);
       paint();
     }
-  };
+  }
   $("work-manager").onclick = () => {
     const recipient = managerRecipient();
     if (!recipient) return;

@@ -1,0 +1,7 @@
+### Fixed — a new team's view starts in plain words, turns messages on by itself and lists every bot
+
+A freshly launched team, seen from the website, showed builder wording: an empty Team chat said "quiet" with a note about the source being "legitimately idle", and the message box said actions "could not be confirmed" with advice about incompatible responses and a local operator, beside a link to a repository guide. An empty team chat now says "No messages yet" and that your goal and your team's replies will appear there; other empty panels say "Nothing here yet". The guide link is gone.
+
+Message access was read once when the team was chosen, often while the new team's message grant was still being written, so the message box never appeared without a click. While message access is missing and not refused, the page now reads it again on its own after about 3, 10 and 30 seconds and then each minute, for about ten minutes, only while the page is visible; it stops when access arrives, is refused, or the team changes. It says "Turning on messages for this team…" meanwhile, and only after the rechecks run out "Messages aren't on for this team yet." with a Check again button. A refusal reads "Messages from this browser aren't allowed for this team."
+
+With one team on one computer, the Bots in this team drawer showed one bot at a time on a wide screen, because the line above the room was capped at a quarter of the column. While a drawer on that line is open the cap is now 60%; closed, it is a quarter again. Phones are unchanged.

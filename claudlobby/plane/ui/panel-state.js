@@ -48,17 +48,19 @@ const STATE_COPY = {
   disconnected: { label: "view daemon unreachable",
                   detail: "the page cannot reach its own API — the fleet may"
                           + " be fine; this is the window, not the world" },
-  idle: { label: "quiet", detail: "the source is healthy and has nothing"
-                                  + " matching — legitimately idle" },
+  // A healthy source with nothing to show. A panel can say what will appear
+  // there instead (idleCopy, below).
+  idle: { label: "Nothing here yet", detail: "" },
 };
 
 // Render a non-ok state INTO the panel. Returns true when it rendered a
 // state (caller must not render data); false when envelope.state === "ok".
-export function renderState(el, envelope, { idleWhenEmpty = null } = {}) {
+// idleCopy ({label, detail}) replaces the idle words for this panel only.
+export function renderState(el, envelope, { idleWhenEmpty = null, idleCopy = null } = {}) {
   if (envelope && envelope.state === "ok") {
     const empty = idleWhenEmpty !== null && idleWhenEmpty(envelope.data);
     if (!empty) return false;
-    el.innerHTML = stateBlock("idle", envelope.provenance, null);
+    el.innerHTML = stateBlock("idle", envelope.provenance, null, idleCopy);
     return true;
   }
   const st = envelope ? envelope.state : "disconnected";

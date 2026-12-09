@@ -792,7 +792,7 @@ def test_setup_messages_uses_only_existing_messages_approval(message_owner,monke
     status=store.local_action_status()
     assert len(status.message_grants)==1
     assert status.nudge_grants==status.feedback_grants==status.permission_grants==()
-    assert 'Check action access' in output.getvalue()
+    assert 'choose Check again' in output.getvalue()
 
 
 @pytest.mark.parametrize('answer',['no\n','',KeyboardInterrupt()])

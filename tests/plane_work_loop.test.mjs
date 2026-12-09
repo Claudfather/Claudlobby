@@ -29,7 +29,8 @@ function store() {
 }
 function dom() {
   const elements = new Map();
-  const document = { activeElement: null, selection: null, getSelection() { return this.selection; }, getElementById: id => elements.get(id) };
+  const document = { activeElement: null, selection: null, getSelection() { return this.selection; }, getElementById: id => elements.get(id),
+    visibilityState: 'visible', listeners: new Map(), addEventListener(name, listener) { this.listeners.set(name, listener); } };
   class Element {
     constructor(id = '', dataset = {}) {
       this.id = id; this.dataset = dataset; this.isConnected = true;
@@ -81,6 +82,19 @@ function dom() {
   for (const id of ['work-loop', 'task-detail', 'task-detail-content', 'task-detail-close', 'task-detail-refresh', 'task-return', 'task-return-status', 'rail-right', 'attention', 'tasks', 'channel']) new Element(id);
   return { document, Element, get: id => elements.get(id) };
 }
+// Timers that run only when a test fires them, so no test waits on the page's real message-access rechecks.
+function manualTimers() {
+  const pending = new Map(), delays = [];
+  let next = 1;
+  return { pending, delays,
+    setTimeout(run, ms) { delays.push(ms); pending.set(next, run); return next++; },
+    clearTimeout(id) { pending.delete(id); },
+    async fire() {
+      const [id, run] = pending.entries().next().value || [];
+      if (!run) return false;
+      pending.delete(id); run(); await settle(); return true;
+    } };
+}
 function harness(options = {}) {
   const ui = dom(), storage = options.storage || store();
   Object.defineProperty(globalThis, 'document', { configurable: true, value: ui.document });
@@ -102,8 +116,9 @@ function harness(options = {}) {
     actionReceipt: request => { lookups.push(request); return options.actionReceipt ? options.actionReceipt(request) : receipt(request); },
   };
   if (options.transport) Object.assign(api, options.transport);
+  const timers = manualTimers();
   const loop = mountWorkLoop({ api, renderThread: options.renderThread ? thread => options.renderThread(thread, ui) : () => new ui.Element(),
-    refresh: () => {}, onMessageRecipientActivate: options.onMessageRecipientActivate });
+    refresh: () => {}, onMessageRecipientActivate: options.onMessageRecipientActivate, timers });
   const picker = ui.get('work-recipient-choices');
   const recipientControls = () => picker.querySelectorAll('[data-recipient-choice]');
   const recipient = () => recipientControls().find(control => control.checked || control.type === 'select-one')?.value;
@@ -130,7 +145,7 @@ function harness(options = {}) {
   };
   const pendingClick = (id, discard = false) => ui.get('work-pending').onclick({ target: new ui.Element('', { [discard ? 'discard' : 'request']: id }) });
   const submit = () => { ui.get('work-body').value = 'Hello'; ui.get('work-body').emit('input'); return ui.get('work-form').onsubmit({ preventDefault() {} }); };
-  return { ...ui, loop, api, storage, sends, lookups, preparations, confirmations, update, open, channelOpen, pendingClick, submit,
+  return { ...ui, loop, api, storage, sends, lookups, preparations, confirmations, update, open, channelOpen, pendingClick, submit, timers,
     recipient, recipientControls, selectRecipient };
 }
 test('recipient pills emit exact explicit choices and keep separate drafts without sending', async () => {
@@ -1154,15 +1169,15 @@ test(`manager shortcut composes only an explicit matching granted lead and never
 // A new message goes to that lead, however the answers arrive; with no lead known it goes to the first bot, as before.
 const unmarkedMessage={...context,simulation:false,actions:['message'],recipients:[{id:'engineer',label:'engineer'},
   {id:ownerNudge.recipients[0].id,label:'lead'},{id:'reviewer',label:'reviewer'}]};
-for(const order of ['message first','lead first','after Check action access'])
+for(const order of ['message first','lead first','after an automatic recheck'])
 test(`a new message goes to the team's lead by default: ${order}`,async()=>{
   const lead=ownerNudge.recipients[0].id,message=deferred(),nudge=deferred();
-  let allowed=order!=='after Check action access';
+  let allowed=order!=='after an automatic recheck';
   const h=harness({interactionContext:()=>allowed?message.promise:null,nudgeContext:()=>allowed?nudge.promise:null});
   h.loop.setRoom('web');await settle();
   if(!allowed){
-    assert.equal(h.get('work-form').hidden,true);assert.equal(h.get('work-check-access').hidden,false);
-    allowed=true;h.get('work-check-access').onclick();await settle();
+    assert.equal(h.get('work-form').hidden,true);assert.equal(h.get('work-check-access').hidden,true,'rechecks run without a button');
+    allowed=true;assert.equal(await h.timers.fire(),true);
   }
   if(order==='lead first'){nudge.resolve(ownerNudge);await settle();}
   message.resolve(unmarkedMessage);await settle();
@@ -2252,10 +2267,11 @@ test(`action access check preserves the ${mode} and its exact task target`,async
 test('action access help distinguishes authorization, unavailable transport and disconnected reads',async()=>{
   const h=harness(nudgeOptions({interactionContext:()=>null,nudgeContext:()=>{throw actionDenied();}}));
   h.loop.setRoom('web');await settle();h.update();
-  assert.match(h.get('work-access-status').textContent,/Message access couldn’t be confirmed/);
+  assert.match(h.get('work-access-status').textContent,/^Turning on messages for this team…$/);
   const help=h.get('work-loop').innerHTML;
   assert.doesNotMatch(help,/--root DATA_ROOT|local operator terminal/);
-  assert.match(help,/first-team-setup\.md#approve-team-actions-after-launch/);
+  // The person's view carries no builder guide: no link to repository documentation.
+  assert.doesNotMatch(help,/github\.com|first-team-setup|Action approval guide|<a /);
   h.loop.setView('tasks');
   assert.match(h.get('work-access-status').textContent,/Messages: unavailable.*Nudges: not authorized/);
   h.loop.setView('channel');
@@ -2389,23 +2405,75 @@ test('collapsing during a send preserves one request and exposes its unconfirmed
 for(const response of [null,{...context,version:99},'reject'])
 test(`unconfirmed action context offers neutral recovery without diagnosing a missing grant: ${response?.version||response}`,async()=>{
   const h=harness({interactionContext(){if(response==='reject')throw Error('temporary');return response;}});
-  h.loop.setRoom('web');await settle();
-  const note=h.get('work-notice').textContent;
-  assert.match(note,/Actions could not be confirmed/);
-  assert.match(note,/recorded history.*no longer configured/);
-  assert.match(note,/Check connection.*Check action access/);
-  assert.match(note,/configuration and connection compatibility/);
-  assert.doesNotMatch(note,/grant.*missing|approve.*access/i);
+  h.loop.setRoom('web');await settle();h.update();
+  const words=()=>[h.get('work-notice').textContent,h.get('work-access-status').textContent,h.get('work-unavailable').textContent,
+    h.get('work-check-access').textContent].join(' ');
+  const builder=/local operator|incompatible|legitimately|configuration|compatibility|could not be confirmed|couldn’t be confirmed/i;
+  // While the page checks again on its own there is no button, and the words are plain.
+  assert.equal(h.get('work-notice').textContent,'This page checks again on its own while your team gets ready.');
+  assert.equal(h.get('work-access-status').textContent,'Turning on messages for this team…');
+  assert.equal(h.get('work-check-access').hidden,true);
+  assert.doesNotMatch(words(),builder);assert.doesNotMatch(words(),/grant.*missing|approve.*access/i);
+  while(await h.timers.fire());
+  // About 3, 10 and 30 seconds, then each minute, for about ten minutes in all.
+  assert.deepEqual(h.timers.delays,[3000,10000,30000,...Array(9).fill(60000)]);
+  assert.ok(h.timers.delays.reduce((a,b)=>a+b)<=600000);
+  // Once they run out the person can check again, in the same plain words.
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t on for this team yet.');
+  assert.equal(h.get('work-notice').textContent,'Choose Check again to look once more.');
+  assert.equal(h.get('work-check-access').hidden,false);assert.equal(h.get('work-check-access').textContent,'Check again');
+  assert.equal(h.get('work-check-access').disabled,false);
+  assert.doesNotMatch(words(),builder);
+  // A manual check after they run out does not start another series.
+  await h.get('work-check-access').onclick();await settle();
+  assert.equal(h.timers.pending.size,0);assert.equal(h.get('work-check-access').hidden,false);
   assert.equal(h.get('work-send').disabled,true);
   assert.equal(h.sends.length,0);
 });
 
-// Document 03: once a team is ready the website's frame shows this message box. Without a message grant it keeps the
-// words it has today and sends nothing.
+test('message access read again on its own opens the composer without a click and stops on a room change',async()=>{
+  const reads=[];let answers=[null,null];
+  const h=harness({interactionContext:room=>{reads.push(room);return room==='web'&&answers.length?answers.shift():room==='web'?context:null;}});
+  h.loop.setRoom('web');await settle();h.update();
+  assert.deepEqual(reads,['web']);assert.equal(h.get('work-form').hidden,true);
+  assert.equal(h.get('work-check-access').hidden,true);assert.equal(h.timers.pending.size,1);
+  await h.timers.fire();
+  assert.deepEqual(reads,['web','web'],'the second read still finds nothing');assert.equal(h.get('work-form').hidden,true);
+  await h.timers.fire();
+  assert.deepEqual(reads,['web','web','web']);
+  assert.equal(h.get('work-form').hidden,false,'the third read opens the composer, with no click');
+  assert.equal(h.recipient(),'lead');assert.equal(h.timers.pending.size,0,'and the rechecks stop');
+  assert.equal(h.get('work-access-help').hidden,true);
+  // A new room's rechecks end when the room changes again: no pending timer and no further reads.
+  answers=[];h.loop.setRoom('other');await settle();h.update();
+  assert.equal(h.timers.pending.size,1);const before=reads.length;
+  h.loop.setRoom('all');await settle();
+  assert.equal(h.timers.pending.size,0);assert.equal(await h.timers.fire(),false);
+  assert.equal(reads.length,before+1,'only the new selection was read');
+  assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
+});
+
+test('message rechecks wait while the page is hidden and end on a refusal',async()=>{
+  let answer=null,reads=0;
+  const h=harness({interactionContext:()=>{reads++;if(answer==='deny')throw actionDenied();return answer;}});
+  h.loop.setRoom('web');await settle();h.update();
+  h.document.visibilityState='hidden';await h.timers.fire();
+  assert.equal(reads,1,'a hidden page reads nothing');assert.equal(h.timers.pending.size,0);
+  h.document.visibilityState='visible';h.document.listeners.get('visibilitychange')();await settle();
+  assert.equal(reads,2,'shown again, it picks the schedule up');assert.equal(h.timers.pending.size,1);
+  answer='deny';await h.timers.fire();
+  assert.equal(reads,3);assert.equal(h.timers.pending.size,0,'a refusal ends the rechecks');
+  assert.equal(h.get('work-access-status').textContent,'Messages from this browser aren’t allowed for this team.');
+  assert.equal(h.get('work-check-access').hidden,false);
+});
+
+// Document 03: once a team is ready the website's frame shows this message box. Without a message grant it says so
+// plainly and sends nothing.
 test('without message access the message box reports refusal and sends nothing',async()=>{
   const h=harness({interactionContext:()=>{throw actionDenied();},protected:true});
   h.loop.setRoom('web');await settle();h.update();
-  assert.match(h.get('work-access-status').textContent,/hasn’t authorized messages from this browser/);
+  assert.equal(h.timers.pending.size,0,'a refusal is not read again on its own');
+  assert.equal(h.get('work-access-status').textContent,'Messages from this browser aren’t allowed for this team.');
   assert.equal(h.get('work-mode').textContent,'ACTION NOT AUTHORIZED');
   assert.equal(h.get('work-form').hidden,true);assert.equal(h.get('work-send').disabled,true);
   await h.submit();

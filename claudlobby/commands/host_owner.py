@@ -301,7 +301,7 @@ def _setup_messages(paths, store, terminal, fleet, *, consent=None):
         if exc.error.code == "conflict" and str(exc) == "owner change cancelled":
             return skipped()
         raise
-    terminal.write("Messages approved for this team. Select it in your browser and choose Check action access. Nothing was sent.\n")
+    terminal.write("Messages approved for this team. Select it in your browser; messages turn on there by themselves, or choose Check again. Nothing was sent.\n")
     return {"state": "allowed"}
 
 

@@ -4393,13 +4393,18 @@ test('one team on one computer folds the teams list and the computer\'s parts st
   assert.deepEqual([main.dataset.teams,main.dataset.computers],['1','1']);
   assert.ok(rules.length>=10&&rules.every(rule=>rule.selector.includes(FOLD)),'every fold rule needs both markers at 1');
   assert.equal(foldedFor(rules,main).length,rules.length,'and here every one applies');
-  // The teams list is one wrapping row; on a wide screen it sits above the room and, with a drawer open on it, takes at
-  // most a quarter of the column and scrolls inside itself, so the room keeps the rest.
+  // The teams list is one wrapping row; on a wide screen it sits above the room, takes at most a quarter of the column
+  // and scrolls inside itself, so the room keeps the rest.
   assert.equal(foldDecl(rules,' > #rail-fleet','display'),'flex');assert.equal(foldDecl(rules,' > #rail-fleet','flex-flow'),'row wrap');
   assert.equal(foldDecl(rules,' #fleet-tabs','flex-direction'),'row');
   const wide='(min-width:761px)';
   assert.equal(foldDecl(rules,'','flex-direction',wide),'column');
   assert.deepEqual(['max-height','overflow','min-height'].map(p=>foldDecl(rules,' > #rail-fleet',p,wide)),['25%','auto','0']);
+  // 60-12: with a drawer open (Bots in this team, Computers & status) it may take up to 60%, so the drawer lists more
+  // than one row; the cap applies only on a wide screen and only while a drawer on the line is open.
+  assert.equal(foldDecl(rules,' > #rail-fleet:has(> details[open])','max-height',wide),'60%');
+  assert.equal(foldDecl(rules,' > #rail-fleet:has(> details[open])','max-height'),undefined);
+  assert.ok(parseFloat(foldDecl(rules,' > #rail-fleet:has(> details[open])','max-height',wide))<100,'the room keeps some of the column');
   assert.deepEqual(['flex','min-height'].map(p=>foldDecl(rules,' > #rail-channel',p,wide)),['1 1 0','0']);
   // A drawer opens below the line, across it.
   assert.equal(foldDecl(rules,' > #rail-fleet > details[open]','flex'),'1 1 100%');
@@ -4432,7 +4437,7 @@ test('folded or not, the conversation and message box stay; the fold leaves out 
     ['(max-width:650px)',' > #rail-fleet > h2']]);
   // A browser without :has() drops a whole rule, so each fold rule that uses it stands alone.
   const hasRules=[...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].map(([,selectors])=>selectors.trim()).filter(s=>s.includes(FOLD)&&s.includes(':has('));
-  assert.equal(hasRules.length,1);for(const selectors of hasRules)assert.ok(!selectors.includes(','),selectors);
+  assert.equal(hasRules.length,2);for(const selectors of hasRules)assert.ok(!selectors.includes(','),selectors);
   // No fixed or viewport heights and no new scroller on a phone, so the message box rides above the on-screen keyboard as
   // today; only a wide screen's teams line scrolls, and only while a drawer opened on it outgrows the space.
   for(const rule of rules){
