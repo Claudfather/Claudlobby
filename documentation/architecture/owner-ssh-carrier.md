@@ -339,7 +339,7 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update`, `relation` (`same`, `ahead` or `other`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update`, `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
 | `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
 | `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
 
@@ -372,6 +372,32 @@ before the action's budget), and always on a Mac. An absent computer is read
 the same way. The key never makes the action refuse (the action's own SIGTERM,
 SIGINT and budget alarm still end it, as anywhere else), and without it the
 answer is unchanged.
+
+`system` tells a client whether root already verified the system card
+(`linux-system-v1.sh`, kind `system`: packages, lingering and the user manager,
+the owner relay, and for `claudlobby` the team account) for this account, so it
+can go straight to the next unfinished step instead of asking for a check that
+would change nothing. An ordinary account cannot inspect root's state, so the
+host keeps the authority: the card's worker writes
+`/var/lib/claudlobby-browser-system-settled/<uid>.json` (root-owned, mode 0644,
+in a root-owned 0755 folder) only when a system request completed, and removes it
+when the next system request is admitted, before any effect; a run that then
+fails leaves none. A settled folder that is not exactly root's refuses that request
+(`unsafe_settled`) before any effect. The note names `schema_version` 1, `kind` `system`, the
+`request_id`, the card's own `artifact_sha256`, and the `account`, `uid`, `home`
+and `node_key` it ran for, with `completed_at`. `system_leaf_sha256` names the
+card's bytes the client would run (64 lowercase hex digits) and is read only
+beside `ingress_node_key`. The answer is `settled` when the note is root's (a
+regular, single-link file owned by root, not writable by group or others, under
+root-owned folders no one else can write), has exactly those keys, and names this
+leaf, this account's uid, name and home, and this node, and the relay's
+root-owned socket `/run/claudlobby-owner-<uid>.sock` is in place now. Anything
+else is `unsettled`: no note, another leaf (a newer card asks again), another
+node, account or home, a note or folder that is not exactly root's, no relay
+socket, anything that cannot be read, and always on a Mac. `settled` is root's
+verification when its request completed, not a fresh inspection; the card's own
+inspect still decides when it runs. It is read before `ingress`, writes nothing
+and never refuses, and without the key the answer is unchanged.
 
 `update` in a status answer is `null` or the update record in the names a
 client reads: `request_id`, `kind` (`update`, `start`, `first_team` or

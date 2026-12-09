@@ -4876,6 +4876,105 @@ def test_gate_unknown_unattended_writes_nothing(setup_authority, monkeypatch):
     assert card_status(access, OwnerSetup(access).retained_state())["messages"] is None
 
 
+_CATALOG_MOVED = "incomplete enrollment inventory: installed/loaded catalog changed during inventory"
+
+
+def _catalog_gate(changes):
+    """``require_operator_context`` as the finish's gate reads it while the Launch's units load: refused
+    only because the unit catalog changed during the read, for the first ``changes`` reads (all of them
+    when None), then admitted."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    calls = []
+
+    def gate(root=None):
+        calls.append(root)
+        if changes is None or len(calls) <= changes:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + _CATALOG_MOVED) \
+                from CatalogChanged(_CATALOG_MOVED)
+    return gate, calls
+
+
+def _gate_clock(monkeypatch):
+    """The gate's clock moves only when it waits; returns the waits."""
+    from claudlobby.commands import operator_context
+    now, waits = [0.0], []
+    monkeypatch.setattr(operator_context, "_clock", lambda: now[0])
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+    monkeypatch.setattr(operator_context, "_sleep", sleep)
+    return waits
+
+
+def test_unattended_finish_reads_its_gate_again_while_the_launched_units_load(setup_authority, monkeypatch):
+    """60-17: the computer's own finish meets the unit catalog still changing just after the Launch; it reads
+    its gate again once it holds still, then grants messages and sends the goal once."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    card = FakeCard(access)
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: card)
+    waits = _gate_clock(monkeypatch)
+    gate, calls = _catalog_gate(2)
+    result = _unattended(access, request, monkeypatch, gate=gate)
+    assert result.data["messages"] == {"state": "allowed", "by": "computer", "alias": ALIAS, "renamed": False,
+                                       "goal": {"state": "sent"}}
+    assert len(calls) == 3 and waits == [1.0, 2.0]
+    assert len(card.sent) == 1 and message_grants(access) == [(ACTOR_UID, ALIAS)]
+    assert card_status(access, OwnerSetup(access).retained_state())["finish"] == {"starter": "computer"}
+
+
+def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_authority, monkeypatch):
+    """60-17: a catalog that never holds still within the settle time is still a refusal. Nothing is granted or
+    sent, and the status says the page finishes (``computer_failed``), so the page's own finish takes over."""
+    from claudlobby.commands import host_owner_setup as guide, owner_stdio
+    from claudlobby.commands.host_owner_setup import _keep
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+    waits = _gate_clock(monkeypatch)
+    gate, calls = _catalog_gate(None)
+    with pytest.raises(CommandFailure, match="catalog changed during inventory"):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert sum(waits) == guide.UNATTENDED_GATE_SETTLE_S and len(calls) == len(waits) + 1
+    assert "messages" not in preview_payload(access, grant) and message_grants(access) == []
+    status = owner_stdio._status(resolve_paths(root=access.root), access)
+    assert status["setup"]["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert status["setup"]["messages"] is None
+    card = FakeCard(access)
+    answer = finish(setup_authority, request, card, monkeypatch)["messages"]
+    assert (answer["state"], answer["by"], answer["goal"]) == ("allowed", "page", {"state": "sent"})
+    assert len(card.sent) == 1
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+
+
+@pytest.mark.parametrize("case", ["settled", "page_finishes", "another_launch", "unmarked"])
+def test_computer_failed_is_recorded_only_over_this_launchs_own_computer_finish(setup_authority, monkeypatch, case):
+    """``computer_failed`` replaces only this Launch's ``{"starter": "computer"}`` while no finish settled a record;
+    it never touches a settled answer, a page's finish, another Launch or an unmarked approval."""
+    from claudlobby.commands.host_owner_setup import _keep, computer_finish_failed
+    engine, grant, request, record = (completed_setup if case == "unmarked" else marked_setup)(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    if case != "unmarked":
+        _keep(access, grant, {"page_finishes": {"starter": "page", "reason": "not_supported"}}.get(
+            case, {"starter": "computer"}), key="finish")
+    if case == "settled":
+        finish(setup_authority, request, FakeCard(access), monkeypatch)
+    binding = list(request.values())
+    if case == "another_launch":
+        binding[1] = str(uuid4())
+    before = preview_payload(access, grant)
+    assert computer_finish_failed(access, binding) is None
+    assert preview_payload(access, grant) == before
+    if case == "another_launch":
+        assert computer_finish_failed(access, list(request.values())) == {"starter": "page", "reason": "computer_failed"}
+
+
 def test_unattended_finish_with_bot_variables_is_refused(setup_authority, monkeypatch):
     """The only gate claim tested: a call carrying a bot's variables is refused, and nothing is written."""
     from claudlobby.command_result import CommandFailure

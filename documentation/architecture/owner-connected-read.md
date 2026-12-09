@@ -464,8 +464,16 @@ url, a code or a token: the url stays in the status call. A view resumes from
 this key alone. `team.state` is
 `launch_unfinished` while a team preparation that a Launch dispatched has not
 finished cleanly (its update record is not `done`, or is `done` with health
-errors), and when the update record cannot be read; otherwise `none`. A Preview
-nothing launched is never dispatched, so it reads `none`. `helper` is
+errors), and when the update record cannot be read. Otherwise it is `approved`
+when a team approval is retained and not withdrawn, and the committed
+configuration was read and does not list that approval's team: the setup guide
+holds an approval that nothing it set up runs from, so a view continues with the
+guide (`provider.link` is `not_here` there, and Connect would not get anywhere).
+A `teams` of 0 alone never says this, because an unreadable configuration also
+reads 0; nor does a computer whose team tables cannot be read. Otherwise it is
+`none`. A Preview nothing launched is never dispatched, so it reads `approved`
+(or `none` without an approval). A view that never sees `approved` is talking
+to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
 or renamed.
@@ -812,12 +820,25 @@ directory `/`, umask 077, stdin `/dev/null`, stdout and stderr written to
 symlink followed), no other descriptor, and the guide's fixed profile
 environment. The guide never waits for it. When the Launch is healthy and DONE,
 the waiter runs the finish once with no terminal, through the same operator gate;
-an approval without the mark is refused there before any output or write. In that
+an approval without the mark is refused there before any output or write. The
+Launch's services and timers may still be loading then, so the gate's unit
+inventory can find the installed/loaded catalog changed while it read
+(`CatalogChanged`). That read proves nothing either way: only in that case the
+gate is read again, whole, after 1, 2, 4, 8 and then 15 s waits, for at most
+`UNATTENDED_GATE_SETTLE_S` (120 s); the last refusal then stands. Any other
+refusal, or another inventory issue beside the catalog change, stands at once,
+and nothing from an earlier read is trusted. In that
 mode the finish's line in the log carries neither the name nor the goal. One
-attempt. The page can offer Finish again after it verifies the original
+attempt. When the unattended finish ends with an error (its gate's refusal
+included), it records `setup.finish` as `{"starter": "page", "reason":
+"computer_failed"}`, but only over this Launch's own `{"starter": "computer"}`
+and only while no finish has settled a record (none yet, in progress, or a goal
+still pending); the page then finishes, as with `waiter_unavailable`. A finish
+cut off by its deadline or a signal records nothing more: its unsettled record and
+`running: false` say so. The page can offer Finish again after it verifies the original
 healthy Launch. The unattended Finish's parent process exits
-`UNATTENDED_FINISH_DEADLINE_S` (240 s) after it starts, about twice the expected
-send budget. The kernel releases its lock. A native transport child already
+`UNATTENDED_FINISH_DEADLINE_S` (360 s) after it starts: about twice the expected
+send budget, plus the gate's settle time. The kernel releases its lock. A native transport child already
 running in its own session may still complete the original paste. A strict
 owner send commits the derived request before any native effect. Status
 checks that request when a stopped Finish left a pending goal and shows an
@@ -829,7 +850,9 @@ Before emitting it, the guide records who will finish in the approval's Preview
 row, and the status run reports it as `setup.finish`: `{"starter": "computer"}`;
 `{"starter": "page", "reason": "not_supported"}` where the check does not hold;
 `{"starter": "page", "reason": "waiter_unavailable"}` when the start failed
-(the Launch result is unchanged and the guide exits 0); or `null` when nothing
+(the Launch result is unchanged and the guide exits 0);
+`{"starter": "page", "reason": "computer_failed"}` when the computer's own
+finish then ended with an error (above); or `null` when nothing
 was recorded. When `setup.messages.state` is `in_progress`, or `allowed` with
 the goal `pending`, `setup.finish` also carries `running`: whether a process
 holds the finish's lock now (a non-creating open and a shared, non-blocking probe, released at once). Either

@@ -16,7 +16,8 @@
 # installation this script prepared: one canonical line naming expected_uid and
 # the action's own keys; their answers carry the action's own names.
 # update-status asked with ingress_node_key also reads, writing nothing, whether
-# Tailscale Serve already holds exactly the route the root ingress card would set.
+# Tailscale Serve already holds exactly the route the root ingress card would set;
+# with system_leaf_sha256 too, whether the root system card left its settled note.
 operation=host-install-v1
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -68,7 +69,8 @@ BUDGETS = {"prepare": 900, "status": 15, "update-status": 15, "update": 900, "up
 UPDATE_ACTIONS = {"update-status": "host-update-status-v1", "update": "host-update-v1",
                   "update-continue": "host-update-continue-v1"}
 # Required, then optional, request keys of each update action.
-UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"}, {"compare_revision", "ingress_node_key"}),
+UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
+                                 {"compare_revision", "ingress_node_key", "system_leaf_sha256"}),
                "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"}, set()),
                "update-continue": ({"schema_version", "expected_uid", "request_id"}, set())}
 # The updater's exit, before any dispatch, for an undispatched team preparation:
@@ -161,7 +163,11 @@ def update_request(action, value):
             and ("request_id" not in value or isinstance(value["request_id"], str)
                  and UUID.fullmatch(value["request_id"]) is not None)
             and ("ingress_node_key" not in value or isinstance(value["ingress_node_key"], str)
-                 and NODE_KEY.fullmatch(value["ingress_node_key"]) is not None))
+                 and NODE_KEY.fullmatch(value["ingress_node_key"]) is not None)
+            # The settled note is read only for a named node: it binds the node the card ran for.
+            and ("system_leaf_sha256" not in value or "ingress_node_key" in value
+                 and isinstance(value["system_leaf_sha256"], str)
+                 and DIGEST.fullmatch(value["system_leaf_sha256"]) is not None))
 
 
 def plain_file(path, limit, mode=0o600, owner=None):
@@ -1673,6 +1679,47 @@ def ingress(node_key, home, uid, deadline):
         return "unknown"
 
 
+# update-status's system read: the root system card (linux-system-v1.sh, kind system)
+# writes SETTLED/<uid>.json only when a system request completed for that account, and
+# removes it when the next one is admitted. Root is the authority; this read only checks
+# that the note is root's and names this account, node and leaf.
+SETTLED = "/var/lib/claudlobby-browser-system-settled"  # linux-system-v1.sh SETTLED
+SETTLED_OWNER = 0
+RELAY_RUN = "/run"  # linux-system-v1.sh RELAY_RUN: the relay socket is /run/claudlobby-owner-<uid>.sock
+SETTLED_LIMIT = 4096
+
+
+def system_settled(leaf, node_key, home, uid):
+    """settled: root's note says the system card with exactly these bytes (`leaf`)
+    completed for this account (uid, name and home) on this node, and the relay's
+    root-owned socket is in place now; unsettled for anything else, anything that
+    cannot be read, and always off Linux. Never refuses, never writes. A note is
+    root's verification when it completed, not a fresh inspection."""
+    try:
+        if platform.system() != "Linux":
+            return "unsettled"
+        path = Path(SETTLED) / (str(uid) + ".json")
+        _root_folders(path)
+        value = json.loads(plain_file(path, SETTLED_LIMIT, mode=0o644, owner=SETTLED_OWNER), object_pairs_hook=unique)
+        expected = {"schema_version": 1, "kind": "system", "artifact_sha256": leaf, "account": pwd.getpwuid(uid).pw_name,
+                    "uid": uid, "home": str(home), "node_key": node_key}
+        if (not isinstance(value, dict) or set(value) != {*expected, "request_id", "completed_at"}
+                or any(type(value[key]) is not type(item) or value[key] != item for key, item in expected.items())):
+            return "unsettled"
+        relay = Path(RELAY_RUN) / ("claudlobby-owner-" + str(uid) + ".sock")
+        _root_folders(relay)
+        info = relay.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != SETTLED_OWNER:
+            return "unsettled"
+        return "settled"
+    except Refusal as error:
+        if error.code == "existing_installation":  # plain_file's refusal of the note: not root's
+            return "unsettled"
+        raise  # the action's own signals and budget alarm
+    except Exception:
+        return "unsettled"
+
+
 def update_execute(action, value, deadline):
     runner = Runner(deadline)
     try:
@@ -1690,6 +1737,9 @@ def update_execute(action, value, deadline):
             answer = {"state": "absent", "recorded_revision": None, "installed_revision": None,
                       "receipt_is_ancestor": None, "binding_sha256": None, "setup": None, "interpreter": None,
                       "update": None, **({"relation": None} if "compare_revision" in value else {})}
+            if "system_leaf_sha256" in value:
+                answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
+                                                  value["expected_uid"])
             if "ingress_node_key" in value:
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
@@ -1704,10 +1754,14 @@ def update_execute(action, value, deadline):
                 compare = value["compare_revision"]
                 answer["relation"] = ("same" if compare == head else "ahead"
                                       if ancestor(runner, reads, source, compare, head) else "other")
+            if "system_leaf_sha256" in value:
+                # Local files only; at most 22 bytes more (,"system":"unsettled").
+                answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
+                                                  value["expected_uid"])
             if "ingress_node_key" in value:
                 # Last: everything above is read before this read's own time starts.
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
-                # within 20 bytes of 8192 answers unavailable, as any longer one does.
+                # within 42 bytes of 8192 (with system) answers unavailable, as any longer one does.
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         if action == "update":

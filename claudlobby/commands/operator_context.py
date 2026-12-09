@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import time
 
 from ..command_result import CommandFailure
 
@@ -60,3 +61,33 @@ def require_operator_context(root: str | Path | None = None) -> None:
         cause = failure_cause(exc)
         raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
                              data={"cause": cause}) from exc
+
+
+#: Waits between reads while the unit catalog keeps changing: 1, 2, 4, 8, then 15 s each.
+_SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
+_clock, _sleep = time.monotonic, time.sleep
+
+
+def require_settled_operator_context(root: str | Path, *, settle_s: float) -> None:
+    """``require_operator_context``, read again while only the unit catalog moves under it.
+
+    A read refused only because the installed/loaded catalog changed while it ran
+    (``CatalogChanged``: services and timers a Launch just started are still loading)
+    proves nothing either way, so it is read again, whole, after a growing wait, for up to
+    ``settle_s`` seconds; the last refusal then stands. Every other answer is final at
+    once: a bot ancestry, an unverifiable unit, any other inventory issue (alone or beside
+    a catalog change). Nothing is skipped or trusted from an earlier read.
+    """
+    from ..supervision_inventory import CatalogChanged
+
+    deadline = _clock() + settle_s
+    wait = _SETTLE_FIRST_S
+    while True:
+        try:
+            return require_operator_context(root)
+        except CommandFailure as failure:
+            left = deadline - _clock()
+            if not isinstance(failure.__cause__, CatalogChanged) or left <= 0:
+                raise
+        _sleep(min(wait, left))
+        wait = min(wait * 2, _SETTLE_MOST_S)

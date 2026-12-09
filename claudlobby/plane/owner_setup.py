@@ -761,18 +761,22 @@ class SetupEngine:
         and Claude is not linked (``_link_signin_part``); a computer with no link approval never has it.
         ``team.state`` is ``launch_unfinished`` while a team preparation that a Launch dispatched has not
         finished cleanly (its update record is not ``done``, or is ``done`` with health errors), or when the
-        update record cannot be read; otherwise ``none``. A Preview nothing launched is never dispatched, so it
-        reads ``none``. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
+        update record cannot be read; ``approved`` when it is not that, a team approval is retained and not
+        withdrawn, and the committed configuration was read and does not list that approval's team (nothing
+        it set up runs; a ``teams`` of 0 alone, which an unreadable configuration also gives, never says so);
+        otherwise ``none``. A Preview nothing launched is
+        never dispatched, so it reads ``approved`` or ``none``. Later versions add keys and states inside a
+        part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import read_current_config
         from ..config_plan import PlanError
         from ..git_update import UpdateError, read_update, team_preparation
         from .owner_source import start_state
-        from .provider_signin import SigninRefused, environment_linked, team_retained
+        from .provider_signin import _TEAM_TABLES, SigninRefused, _names, environment_linked, team_retained
         self.store.session(reader)
         installation=managed_setup(self.root).installation
-        try: teams=len(read_current_config(self.root,installation=installation)["fleets"])
-        except (PlanError,OSError,ValueError,KeyError,TypeError): teams=0
+        try: fleets=read_current_config(self.root,installation=installation)["fleets"]; teams=len(fleets)
+        except (PlanError,OSError,ValueError,KeyError,TypeError): fleets,teams=None,0  # unread: says nothing of a team
         here=start_state(self.root,installation)=="started"
         started=here or teams>0
         link="not_here"
@@ -790,8 +794,18 @@ class SetupEngine:
                 and (record["phase"]!="done" or bool(record.get("health_errors"))))
         except FileNotFoundError: unfinished=False
         except (UpdateError,OSError,ValueError,KeyError,TypeError): unfinished=True  # the guide's own view stays
+        approved=False
+        if not unfinished and fleets is not None:
+            try:
+                with self.store.access._connection() as conn:
+                    if _names(conn)&_TEAM_TABLES:
+                        retained=self.store._retained_state(conn)
+                        approved=(retained.grant is not None and retained.state!="revoked"
+                                  and retained.grant.fleet not in fleets)
+            except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
+        team="launch_unfinished" if unfinished else "approved" if approved else "none"
         return {"version":1,"computer":"started" if started else "not_started",
-            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},"team":{"state":"launch_unfinished" if unfinished else "none"},
+            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},"team":{"state":team},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
 
     def _link_signin_part(self):

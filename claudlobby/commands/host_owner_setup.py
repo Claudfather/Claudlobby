@@ -838,8 +838,13 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 #: it starts. What it waits for is bounded, and the longest is the goal's send (``deliver_bound_message``):
 #: the box read (5 s), the native send (30 s, then up to 3 s to stop it), the receipt wait (10 s) and at
 #: most two Enter repairs (15 s press, 12 s recheck each): about 110 s, plus 5 s for each busy Plane
-#: connection on the way. Twice that, rounded up. The page's and a terminal's finish have no deadline.
-UNATTENDED_FINISH_DEADLINE_S = 240
+#: connection on the way. Twice that, rounded up, plus the operator gate's settle time (below). The page's
+#: and a terminal's finish have no deadline.
+UNATTENDED_FINISH_DEADLINE_S = 360
+#: How long the computer's own finish reads its operator gate again while the unit catalog is still
+#: changing under it (``require_settled_operator_context``): the Launch's services and timers may still
+#: be loading when the waiter sees the update DONE. Part of the deadline above.
+UNATTENDED_GATE_SETTLE_S = 120
 _DEADLINE_EXIT = 124
 
 
@@ -959,8 +964,9 @@ def start_computer_finish(paths, store, data):
 
     The mark is read from the stored approval, never from a frame. The record is ``{"starter":
     "computer"}``; ``{"starter": "page", "reason": "not_supported"}`` where ``computer_can_finish`` is
-    false; ``{"starter": "page", "reason": "waiter_unavailable"}`` when the start failed. It is a display
-    hint: nothing decides from it. Never raises and never waits; the Launch result is the caller's,
+    false; ``{"starter": "page", "reason": "waiter_unavailable"}`` when the start failed; later
+    ``computer_finish_failed`` may replace ``computer`` with ``{"starter": "page", "reason":
+    "computer_failed"}``. It is a display hint: nothing decides from it. Never raises and never waits; the Launch result is the caller's,
     unchanged. Returns the record, or None for anything else (an unmarked approval starts and records
     nothing).
 
@@ -990,6 +996,36 @@ def start_computer_finish(paths, store, data):
     except BaseException:
         pass  # The status then shows no ``finish``; the page reads that as its own finish.
     return value
+
+
+def computer_finish_failed(store, binding):
+    """The computer's own finish (``_unattended_finish``) ended with an error: record that the page
+    finishes, as ``payload["finish"] = {"starter": "page", "reason": "computer_failed"}``.
+
+    Only over this Launch's own ``{"starter": "computer"}`` (the binding the waiter carried names the
+    retained marked approval's generation and Launch), and only while no finish has settled a record
+    (none yet, or one a later finish carries on). A display hint like the others: it grants, sends and
+    decides nothing, and the page's finish takes the same lock and once-only record. Never raises."""
+    try:
+        from ..installation import _setup_binding
+        generation, request_id = _setup_binding(binding)[:2]
+        with store._connection(write=True) as conn:
+            OwnerSetup._schema(conn)
+            retained = OwnerSetup(store)._retained_state(conn)
+            grant = retained.grant
+            if (grant is None or grant.messages is None or grant.generation != generation
+                    or retained.launch_id != request_id):
+                return None
+            payload = _preview_payload(conn, grant)
+            value = payload.get("messages")
+            if payload.get("finish") != {"starter": "computer"} or value is not None and not _unsettled(value):
+                return None
+            failed = {"starter": "page", "reason": "computer_failed"}
+            conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
+                         (json.dumps({**payload, "finish": failed}), grant.generation))
+        return failed
+    except Exception:
+        return None
 
 
 def finish_running(root, request_id):

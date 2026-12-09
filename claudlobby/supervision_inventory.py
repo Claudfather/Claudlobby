@@ -128,6 +128,20 @@ class _ExitingIssue(str):
         return issue
 
 
+class CatalogChanged(InventoryError):
+    """The inventory refused only because the installed/loaded catalog changed while it read.
+
+    The service manager's catalog read before the units differs from the one read after
+    them: something was installed, loaded or unloaded meanwhile (for example the services
+    and timers a Launch just started). The refusal stands; nothing read is trusted. Only a
+    new read, once the catalog holds still, can pass. A caller may read again.
+    """
+
+
+class _ChangedIssue(str):
+    """An issue that is only the catalog changing during the read; read by `require_complete`."""
+
+
 def remaining_processes(adapter, installed_file: Path, target: str) -> int | None:
     """How many processes are still in a stopped unit's cgroup, or None (#2981).
 
@@ -328,6 +342,9 @@ class EnrollmentInventory:
             if self.issues and all(isinstance(issue, _ExitingIssue) for issue in self.issues):
                 # Only stopped sessions still exiting: the same read passes once they have gone (#2981).
                 raise SessionExiting(message, {issue.unit: issue.processes for issue in self.issues})
+            if self.issues and all(isinstance(issue, _ChangedIssue) for issue in self.issues):
+                # Only the catalog moving under the read: a new read may pass once it holds still.
+                raise CatalogChanged(message)
             raise InventoryError(message)
         if self.bootstrap_empty:
             if self.units or self.bootstrap_empty is not True:
@@ -1335,7 +1352,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if manager == "Darwin":
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if (next_manager, next_domain, next_directories) != (manager, domain, directories):
-                raise InventoryError("installed/loaded catalog changed during inventory")
+                raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
                 next_loaded = {name: state for name, state in next_loaded.items() if name in only_names}
             for name in sorted(missing_foreign):
@@ -1353,13 +1370,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
         elif only_names is None and updated != catalog:
-            raise InventoryError("installed/loaded catalog changed during inventory")
+            raise CatalogChanged("installed/loaded catalog changed during inventory")
         elif only_names is not None:
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if ((next_manager, next_domain, next_directories) != (manager, domain, directories)
                     or (next_names & only_names) != names
                     or {name: state for name, state in next_loaded.items() if name in only_names} != loaded):
-                raise InventoryError("selected installed/loaded catalog changed during inventory")
+                raise CatalogChanged("selected installed/loaded catalog changed during inventory")
         if manager == "Darwin":
             next_disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", domain))
             if only_names is not None:
@@ -1373,6 +1390,6 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             if (data_root / "state/config.json").exists() or (data_root / "state/config.json").is_symlink():
                 raise InventoryError("committed configuration appeared during bootstrap inventory")
     except (InventoryError, OSError, subprocess.SubprocessError) as exc:
-        issues.append(str(exc))
+        issues.append(_ChangedIssue(exc) if isinstance(exc, CatalogChanged) else str(exc))
     return EnrollmentInventory(data_root, manager, catalog, tuple(units), observed_files,
                                tuple(sorted(foreign)), tuple(issues), bootstrap_empty, legacy_source)

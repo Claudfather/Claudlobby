@@ -162,6 +162,7 @@ def root_fixture(module, tmp_path, monkeypatch, kind="system"):
     import hashlib
     store = tmp_path / "store"; store.mkdir(mode=0o700)
     monkeypatch.setattr(module, "STORE", store)
+    monkeypatch.setattr(module, "SETTLED", tmp_path / "settled")
     monkeypatch.setattr(module, "OWNER", os.geteuid())
     # The test account cannot create root-owned ancestors. Keep file/lstat,
     # atomic fsync/replace and flock real; replace only the root ancestor gate.
@@ -1101,6 +1102,7 @@ class Computer:
         store = tmp_path / "store"
         store.mkdir(mode=0o700)
         monkeypatch.setattr(module, "STORE", store)
+        monkeypatch.setattr(module, "SETTLED", tmp_path / "settled")
         self.source = tmp_path / "incoming.sh"
         self.source.write_bytes(SCRIPT.read_bytes())
         self.source.chmod(0o500)
@@ -1252,7 +1254,8 @@ def test_an_absent_team_account_gets_a_create_proposal(computer):
     assert list(proposal["login"]) == ["account", "uid", "gid", "home", "shell", "state"]
     assert proposal["login"] == {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME,
                                  "shell": "/bin/bash", "state": "create"}
-    assert proposal["disclosure"] == module.DISCLOSURE + " " + module.TEAM_DISCLOSURE + " " + module.RELAY_DISCLOSURE
+    assert proposal["disclosure"] == " ".join((module.DISCLOSURE, module.TEAM_DISCLOSURE, module.RELAY_DISCLOSURE,
+                                               module.SETTLED_DISCLOSURE))
     assert "Setup never removes this account." in proposal["disclosure"]
     assert "serve-config" in computer.daemon.reads and computer.effects == []
     # Only the team's system proposal carries the block.
@@ -2327,7 +2330,7 @@ def test_the_system_proposal_carries_the_relay_block_and_its_disclosure(monkeypa
     derived = module.derive_selection(minimal_selection(), Daemon(module.NATIVE_VERSION))
     proposal = module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))
     assert proposal["relay"]["state"] == "install" and len(proposal["relay"]["units"]) == 2
-    assert proposal["disclosure"].endswith(module.RELAY_DISCLOSURE)
+    assert proposal["disclosure"].endswith(module.RELAY_DISCLOSURE + " " + module.SETTLED_DISCLOSURE)
     assert "systemctl daemon-reload" in module.RELAY_DISCLOSURE
     monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "present")
     assert module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))["relay"]["state"] == "present"
