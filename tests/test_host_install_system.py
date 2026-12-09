@@ -175,7 +175,7 @@ def test_the_accounts_read_finds_roots_note_settled(reader):
     assert reader.read() == "settled"
 
 
-@pytest.mark.parametrize("change", [{"leaf": "c" * 64}, {"node": "nodekey:" + "d" * 64}, {"home": "/home/other-user"},
+@pytest.mark.parametrize("change", [{"leaf": "c" * 64}, {"node": "nodekey:" + "d" * 64}, {"home": "/home/alice"},
                                     {"uid": 1002}])
 def test_another_leaf_node_home_or_account_reads_unsettled(reader, change):
     assert reader.read(**change) == "unsettled"
