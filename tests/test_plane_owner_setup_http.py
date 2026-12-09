@@ -492,6 +492,44 @@ def test_link_marker_values(setup_http,monkeypatch,computer,marker):
     assert answers[0].json()['provider']['state']==('linked' if computer=='linked' else 'not_linked')
 
 
+@pytest.mark.parametrize('case,team',[('approved','approved'),('approved, another team set up','approved'),
+    ('no approval','none'),('withdrawn','none'),('approval no longer valid','none'),('its team set up','none'),
+    ('configuration unreadable','none'),('launch unfinished','launch_unfinished'),('team tables unreadable','none')])
+def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(setup_http,monkeypatch,case,team):
+    """60-08: an approved computer whose approval set nothing up reads ``team.state`` ``approved`` (its ``link`` is
+    ``not_here``), so a view goes on with the setup guide. A count of 0 alone never says so: an unreadable
+    configuration also reads 0 teams, and an approval that is not valid now never says so."""
+    from claudlobby import active_config, git_update
+    from claudlobby.config_plan import PlanError
+    from claudlobby.plane import owner_setup, owner_source
+    app,access,_,_,_,grant=setup_http
+    monkeypatch.setattr(owner_setup,'_linux',lambda:True)
+    monkeypatch.setattr(owner_source,'start_state',lambda root,installation:'started')
+    fleets={'another team set up':{'other':{}},'its team set up':{grant.fleet:{}}}
+    def config(root,*,installation,revision=None):
+        if case=='configuration unreadable': raise PlanError('effective configuration is missing or invalid')
+        return {"fleets":next((value for key,value in fleets.items() if key in case),{})}
+    monkeypatch.setattr(active_config,'read_current_config',config)
+    if case=='launch unfinished':
+        monkeypatch.setattr(git_update,'read_update',lambda installation:{"phase":"git","initialization_scope":SCOPE,
+                                                                          "job_dispatch":{"unit":"x"}})
+    store=app.connected_setup.engine.store
+    if case not in ('no approval','team tables unreadable'): store.allow(grant)
+    if case=='withdrawn': store.revoke(grant)
+    if case=='approval no longer valid':  # expired, not yet valid or bound to a changed setup: not ``allowed``
+        from dataclasses import replace
+        retained=type(store)._retained_state
+        monkeypatch.setattr(type(store),'_retained_state',lambda self,conn:replace(retained(self,conn),state='expired'))
+    if case=='team tables unreadable':
+        with access._connection(write=True) as conn: conn.execute('CREATE TABLE setup_metadata(singleton INTEGER)')
+    with TestClient(app,base_url=HOST) as client:
+        answer=post(client,'state',session(client,setup_http)['token'])
+    assert answer.status_code==200,answer.text
+    assert answer.json()['team']=={"state":team}
+    assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
+    assert answer.json()['teams']==len(next((value for key,value in fleets.items() if key in case),{}))
+
+
 def test_link_marker_does_not_depend_on_an_approval(link_signin,profile,monkeypatch):
     from claudlobby.plane import owner_setup
     monkeypatch.setattr(owner_setup,'_linux',lambda:True)

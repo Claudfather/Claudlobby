@@ -12,6 +12,8 @@
 # The team account claudlobby is adopted when it conforms, or, absent, a system
 # proposal plans one fixed useradd that the worker runs once, before apt. Its
 # id must be the next id this leaf computes. Other accounts are unchanged.
+# A completed system request leaves one public root-owned note for its account
+# (SETTLED/<uid>.json); the next admitted system request removes it first.
 # Trust entry: authenticated root transport must pin these exact bytes in a
 # root-owned, non-user-writable regular file before invoking this bundle.
 # Private worker/hook additionally require the retained fixed artifact/receipt.
@@ -65,6 +67,13 @@ RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
 RELAY_SAFE = re.compile(r"[A-Za-z0-9._/-]+")
 RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs as the selected account, then "
     "reloads the system manager (systemctl daemon-reload) and enables the socket.")
+# The system step's settled receipt: written only when a system request completed for an
+# account, removed when the next one is admitted, and read by that account's own
+# update-status (host-install-v1.sh), which cannot read the private STORE. Root-owned,
+# mode 0644 in a root-owned 0755 folder; one <uid>.json per account.
+SETTLED = Path("/var/lib/claudlobby-browser-system-settled")
+SETTLED_DISCLOSURE = ("When this completes, a root-owned note that local accounts can read records that it "
+    "completed for the selected account with these exact bytes.")
 TEAM = "claudlobby"
 TEAM_HOME = "/home/claudlobby"
 TEAM_DISCLOSURE = ("Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby "
@@ -258,6 +267,71 @@ def load(request_id):
 
 def save(record):
     write_file(receipt_path(record["request_id"]), canonical(record))
+
+
+def settled_folder(create=False):
+    # Root's own folder, never a link. A root-owned folder with a narrower mode (0700, 0750)
+    # is set back to 0755 through its own descriptor; one that others could ever write (or
+    # with any bit beyond 0755) may hold planted entries and is refused.
+    trusted_parents(SETTLED)
+    if create:
+        try:
+            SETTLED.mkdir(mode=0o755)
+        except FileExistsError:
+            pass
+    info = SETTLED.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER
+            and not stat.S_IMODE(info.st_mode) & ~0o755, "unsafe_settled")
+    if stat.S_IMODE(info.st_mode) != 0o755:
+        fd = os.open(SETTLED, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            opened = os.fstat(fd)
+            require((opened.st_dev, opened.st_ino, opened.st_uid) == (info.st_dev, info.st_ino, OWNER),
+                    "unsafe_settled")
+            os.fchmod(fd, 0o755)
+        finally:
+            os.close(fd)
+        info = SETTLED.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER
+            and stat.S_IMODE(info.st_mode) == 0o755, "unsafe_settled")
+
+
+def sync_settled():
+    fd = os.open(SETTLED, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def unsettle(selection):
+    # Before a system request's first effect: its account reads unsettled until it completes.
+    if not (SETTLED.exists() or SETTLED.is_symlink()):
+        return
+    settled_folder()
+    try:
+        os.unlink(SETTLED / (str(selection["uid"]) + ".json"))
+    except FileNotFoundError:
+        return
+    sync_settled()
+
+
+def settle(record):
+    # Only after a system request completed: everything this note names is what it verified.
+    settled_folder(True)
+    selected = record["selection"]
+    raw = canonical({"schema_version": 1, "kind": "system", "request_id": record["request_id"],
+        "artifact_sha256": record["artifact_sha256"], "account": selected["account"], "uid": selected["uid"],
+        "home": selected["home"], "node_key": selected["node_key"], "completed_at": int(time.time())})
+    fd, name = tempfile.mkstemp(prefix=".write-", dir=SETTLED)
+    try:
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        os.replace(name, SETTLED / (str(selected["uid"]) + ".json")); sync_settled()
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
 
 
 def artifact_path(sha):
@@ -1176,7 +1250,7 @@ def inspect_plan(kind, selection, api):
             "relay": relay_plan(selection), "disclosure": DISCLOSURE}
     if team:
         plan.update(login=login, disclosure=DISCLOSURE + " " + TEAM_DISCLOSURE)
-    plan["disclosure"] += " " + RELAY_DISCLOSURE
+    plan["disclosure"] += " " + RELAY_DISCLOSURE + " " + SETTLED_DISCLOSURE
     return plan
 
 
@@ -1480,6 +1554,7 @@ def private_worker(request_id, source, api):
             require(inspect_plan("index-refresh", record["selection"], api) == record["proposal"], "proposal_changed")
             rc = native(apt_base() + ["update"], effect=True)
         else:
+            unsettle(record["selection"])  # before any effect: settled only once this run completes
             packages = record["proposal"]["packages"]
             require(package_plan() == packages and manager_plan(record["selection"]) == record["proposal"]["manager"]
                     and relay_plan(record["selection"]) == record["proposal"]["relay"], "proposal_changed")
@@ -1527,6 +1602,11 @@ def private_worker(request_id, source, api):
         record["state"] = "completed"
     except Exception as exc:
         record["state"] = "failed_partial"; record["code"] = exc.code if isinstance(exc, Refusal) else "worker_internal_failure"
+    if record["state"] == "completed" and record["proposal"]["kind"] == "system":
+        try:
+            settle(record)
+        except Exception:
+            pass  # completed stands; with no note its account reads unsettled
     record["native_returncode"] = rc
     lock = lock_store(blocking=True)
     try:

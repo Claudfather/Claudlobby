@@ -114,3 +114,133 @@ def test_the_update_actions_environment_reaches_the_user_manager_for_the_operato
     else:
         with pytest.raises(CommandFailure, match="operator ancestry could not be verified"):
             require_operator_context(tmp_path)
+
+
+def _gate_stand_ins(monkeypatch, tmp_path, answers):
+    """The first test's stand-ins, with an inventory whose ``require_complete`` answers in turn."""
+    from claudlobby import active_config, config_units, context, supervision_inventory
+
+    installed = tmp_path / "worker.service"
+    installed.write_text("[Service]\n")
+    package = SimpleNamespace(installation=object(), source_revision="a" * 40)
+    monkeypatch.setattr(context, "resolve_paths", lambda **_: SimpleNamespace(package=package))
+    monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(tmp_path / "installation"))
+    monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {})
+    monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: (object(),))
+    monkeypatch.setattr(supervision_inventory, "_catalog", lambda _text: ("Linux", "", [], set(), {}))
+    reads = []
+
+    def complete():
+        reads.append(len(reads))
+        answer = answers[min(len(reads) - 1, len(answers) - 1)]
+        if isinstance(answer, Exception):
+            raise answer
+        return inventory
+
+    inventory = SimpleNamespace(units=(SimpleNamespace(installed=(SimpleNamespace(path=installed),),
+                                                       target="worker.service"),), require_complete=complete)
+    monkeypatch.setattr(supervision_inventory, "collect_enrollment", lambda *_args, **_kwargs: inventory)
+
+    class Native:
+        def __init__(self, _package):
+            pass
+
+        def read(self, function):
+            return "catalog"
+
+        def call(self, function, file, target, pid):
+            return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(supervision_inventory, "Adapter", Native)
+    for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    return reads
+
+
+def _clock(monkeypatch):
+    """A clock that moves only when the gate waits; returns the waits."""
+    from claudlobby.commands import operator_context
+    now, waits = [0.0], []
+    monkeypatch.setattr(operator_context, "_clock", lambda: now[0])
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+    monkeypatch.setattr(operator_context, "_sleep", sleep)
+    return waits
+
+
+def test_settled_gate_reads_again_while_only_the_catalog_changes(monkeypatch, tmp_path):
+    """The Launch's units still loading change the catalog under the read; a later read passes."""
+    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    changed = CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed during inventory")
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [changed, changed, None])
+    waits = _clock(monkeypatch)
+    require_settled_operator_context(tmp_path, settle_s=120)
+    assert len(reads) == 3 and waits == [1.0, 2.0]
+
+
+def test_settled_gate_gives_up_with_the_same_refusal_when_the_catalog_never_holds_still(monkeypatch, tmp_path):
+    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [CatalogChanged(
+        "incomplete enrollment inventory: installed/loaded catalog changed during inventory")])
+    waits = _clock(monkeypatch)
+    with pytest.raises(CommandFailure, match="operator ancestry could not be verified: incomplete enrollment "
+                                             "inventory: installed/loaded catalog changed during inventory"):
+        require_settled_operator_context(tmp_path, settle_s=120)
+    assert sum(waits) == 120 and waits[:5] == [1.0, 2.0, 4.0, 8.0, 15.0] and max(waits) == 15.0
+    assert len(reads) == len(waits) + 1
+
+
+@pytest.mark.parametrize("refusal", ["other_issue", "bot_ancestry"])
+def test_settled_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp_path, refusal):
+    """A real refusal stays a refusal: a read whose catalog held still is not read again."""
+    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby import supervision_inventory
+    answers = [supervision_inventory.InventoryError(
+        "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs")
+               ] if refusal == "other_issue" else [None]
+    reads = _gate_stand_ins(monkeypatch, tmp_path, answers)
+    if refusal == "bot_ancestry":
+        class Inside(supervision_inventory.Adapter):
+            def call(self, *_args):
+                return SimpleNamespace(returncode=1)
+        monkeypatch.setattr(supervision_inventory, "Adapter", Inside)
+    waits = _clock(monkeypatch)
+    with pytest.raises(CommandFailure):
+        require_settled_operator_context(tmp_path, settle_s=120)
+    assert len(reads) == 1 and waits == []
+
+
+def test_a_catalog_change_beside_a_unit_issue_is_read_again_until_a_clean_read(monkeypatch, tmp_path):
+    """A unit seen half loaded in the read whose catalog moved is the same movement: read again;
+    the next read, complete, passes."""
+    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    mixed = CatalogChanged("incomplete enrollment inventory: worker.timer: timer activates a different service; "
+                           "installed/loaded catalog changed during inventory")
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [mixed, None])
+    waits = _clock(monkeypatch)
+    require_settled_operator_context(tmp_path, settle_s=120)
+    assert len(reads) == 2 and waits == [1.0]
+
+
+def test_any_catalog_change_in_the_read_reads_as_catalog_changed(tmp_path):
+    from claudlobby.supervision_inventory import (CatalogChanged, EnrollmentInventory, InventoryError,
+                                                  _ChangedIssue)
+    changed = _ChangedIssue("installed/loaded catalog changed during inventory")
+    alone = EnrollmentInventory(tmp_path, "Linux", "catalog", (), (), (), (changed,))
+    with pytest.raises(CatalogChanged, match="^incomplete enrollment inventory: installed/loaded catalog changed"):
+        alone.require_complete()
+    beside = EnrollmentInventory(tmp_path, "Linux", "catalog", (), (), (),
+                                 ("worker.service: timer activates a different service", changed))
+    with pytest.raises(CatalogChanged, match="^incomplete enrollment inventory: worker.service: timer"):
+        beside.require_complete()
+    still = EnrollmentInventory(tmp_path, "Linux", "catalog", (), (), (),
+                                ("worker.service: timer activates a different service",))
+    with pytest.raises(InventoryError) as raised:
+        still.require_complete()
+    assert not isinstance(raised.value, CatalogChanged)
+    assert alone.payload()["issues"] == ["installed/loaded catalog changed during inventory"]

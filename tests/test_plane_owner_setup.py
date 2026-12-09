@@ -4608,16 +4608,18 @@ def test_waiter_start_failure_keeps_launch_handoff(setup_authority, monkeypatch,
 
 
 def test_waiter_child_has_only_null_stdin_and_log(setup_authority, monkeypatch):
-    """N3: no descriptor but ``/dev/null`` and the log. An inherited SSH channel descriptor would hold the
+    """N3: no descriptor but ``/dev/null``, the log and the Launch's liveness lock. An inherited SSH channel descriptor would hold the
     page's session open for up to 600 seconds; an inherited ``runtime-use.lock`` descriptor would hold a
     reader lease against the cutover. Read by the started child itself, so it holds on any platform."""
     import fcntl, os, stat, time
     from claudlobby.commands import host_owner
     from claudlobby.commands.host_owner_setup import _STARTER_REFUSED, _start_waiter
     from claudlobby.context import resolve_paths
+    from claudlobby.commands.host_owner_setup import finish_running
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     _private_state(access, monkeypatch)
+    stop = access.root / "state" / "stop-the-stand-in"
     _stand_in_waiter(monkeypatch, "\n".join([
         "import json, os",
         "fds = []",
@@ -4629,7 +4631,10 @@ def test_waiter_child_has_only_null_stdin_and_log(setup_authority, monkeypatch):
         "    fds.append([fd, info.st_dev, info.st_ino])",
         "null = os.stat(os.devnull)",
         "print(json.dumps({'fds': fds, 'null': [null.st_dev, null.st_ino], 'cwd': os.getcwd(), 'umask': os.umask(0),",
-        "                  'leader': os.getsid(0) == os.getpid(), 'env': sorted(os.environ)}), flush=True)", ""]))
+        "                  'leader': os.getsid(0) == os.getpid(), 'env': sorted(os.environ)}), flush=True)",
+        "import time",
+        f"while not os.path.exists({str(stop)!r}):",
+        "    time.sleep(0.05)", ""]))
     channel, other = os.pipe()  # Stands in for the page's SSH channel, inheritable as a session's descriptors are.
     os.set_inheritable(channel, True)
     lease = os.open(access.root / "state/runtime-use.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -4642,12 +4647,22 @@ def test_waiter_child_has_only_null_stdin_and_log(setup_authority, monkeypatch):
         while not log.read_text().endswith("\n"):
             assert time.monotonic() < deadline, "the started child wrote nothing"
             time.sleep(0.05)
+        # The Launch's liveness lock went with it: held while the child lives, released when it exits.
+        assert finish_running(access.root, request["request_id"], "alive") is True
     finally:
         for fd in (channel, other, lease):
             os.close(fd)
+        stop.write_text("")
+    deadline = time.monotonic() + 30
+    while finish_running(access.root, request["request_id"], "alive"):
+        assert time.monotonic() < deadline, "the stand-in did not exit"
+        time.sleep(0.05)
     seen, info = json.loads(log.read_text()), log.stat()
+    alive = (access.root / "state" / f"setup-finish-{request['request_id']}.alive").stat()
     assert stat.S_IMODE(info.st_mode) == 0o600 and log.parent == access.root / "state"
-    assert seen["fds"] == [[0, *seen["null"]], [1, info.st_dev, info.st_ino], [2, info.st_dev, info.st_ino]]
+    assert stat.S_IMODE(alive.st_mode) == 0o600
+    assert seen["fds"][:3] == [[0, *seen["null"]], [1, info.st_dev, info.st_ino], [2, info.st_dev, info.st_ino]]
+    assert [fd[1:] for fd in seen["fds"][3:]] == [[alive.st_dev, alive.st_ino]], "only the liveness lock beside them"
     assert seen["cwd"] == "/" and seen["umask"] == 0o077 and seen["leader"] is True
     assert not set(seen["env"]) & {*host_owner._GENERATED, *_STARTER_REFUSED}
 
@@ -4788,18 +4803,20 @@ def test_a_dead_in_progress_reads_stale_and_a_press_resumes_it_with_the_same_nam
         _unattended(access, request, monkeypatch)
     status = lambda: card_status(access, OwnerSetup(access).retained_state())
     assert status()["messages"]["state"] == "in_progress"
-    assert status()["finish"] == {"starter": "computer", "running": False}
+    failed = {"starter": "page", "reason": "computer_failed"}
+    assert preview_payload(access, grant)["finish"] == failed, "the interrupt recorded that the page finishes"
+    assert status()["finish"] == {**failed, "running": False}
     fd = os.open(access.root / "state" / f"setup-finish-{record['request_id']}.lock", os.O_RDWR)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)  # A finish alive and holding its lock.
-        assert status()["finish"] == {"starter": "computer", "running": True}
+        assert status()["finish"] == {**failed, "running": True}
     finally:
         os.close(fd)
     pressed = FakeCard(access, taken={"ada-lovelace"})  # Its own registration now reads as taken.
     answer = finish(setup_authority, request, pressed, monkeypatch)["messages"]
     assert (answer["state"], answer["alias"], answer["renamed"], answer["by"]) == ("allowed", ALIAS, False, "computer")
     assert pressed.registered == [ALIAS] and len(pressed.sent) == 1
-    assert status()["finish"] == {"starter": "computer"}, "running is read only while in progress"
+    assert status()["finish"] == failed, "running is read only while in progress"
 
 
 @pytest.mark.parametrize("point", ["start", "record"])
@@ -4921,8 +4938,9 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
         "after_the_send": {"state": "sent"},
     }[cut]
     assert state["messages"]["state"] == "allowed" and state["messages"]["goal"] == expected
-    assert state["finish"] == ({"starter": "computer", "running": False} if cut == "before_the_request"
-                               else {"starter": "computer"})
+    # Nothing recorded at the cut-off; with nothing settled and no liveness lock held, the status reads it.
+    assert state["finish"] == ({"starter": "page", "reason": "computer_failed", "running": False}
+                               if cut == "before_the_request" else {"starter": "computer"})
     assert preview_payload(access, grant) == before, "status leaves the original receipt untouched"
     if cut == "before_the_request":
         def unavailable(*_args):
@@ -4963,6 +4981,243 @@ def test_gate_unknown_unattended_writes_nothing(setup_authority, monkeypatch):
         _unattended(access, request, monkeypatch, gate=unknown)
     assert "messages" not in preview_payload(access, grant)
     assert card_status(access, OwnerSetup(access).retained_state())["messages"] is None
+
+
+_CATALOG_MOVED = "incomplete enrollment inventory: installed/loaded catalog changed during inventory"
+
+
+def _catalog_gate(changes):
+    """``require_operator_context`` as the finish's gate reads it while the Launch's units load: refused
+    only because the unit catalog changed during the read, for the first ``changes`` reads (all of them
+    when None), then admitted."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    calls = []
+
+    def gate(root=None):
+        calls.append(root)
+        if changes is None or len(calls) <= changes:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + _CATALOG_MOVED) \
+                from CatalogChanged(_CATALOG_MOVED)
+    return gate, calls
+
+
+def _gate_clock(monkeypatch):
+    """The gate's clock moves only when it waits; returns the waits."""
+    from claudlobby.commands import operator_context
+    now, waits = [0.0], []
+    monkeypatch.setattr(operator_context, "_clock", lambda: now[0])
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+    monkeypatch.setattr(operator_context, "_sleep", sleep)
+    return waits
+
+
+def test_unattended_finish_reads_its_gate_again_while_the_launched_units_load(setup_authority, monkeypatch):
+    """60-17: the computer's own finish meets the unit catalog still changing just after the Launch; it reads
+    its gate again once it holds still, then grants messages and sends the goal once."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    card = FakeCard(access)
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: card)
+    waits = _gate_clock(monkeypatch)
+    gate, calls = _catalog_gate(2)
+    result = _unattended(access, request, monkeypatch, gate=gate)
+    assert result.data["messages"] == {"state": "allowed", "by": "computer", "alias": ALIAS, "renamed": False,
+                                       "goal": {"state": "sent"}}
+    assert len(calls) == 3 and waits == [1.0, 2.0]
+    assert len(card.sent) == 1 and message_grants(access) == [(ACTOR_UID, ALIAS)]
+    assert card_status(access, OwnerSetup(access).retained_state())["finish"] == {"starter": "computer"}
+
+
+def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_authority, monkeypatch):
+    """60-17: a catalog that never holds still within the settle time is still a refusal. Nothing is granted or
+    sent, and the status says the page finishes (``computer_failed``), so the page's own finish takes over."""
+    from claudlobby.commands import host_owner_setup as guide, owner_stdio
+    from claudlobby.commands.host_owner_setup import _keep
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+    waits = _gate_clock(monkeypatch)
+    gate, calls = _catalog_gate(None)
+    with pytest.raises(CommandFailure, match="catalog changed during inventory"):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert sum(waits) == guide.UNATTENDED_GATE_SETTLE_S and len(calls) == len(waits) + 1
+    assert "messages" not in preview_payload(access, grant) and message_grants(access) == []
+    status = owner_stdio._status(resolve_paths(root=access.root), access)
+    assert status["setup"]["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert status["setup"]["messages"] is None
+    card = FakeCard(access)
+    answer = finish(setup_authority, request, card, monkeypatch)["messages"]
+    assert (answer["state"], answer["by"], answer["goal"]) == ("allowed", "page", {"state": "sent"})
+    assert len(card.sent) == 1
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+
+
+def _waiting_stand_in(monkeypatch, stop, code=0):
+    """A waiter that waits until ``stop`` exists, then exits with ``code`` (a waiter giving up exits 6)."""
+    _stand_in_waiter(monkeypatch, "\n".join([
+        "import os, sys, time",
+        f"while not os.path.exists({str(stop)!r}):",
+        "    time.sleep(0.05)",
+        f"sys.exit({code})", ""]))
+
+
+def _until_released(access, request):
+    import time
+    from claudlobby.commands.host_owner_setup import finish_running
+    deadline = time.monotonic() + 30
+    while finish_running(access.root, request["request_id"], "alive"):
+        assert time.monotonic() < deadline, "the stand-in waiter did not exit"
+        time.sleep(0.05)
+
+
+def test_a_waiter_that_gives_up_reads_as_the_page_finishes(setup_authority, monkeypatch):
+    """60-17: the waiter gives up before any finish runs (its 600 s wait, a status read that times out,
+    health errors) and writes nothing. While it waits the status says the computer's finish runs; once it
+    has exited, with nothing settled, the status says the page finishes, and the page's finish sends once."""
+    from claudlobby.commands import host_owner_setup, owner_stdio
+    from claudlobby.commands.host_owner_setup import _start_waiter, start_computer_finish
+    from claudlobby.context import resolve_paths
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    monkeypatch.setattr(host_owner_setup, "computer_can_finish", lambda root: True)
+    stop = access.root / "state" / "stop-the-stand-in"
+    _waiting_stand_in(monkeypatch, stop, code=6)
+    paths = resolve_paths(root=access.root)
+    status = lambda: owner_stdio._status(paths, access)["setup"]
+    try:
+        assert start_computer_finish(paths, access, _launch_data(request)) == {"starter": "computer"}
+        assert status()["finish"] == {"starter": "computer", "running": True} and status()["messages"] is None
+        assert _start_waiter(paths, _launch_data(request)) is False, "one waiter per Launch while it lives"
+    finally:
+        stop.write_text("")
+    _until_released(access, request)
+    assert status()["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert status()["messages"] is None
+    assert preview_payload(access, grant)["finish"] == {"starter": "computer"}, "read, not written"
+    card = FakeCard(access)
+    answer = finish(setup_authority, request, card, monkeypatch)["messages"]
+    assert (answer["state"], answer["by"], answer["goal"]) == ("allowed", "page", {"state": "sent"})
+    assert len(card.sent) == 1
+    assert status()["finish"] == {"starter": "computer"}, "settled: the stored record again"
+
+
+def test_a_finish_that_settles_and_exits_between_probe_and_read_reads_settled(setup_authority, monkeypatch):
+    """The liveness lock is probed before the record is read: a computer finish that settles its record
+    and exits in between reads as settled, never for one poll as one that failed."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    finish(setup_authority, request, FakeCard(access), monkeypatch)
+    settled = preview_payload(access, grant)
+    assert settled["finish"] == {"starter": "computer"} and settled["messages"]["state"] == "allowed"
+
+    def write(payload):
+        with access._connection(write=True) as conn:
+            conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
+                         (json.dumps(payload), grant.generation))
+    write({key: value for key, value in settled.items() if key != "messages"})  # Not settled yet.
+    real = guide.finish_running
+
+    def probe(root, request_id, suffix="lock"):
+        if suffix == "alive":
+            write(settled)  # Meanwhile the finish settles its record and exits.
+            return False
+        return real(root, request_id, suffix)
+    monkeypatch.setattr(guide, "finish_running", probe)
+    assert card_status(access, OwnerSetup(access).retained_state())["finish"] == {"starter": "computer"}
+
+
+def test_a_status_probes_brief_hold_does_not_fail_the_waiters_start(setup_authority, monkeypatch):
+    """``_take_alive`` gives a status probe's shared hold one brief retry, as ``_finish_lock``; a lock still
+    held after it is another waiter's."""
+    import fcntl, os
+    from claudlobby.commands.host_owner_setup import _take_alive
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    real, calls = fcntl.flock, []
+
+    def once_busy(fd, operation):
+        calls.append(operation)
+        if len(calls) == 1:
+            raise BlockingIOError()  # A status probe held it just then.
+        return real(fd, operation)
+    monkeypatch.setattr(fcntl, "flock", once_busy)
+    fd = _take_alive(access.root, request["request_id"])
+    assert fd is not None and len(calls) == 2
+    monkeypatch.setattr(fcntl, "flock", real)
+    try:
+        assert _take_alive(access.root, request["request_id"]) is None, "held: another waiter's"
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_in_the_unattended_gate_records_the_page_finishes(setup_authority, monkeypatch, stop):
+    """SIGTERM or SIGHUP during the gate ends as KeyboardInterrupt (``interrupted`` is entered first) and
+    is recorded as ``computer_failed`` like an error."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+
+    def gate(root=None):
+        raise stop()
+    with pytest.raises(stop):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+    assert "messages" not in preview_payload(access, grant)
+
+
+def test_sigterm_during_the_unattended_gate_is_an_interrupt(setup_authority, monkeypatch):
+    import os, signal
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    monkeypatch.setattr(guide, "_CardEffects", lambda *_: pytest.fail("the finish ran past the gate"))
+
+    def gate(root=None):
+        os.kill(os.getpid(), signal.SIGTERM)
+    with pytest.raises(KeyboardInterrupt):
+        _unattended(access, request, monkeypatch, gate=gate)
+    assert preview_payload(access, grant)["finish"] == {"starter": "page", "reason": "computer_failed"}
+
+
+@pytest.mark.parametrize("case", ["settled", "page_finishes", "another_launch", "unmarked"])
+def test_computer_failed_is_recorded_only_over_this_launchs_own_computer_finish(setup_authority, monkeypatch, case):
+    """``computer_failed`` replaces only this Launch's ``{"starter": "computer"}`` while no finish settled a record;
+    it never touches a settled answer, a page's finish, another Launch or an unmarked approval."""
+    from claudlobby.commands.host_owner_setup import _keep, computer_finish_failed
+    engine, grant, request, record = (completed_setup if case == "unmarked" else marked_setup)(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    if case != "unmarked":
+        _keep(access, grant, {"page_finishes": {"starter": "page", "reason": "not_supported"}}.get(
+            case, {"starter": "computer"}), key="finish")
+    if case == "settled":
+        finish(setup_authority, request, FakeCard(access), monkeypatch)
+    binding = list(request.values())
+    if case == "another_launch":
+        binding[1] = str(uuid4())
+    before = preview_payload(access, grant)
+    assert computer_finish_failed(access, binding) is None
+    assert preview_payload(access, grant) == before
+    if case == "another_launch":
+        assert computer_finish_failed(access, list(request.values())) == {"starter": "page", "reason": "computer_failed"}
 
 
 def test_unattended_finish_with_bot_variables_is_refused(setup_authority, monkeypatch):

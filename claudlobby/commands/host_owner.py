@@ -109,11 +109,13 @@ def _unattended_finish(root):
     """The rule's one exception: ``setup --_finish-setup`` with no terminal (the computer's own setup
     waiter, after a marked Launch). The same operator gate as a terminal, on the selected root; no
     terminal is opened. ``_completed`` then refuses anything but a card-approved Launch's finish. The
-    whole of it, gate included, runs under ``unattended_deadline``."""
-    from .operator_context import require_operator_context
-    from .host_owner_setup import unattended_deadline
+    whole of it, gate included, runs under ``unattended_deadline``. The gate is read again while only
+    the unit catalog changes under it (the Launch's units still loading), for at most
+    ``UNATTENDED_GATE_SETTLE_S``; any other refusal stands at once."""
+    from .operator_context import require_settled_operator_context
+    from .host_owner_setup import UNATTENDED_GATE_SETTLE_S, unattended_deadline
     with unattended_deadline():
-        require_operator_context(root)
+        require_settled_operator_context(root, settle_s=UNATTENDED_GATE_SETTLE_S)
         yield None
 
 
@@ -712,8 +714,16 @@ def dispatch(args):
         if args.owner_action == "setup":
             from .host_owner_setup import run, interrupted
             if getattr(args, "finish_setup", None) is not None and not sys.stdin.isatty():
-                with _unattended_finish(paths.root) as terminal, interrupted():
-                    return run(args, paths, store, terminal, unattended=True)
+                try:
+                    # SIGTERM and SIGHUP from the start, the gate included, end as KeyboardInterrupt here.
+                    with interrupted(), _unattended_finish(paths.root) as terminal:
+                        return run(args, paths, store, terminal, unattended=True)
+                except BaseException:
+                    # It will not finish by itself now: say so where the status reads it. A death that
+                    # reaches no handler (the deadline's exit, a kill) the status reads from the liveness lock.
+                    from .host_owner_setup import computer_finish_failed
+                    computer_finish_failed(store, args.finish_setup)
+                    raise
             with _terminal(paths.root) as terminal, interrupted():
                 result = run(args, paths, store, terminal)
             if result.data.get("state") == "launch_handoff":

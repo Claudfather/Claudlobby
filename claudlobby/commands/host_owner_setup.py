@@ -795,23 +795,45 @@ def _pending_goal_status(root, launch_id, value, text):
         return {"state": "unknown", "reason": "receipt_unavailable"}
 
 
+#: The page finishes because the computer's own finish failed (``computer_finish_failed``), or, read by
+#: ``card_status``, because it no longer runs and nothing settled.
+COMPUTER_FAILED = {"starter": "page", "reason": "computer_failed"}
+
+
 def card_status(store, retained):
-    """For the status run and ``setup-status``: the marked approval's finish answer and launched goal."""
+    """For the status run and ``setup-status``: the marked approval's finish answer and launched goal.
+
+    ``finish`` is the stored record, except: ``{"starter": "computer"}`` while no finish settled reads as
+    ``COMPUTER_FAILED`` once nothing holds the computer finish's liveness lock, and with ``"running": true``
+    while it holds it and no finish has begun; ``running`` is added while a finish record is unsettled."""
     grant = retained.grant if retained is not None else None
     if grant is None or grant.messages is None:
         return None
+    # Probed before the record is read: a finish that settles its record and exits in between then
+    # reads as settled, never as one that failed.
+    held = finish_running(store.root, retained.launch_id, "alive")
     with store._connection() as conn:
         OwnerSetup._schema(conn)
         row = conn.execute("SELECT payload FROM setup_previews WHERE generation=?", (grant.generation,)).fetchone()
         payload = json.loads(row["payload"]) if row is not None else {}
     value = payload.get("messages")
     finish = payload.get("finish")
+    # The computer's own finish holds its liveness lock from the waiter's start to its exit
+    # (``_start_waiter``): while no finish has settled, one that no longer holds it has failed,
+    # however it ended (a waiter that gave up, a deadline, a signal or a kill).
+    computer = finish == {"starter": "computer"} and (value is None or _unsettled(value))
+    alive = computer and held
+    running = None
     if value is not None and _unsettled(value):
-        running = finish_running(store.root, retained.launch_id)
+        running = alive or finish_running(store.root, retained.launch_id)
         if not running and value["state"] == "allowed":
             value = {**value, "goal": _pending_goal_status(store.root, retained.launch_id, value, payload.get("goal"))}
-        if _unsettled(value):
-            finish = {**(finish or {}), "running": running}
+    if computer and not alive and (value is None or _unsettled(value)):
+        finish = dict(COMPUTER_FAILED)
+    if value is not None and _unsettled(value):
+        finish = {**(finish or {}), "running": running}
+    elif value is None and computer and alive:
+        finish = {**finish, "running": True}
     return {"messages": card_answer(store, grant, value) if value is not None else None, "goal": payload.get("goal"),
             "finish": finish}
 
@@ -838,8 +860,13 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 #: it starts. What it waits for is bounded, and the longest is the goal's send (``deliver_bound_message``):
 #: the box read (5 s), the native send (30 s, then up to 3 s to stop it), the receipt wait (10 s) and at
 #: most two Enter repairs (15 s press, 12 s recheck each): about 110 s, plus 5 s for each busy Plane
-#: connection on the way. Twice that, rounded up. The page's and a terminal's finish have no deadline.
-UNATTENDED_FINISH_DEADLINE_S = 240
+#: connection on the way. Twice that, rounded up, plus the operator gate's settle time (below). The page's
+#: and a terminal's finish have no deadline.
+UNATTENDED_FINISH_DEADLINE_S = 360
+#: How long the computer's own finish reads its operator gate again while the unit catalog is still
+#: changing under it (``require_settled_operator_context``): the Launch's services and timers may still
+#: be loading when the waiter sees the update DONE. Part of the deadline above.
+UNATTENDED_GATE_SETTLE_S = 120
 _DEADLINE_EXIT = 124
 
 
@@ -931,8 +958,13 @@ def _start_waiter(paths, data):
     DONE, runs ``host owner setup --_finish-setup`` with no terminal (``_unattended_finish``). Its own
     session; working directory ``/``; umask 077; stdin ``/dev/null``; stdout and stderr the log; no
     other descriptor, so it holds neither the page's SSH channel open nor a runtime reader lease
-    against the cutover. The guide's fixed profile environment, as it is. Any failure is False."""
-    fd = None
+    against the cutover. The guide's fixed profile environment, as it is. Any failure is False.
+
+    One more descriptor, on purpose: the Launch's liveness lock (``state/setup-finish-<id>.alive``),
+    taken here before the start and handed over, so the waiter, then the finish it execs, holds it until
+    that process exits however it ends; ``card_status`` reads its release as the computer's finish
+    failing. Already held (another waiter for this Launch alive) is False."""
+    fd = alive = None
     try:
         from ..installation import setup_handoff_argv
         from .host_owner import _GENERATED
@@ -942,15 +974,47 @@ def _start_waiter(paths, data):
         bound = {key: data[key] for key in ("state", "generation", "request_id", "config_fingerprint",
                                             "source_revision")}
         argv = setup_handoff_argv(paths.package.installation, bound)
+        alive = _take_alive(paths.root, data["request_id"])
+        if alive is None:
+            return False
         fd = _open_finish_log(paths.root, data["request_id"])
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd="/", env=environment,
-                         start_new_session=True, close_fds=True, umask=0o077)
+                         start_new_session=True, close_fds=True, pass_fds=(alive,), umask=0o077)
         return True
     except Exception:
         return False
     finally:
-        if fd is not None:
-            os.close(fd)
+        for held in (fd, alive):
+            if held is not None:
+                os.close(held)
+
+
+def _take_alive(root, request_id):
+    """The Launch's liveness lock, exclusive and non-blocking with one brief retry: its descriptor, or
+    None when another process holds it. Private regular file in ``state/``, as the finish's own lock."""
+    from ..plane.owner_setup import _uuid
+    import fcntl
+    path = _finish_path(root, request_id, "alive")
+    if not _uuid(request_id) or path.parent.resolve() != path.parent.absolute():
+        raise AccessUnavailable("setup finish liveness is unavailable")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise AccessUnavailable("setup finish liveness is not a private regular file")
+        for attempt in range(2):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if attempt == 0:
+                    time.sleep(0.01)  # a status probe's brief shared hold, as ``_finish_lock``
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
 
 
 def start_computer_finish(paths, store, data):
@@ -959,8 +1023,9 @@ def start_computer_finish(paths, store, data):
 
     The mark is read from the stored approval, never from a frame. The record is ``{"starter":
     "computer"}``; ``{"starter": "page", "reason": "not_supported"}`` where ``computer_can_finish`` is
-    false; ``{"starter": "page", "reason": "waiter_unavailable"}`` when the start failed. It is a display
-    hint: nothing decides from it. Never raises and never waits; the Launch result is the caller's,
+    false; ``{"starter": "page", "reason": "waiter_unavailable"}`` when the start failed; later
+    ``computer_finish_failed`` may replace ``computer`` with ``{"starter": "page", "reason":
+    "computer_failed"}``. It is a display hint: nothing decides from it. Never raises and never waits; the Launch result is the caller's,
     unchanged. Returns the record, or None for anything else (an unmarked approval starts and records
     nothing).
 
@@ -992,16 +1057,47 @@ def start_computer_finish(paths, store, data):
     return value
 
 
-def finish_running(root, request_id):
-    """Whether a process holds this Launch's finish lock now: a non-creating open and a shared,
-    non-blocking probe, released at once. A missing file, or one this open refuses, is not held: a
-    finish opens the same file the same way, so it cannot hold one this open refuses."""
+def computer_finish_failed(store, binding):
+    """The computer's own finish (``_unattended_finish``) ended with an error or an interrupt: record that the page
+    finishes, as ``payload["finish"] = {"starter": "page", "reason": "computer_failed"}``.
+
+    Only over this Launch's own ``{"starter": "computer"}`` (the binding the waiter carried names the
+    retained marked approval's generation and Launch), and only while no finish has settled a record
+    (none yet, or one a later finish carries on). A display hint like the others: it grants, sends and
+    decides nothing, and the page's finish takes the same lock and once-only record. Never raises."""
+    try:
+        from ..installation import _setup_binding
+        generation, request_id = _setup_binding(binding)[:2]
+        with store._connection(write=True) as conn:
+            OwnerSetup._schema(conn)
+            retained = OwnerSetup(store)._retained_state(conn)
+            grant = retained.grant
+            if (grant is None or grant.messages is None or grant.generation != generation
+                    or retained.launch_id != request_id):
+                return None
+            payload = _preview_payload(conn, grant)
+            value = payload.get("messages")
+            if payload.get("finish") != {"starter": "computer"} or value is not None and not _unsettled(value):
+                return None
+            failed = dict(COMPUTER_FAILED)
+            conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
+                         (json.dumps({**payload, "finish": failed}), grant.generation))
+        return failed
+    except Exception:
+        return None
+
+
+def finish_running(root, request_id, suffix="lock"):
+    """Whether a process holds this Launch's finish lock (``alive``: its liveness lock) now: a
+    non-creating open and a shared, non-blocking probe, released at once. A missing file, or one this
+    open refuses, is not held: a holder opens the same file the same way, so it cannot hold one this
+    open refuses."""
     import fcntl
     from ..plane.owner_setup import _uuid
     if not _uuid(request_id):
         return False
     try:
-        fd = os.open(_finish_path(root, request_id, "lock"),
+        fd = os.open(_finish_path(root, request_id, suffix),
                      os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
         return False

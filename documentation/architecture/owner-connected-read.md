@@ -464,8 +464,17 @@ url, a code or a token: the url stays in the status call. A view resumes from
 this key alone. `team.state` is
 `launch_unfinished` while a team preparation that a Launch dispatched has not
 finished cleanly (its update record is not `done`, or is `done` with health
-errors), and when the update record cannot be read; otherwise `none`. A Preview
-nothing launched is never dispatched, so it reads `none`. `helper` is
+errors), and when the update record cannot be read. Otherwise it is `approved`
+when the retained team approval is valid now (`allowed`: not withdrawn, expired,
+not yet valid or bound to a changed setup), and the committed configuration was
+read and does not list that approval's team: the setup guide
+holds an approval that nothing it set up runs from, so a view continues with the
+guide (`provider.link` is `not_here` there, and Connect would not get anywhere).
+A `teams` of 0 alone never says this, because an unreadable or absent
+configuration also reads 0; nor does a computer whose team tables cannot be
+read. Otherwise it is `none`: so a computer with no committed configuration yet
+reads `none` even with a valid approval, and so does an approval that is no
+longer valid. A view that never sees `approved` is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
 or renamed.
@@ -809,15 +818,40 @@ record. Where `computer_can_finish` holds, the guide starts the terminal's setup
 (`setup_handoff_argv`) once, as a detached child: its own session, working
 directory `/`, umask 077, stdin `/dev/null`, stdout and stderr written to
 `state/setup-finish-<launch request id>.log` (created once, mode 0600, no
-symlink followed), no other descriptor, and the guide's fixed profile
-environment. The guide never waits for it. When the Launch is healthy and DONE,
+symlink followed), and the guide's fixed profile environment. Its one other
+descriptor is the Launch's liveness lock, `state/setup-finish-<launch request
+id>.alive` (a private regular file, mode 0600): the guide takes it exclusively
+before the start and hands it over, so the waiter, and the finish it execs,
+hold it until that process exits, however it ends; a lock already held starts
+nothing (`waiter_unavailable`). The guide never waits for it. When the Launch is healthy and DONE,
 the waiter runs the finish once with no terminal, through the same operator gate;
-an approval without the mark is refused there before any output or write. In that
+an approval without the mark is refused there before any output or write. The
+Launch's services and timers may still be loading then, so the gate's unit
+inventory can find the installed/loaded catalog changed while it read
+(`CatalogChanged`). That read proves nothing either way: only in that case the
+gate is read again, whole, after 1, 2, 4, 8 and then 15 s waits, for at most
+`UNATTENDED_GATE_SETTLE_S` (120 s); the last refusal then stands. Any other
+refusal stands at once, and so does any inventory refusal in a read whose
+catalog held still. A read whose catalog changed is read again even when it
+also found per-unit issues (they may be the same movement); only a later
+complete read passes, and nothing from an earlier read is trusted. In that
 mode the finish's line in the log carries neither the name nor the goal. One
-attempt. The page can offer Finish again after it verifies the original
-healthy Launch. The unattended Finish's parent process exits
-`UNATTENDED_FINISH_DEADLINE_S` (240 s) after it starts, about twice the expected
-send budget. The kernel releases its lock. A native transport child already
+attempt. When the unattended finish ends with an error or an interrupt (its
+gate's refusal included, and SIGTERM or SIGHUP from its start, which end as an
+interrupt), it records `setup.finish` as `{"starter": "page", "reason":
+"computer_failed"}`, but only over this Launch's own `{"starter": "computer"}`
+and only while no finish has settled a record (none yet, in progress, or a goal
+still pending); the page then finishes, as with `waiter_unavailable`. Deaths
+that reach no handler record nothing: the waiter giving up (its 600 s wait, a
+status read that fails or times out, health errors, a changed operation), the
+deadline's exit, or a kill. The status reads those from the liveness lock: a
+stored `{"starter": "computer"}` with no finish settled and no process holding
+the lock reports `{"starter": "page", "reason": "computer_failed"}` too (read,
+not written). The waiter itself writes nothing (it is the stdlib-only stable
+launcher). The page can offer Finish after it verifies the original healthy
+Launch. The unattended Finish's parent process exits
+`UNATTENDED_FINISH_DEADLINE_S` (360 s) after it starts: about twice the expected
+send budget, plus the gate's settle time. The kernel releases its lock. A native transport child already
 running in its own session may still complete the original paste. A strict
 owner send commits the derived request before any native effect. Status
 checks that request when a stopped Finish left a pending goal and shows an
@@ -829,10 +863,15 @@ Before emitting it, the guide records who will finish in the approval's Preview
 row, and the status run reports it as `setup.finish`: `{"starter": "computer"}`;
 `{"starter": "page", "reason": "not_supported"}` where the check does not hold;
 `{"starter": "page", "reason": "waiter_unavailable"}` when the start failed
-(the Launch result is unchanged and the guide exits 0); or `null` when nothing
-was recorded. When `setup.messages.state` is `in_progress`, or `allowed` with
+(the Launch result is unchanged and the guide exits 0);
+`{"starter": "page", "reason": "computer_failed"}` when the computer's own
+finish then ended with an error or no longer runs (above); or `null` when nothing
+was recorded. While `setup.messages` is `null` and the computer's waiter or
+finish holds the liveness lock, `setup.finish` is `{"starter": "computer",
+"running": true}`. When `setup.messages.state` is `in_progress`, or `allowed` with
 the goal `pending`, `setup.finish` also carries `running`: whether a process
-holds the finish's lock now (a non-creating open and a shared, non-blocking probe, released at once). Either
+holds the finish's lock, or for the computer's finish its liveness lock, now (a
+non-creating open and a shared, non-blocking probe, released at once). Either
 and not running means the finish that wrote the record is dead: a later
 finish resumes it under the same name. `setup.finish` is a display hint; nothing
 decides from it. `host owner setup-status` adds the log's path and whether it
