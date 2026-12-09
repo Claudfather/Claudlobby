@@ -809,6 +809,9 @@ def card_status(store, retained):
     grant = retained.grant if retained is not None else None
     if grant is None or grant.messages is None:
         return None
+    # Probed before the record is read: a finish that settles its record and exits in between then
+    # reads as settled, never as one that failed.
+    held = finish_running(store.root, retained.launch_id, "alive")
     with store._connection() as conn:
         OwnerSetup._schema(conn)
         row = conn.execute("SELECT payload FROM setup_previews WHERE generation=?", (grant.generation,)).fetchone()
@@ -819,7 +822,7 @@ def card_status(store, retained):
     # (``_start_waiter``): while no finish has settled, one that no longer holds it has failed,
     # however it ended (a waiter that gave up, a deadline, a signal or a kill).
     computer = finish == {"starter": "computer"} and (value is None or _unsettled(value))
-    alive = computer and finish_running(store.root, retained.launch_id, "alive")
+    alive = computer and held
     running = None
     if value is not None and _unsettled(value):
         running = alive or finish_running(store.root, retained.launch_id)
@@ -987,8 +990,8 @@ def _start_waiter(paths, data):
 
 
 def _take_alive(root, request_id):
-    """The Launch's liveness lock, exclusive and non-blocking: its descriptor, or None when another
-    process holds it. Private regular file in ``state/``, as the finish's own lock."""
+    """The Launch's liveness lock, exclusive and non-blocking with one brief retry: its descriptor, or
+    None when another process holds it. Private regular file in ``state/``, as the finish's own lock."""
     from ..plane.owner_setup import _uuid
     import fcntl
     path = _finish_path(root, request_id, "alive")
@@ -1000,14 +1003,18 @@ def _take_alive(root, request_id):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
                 or stat.S_IMODE(info.st_mode) != 0o600):
             raise AccessUnavailable("setup finish liveness is not a private regular file")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        return None
+        for attempt in range(2):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if attempt == 0:
+                    time.sleep(0.01)  # a status probe's brief shared hold, as ``_finish_lock``
     except BaseException:
         os.close(fd)
         raise
-    return fd
+    os.close(fd)
+    return None
 
 
 def start_computer_finish(paths, store, data):

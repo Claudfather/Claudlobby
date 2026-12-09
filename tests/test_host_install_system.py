@@ -97,8 +97,8 @@ def test_a_settled_path_that_is_not_a_folder_refuses_the_run_before_any_effect(t
     assert (record["state"], record["code"]) == ("failed_partial", "unsafe_settled") and effects == []
 
 
-@pytest.mark.parametrize("mode", [0o777, 0o700])
-def test_roots_settled_folder_with_another_mode_is_set_back_to_0755(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("mode", [0o700, 0o750])
+def test_roots_settled_folder_with_a_narrower_mode_is_set_back_to_0755(tmp_path, monkeypatch, mode):
     module, source, value, plan, invocation = root_card.admitted_worker_fixture(tmp_path, monkeypatch)
     module.SETTLED.mkdir()
     module.SETTLED.chmod(mode)
@@ -107,12 +107,18 @@ def test_roots_settled_folder_with_another_mode_is_set_back_to_0755(tmp_path, mo
     assert oct(module.SETTLED.stat().st_mode & 0o777) == oct(0o755)
 
 
-@pytest.mark.parametrize("case", ["not_roots", "a_link"])
+@pytest.mark.parametrize("case", ["not_roots", "a_link", "writable_0777", "group_writable_0775", "sticky_1755"])
 def test_a_settled_folder_that_is_not_roots_refuses_the_run_before_any_effect(tmp_path, monkeypatch, case):
+    """Another owner, a link, or a mode beyond 0755: a folder others could ever write may hold planted
+    entries, so it is refused, never repaired."""
     module, source, value, plan, invocation = root_card.admitted_worker_fixture(tmp_path, monkeypatch)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o755)
-    if case == "a_link":
+    modes = {"writable_0777": 0o777, "group_writable_0775": 0o775, "sticky_1755": 0o1755}
+    if case in modes:
+        module.SETTLED.mkdir()
+        module.SETTLED.chmod(modes[case])
+    elif case == "a_link":
         module.SETTLED.symlink_to(elsewhere)
     else:
         module.SETTLED.mkdir(mode=0o700)
@@ -133,6 +139,8 @@ def test_a_settled_folder_that_is_not_roots_refuses_the_run_before_any_effect(tm
     record = module.load(value["request_id"])
     assert (record["state"], record["code"]) == ("failed_partial", "unsafe_settled") and effects == []
     assert list(elsewhere.iterdir()) == []
+    if case in modes:
+        assert module.SETTLED.stat().st_mode & 0o7777 == modes[case], "refused, not repaired"
 
 
 # The account's own read.

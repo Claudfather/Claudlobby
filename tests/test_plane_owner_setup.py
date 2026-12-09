@@ -5110,6 +5110,59 @@ def test_a_waiter_that_gives_up_reads_as_the_page_finishes(setup_authority, monk
     assert status()["finish"] == {"starter": "computer"}, "settled: the stored record again"
 
 
+def test_a_finish_that_settles_and_exits_between_probe_and_read_reads_settled(setup_authority, monkeypatch):
+    """The liveness lock is probed before the record is read: a computer finish that settles its record
+    and exits in between reads as settled, never for one poll as one that failed."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.host_owner_setup import _keep, card_status
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _keep(access, grant, {"starter": "computer"}, key="finish")
+    finish(setup_authority, request, FakeCard(access), monkeypatch)
+    settled = preview_payload(access, grant)
+    assert settled["finish"] == {"starter": "computer"} and settled["messages"]["state"] == "allowed"
+
+    def write(payload):
+        with access._connection(write=True) as conn:
+            conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
+                         (json.dumps(payload), grant.generation))
+    write({key: value for key, value in settled.items() if key != "messages"})  # Not settled yet.
+    real = guide.finish_running
+
+    def probe(root, request_id, suffix="lock"):
+        if suffix == "alive":
+            write(settled)  # Meanwhile the finish settles its record and exits.
+            return False
+        return real(root, request_id, suffix)
+    monkeypatch.setattr(guide, "finish_running", probe)
+    assert card_status(access, OwnerSetup(access).retained_state())["finish"] == {"starter": "computer"}
+
+
+def test_a_status_probes_brief_hold_does_not_fail_the_waiters_start(setup_authority, monkeypatch):
+    """``_take_alive`` gives a status probe's shared hold one brief retry, as ``_finish_lock``; a lock still
+    held after it is another waiter's."""
+    import fcntl, os
+    from claudlobby.commands.host_owner_setup import _take_alive
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    _private_state(access, monkeypatch)
+    real, calls = fcntl.flock, []
+
+    def once_busy(fd, operation):
+        calls.append(operation)
+        if len(calls) == 1:
+            raise BlockingIOError()  # A status probe held it just then.
+        return real(fd, operation)
+    monkeypatch.setattr(fcntl, "flock", once_busy)
+    fd = _take_alive(access.root, request["request_id"])
+    assert fd is not None and len(calls) == 2
+    monkeypatch.setattr(fcntl, "flock", real)
+    try:
+        assert _take_alive(access.root, request["request_id"]) is None, "held: another waiter's"
+    finally:
+        os.close(fd)
+
+
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
 def test_an_interrupt_in_the_unattended_gate_records_the_page_finishes(setup_authority, monkeypatch, stop):
     """SIGTERM or SIGHUP during the gate ends as KeyboardInterrupt (``interrupted`` is entered first) and

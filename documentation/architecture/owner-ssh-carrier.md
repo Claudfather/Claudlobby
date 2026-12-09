@@ -383,8 +383,9 @@ host keeps the authority: the card's worker writes
 in a root-owned 0755 folder) only when a system request completed, and removes it
 when the next system request is admitted, before any effect; a run that then
 fails leaves none. A settled path that is not root's own folder (another owner, a
-link, a file) refuses that request (`unsafe_settled`) before any effect; root's
-own folder with another mode is set back to 0755 through its own descriptor. The note names `schema_version` 1, `kind` `system`, the
+link, a file, or any mode bit beyond 0755 such as group or other write) refuses
+that request (`unsafe_settled`) before any effect; root's own folder with a
+narrower mode (0700, 0750) is set back to 0755 through its own descriptor. The note names `schema_version` 1, `kind` `system`, the
 `request_id`, the card's own `artifact_sha256`, and the `account`, `uid`, `home`
 and `node_key` it ran for, with `completed_at`. `system_leaf_sha256` names the
 card's bytes the client would run (64 lowercase hex digits) and is read only
