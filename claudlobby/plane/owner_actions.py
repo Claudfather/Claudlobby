@@ -121,11 +121,19 @@ class OwnerActions:
             context, grant = self._context(reader, payload["room"])
         except AccessDenied as exc:
             # Only this read asks: the session was admitted and this team has no message grant. While
-            # a card-approved Launch's finish still owes it, say so (a refusal that will lift);
-            # otherwise refuse as before. Sends and receipts never ask and refuse as they did.
-            if exc.code == ACTION_DENIALS["message"] and self.authorization.messages_pending(payload["room"]):
-                raise AccessPending() from None
-            raise
+            # a card-approved Launch's finish is writing it or about to, say so (a refusal that will
+            # lift); otherwise refuse as before. Sends and receipts never ask and refuse as they did.
+            if exc.code != ACTION_DENIALS["message"]:
+                raise
+            pending = self.authorization.messages_pending(payload["room"])
+            try:
+                # Once more, admission included: a finish that wrote the grant (and its outcome) after
+                # the first read is admitted now rather than refused for having just finished.
+                context, grant = self._context(reader, payload["room"])
+            except AccessDenied as again:
+                if pending and again.code == ACTION_DENIALS["message"]:
+                    raise AccessPending() from None
+                raise
         self._recheck(reader, context, grant)
         return context
 
