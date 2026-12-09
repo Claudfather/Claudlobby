@@ -71,6 +71,23 @@ class AccessUnavailable(RuntimeError):
     """Missing, incompatible or unreadable authority is never permission."""
 
 
+#: How long after a card-approved Launch's healthy DONE its finish counts as due though it has not
+#: started (``OwnerAccess.messages_pending``). The computer's own finish starts as soon as the Launch is
+#: DONE and ends within ``UNATTENDED_FINISH_DEADLINE_S``; past this, a finish that never started is
+#: not "not yet", and the missing grant is refused as before.
+MESSAGES_DUE_SECONDS = 15 * 60
+
+
+class AccessPending(AccessDenied):
+    """A refusal that is expected to lift by itself: a card-approved Launch's finish has not yet written
+    this team's message grant (``OwnerAccess.messages_pending``). Still a refusal everywhere that does
+    not name it, so any handler that predates it fails closed; the action carriers answer it as
+    ``{"state": "pending", "code": "messages_pending"}`` with status 409."""
+
+    def __init__(self):
+        super().__init__("messages_pending")
+
+
 @dataclass(frozen=True)
 class PrincipalRef:
     """Namespaced identity supplied by a verifier, never by browser claims.
@@ -469,6 +486,56 @@ class OwnerAccess:
         """Local inspection only. Exposing this result requires its own gate."""
         with self._connection() as conn:
             return self._grant(conn)
+
+    def messages_pending(self, fleet: str) -> bool:
+        """Read only: whether a card-approved Launch's finish is about to write or is writing this team's
+        message grant, so a missing grant is "not yet" rather than a refusal.
+
+        True only when all of these hold:
+        - the retained setup approval stands (``allowed``: active, in its window, its workspace binding
+          current), carries the messages mark, names this team and has a reserved Launch;
+        - that Launch actually ran: the current update record is this approval's operation, names the
+          reserved request and is healthy DONE;
+        - its finish is live or due: either a process holds the finish's lock now and no outcome is
+          recorded (no ``messages`` record, or ``in_progress``), or nothing at all is recorded yet and
+          the update record was written less than ``MESSAGES_DUE_SECONDS`` ago.
+
+        A finish that ended (allowed, kept, name taken, withdrawn, stale, failed), one that died while
+        ``in_progress``, a Launch that never reached healthy DONE, a finish that never started within the
+        window, or anything unreadable is False, and the caller refuses as before. Never grants or
+        writes; the lock is only probed. The caller asks only after the session was admitted and the
+        grant row was found missing, and reads the grant once more afterwards."""
+        from ..git_update import healthy_done
+        from ..commands.host_owner_setup import finish_running
+        from .owner_setup import OwnerSetup, managed_setup
+        try:
+            setup = OwnerSetup(self)
+            with self._connection() as conn:
+                retained = setup._retained_state(conn)
+                grant = retained.grant
+                if (retained.state != "allowed" or grant is None or grant.messages is None
+                        or grant.fleet != fleet or retained.launch_id is None):
+                    return False
+                row = conn.execute("SELECT payload FROM setup_previews WHERE generation=?",
+                                   (grant.generation,)).fetchone()
+                if row is None:
+                    return False
+                finish = json.loads(row["payload"]).get("messages")
+            if finish is not None and not (isinstance(finish, dict) and finish.get("state") == "in_progress"):
+                return False
+            record = setup.operation(grant)
+            if (record is None or record.get("request_id") != retained.launch_id
+                    or not healthy_done(record)):
+                return False
+            if finish_running(self.root, retained.launch_id):
+                return True
+            if finish is not None:
+                return False  # In progress with no live finish: it died.
+            installation = managed_setup(self.root, grant, current=False).installation
+            written = os.stat(installation.data_root / "state" / "update.json", follow_symlinks=False).st_mtime
+            return -60 <= time.time() - written < MESSAGES_DUE_SECONDS
+        except Exception:
+            return False
 
     def local_action_status(self) -> OwnerLocalStatus:
         """Read retained grants together; no active config, sessions or repair."""

@@ -39,6 +39,10 @@ class ConnectedActionAuthorization:
     def authorize_message(self, token, principal, **target):
         return self._action("message", token, principal, **target)
 
+    def messages_pending(self, fleet):
+        """Asked only after ``authorize_message`` admitted this session and refused for a missing grant."""
+        return self.access.messages_pending(fleet)
+
     def authorize_nudge(self, token, principal, **target):
         return self._action("nudge", token, principal, **target)
 

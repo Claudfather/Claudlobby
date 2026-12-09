@@ -1159,6 +1159,31 @@ or response-admission failures return generic unavailable responses without
 exception text. Cancellation remains distinct and owned workers retain capacity
 until they finish.
 
+**Message access still being turned on.** A message context (`{room}`, no
+`kind`) for an admitted session whose team has no message grant answers
+409 `{"state": "pending", "code": "messages_pending"}` instead of the 403
+refusal while, and only while, the finish of a card-approved Launch is writing
+that grant or is about to (`OwnerAccess.messages_pending`): the retained setup
+approval is `allowed`, carries the messages mark, names this team and has a
+reserved Launch; the current update record is that Launch's and is healthy
+DONE; and either a process holds the finish's lock with no outcome recorded
+(no `messages` record, or `in_progress`), or nothing is recorded and the update
+record was written less than `MESSAGES_DUE_SECONDS` (15 minutes) ago. A finish
+that recorded any outcome, one that died `in_progress`, a Launch that did not
+reach healthy DONE and a finish that never started in that window all refuse.
+It reads retained state and probes the lock only; it never grants, writes or
+waits for the finish. After asking, the context reads the grant once more
+(admission included), so a grant the finish committed between the two reads is
+admitted rather than refused. Every other case, any unreadable state,
+task contexts, sends and receipts still refuse with 403 and never ask
+(`OwnerActions.context` alone asks); `AccessPending` is an
+`AccessDenied`, so a handler that does not name it refuses. The browser treats
+the pending answer as "not yet": it shows "Turning on messages for this team…"
+and keeps its bounded message rechecks (about 3, 10 and 30 seconds, then each
+minute, for about ten minutes, only while the page is visible); a 403 ends
+them, and a plain unavailable answer is "Checking for messages on this team…"
+and then "Messages aren't available for this team right now."
+
 Owner source admission also requires the operator-created covering indexes. A
 table-rebuild migration may drop them even when the ownership marker survives;
 protected reads and owner-server startup refuse immediately when a required

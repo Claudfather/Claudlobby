@@ -120,6 +120,22 @@ def test_http_grants_independent_and_do_not_pause_reads(connected_actions,m,n,f)
     assert fixture[1].get("/api/owner/connected/status",headers={"Origin":ORIGIN,"Authorization":"Bearer "+fixture[8]}).status_code==200
 
 
+@pytest.mark.parametrize("owed",[False,True])
+def test_a_message_grant_setup_still_owes_is_pending_only_for_the_message_context(connected_actions,monkeypatch,owed):
+    from claudlobby.plane.owner_access import OwnerAccess
+    f=connected_actions;asked=[];calls=receiver(monkeypatch)
+    monkeypatch.setattr(OwnerAccess,"messages_pending",lambda self,fleet:asked.append(fleet) or owed)
+    response=post(f,"context",{"room":"example"})
+    expected=(409,{"state":"pending","code":"messages_pending"}) if owed else (403,{"state":"denied"})
+    assert (response.status_code,response.json())==expected and asked==["example"]
+    # Task contexts, sends and receipts never ask and refuse as before.
+    assert (post(f,"context",{"room":"example","kind":"nudge"}).status_code,asked)==(403,["example"])
+    allow(f,"message");r=row(f,"message");f[5].revoke_messages(expected_owner=f[6],fleet_uid=f[3].fleet_uid)
+    sent=post(f,"send",{**r,"body":"Not yet"})
+    assert (sent.status_code,sent.json())==(403,{"state":"denied","effect":"not_started"}) and calls==[]
+    assert post(f,"receipt",r).status_code==403 and asked==["example"]
+
+
 @pytest.mark.parametrize("bad",[{"Origin":"null"},{"Host":"wrong.example.test"},{"Cookie":"fake=x"},{"Authorization":"Bearer fake"},{"X-Claudlobby-Owner":"0"}])
 def test_boundaries_have_no_effect(connected_actions,monkeypatch,bad):
     f=connected_actions;allow(f,"message");calls=receiver(monkeypatch);r=row(f,"message")

@@ -495,7 +495,7 @@ test(`app renewal restores worker selection and draft only with fresh matching a
     const workLoop = mountWorkLoop({ api: {
       interactionContext(room) { rooms.push(room); return paused ? null : access; },
       sendAction() { throw Error('No sends expected'); }, actionReceipt() { throw Error('No receipt reads expected'); },
-    }, renderThread() {}, refresh() {} });
+    }, renderThread() {}, refresh() {}, timers: { setTimeout() { return 0; }, clearTimeout() {} } }); // No real rechecks.
     workLoop.setRoom('synthetic'); await flush();
     const worker = choices.radios.find(radio => radio.value === 'worker-bot');
     worker.checked = true; choices.onchange({target:worker, currentTarget:choices});
@@ -943,7 +943,7 @@ test('one recorded conversation choice reopens its exact thread and keeps the bo
   const state = {document, clip: (text, limit) => text.slice(0, limit), esc: String, ago: () => '1m ago',
     clearTimeout() {}, searchTimer: null, nudgeReason: () => null,
     rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
-    rosterMessageRecipient: () => lead, currentFleet: null, activityRecovery: null,
+    rosterMessageRecipient: () => lead, currentFleet: null, activeRoom: () => 'all', activityRecovery: null,
     conversationTaskLink: () => null, bodyBlock: m => m.body_words, deliveryLine: () => '', machineryBlock: () => '',
     checkinArticle: () => element('check-ins'),
     renderActivityRecovery() {}, interactionApi: {},

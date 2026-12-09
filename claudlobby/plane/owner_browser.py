@@ -25,7 +25,7 @@ from ..activation_state import ActivationError
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_actions import ActionNotStarted, OwnerActions
 from .ids import read_host_uid
-from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef, PAIRING_SECONDS, SESSION_SECONDS
+from .owner_access import AccessDenied, AccessPending, AccessUnavailable, PrincipalRef, PAIRING_SECONDS, SESSION_SECONDS
 from .owner_view import VerifiedReader, create_owner_app
 from .owner_source import inspect_source, SourceDenied, SourceUnavailable
 from .owner_observation import owner_pairing_state, owner_read_profile, source_refusal
@@ -484,7 +484,9 @@ class _OwnerBrowser:
             # A delayed denial must not erase a newer cookie from a concurrent
             # successful sign-in or renewal. Only explicit logout deletes it.
             state = "sign_in_required" if exc.code == "sign_in_required" else "denied"
-            response = _response({"state": state}, 403)
+            response = (_response({"state": "pending", "code": "messages_pending"}, 409)
+                        if isinstance(exc, AccessPending) and action == "actions/context"
+                        else _response({"state": state}, 403))
         except OperationContextUnavailableError:
             response = _response({"state": "unavailable"}, 503)
         except OperationContextError:
