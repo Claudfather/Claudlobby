@@ -835,7 +835,6 @@ body.plane-workspace { padding:0 24px 24px; }
 #channel .room-task-event { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px;
   color:var(--dim); margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
 #channel .room-task-event .tag { color:var(--ink); font-size:12px; }
-#work-composer .work-access-link { color:var(--dim); font-size:12px; }
 #work-receipts > summary { width:fit-content; color:var(--ink); font-size:12px; cursor:pointer; }
 .plane-workspace.rooms-view .work-receipt-records { max-height:min(26dvh,168px); overflow:auto; padding:2px 5px; }
 .plane-workspace.rooms-view .pending-action { flex-wrap:wrap; gap:7px; }
@@ -898,6 +897,9 @@ body.plane-workspace { padding:0 24px 24px; }
 @media(min-width:761px) {
   .plane-workspace main[data-teams="1"][data-computers="1"] { display:flex; flex-direction:column; align-items:stretch; gap:12px; }
   .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-fleet { flex:0 1 auto; height:auto; min-height:0; max-height:25%; overflow:auto; }
+  /* An open Bots in this team drawer gets room for more than one bot; closing it gives the room back. Computers &
+     status keeps the quarter. A browser without :has() keeps the quarter, which still scrolls. */
+  .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-fleet:has(> details.sidebar-bots[open]) { max-height:60%; }
   .plane-workspace main[data-teams="1"][data-computers="1"] > #rail-channel { flex:1 1 0; min-height:0; }
 }
 /* Phones: the line keeps the team's choice, with its status words, and the two drawers; the Teams heading goes. */

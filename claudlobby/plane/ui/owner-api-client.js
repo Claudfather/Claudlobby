@@ -13,6 +13,11 @@ export class ReadRequestUnavailable extends Error {}
 export class ActionContextDenied extends Error {
   constructor() { super('This action is not authorized for this team.'); this.code = 'action_not_authorized'; }
 }
+// A message context the host says is not ready yet: a just-launched team's finish still owes its grant.
+// Only an exact 409 {state:"pending", code:"messages_pending"} context answer means this; it authorizes nothing.
+export class ActionContextPending extends Error {
+  constructor() { super('Messages are not on for this team yet.'); this.code = 'messages_pending'; }
+}
 
 // Selected only by the trusted owner browser server, inside its read gate.
 // Explicit renewal avoids assuming when a restored page's session began.
@@ -247,6 +252,8 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       refusal.effect = 'not_started';
       throw refusal;
     }
+    if (path === 'context' && result.status === 409 && result.data?.state === 'pending'
+        && result.data?.code === 'messages_pending' && !('kind' in body)) throw new ActionContextPending();
     if (result.status !== 200) throw unknown();
     recoveryUsed = false;
     return result.data;
@@ -280,7 +287,7 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
           context.actions.length !== 1 || context.actions[0] !== 'message') return null;
       const {viewer_actor_uid:viewer, ...display} = context;
       return validViewerActorUid(viewer) ? {...display,viewer_actor_uid:viewer} : display;
-    } catch (error) { if (error?.code === 'action_not_authorized') throw error; return null; }
+    } catch (error) { if (['action_not_authorized', 'messages_pending'].includes(error?.code)) throw error; return null; }
   }
   async function taskContext(room, kind) {
     if (typeof room !== 'string' || !room || room === 'all') return null;

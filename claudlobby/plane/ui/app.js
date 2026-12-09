@@ -822,7 +822,10 @@ function renderChannel(env) {
   if (typeof refreshRoomBot === "function") refreshRoomBot();
   const el = $("channel");
   const retryFocused = !!activityRecovery && activityRecovery.button === document.activeElement;
-  if (renderState(el, env, { idleWhenEmpty: (d) => !directConversation && !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
+  // One team's empty chat says what will appear in it; All teams keeps the general words.
+  const idleCopy = activeRoom() !== "all"
+    ? {label:"No messages yet", detail:"Your goal and your team’s replies will appear here."} : null;
+  if (renderState(el, env, { idleCopy, idleWhenEmpty: (d) => !directConversation && !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
     retireRoomRead();
     if (env?.state === "ok") conversationSnapshot = env;
     renderActivityRecovery(env, retryFocused); return;

@@ -3226,6 +3226,95 @@ def test_a_held_finish_lock_answers_in_progress_and_writes_nothing(setup_authori
     assert len(card.sent) == 1
 
 
+def _record_finish(access, grant, state):
+    import sqlite3
+    payload = preview_payload(access, grant)
+    payload["messages"] = {"state": state, "by": "page"}
+    with sqlite3.connect(access.path) as conn:
+        conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?", (json.dumps(payload), grant.generation))
+
+
+def _update_written(access, age):
+    """The update record's file, written ``age`` seconds ago; only its time is read by
+    ``messages_pending`` (the record itself is the fixture's)."""
+    import os, time
+    path = access.root / "state" / "update.json"
+    path.write_text("{}")
+    os.utime(path, (time.time() - age,) * 2)
+
+
+def _hold_finish(access, request_id):
+    """A live finish: its lock held, as ``_finish_lock`` holds it. Returns the descriptor to close."""
+    import fcntl, os
+    fd = os.open(access.root / "state" / f"setup-finish-{request_id}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+DUE, LATE = 60, 16 * 60
+
+
+@pytest.mark.parametrize("finish_state,live,age,launch,owed", [
+    (None, False, DUE, "done", True),              # The finish is due: the Launch has just finished.
+    (None, False, LATE, "done", False),            # It never started: the window has passed.
+    (None, False, None, "done", False),            # No update record file to date the Launch by.
+    (None, True, LATE, "done", True),              # It is running now.
+    ("in_progress", True, LATE, "done", True),     # It is writing the grant now.
+    ("in_progress", False, DUE, "done", False),    # It died in the middle: nothing will finish it.
+    ("allowed", True, DUE, "done", False),         # Any recorded outcome is final.
+    ("kept", True, DUE, "done", False),
+    ("name_taken", True, DUE, "done", False),
+    ("revoked", True, DUE, "done", False),
+    ("failed", True, DUE, "done", False),
+    (None, True, DUE, "unhealthy", False),         # The Launch did not end healthy DONE.
+    (None, True, DUE, "running", False),           # The Launch is reserved but has not finished.
+    (None, True, DUE, "another_request", False),   # The current update is not this Launch.
+])
+def test_messages_are_pending_only_while_a_launched_finish_is_live_or_due(
+        setup_authority, monkeypatch, finish_state, live, age, launch, owed):
+    import os
+    engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
+    access = setup_authority[1]
+    if finish_state is not None:
+        _record_finish(access, grant, finish_state)
+    if age is not None:
+        _update_written(access, age)
+    if launch == "unhealthy":
+        record["health_errors"] = {"lead": "not ready"}
+    elif launch == "running":
+        record["phase"] = "apply"
+    elif launch == "another_request":
+        record["request_id"] = str(uuid4())
+    fd = _hold_finish(access, request["request_id"]) if live else None
+    try:
+        assert access.messages_pending(grant.fleet) is owed
+        assert access.messages_pending("another-team") is False  # Only the approved team is owed anything.
+    finally:
+        if fd is not None:
+            os.close(fd)
+    assert message_grants(access) == []  # Read only: asking never grants.
+
+
+@pytest.mark.parametrize("change", ["unmarked", "not_launched", "withdrawn", "expired", "unreadable"])
+def test_a_refusal_with_nothing_owed_is_never_pending(setup_authority, monkeypatch, change):
+    access, clock = setup_authority[1], setup_authority[4]
+    _update_written(access, DUE)
+    if change == "unmarked":
+        engine, grant, *_ = completed_setup(setup_authority, monkeypatch)
+    elif change == "not_launched":
+        setup_authority[0].allow(grant := replace(setup_authority[2], messages={"alias": ALIAS}))
+    else:
+        engine, grant, *_ = marked_setup(setup_authority, monkeypatch)
+        assert access.messages_pending(grant.fleet) is True
+        if change == "withdrawn":
+            OwnerSetup(access).revoke(grant)
+        elif change == "expired":
+            clock[0] = grant.expires_at + 1
+        else:
+            monkeypatch.setattr(OwnerSetup, "_retained_state", lambda *_: (_ for _ in ()).throw(AccessUnavailable("x")))
+    assert access.messages_pending(grant.fleet) is False
+
+
 def test_finish_can_claim_lock_after_transient_status_probe(tmp_path, monkeypatch):
     import fcntl
     import os

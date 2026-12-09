@@ -277,6 +277,66 @@ def test_context_binding_errors_are_generic_and_recover_capacity(browser_actions
     assert app._action_workers == len(app._inflight) == 0
 
 
+@pytest.mark.parametrize("owed", [False, True])
+def test_a_message_grant_setup_still_owes_is_pending_not_refused(browser_actions, monkeypatch, owed):
+    from claudlobby.plane.owner_access import OwnerAccess
+    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+    calls = native_receiver(monkeypatch)
+    request = {**metadata(context(client), ctx.bots["worker"].uid), "body": "Not yet"}
+    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    asked = []
+    monkeypatch.setattr(OwnerAccess, "messages_pending", lambda self, fleet: asked.append(fleet) or owed)
+    response = post(client, "context", {"room": "example"})
+    expected = (409, {"state": "pending", "code": "messages_pending"}) if owed else (403, {"state": "denied"})
+    assert (response.status_code, response.json()) == expected and asked == ["example"]
+    # A send and a receipt never ask: they refuse exactly as before.
+    sent = post(client, "send", request)
+    assert (sent.status_code, sent.json()) == (403, {"state": "denied", "effect": "not_started"}) and calls == []
+    request.pop("body")
+    assert post(client, "receipt", request).status_code == 403 and asked == ["example"]
+    assert app._action_workers == len(app._inflight) == 0
+
+
+@pytest.mark.parametrize("owed", [False, True])
+def test_a_grant_the_finish_writes_while_the_context_is_read_is_admitted(browser_actions, monkeypatch, owed):
+    """The finish commits the grant and its "allowed" outcome after the context's first read found no
+    grant: whatever ``messages_pending`` then reads, the context reads once more and is admitted."""
+    from claudlobby.plane.owner_access import OwnerAccess
+    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+    first = context(client)
+    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    def finish_lands(self, fleet):
+        adapter.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+                                      actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+        return owed  # An "allowed" outcome reads as nothing owed; a live finish as owed.
+    monkeypatch.setattr(OwnerAccess, "messages_pending", finish_lands)
+    response = post(client, "context", {"room": "example"})
+    assert response.status_code == 200, response.text
+    assert {k: v for k, v in response.json().items() if k != "scope"} == {
+        k: v for k, v in first.items() if k != "scope"}
+    assert app._action_workers == len(app._inflight) == 0
+
+
+def test_a_rerun_that_still_finds_no_grant_refuses_unless_owed(browser_actions, monkeypatch):
+    """A second read that fails for another reason is that refusal, never "pending"."""
+    from claudlobby.plane.owner_access import AccessDenied, OwnerAccess
+    app, client, adapter, _, owner, ctx, _, _ = browser_actions
+    context(client)
+    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    original = OwnerAccess.authorize_read
+    asked, refused = [], []
+    def session_ends(self, *args, **kwargs):
+        if asked:  # The session ended between the two reads: the second admission refuses.
+            refused.append(1)
+            raise AccessDenied("sign_in_required")
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(OwnerAccess, "authorize_read", session_ends)
+    monkeypatch.setattr(OwnerAccess, "messages_pending", lambda self, fleet: asked.append(fleet) or True)
+    response = post(client, "context", {"room": "example"})
+    assert response.status_code == 403 and response.json()["state"] != "pending"
+    assert asked == ["example"] and refused == [1]
+
+
 def test_historical_room_returns_generic_unavailable(browser_actions):
     app, client, *_ = browser_actions
     response = post(client, "context", {"room": "historical-room"})

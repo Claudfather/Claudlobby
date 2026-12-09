@@ -15,7 +15,7 @@ from ..operation_context import (bind_task_context, OperationContextError,
 from ..message_payload import MessageBody
 from ..request_receipts import ReceiptConflict, semantic_digest
 from .owner_action_authorization import action_authorization, scope_binding, scope_inputs
-from .owner_access import AccessDenied, AccessUnavailable, VerifiedReader
+from .owner_access import ACTION_DENIALS, AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
 from .owner_messages import OwnerMessages
 from .owner_action_binding import check_owner_binding
 from .owner_source import inspect_source
@@ -117,7 +117,23 @@ class OwnerActions:
         if type(payload) is dict and "kind" in payload:
             return self._task_action(payload["kind"]).context(reader, payload)
         _exact(payload, {"room"})
-        context, grant = self._context(reader, payload["room"])
+        try:
+            context, grant = self._context(reader, payload["room"])
+        except AccessDenied as exc:
+            # Only this read asks: the session was admitted and this team has no message grant. While
+            # a card-approved Launch's finish is writing it or about to, say so (a refusal that will
+            # lift); otherwise refuse as before. Sends and receipts never ask and refuse as they did.
+            if exc.code != ACTION_DENIALS["message"]:
+                raise
+            pending = self.authorization.messages_pending(payload["room"])
+            try:
+                # Once more, admission included: a finish that wrote the grant (and its outcome) after
+                # the first read is admitted now rather than refused for having just finished.
+                context, grant = self._context(reader, payload["room"])
+            except AccessDenied as again:
+                if pending and again.code == ACTION_DENIALS["message"]:
+                    raise AccessPending() from None
+                raise
         self._recheck(reader, context, grant)
         return context
 

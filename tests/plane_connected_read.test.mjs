@@ -816,6 +816,21 @@ test('source-qualified context denials remain distinct and stale source denials 
 
 });
 
+// 60-13: the host's "messages are still being turned on" answer for a just-launched team is its own outcome. Only the
+// exact 409 pending answer to a message context means it; anything else stays unavailable (null) or a refusal.
+test('a pending message context is distinct from a refusal and from an unavailable answer',async()=>{
+  const h=harness(),actions=h.api.createActions({key:'computer-1'});await h.api.connect();
+  h.overrides.set('actions/context',()=>reply(409,{state:'pending',code:'messages_pending'}));
+  await assert.rejects(actions.interactionContext('team'),{code:'messages_pending'});
+  assert.equal(h.api.snapshot().state,'ready','pending neither pauses nor probes the session');
+  assert.equal(await actions.nudgeContext('team'),null,'a task context never reads as pending');
+  for(const [status,body] of [[409,{state:'unavailable'}],[409,{state:'pending'}],[503,{state:'pending',code:'messages_pending'}],[200,{state:'pending',code:'messages_pending'}]]){
+    h.overrides.set('actions/context',()=>reply(status,body));
+    assert.equal(await actions.interactionContext('team'),null,`${status} ${JSON.stringify(body)}`);
+  }
+  h.api.dispose();
+});
+
 
 test('current account metadata accepts eight exact references and retires a ninth before host traffic', async () => {
   const h=harness();
