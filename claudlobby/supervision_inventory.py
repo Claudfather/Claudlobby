@@ -129,17 +129,18 @@ class _ExitingIssue(str):
 
 
 class CatalogChanged(InventoryError):
-    """The inventory refused only because the installed/loaded catalog changed while it read.
+    """The inventory refused, and the installed/loaded catalog changed while it read.
 
     The service manager's catalog read before the units differs from the one read after
     them: something was installed, loaded or unloaded meanwhile (for example the services
-    and timers a Launch just started). The refusal stands; nothing read is trusted. Only a
-    new read, once the catalog holds still, can pass. A caller may read again.
+    and timers a Launch just started). Any other issue in the same read may only be the
+    same movement seen unit by unit. The refusal stands; nothing read is trusted. Only a
+    new, complete read, once the catalog holds still, can pass. A caller may read again.
     """
 
 
 class _ChangedIssue(str):
-    """An issue that is only the catalog changing during the read; read by `require_complete`."""
+    """The catalog changing during the read, as an issue; read by `require_complete`."""
 
 
 def remaining_processes(adapter, installed_file: Path, target: str) -> int | None:
@@ -342,8 +343,9 @@ class EnrollmentInventory:
             if self.issues and all(isinstance(issue, _ExitingIssue) for issue in self.issues):
                 # Only stopped sessions still exiting: the same read passes once they have gone (#2981).
                 raise SessionExiting(message, {issue.unit: issue.processes for issue in self.issues})
-            if self.issues and all(isinstance(issue, _ChangedIssue) for issue in self.issues):
-                # Only the catalog moving under the read: a new read may pass once it holds still.
+            if any(isinstance(issue, _ChangedIssue) for issue in self.issues):
+                # The catalog moved under the read, so nothing it saw is settled: a new read
+                # may pass once it holds still, and must then be complete.
                 raise CatalogChanged(message)
             raise InventoryError(message)
         if self.bootstrap_empty:

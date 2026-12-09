@@ -715,10 +715,12 @@ def dispatch(args):
             from .host_owner_setup import run, interrupted
             if getattr(args, "finish_setup", None) is not None and not sys.stdin.isatty():
                 try:
-                    with _unattended_finish(paths.root) as terminal, interrupted():
+                    # SIGTERM and SIGHUP from the start, the gate included, end as KeyboardInterrupt here.
+                    with interrupted(), _unattended_finish(paths.root) as terminal:
                         return run(args, paths, store, terminal, unattended=True)
-                except Exception:
-                    # It will not finish by itself now: say so where the status reads it.
+                except BaseException:
+                    # It will not finish by itself now: say so where the status reads it. A death that
+                    # reaches no handler (the deadline's exit, a kill) the status reads from the liveness lock.
                     from .host_owner_setup import computer_finish_failed
                     computer_finish_failed(store, args.finish_setup)
                     raise

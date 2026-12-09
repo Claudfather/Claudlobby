@@ -270,14 +270,27 @@ def save(record):
 
 
 def settled_folder(create=False):
+    # Root's own folder, never a link. A root-owned folder with another mode is set back to
+    # 0755 through its own descriptor: a note planted while it was open is not root's, and
+    # the account's read refuses it.
     trusted_parents(SETTLED)
     if create:
         try:
             SETTLED.mkdir(mode=0o755)
-            os.chmod(SETTLED, 0o755)
         except FileExistsError:
             pass
     info = SETTLED.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER, "unsafe_settled")
+    if stat.S_IMODE(info.st_mode) != 0o755:
+        fd = os.open(SETTLED, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            opened = os.fstat(fd)
+            require((opened.st_dev, opened.st_ino, opened.st_uid) == (info.st_dev, info.st_ino, OWNER),
+                    "unsafe_settled")
+            os.fchmod(fd, 0o755)
+        finally:
+            os.close(fd)
+        info = SETTLED.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == OWNER
             and stat.S_IMODE(info.st_mode) == 0o755, "unsafe_settled")
 

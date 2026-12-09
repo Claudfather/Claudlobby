@@ -493,12 +493,12 @@ def test_link_marker_values(setup_http,monkeypatch,computer,marker):
 
 
 @pytest.mark.parametrize('case,team',[('approved','approved'),('approved, another team set up','approved'),
-    ('no approval','none'),('withdrawn','none'),('its team set up','none'),
+    ('no approval','none'),('withdrawn','none'),('approval no longer valid','none'),('its team set up','none'),
     ('configuration unreadable','none'),('launch unfinished','launch_unfinished'),('team tables unreadable','none')])
 def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(setup_http,monkeypatch,case,team):
     """60-08: an approved computer whose approval set nothing up reads ``team.state`` ``approved`` (its ``link`` is
     ``not_here``), so a view goes on with the setup guide. A count of 0 alone never says so: an unreadable
-    configuration also reads 0 teams."""
+    configuration also reads 0 teams, and an approval that is not valid now never says so."""
     from claudlobby import active_config, git_update
     from claudlobby.config_plan import PlanError
     from claudlobby.plane import owner_setup, owner_source
@@ -516,6 +516,10 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     store=app.connected_setup.engine.store
     if case not in ('no approval','team tables unreadable'): store.allow(grant)
     if case=='withdrawn': store.revoke(grant)
+    if case=='approval no longer valid':  # expired, not yet valid or bound to a changed setup: not ``allowed``
+        from dataclasses import replace
+        retained=type(store)._retained_state
+        monkeypatch.setattr(type(store),'_retained_state',lambda self,conn:replace(retained(self,conn),state='expired'))
     if case=='team tables unreadable':
         with access._connection(write=True) as conn: conn.execute('CREATE TABLE setup_metadata(singleton INTEGER)')
     with TestClient(app,base_url=HOST) as client:

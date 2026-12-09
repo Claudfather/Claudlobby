@@ -1755,13 +1755,13 @@ def update_execute(action, value, deadline):
                 answer["relation"] = ("same" if compare == head else "ahead"
                                       if ancestor(runner, reads, source, compare, head) else "other")
             if "system_leaf_sha256" in value:
-                # Local files only; at most 22 bytes more (,"system":"unsettled").
+                # Local files only; at most 21 bytes more (,"system":"unsettled").
                 answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
                                                   value["expected_uid"])
             if "ingress_node_key" in value:
                 # Last: everything above is read before this read's own time starts.
                 # At most 20 bytes more (,"ingress":"differs"): an answer already
-                # within 42 bytes of 8192 (with system) answers unavailable, as any longer one does.
+                # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         if action == "update":

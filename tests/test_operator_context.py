@@ -196,12 +196,12 @@ def test_settled_gate_gives_up_with_the_same_refusal_when_the_catalog_never_hold
 
 @pytest.mark.parametrize("refusal", ["other_issue", "bot_ancestry"])
 def test_settled_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp_path, refusal):
-    """A real refusal stays a refusal: only a read refused for the catalog alone is read again."""
+    """A real refusal stays a refusal: a read whose catalog held still is not read again."""
     from claudlobby.commands.operator_context import require_settled_operator_context
     from claudlobby import supervision_inventory
     answers = [supervision_inventory.InventoryError(
-        "incomplete enrollment inventory: installed/loaded catalog changed during inventory; "
-        "worker.service: loaded data/fleet/release identity differs")] if refusal == "other_issue" else [None]
+        "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs")
+               ] if refusal == "other_issue" else [None]
     reads = _gate_stand_ins(monkeypatch, tmp_path, answers)
     if refusal == "bot_ancestry":
         class Inside(supervision_inventory.Adapter):
@@ -214,7 +214,20 @@ def test_settled_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp
     assert len(reads) == 1 and waits == []
 
 
-def test_only_a_catalog_change_alone_reads_as_catalog_changed(tmp_path):
+def test_a_catalog_change_beside_a_unit_issue_is_read_again_until_a_clean_read(monkeypatch, tmp_path):
+    """A unit seen half loaded in the read whose catalog moved is the same movement: read again;
+    the next read, complete, passes."""
+    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    mixed = CatalogChanged("incomplete enrollment inventory: worker.timer: timer activates a different service; "
+                           "installed/loaded catalog changed during inventory")
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [mixed, None])
+    waits = _clock(monkeypatch)
+    require_settled_operator_context(tmp_path, settle_s=120)
+    assert len(reads) == 2 and waits == [1.0]
+
+
+def test_any_catalog_change_in_the_read_reads_as_catalog_changed(tmp_path):
     from claudlobby.supervision_inventory import (CatalogChanged, EnrollmentInventory, InventoryError,
                                                   _ChangedIssue)
     changed = _ChangedIssue("installed/loaded catalog changed during inventory")
@@ -223,7 +236,11 @@ def test_only_a_catalog_change_alone_reads_as_catalog_changed(tmp_path):
         alone.require_complete()
     beside = EnrollmentInventory(tmp_path, "Linux", "catalog", (), (), (),
                                  ("worker.service: timer activates a different service", changed))
-    with pytest.raises(InventoryError) as raised:
+    with pytest.raises(CatalogChanged, match="^incomplete enrollment inventory: worker.service: timer"):
         beside.require_complete()
+    still = EnrollmentInventory(tmp_path, "Linux", "catalog", (), (), (),
+                                ("worker.service: timer activates a different service",))
+    with pytest.raises(InventoryError) as raised:
+        still.require_complete()
     assert not isinstance(raised.value, CatalogChanged)
     assert alone.payload()["issues"] == ["installed/loaded catalog changed during inventory"]

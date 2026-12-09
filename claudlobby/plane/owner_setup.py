@@ -761,12 +761,12 @@ class SetupEngine:
         and Claude is not linked (``_link_signin_part``); a computer with no link approval never has it.
         ``team.state`` is ``launch_unfinished`` while a team preparation that a Launch dispatched has not
         finished cleanly (its update record is not ``done``, or is ``done`` with health errors), or when the
-        update record cannot be read; ``approved`` when it is not that, a team approval is retained and not
-        withdrawn, and the committed configuration was read and does not list that approval's team (nothing
-        it set up runs; a ``teams`` of 0 alone, which an unreadable configuration also gives, never says so);
-        otherwise ``none``. A Preview nothing launched is
-        never dispatched, so it reads ``approved`` or ``none``. Later versions add keys and states inside a
-        part; ``version`` stays 1 while nothing is removed.
+        update record cannot be read; ``approved`` when it is not that, the retained team approval is valid
+        now (``allowed``: not withdrawn, expired, not yet valid or bound to a changed setup), and the committed
+        configuration was read and does not list that approval's team (nothing it set up runs; a ``teams`` of
+        0 alone, which an unreadable or absent configuration also gives, never says so); otherwise ``none``.
+        So a computer with no committed configuration yet reads ``none`` even with an approval. Later
+        versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import read_current_config
         from ..config_plan import PlanError
@@ -800,7 +800,7 @@ class SetupEngine:
                 with self.store.access._connection() as conn:
                     if _names(conn)&_TEAM_TABLES:
                         retained=self.store._retained_state(conn)
-                        approved=(retained.grant is not None and retained.state!="revoked"
+                        approved=(retained.grant is not None and retained.state=="allowed"
                                   and retained.grant.fleet not in fleets)
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
         team="launch_unfinished" if unfinished else "approved" if approved else "none"

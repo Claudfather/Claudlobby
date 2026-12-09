@@ -69,14 +69,15 @@ _clock, _sleep = time.monotonic, time.sleep
 
 
 def require_settled_operator_context(root: str | Path, *, settle_s: float) -> None:
-    """``require_operator_context``, read again while only the unit catalog moves under it.
+    """``require_operator_context``, read again while the unit catalog moves under it.
 
-    A read refused only because the installed/loaded catalog changed while it ran
-    (``CatalogChanged``: services and timers a Launch just started are still loading)
-    proves nothing either way, so it is read again, whole, after a growing wait, for up to
-    ``settle_s`` seconds; the last refusal then stands. Every other answer is final at
-    once: a bot ancestry, an unverifiable unit, any other inventory issue (alone or beside
-    a catalog change). Nothing is skipped or trusted from an earlier read.
+    A read refused while the installed/loaded catalog changed under it
+    (``CatalogChanged``: services and timers a Launch just started are still loading,
+    perhaps with per-unit issues that are the same movement) proves nothing either way,
+    so it is read again, whole, after a growing wait, for up to ``settle_s`` seconds; the
+    last refusal then stands. Only a later complete read passes. Every other answer is
+    final at once: a bot ancestry, an unverifiable unit, any inventory refusal in a read
+    whose catalog held still. Nothing is skipped or trusted from an earlier read.
     """
     from ..supervision_inventory import CatalogChanged
 

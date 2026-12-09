@@ -382,13 +382,14 @@ host keeps the authority: the card's worker writes
 `/var/lib/claudlobby-browser-system-settled/<uid>.json` (root-owned, mode 0644,
 in a root-owned 0755 folder) only when a system request completed, and removes it
 when the next system request is admitted, before any effect; a run that then
-fails leaves none. A settled folder that is not exactly root's refuses that request
-(`unsafe_settled`) before any effect. The note names `schema_version` 1, `kind` `system`, the
+fails leaves none. A settled path that is not root's own folder (another owner, a
+link, a file) refuses that request (`unsafe_settled`) before any effect; root's
+own folder with another mode is set back to 0755 through its own descriptor. The note names `schema_version` 1, `kind` `system`, the
 `request_id`, the card's own `artifact_sha256`, and the `account`, `uid`, `home`
 and `node_key` it ran for, with `completed_at`. `system_leaf_sha256` names the
 card's bytes the client would run (64 lowercase hex digits) and is read only
 beside `ingress_node_key`. The answer is `settled` when the note is root's (a
-regular, single-link file owned by root, not writable by group or others, under
+regular, single-link file owned by root with mode exactly 0644, under
 root-owned folders no one else can write), has exactly those keys, and names this
 leaf, this account's uid, name and home, and this node, and the relay's
 root-owned socket `/run/claudlobby-owner-<uid>.sock` is in place now. Anything

@@ -97,15 +97,42 @@ def test_a_settled_path_that_is_not_a_folder_refuses_the_run_before_any_effect(t
     assert (record["state"], record["code"]) == ("failed_partial", "unsafe_settled") and effects == []
 
 
-def test_a_settled_folder_that_is_not_roots_refuses_the_run_before_any_effect(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", [0o777, 0o700])
+def test_roots_settled_folder_with_another_mode_is_set_back_to_0755(tmp_path, monkeypatch, mode):
     module, source, value, plan, invocation = root_card.admitted_worker_fixture(tmp_path, monkeypatch)
-    module.SETTLED.mkdir(mode=0o777)
-    module.SETTLED.chmod(0o777)  # anyone could plant a note
+    module.SETTLED.mkdir()
+    module.SETTLED.chmod(mode)
+    record = run_worker(module, value, plan, monkeypatch)
+    assert record["state"] == "completed" and _note(module).exists()
+    assert oct(module.SETTLED.stat().st_mode & 0o777) == oct(0o755)
+
+
+@pytest.mark.parametrize("case", ["not_roots", "a_link"])
+def test_a_settled_folder_that_is_not_roots_refuses_the_run_before_any_effect(tmp_path, monkeypatch, case):
+    module, source, value, plan, invocation = root_card.admitted_worker_fixture(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    if case == "a_link":
+        module.SETTLED.symlink_to(elsewhere)
+    else:
+        module.SETTLED.mkdir(mode=0o700)
+        real = module.SETTLED
+
+        class Foreign(type(real)):
+            def lstat(self):  # the folder reads as another account's
+                info = os.lstat(self)
+                if str(self) != str(real):
+                    return info
+                fields = list(info)
+                fields[4] = os.geteuid() + 1
+                return os.stat_result(fields)
+        monkeypatch.setattr(module, "SETTLED", Foreign(real))
     effects = []
     monkeypatch.setattr(module, "native", lambda argv, effect=False: effects.append(argv) or 0)
     module.private_worker(value["request_id"], module.artifact_path(value["artifact_sha256"]), None)
     record = module.load(value["request_id"])
     assert (record["state"], record["code"]) == ("failed_partial", "unsafe_settled") and effects == []
+    assert list(elsewhere.iterdir()) == []
 
 
 # The account's own read.
@@ -140,7 +167,7 @@ def test_the_accounts_read_finds_roots_note_settled(reader):
     assert reader.read() == "settled"
 
 
-@pytest.mark.parametrize("change", [{"leaf": "c" * 64}, {"node": "nodekey:" + "d" * 64}, {"home": "/home/other"},
+@pytest.mark.parametrize("change", [{"leaf": "c" * 64}, {"node": "nodekey:" + "d" * 64}, {"home": "/home/other-user"},
                                     {"uid": 1002}])
 def test_another_leaf_node_home_or_account_reads_unsettled(reader, change):
     assert reader.read(**change) == "unsettled"
