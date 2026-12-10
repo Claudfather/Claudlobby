@@ -1094,6 +1094,18 @@ def test_linux_system_python_is_admitted_only_while_trusted(monkeypatch, tmp_pat
     if defect == "outside":
         executable = tmp_path / "python3"; executable.write_bytes(b"outside"); executable.chmod(0o755)
     monkeypatch.setattr(module.sys, "executable", str(executable))
+    monkeypatch.setattr(module, "Path", _observed_path(defect))
+    if defect is None:
+        assert module.independent_python() == executable.resolve()
+        return
+    with pytest.raises(module.Refusal) as error:
+        module.independent_python()
+    assert (error.value.code, error.value.state, error.value.exit_code) == ("prerequisite_unusable", "unavailable", 6)
+
+
+def _observed_path(defect):
+    """Path as the payload sees it, with one ownership or permission defect on the
+    interpreter or on /usr/bin."""
     class Observed(type(Path("/"))):
         def stat(self, **kwargs):
             info = super().stat(**kwargs)
@@ -1107,13 +1119,37 @@ def test_linux_system_python_is_admitted_only_while_trusted(monkeypatch, tmp_pat
             mode = __import__("stat").S_IFLNK | 0o777 if defect == "folder-symlink" else info.st_mode
             mode |= {"folder-group-writable": 0o020, "folder-other-writable": 0o002}.get(defect, 0)
             return types.SimpleNamespace(st_mode=mode, st_uid=1001 if defect == "folder-owner" else info.st_uid)
+    return Observed
+
+
+@pytest.mark.parametrize("defect", [None, "owner", "group-writable", "other-writable", "outside", "folder-owner",
+                                    "folder-group-writable", "folder-other-writable", "folder-symlink", "recorded-elsewhere"])
+def test_update_status_reads_the_linux_system_python_by_trust_not_bytes(monkeypatch, tmp_path, defect):
+    """An Ubuntu security update replaces /usr/bin/python3.12. While the file is still
+    trusted, update-status reads it as the same interpreter, whatever its bytes; once
+    trust fails, or the receipt names another path, it reads as changed."""
+    module = payload()
+    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
+    executable = Path("/usr/bin/true")  # a root-owned stand-in; never executed
+    if defect == "outside":
+        executable = tmp_path / "python3"; executable.write_bytes(b"outside"); executable.chmod(0o755)
+    state = {"interpreter": str(tmp_path / "python3" if defect == "recorded-elsewhere" else executable),
+             "interpreter_sha256": hashlib.sha256(b"the interpreter before its security update").hexdigest()}
+    assert module.digest(executable) != state["interpreter_sha256"]
+    Observed = _observed_path(defect)
     monkeypatch.setattr(module, "Path", Observed)
-    if defect is None:
-        assert module.independent_python() == executable.resolve()
-        return
-    with pytest.raises(module.Refusal) as error:
-        module.independent_python()
-    assert (error.value.code, error.value.state, error.value.exit_code) == ("prerequisite_unusable", "unavailable", 6)
+    assert module.interpreter_status(state, Observed(executable)) == ("same" if defect is None else "changed")
+
+
+def test_update_status_still_compares_the_managed_mac_python_byte_for_byte(monkeypatch, tmp_path):
+    module = payload()
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module, "trusted_python", lambda path: pytest.fail("the Mac Python is pinned by its bytes"))
+    python = tmp_path / "python3"; python.write_bytes(b"the managed runtime")
+    state = {"interpreter": str(python), "interpreter_sha256": module.digest(python)}
+    assert module.interpreter_status(state, python) == "same"
+    python.write_bytes(b"the managed runtime, replaced")
+    assert module.interpreter_status(state, python) == "changed"
 
 
 def _record_older_python(family):
@@ -1241,6 +1277,8 @@ home=Path(sys.argv[2]);action=sys.argv[3];updater=json.loads(sys.argv[4]);log=Pa
 python=Path(sys.executable).resolve()
 m.account_profile=lambda uid: home
 m.independent_python=lambda: python
+# This test Python is not root-owned; the Linux trust check has its own test.
+m.trusted_python=lambda path: None
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
 original=m.Runner
 class LocalRunner(original):
@@ -1268,12 +1306,12 @@ def update_frame(**value):
                        separators=(",", ":")) + "\n").encode()
 
 
-def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent"):
+def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent", source=UPDATE_DRIVER):
     """One update action against the fixture preparation. The real launcher answers
     `host update status --browser-status --json`; `updater` stands in for `host update apply|continue`,
     or for one status read named by its whole arguments."""
     driver, log = tmp_path / "update-driver.py", tmp_path / "children.jsonl"
-    driver.write_text(UPDATE_DRIVER)
+    driver.write_text(source)
     log.write_text("")
     started = time.monotonic()
     result = subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home), action,
@@ -1854,13 +1892,14 @@ def test_update_status_reads_progress_while_the_updater_holds_its_lock(tmp_path,
 
 
 def test_update_status_after_a_system_python_update_reports_it_and_every_action_goes_on(tmp_path, local_install_source):
-    """Step 10: the system Python replaced after preparation. Linux admits it by trust, not bytes."""
+    """Step 10: the system Python replaced after preparation. Linux admits it by trust, not bytes,
+    so update-status reports the same interpreter and no root card is asked for again."""
     _remote, _wheels, revision = local_install_source
     home, family = _prepared(tmp_path, local_install_source, setup="started")
     _record_older_python(family)
     receipt = (family / "install/preparation.json").read_bytes()
     result, answer, _children = invoke_update(tmp_path, home, "update-status", update_frame())
-    assert result.returncode == 0 and answer["interpreter"] == "changed" and answer["state"] == "recorded", answer
+    assert result.returncode == 0 and answer["interpreter"] == "same" and answer["state"] == "recorded", answer
     later, _git = _commit(family / "install/src", "HEAD")
     result, answer, children = invoke_update(tmp_path, home, "update", update_frame(
         expected_installed_revision=revision, target_revision=later), {"apply": [0, _outcome(
@@ -1875,6 +1914,34 @@ def test_update_status_after_a_system_python_update_reports_it_and_every_action_
     # prepare's status still answers as before.
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
     assert status.returncode == 0 and json.loads(status.stdout)["state"] == "recorded_in_use"
+
+
+UNTRUSTED_DRIVER_STUBS = ("m.independent_python=lambda: python\n"
+                          "# This test Python is not root-owned; the Linux trust check has its own test.\n"
+                          "m.trusted_python=lambda path: None\n")
+# The real admission, watched: the test Python is user-owned and outside /usr/bin.
+WATCHED_ADMISSION = '''admit=m.independent_python
+def watched():
+ try: return admit()
+ except m.Refusal as error:
+  log.with_name("admission-refusal").write_text(error.code); raise
+m.independent_python=watched
+'''
+
+
+def test_update_status_refuses_an_untrusted_linux_interpreter_before_reading(tmp_path, local_install_source):
+    """Trust, not bytes: a Linux interpreter that fails it is refused prerequisite_unusable before
+    anything is read, and update-status answers unavailable rather than any interpreter value."""
+    assert UPDATE_DRIVER.count(UNTRUSTED_DRIVER_STUBS) == 1
+    source = UPDATE_DRIVER.replace(UNTRUSTED_DRIVER_STUBS, "").replace(
+        "pwd.getpwuid=", WATCHED_ADMISSION + "pwd.getpwuid=", 1)
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    before = snapshot(home)
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), source=source)
+    assert (tmp_path / "admission-refusal").read_text() == "prerequisite_unusable"
+    assert result.returncode == 6 and answer == {"schema_version": 1, "operation": "host-update-status-v1",
+                                                 "state": "unavailable", "code": "unavailable"}, answer
+    assert children == [] and snapshot(home) == before
 
 
 def _record_shape(home, revision):
