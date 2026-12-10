@@ -118,6 +118,29 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     return doc.references.some(ref => ref.reference_id === id) ? id : null;
   }
   const shown = reference => { const id = boundReference(); return id === null || id === reference.reference_id; };
+  // Opened from the website's setup (the browser carrier, not a saved return), the person's Open workspace is their
+  // request to connect: the bound computer gets one Connect, sent as its panel's Connect would be, once the account
+  // check admitted it and the carrier bound it. Core still decides the grant, nothing retries it and nothing else
+  // connects by itself: a refused or failed Connect leaves the panel's Connect with its reason. A saved return
+  // (savedEntry) keeps its explicit Connect. The Connect belongs to the open: if the first account check does not
+  // admit the saved computers, it is dropped, so a later recheck (every 30 s, or when the tab is shown again) never
+  // sends it; the person then chooses Connect.
+  let connectOnOpen = browserTransport && !returning, firstAccountCheck = true;
+  function connectOpened() {
+    const id = boundReference(), index = clients.findIndex(({reference}) => reference.reference_id === id);
+    if (!connectOnOpen || disposed || phase !== 'ready' || !current || id === null || index === -1) return;
+    connectOnOpen = false;
+    const row = clients[index], at = sequence;
+    const send = () => {
+      if (disposed || at !== sequence || phase !== 'ready' || clients[index] !== row || pending.has(index)
+        || ['ready','setup_only'].includes(row.client.snapshot().state)) return;
+      if (row.setup?.followConnect) row.setup.followConnect(() => act(index,'connect'));
+      else void act(index,'connect');
+    };
+    // A read-only check of this computer, sent before the carrier bound it, ends first: the two never overlap.
+    if (row.starting) void Promise.resolve(row.starting).catch(() => {}).then(send);
+    else send();
+  }
   // An offer admitted after the account check repaints the computers and asks the boards to read again.
   let bridgeSettled = false;
   const settledMarker = browserTransport ? fetch.browserOwnerSettled : null;
@@ -125,6 +148,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (disposed) return;
     bridgeSettled = true;
     if (boundReference() !== null) transport?.presentationChanged?.();
+    connectOpened();
     changed();
   }, () => {});
   // The browser carrier's frame is the body of the website's setup step: a setup-only view of the bound
@@ -368,6 +392,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (disposed || !doc || phase === 'denied') return false;
     if (loading) return loading;
     const ticket = sequence;
+    let admitted = false;
     loading = (async () => {
       try {
         const result = await jsonRequest(doc.shell_origin + '/api/plane/context?workspace_id=' + encodeURIComponent(doc.workspace_id) + '&include=computer_names', {method:'GET'});
@@ -376,9 +401,14 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         if (result.status !== 200) throw new Error();
         const created = admit(result.data); accountUnavailable = false;
         phase = clients.length ? 'ready' : doc.references.length ? 'unsupported' : 'empty';
-        if (created) for (const [index,{client}] of clients.entries()) {
-          if (entryMode) void act(index, 'connect');
-          else void client.start();
+        admitted = created;
+        if (created) {
+          for (const [index,row] of clients.entries()) {
+            if (entryMode) void act(index, 'connect');
+            // The bound computer of a view opened from the website's setup connects instead (connectOpened).
+            else if (!(connectOnOpen && row.reference.reference_id === boundReference())) row.starting = row.client.start();
+          }
+          connectOpened();
         }
         changed();
         if (paused && mount) { paused = false; invoke(mount.onResume); }
@@ -390,6 +420,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         changed(); return false;
       } finally {
         loading = null;
+        if (firstAccountCheck) { firstAccountCheck = false; if (!admitted) connectOnOpen = false; }
         if (!disposed) changed();
         clearTimeout(refreshTimer); refreshTimer = null;
         if (!disposed && doc && phase !== 'denied' && (!mount || mount.document.visibilityState !== 'hidden')) {

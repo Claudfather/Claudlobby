@@ -205,7 +205,9 @@ and genuine read handles; account metadata alone never admits private reads.
 
 Zero saved computers has an explicit empty state. One or two saved computers
 start with read-only session checks, leaving explicit Connect available; no
-automatic sign-in, session mutation retry or host initialization occurs. Per-host
+automatic sign-in, session mutation retry or host initialization occurs (the
+browser carrier opened from the website's setup instead sends its bound computer
+one Connect for the person's Open workspace: "Browser-carrier setup view"). Per-host
 Connect, Check connection, Keep connected and Disconnect operate independently.
 Disconnect ends only that connected session; closing the document disposes its
 streams/credentials without sending logout. Stable controls preserve keyboard
@@ -239,11 +241,25 @@ with its content and has no internal scroll container, and the panel fills the
 frame width. The bound computer's panel is the view in every connection state,
 except that a started computer shows its parts instead ("A started computer's parts").
 Its first step, Connect this computer, mirrors that computer's own Connect or
-Check connection. One click sends one connect. Nothing connects, signs in or
-retries a session mutation automatically, and failures say what to choose next
-in plain sentences. After Connect, the existing steps follow: approve setup,
+Check connection. One click sends one connect. This document is opened only by
+the person choosing Open workspace on the website, and that choice is the request
+to connect: once the account check admits the saved computers and the carrier
+binds one, the view sends that one computer a single Connect itself (after any
+read-only check of it that started before the binding has ended, and only if it
+is not already connected or connecting), and the step then shows Connected. That
+Connect belongs to the open: if the document's first account check does not admit
+the saved computers (the account check is unavailable or its answer is lost), it
+is dropped, and a later recheck (every 30 seconds, or when the tab is shown again)
+never sends it; the person chooses Connect. A read-only session reads no launch
+status after it. The computer still decides the grant: a missing or revoked
+binding refuses the Connect, and the step stays current with its reason and its
+Connect button. Apart from that one Connect, nothing connects, signs in or retries
+a session mutation automatically, and failures say what to choose next in plain
+sentences. The saved entry (`saved_workspace=1`) sends no such Connect.
+After Connect, the existing steps follow: approve setup,
 sign in to Claude, describe the goal, launch. When the computer is still in
-first-team setup (`setup_only`), a Connect chosen in the panel is followed by one
+first-team setup (`setup_only`), a Connect chosen in the panel, or the one the
+view sent itself, is followed by one
 setup approval read (`context`, which changes nothing on the computer), so
 approve setup is done without a second click. A computer that is already set up
 gets no automatic approval read. If the read fails, no approval is shown, Check
@@ -285,7 +301,8 @@ current request marks every shown step done, with "Team launched. Your team is
 running on this computer." This holds even after the launch handoff's status
 check moves the connection on and clears the approval context. A request
 rebound later is not shown as launched. Keyboard focus moves on after a panel
-Connect only while the frame has focus and nothing else took it. The setup
+Connect only while the frame has focus and nothing else took it; the Connect the
+view sends itself moves no focus. The setup
 form never reveals the rest of the workspace. While no panel can show, one status
 line says why: checking, account unavailable, no saved computer, or reopen setup.
 
@@ -486,8 +503,8 @@ A renewal of the same session (`ready`, `renewing`, `ready`), or a session check
 that ends `ready` on the computer the answer came from, keeps the answer
 shown and sends no read; a connection change while a read is in flight is
 followed by one read for the new connection when it ends.
-Nothing else repeats it, nothing retries it, and the pane still connects only
-when the person chooses Connect. The guided setup pane reads parts only with a
+Nothing else repeats it, nothing retries it, and the pane itself never
+connects (the view's one Connect for Open workspace is described above). The guided setup pane reads parts only with a
 `ready` session. The browser carrier's saved entry uses the same renderer at
 `/connected?owner_transport=browser-v1&saved_workspace=1`. The hint selects a
 neutral connection panel and grants no access. This entry also reads parts

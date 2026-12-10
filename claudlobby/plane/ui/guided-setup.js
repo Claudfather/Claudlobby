@@ -117,10 +117,12 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
     now, visible, setTimeout, clearTimeout, copyText});
   let busyOperation=null; // presentation: which explicit operation is in flight
   // Presentation from the entry that owns Connect: {operation:'connect'|'check', disabled, busy:null|operation, hint}.
-  // connectFocus follows one panel click ('sent', then 'busy') so keyboard focus lands on the next action.
+  // connectFocus follows one Connect ('sent', then 'busy'): a panel click, or the one the entry sends when the person
+  // opened this view from the website's setup (followConnect). connectMoves: it was a panel click, so keyboard focus
+  // lands on the next action; the entry's own Connect leaves focus where it is.
   // standalone: the panel is the whole view (no computer card or workspace beside it).
   // launchedFor: the binding a clean done receipt was for; a rebound request is not launched.
-  let onConnect=null, connectView=null, connectFocus=null, standalone=false, launchedFor=null;
+  let onConnect=null, connectView=null, connectFocus=null, connectMoves=false, standalone=false, launchedFor=null;
   // followed: in this page's lifetime the panel sent a Launch, sent a launch status check or followed a hand-off.
   // Never saved: a request kept in storage from an earlier page is not followed until this page acts on it.
   // The follow ends at a clean done receipt for the current request (launched()); see following().
@@ -456,8 +458,9 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
   // computer). It never launches, renews or retries, and it is not this page following a launch (the click still is).
   // A failed or refused read shows nothing: nobody asked, and an approval that ended days ago refuses it.
   async function readSeenLaunch(seen) {
-    if (disposed || busy || !active() || !pending || !seen || !same(seen,pending) || launched() || launchable
-        || managedHandoff) return;
+    // A read-only session has no setup to read: its refused read would let go of a launch the computer holds.
+    if (disposed || busy || !active() || client.snapshot().readOnly === true || !pending || !seen || !same(seen,pending)
+        || launched() || launchable || managedHandoff) return;
     const original = pending, ticket = epoch; busy = true; busyOperation = 'receipt'; changed();
     try {
       const value = await client.setupReceipt(original);
@@ -648,18 +651,20 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
       const current = doc?.activeElement; return !current || current === doc.body || current === m.connect?.button; };
     if (connectFocus && connectView?.busy) connectFocus = 'busy';
     if (connectFocus && live) {
-      // Checking setup approval only reads it, so after a Connect chosen here the panel does that itself while the
-      // computer is still in first-team setup. Focus then moves to the next action (Check setup approval if the read failed).
-      connectFocus = null;
+      // Checking setup approval only reads it, so after a Connect chosen here (or sent by the entry) the panel does that
+      // itself while the computer is still in first-team setup. After a panel click, focus then moves to the next action
+      // (Check setup approval if the read failed).
+      const moves = connectMoves; connectFocus = null;
       queueMicrotask(async () => {
         const seen = launchSeen;
         if (client.snapshot().state === 'setup_only') await run('context');
         if (!disposed && mount === m) await readSeenLaunch(seen);
-        if (!disposed && mount === m && focusFree()) nextAction(m)?.focus?.();
+        if (moves && !disposed && mount === m && focusFree()) nextAction(m)?.focus?.();
       });
     }
     else if (connectFocus === 'busy' && !connectView?.busy) {
-      connectFocus = null; if (!m.connect.button.disabled && focusFree()) m.connect.button.focus?.();
+      const moves = connectMoves; connectFocus = null;
+      if (moves && !m.connect.button.disabled && focusFree()) m.connect.button.focus?.();
     }
   }
   // Steps in order, each with a mark workspace.css draws from its state (✓ once done); only the current step shows its body. Long approval text, the counts and identifiers sit under Technical details.
@@ -691,7 +696,7 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
       button.type = 'button';
       button.addEventListener('click',() => {
         if (button.disabled || !onConnect) return;
-        connectFocus = 'sent'; try { onConnect(); } catch { /* the entry owns Connect and its outcome */ }
+        connectFocus = 'sent'; connectMoves = true; try { onConnect(); } catch { /* the entry owns Connect and its outcome */ }
         if (connectFocus === 'sent') connectFocus = null; // the entry refused it, so nothing will move focus
       });
       connectRow.done.append(make('span','','Connected'));
@@ -748,6 +753,15 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
     // Whether this page follows a Launch it sent or followed (see followed) that has not ended in a clean done
     // receipt; the entry keeps the panel while it does. Once launched, the page is treated like one opened again.
     following:() => followed && !launched(),
+    // The entry sends one Connect for this panel itself (send), because the person's Open workspace on the website asked
+    // for it. It is followed as a panel Connect is (one approval read, one launch status read), except that keyboard
+    // focus stays where it is. This module still never connects or sends anything itself.
+    followConnect(send) {
+      if (disposed || typeof send !== 'function') return;
+      connectFocus = 'sent'; connectMoves = false;
+      try { send(); } catch { /* the entry owns Connect and its outcome */ }
+      if (connectFocus === 'sent') connectFocus = null; // the entry refused it, so nothing follows
+    },
     // Presentation only: how the entry's Connect looks now. It never connects or sends anything itself.
     showConnect(value) {
       const next = value && typeof value === 'object' ? {operation:value.operation === 'check' ? 'check' : 'connect',
