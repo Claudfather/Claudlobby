@@ -458,8 +458,9 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
   // computer). It never launches, renews or retries, and it is not this page following a launch (the click still is).
   // A failed or refused read shows nothing: nobody asked, and an approval that ended days ago refuses it.
   async function readSeenLaunch(seen) {
-    if (disposed || busy || !active() || !pending || !seen || !same(seen,pending) || launched() || launchable
-        || managedHandoff) return;
+    // A read-only session has no setup to read: its refused read would let go of a launch the computer holds.
+    if (disposed || busy || !active() || client.snapshot().readOnly === true || !pending || !seen || !same(seen,pending)
+        || launched() || launchable || managedHandoff) return;
     const original = pending, ticket = epoch; busy = true; busyOperation = 'receipt'; changed();
     try {
       const value = await client.setupReceipt(original);

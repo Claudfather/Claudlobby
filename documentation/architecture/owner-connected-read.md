@@ -245,8 +245,13 @@ Check connection. One click sends one connect. This document is opened only by
 the person choosing Open workspace on the website, and that choice is the request
 to connect: once the account check admits the saved computers and the carrier
 binds one, the view sends that one computer a single Connect itself (after any
-read-only check of it that started before the binding has ended), and the step
-then shows Connected. The computer still decides the grant: a missing or revoked
+read-only check of it that started before the binding has ended, and only if it
+is not already connected or connecting), and the step then shows Connected. That
+Connect belongs to the open: if the document's first account check does not admit
+the saved computers (the account check is unavailable or its answer is lost), it
+is dropped, and a later recheck (every 30 seconds, or when the tab is shown again)
+never sends it; the person chooses Connect. A read-only session reads no launch
+status after it. The computer still decides the grant: a missing or revoked
 binding refuses the Connect, and the step stays current with its reason and its
 Connect button. Apart from that one Connect, nothing connects, signs in or retries
 a session mutation automatically, and failures say what to choose next in plain

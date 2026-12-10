@@ -2878,10 +2878,11 @@ function framedPage(ui) {
 }
 // One localStorage per test, restored once after every landing in it closes (t.after runs first-in, first-out).
 const landingStorage=new WeakMap();
-function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry,connector}={}) {
+function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry,connector,before,dependencies}={}) {
   if(!landingStorage.has(t)){const restore=stubLocalStorage();landingStorage.set(t,[]);t.after(()=>{for(const close of landingStorage.get(t))close();restore();});}
-  const h=harness({references,connector}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
+  const h=harness({references,connector,dependencies}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
   if(metadata)h.metadata=metadata;
+  before?.(h); // runs before the view mounts, so before its first account check
   if(browser)h.api.dispose();
   const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,savedEntry}):h.api;
   landingStorage.get(t).push(()=>workspace.dispose()); // the guide keeps its saved setup in localStorage, as in a browser
@@ -3081,6 +3082,92 @@ test('a refused Connect from the panel keeps Connect, says why, and returns focu
   assert.equal(l.rail.dataset.setupFocus,'only');
   l.h.timer(30000);await flush();assert.equal(l.mutations().length,2,'nothing retries automatically');
 });
+test('a panel Connect to a computer with a team moves focus to its parts, never into the message box',async t=>{
+  const l=landing(t);offlineAtOpen(l);
+  l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/setup/state',()=>reply(200,partsAnswer({teams:1})));
+  await l.workspace.checkAccount();await flush();
+  const connect=descendants(stepsOf(l.panel())[0]).find(n=>n.tagName==='BUTTON');
+  connect.focus();connect.click();await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  assert.equal(l.frame.page.attributes['data-workspace-view'],undefined,'the working form');
+  const parts=partsOf(l.host);assert.equal(parts?.hidden,false);
+  assert.equal(l.h.ui.document.activeElement,parts,'focus that was in the panel moves to the parts, never into the message box');
+});
+// A read client whose read-only check (start) settles only when the test says, with a log of start and connect.
+// In a fresh document that check never reaches the computer (no token, no binding: it is refused locally), so its
+// settling is held here instead of on the network.
+function heldStarts(){
+  const log=[],held=deferred();
+  const createClient=input=>{const c=createConnectedReadClient(input),name=new URL(input.reference.endpoint_origin).hostname[0];
+    return Object.freeze({...c,start:()=>{log.push('start '+name);return c.start().then(()=>held.promise).then(()=>{log.push('started '+name);});},
+      connect:()=>{log.push('connect '+name);return c.connect();}});};
+  return {log,release:()=>held.resolve(),dependencies:{createClient}};
+}
+test('the view\'s own Connect waits for the read-only check that started before the offer: the two never overlap',async t=>{
+  const starts=heldStarts(),l=landing(t,{bound:null,dependencies:starts.dependencies});
+  await l.workspace.checkAccount();await flush();
+  l.carrier.bind(landingRefs[1].reference_id);await flush();
+  assert.equal(starts.log.includes('connect b'),false,'no Connect while the check is out');
+  assert.deepEqual(l.mutations(),[]);
+  starts.release();await flush();
+  const b=starts.log.filter(line=>line.endsWith(' b'));
+  assert.deepEqual(b,['start b','started b','connect b']);
+  assert.deepEqual(mutationNames(l).filter(name=>['challenge','issue'].includes(name)),['challenge','issue']);
+});
+test('a computer the person already connected while the check was out is not sent the view\'s Connect',async t=>{
+  const starts=heldStarts(),l=landing(t,{bound:null,dependencies:starts.dependencies});
+  await l.workspace.checkAccount();await flush();
+  l.carrier.bind(landingRefs[0].reference_id);await flush();
+  assert.equal(await l.workspace.act(0,'connect'),true,'connected, and ready');
+  starts.release();await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  assert.deepEqual(mutationNames(l).filter(name=>name==='challenge'),['challenge'],'a ready computer is not signed in again');
+});
+test('a panel Connect under way when the view\'s own would go keeps its follow: one connect, the approval read and focus',async t=>{
+  const starts=heldStarts(),l=landing(t,{bound:null,dependencies:starts.dependencies}),a=landingRefs[0].endpoint_origin+'/api/owner/connected/';
+  const challenge=deferred();
+  l.h.overrides.set(a+'issue',setupOnlyIssue);
+  l.h.overrides.set(a+'setup/context',()=>reply(200,landingContext));
+  await l.workspace.checkAccount();await flush();
+  l.carrier.bind(landingRefs[0].reference_id);await flush();
+  const panel=l.panel(),button=descendants(stepsOf(panel)[0]).find(n=>n.tagName==='BUTTON');
+  l.h.overrides.set(a+'challenge',init=>{l.h.overrides.delete(a+'challenge');return challenge.promise;});
+  button.focus();button.click();await flush();
+  starts.release();await flush(); // the view's own Connect would go now; the person's is still under way
+  challenge.resolve(reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),issuer:documentContext.shell_origin,
+    host_uid:'host_'+'a'.repeat(32),operational_origin:documentContext.operational_origin,binding_revision:1,binding_generation:id(6),expires_at:1800000120}));
+  await flush();
+  assert.deepEqual(mutationNames(l),['challenge','issue','context'],'one connect, then the approval read the click asked for');
+  assert.equal(l.h.ui.document.activeElement?.textContent,'Sign in to Claude','the click still moves focus on');
+});
+test('the view\'s own Connect belongs to the open: an account check that cannot admit the computers drops it',async t=>{
+  for(const status of [503,'lost']){
+    const l=landing(t,{before:h=>{
+      if(status==='lost')h.overrides.set(documentContext.shell_origin+'/api/plane/context?workspace_id='+id(2)+'&include=computer_names',()=>Promise.reject(new Error('lost')));
+      else h.metadataStatus=status;
+    }});
+    await l.workspace.checkAccount();await flush();
+    assert.equal(l.workspace.snapshot().phase,'unavailable',String(status));
+    l.h.overrides.delete(documentContext.shell_origin+'/api/plane/context?workspace_id='+id(2)+'&include=computer_names');l.h.metadataStatus=200;
+    l.h.timer(30000);await flush(); // the next account check admits the computers
+    assert.equal(l.workspace.snapshot().phase,'ready',String(status));
+    l.h.ui.listeners.get('visibilitychange')();await flush(); // and so does a tab shown again
+    assert.deepEqual(l.mutations(),[],'a recheck after the open sends no Connect: '+status);
+    const panel=l.panel(),button=descendants(stepsOf(panel)[0]).find(n=>n.tagName==='BUTTON');
+    assert.deepEqual(stepShape(panel),[['connect','current']]);assert.equal(button.disabled,false);
+    button.click();await flush();
+    assert.deepEqual(mutationNames(l).slice(0,2),['challenge','issue'],'the person chooses Connect');
+  }
+});
+test('a read-only session sends no launch status read after Connect, so it never lets go of a held launch',async()=>{
+  const saved=[['test',JSON.stringify({version:2,pending:settingUp,conflicts:[],legacy:[]})],['test:launch',JSON.stringify(settingUp)]];
+  for(const readOnly of [true,false]){
+    const p=connectedPanel({saved});
+    p.h.change({state:'ready',epoch:3,...(readOnly?{readOnly:true}:{})});p.h.api.showConnect({operation:'connect'});await flush();
+    assert.equal(p.h.calls.filter(c=>c[0]==='receipt').length,readOnly?0:1,readOnly?'read-only: no launch read':'control: the launch is read');
+    p.h.api.dispose();
+  }
+});
 test('browser carrier reads and summaries leave out the computers it cannot reach',async t=>{
   const l=landing(t);offlineAtOpen(l);await l.workspace.checkAccount();await flush();
   for(const path of ['/api/overview','/api/tasks','/api/channel?limit=120']) {
@@ -3097,7 +3184,8 @@ test('browser carrier reads and summaries leave out the computers it cannot reac
   assert.equal(l.h.calls.filter(c=>/[bc]\.example\.test/.test(c.url)).length,0,'no request is sent toward a hidden computer');
 });
 test('an offer admitted after the account check collapses the list onto its computer and refreshes the boards',async t=>{
-  const l=landing(t,{bound:null});await l.workspace.checkAccount();await flush();
+  const l=landing(t,{bound:null}),b=landingRefs[1].endpoint_origin+'/api/owner/connected/';
+  await l.workspace.checkAccount();await flush();
   assert.equal(l.shownCards().length,3,'until the parent names a computer, every saved computer is listed');
   assert.equal(l.host.hidden,false,'the setup view keeps the main area');assert.equal(l.panel(),undefined,'no computer is chosen for the parent');
   assert.equal(l.status().hidden,false);assert.equal(l.status().textContent,'Opening the connection to your computer…');
@@ -3110,8 +3198,7 @@ test('an offer admitted after the account check collapses the list onto its comp
   assert.ok(presented,'the boards read again with the new presentation');
   assert.deepEqual(presented.overview.data.sources.map(s=>s.label),['b.example.test']);
   // Once the parent bound it, that computer, and only it, gets the one Connect the person's Open workspace asked for,
-  // after its read-only check ended.
-  const b=landingRefs[1].endpoint_origin+'/api/owner/connected/';
+  // after its read-only check ended (next test).
   assert.deepEqual(l.mutations().filter(c=>/\/(?:challenge|issue)$/.test(c.url)).map(c=>c.url),[b+'challenge',b+'issue']);
   assert.equal(l.mutations().every(c=>c.url.startsWith(landingRefs[1].endpoint_origin)),true);
   assert.deepEqual(l.shownCards(),['b.example.test · Connected']);stream.close();
