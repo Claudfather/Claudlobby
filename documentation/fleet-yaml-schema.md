@@ -904,7 +904,7 @@ Valid values:
 | `"bypassPermissions"` | Skip all permission prompts (equivalent to `dangerously_skip_permissions: true`) |
 | `"plan"` | Plan mode — read-only exploration, no writes |
 | `"dontAsk"` | Skip tool calls that would require permission instead of prompting |
-| `"auto"` | Auto-approve safe operations, prompt for risky ones |
+| `"auto"` | A classifier approves or blocks each call the allow/deny lists leave open; a block is reported to Claude, not prompted. Ask rules still prompt; after 3 blocks in a row or 20 in a session Claude Code pauses auto mode and prompts; a session that cannot use auto mode (account, settings or model) starts in the prompting mode instead |
 
 Can be set in `defaults:` to apply fleet-wide; bot-level overrides.
 

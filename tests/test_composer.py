@@ -97,7 +97,11 @@ class TestRevenueWebAppCandidate:
             assert "check its current scope immediately before acting" in instructions
         assert bot.channels == []
         assert not bot.remote_control
-        assert bot.permission_mode == "default"
+        # Unattended bots must not stop on approval prompts nobody can see.
+        assert bot.permission_mode == "auto"
+        assert "--permission-mode auto" in conf
+        assert "--permission-mode default" not in conf
+        assert settings["skipAutoPermissionPrompt"] is True
         assert not bot.dangerously_skip_permissions
         assert "--dangerously-skip-permissions" not in conf
         assert "--remote-control" not in conf

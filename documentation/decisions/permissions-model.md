@@ -161,7 +161,10 @@ When Claude Code runs headless (e.g., via `-p` flag, tmux session with no termin
 - With `--dangerously-skip-permissions`: all tools auto-allowed (except removals targeting `/` or `~`).
 
 **Auto mode behaviors:**
-- If the auto-mode classifier blocks an action 3 times in a row or 20 times total, the session aborts.
+- If the auto-mode classifier blocks an action 3 times in a row or 20 times total, auto mode pauses and Claude Code resumes prompting; approving the prompted action resumes auto mode. The thresholds are not configurable. In a session nobody watches, that prompt stops the bot. A `-p` run without a permission prompt tool has nothing to fall back to: the action does not run and Claude keeps working. ([Claude Code permission modes](https://code.claude.com/docs/en/permission-modes))
+- When auto mode is unavailable to the session (a settings file such as managed `permissions.disableAutoMode`, an unsupported model, or Anthropic turning it off), `--permission-mode auto` does not fail: the session starts in the prompting (manual) mode instead.
+- Ask rules (`permissions.ask`, composed from `ask_grants`), `AskUserQuestion` and MCP tools that require user interaction, and recognized removals of critical paths still prompt in auto mode. Deny rules refuse before the classifier sees the call.
+- The first team template (`examples/teams/revenue-web-app`) sets `permission_mode: auto`: under `default`, its bots stopped on approval prompts nobody could see, for an ordinary file rewrite and a read-only compound command.
 - Broad allow rules (`Bash(*)`, `PowerShell(*)`) are dropped when entering auto mode. Narrow rules like `Bash(npm test)` carry over.
 
 **The `--dangerously-skip-permissions` flag:**

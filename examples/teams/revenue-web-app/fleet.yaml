@@ -17,7 +17,7 @@ fleet:
     model: sonnet
     channels: []
     remote_control: false
-    permission_mode: default
+    permission_mode: auto
     dangerously_skip_permissions: false
     jobs:
       manager-checkin: { enroll: true }
