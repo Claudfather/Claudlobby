@@ -549,9 +549,13 @@ show is "update Tailscale" (`sudo tailscale update`), never a downgrade; for
 client must accept the two extra keys on this refusal only (the website's
 transport decoder needs that change in the same pin bump as this leaf). The ingress read answers
 `differs` and the preflight refuses `native_version_unqualified` (code only)
-for the same releases. A version change at or above the minimum between an
-uncertain ingress request and its reconcile still counts as the same context,
-and the card's status still reports `context_continuity_observed` as true after one.
+for the same releases. After a Tailscale update to a release at or above the
+minimum, with `tailscaled` restarted from a new binary, the card's status still
+reports `context_continuity_observed` as true and the reconcile of an uncertain
+ingress request still counts it as the same context: both compare the binding
+without the daemon and the version. The account, the node key and the profile
+are still enforced by the binding itself, and the DNS name, machine and profile
+digest still count.
 
 A weekly canary, `.github/workflows/tailscale-canary.yml`, installs the newest
 stable Tailscale with its own installer on a fresh Ubuntu 24.04 runner and runs

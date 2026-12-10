@@ -1276,7 +1276,7 @@ def observe(record, api):
             result["reconciled"] = record["reconciled"]
         try:
             current = binding(record["selection"], api)
-            result["context_continuity_observed"] = observed_context(current) == observed_context(record["proposal"]["binding"])
+            result["context_continuity_observed"] = continuity(current) == continuity(record["proposal"]["binding"])
         except Exception:
             result["context_continuity_observed"] = "unknown"
         try:
@@ -1298,7 +1298,7 @@ def observe(record, api):
     if record["proposal"]["kind"] in TRIAL_PHASES:
         try:
             current = binding(record["selection"], api)
-            result["context_continuity_observed"] = observed_context(current) == observed_context(record["proposal"]["binding"])
+            result["context_continuity_observed"] = continuity(current) == continuity(record["proposal"]["binding"])
             if result["context_continuity_observed"]:
                 units = {name: unit_state(name).get("ActiveState") == "active"
                          for name in unit_plan(record["selection"])}
@@ -1320,16 +1320,11 @@ def observe(record, api):
     return result
 
 
-def observed_context(value):
-    # What status reports as the same context: the whole binding, daemon included,
-    # but not the Tailscale version, which an automatic update changes.
-    return {key: item for key, item in value.items() if key != "version"} if type(value) is dict else value
-
-
 def continuity(value):
     # Account, node, profile, DNS name and machine: what a daemon restart, an
-    # automatic Tailscale update among them, leaves as it was. binding() still
-    # admits only a qualified release.
+    # automatic Tailscale update among them, leaves as it was. Status and reconcile
+    # both compare this; binding() itself still enforces the account, node key and
+    # profile, and admits only a qualified release.
     return ({key: item for key, item in value.items() if key not in ("daemon", "version")}
             if type(value) is dict else value)
 

@@ -800,12 +800,17 @@ def test_ingress_status_separates_exact_config_from_context_continuity(tmp_path,
     result=module.observe(record,lambda *args:(200,"etag",plan["after"]))
     assert result["postcondition_observed"] is True and result["context_continuity_observed"] is False
     assert result["causality"]=="not_proved_by_status"
-    # An automatic Tailscale update alone is the same context; the daemon still counts.
+    # A real automatic update: a new release, and tailscaled restarted from a new
+    # binary. The account, node and profile it ran for are the same context.
     recorded=record["proposal"]["binding"]
-    monkeypatch.setattr(module,"binding",lambda *args:{**recorded,"version":"1.106.4-t1a2b3c4d5-g6e7f8a9b0"})
+    update={"version":"1.106.4-t1a2b3c4d5-g6e7f8a9b0","daemon":{"pid":913,"start":"5151","binary_sha256":"e"*64,
+            "binary":[64768,132,1800000000000000000,31000000],"socket":[25,1021,2]}}
+    assert update["daemon"]!=recorded.get("daemon") and update["version"]!=recorded.get("version")
+    monkeypatch.setattr(module,"binding",lambda *args:{**recorded,**update})
     assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is True
-    monkeypatch.setattr(module,"binding",lambda *args:{**recorded,"daemon":{"pid":9}})
-    assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is False
+    for changed in ({"dns":"other.example.ts.net"},{"machine":"8"*64},{"profile_digest":"d"*64}):
+        monkeypatch.setattr(module,"binding",lambda *args,changed=changed:{**recorded,**update,**changed})
+        assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is False, changed
 
 
 def test_manager_wait_is_bounded_and_never_repairs(monkeypatch):
