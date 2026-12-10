@@ -523,9 +523,12 @@ markers, written by `pack_linux_system.py` and held to the file by a test), and
 the installed workspace entry preflight. A release is admitted when the status
 `Version` is a well-formed official build stamp,
 `<major>.<minor>.<patch>-t<hash>-g<hash>` (lowercase hex, 9 to 40 digits each),
-at or above the minimum, `1.104.7`. The stamp is a compatibility gate, not proof
+at or above the minimum, `1.104.7`. Unstable-track builds (an odd minor) at or
+above the minimum are admitted on purpose, as official builds; the canary below
+qualifies stable releases only. The stamp is a compatibility gate, not proof
 of the daemon: the daemon's identity (a root peer, its `/proc` executable named
-`tailscaled` under root-owned folders, the binary's hash), the LocalAPI
+`tailscaled` under root-owned folders; the binary's hash and file identity are
+recorded at inspect and compared at apply, not pinned to any release), the LocalAPI
 allow-list, the bounded answer shapes and the serve-config ETag compare-and-set
 are checked as before, each failing closed with its own code. Users are never
 asked to pin, hold or downgrade Tailscale, and setup never installs or upgrades
@@ -540,11 +543,15 @@ tokens, the release found and the minimum, never the daemon's own text:
 ```
 
 `found` is `unrecognized` when the `Version` is not an official stamp. Every
-other refusal keeps its three keys. The fix to show is "update Tailscale"
-(`sudo tailscale update`), never a downgrade. The ingress read answers
+other refusal keeps its three keys. For a release below the minimum the fix to
+show is "update Tailscale" (`sudo tailscale update`), never a downgrade; for
+`unrecognized` it is "install Tailscale from tailscale.com's packages". A
+client must accept the two extra keys on this refusal only (the website's
+transport decoder needs that change in the same pin bump as this leaf). The ingress read answers
 `differs` and the preflight refuses `native_version_unqualified` (code only)
 for the same releases. A version change at or above the minimum between an
-uncertain ingress request and its reconcile still counts as the same context.
+uncertain ingress request and its reconcile still counts as the same context,
+and the card's status still reports `context_continuity_observed` as true after one.
 
 A weekly canary, `.github/workflows/tailscale-canary.yml`, installs the newest
 stable Tailscale with its own installer on a fresh Ubuntu 24.04 runner and runs

@@ -800,6 +800,12 @@ def test_ingress_status_separates_exact_config_from_context_continuity(tmp_path,
     result=module.observe(record,lambda *args:(200,"etag",plan["after"]))
     assert result["postcondition_observed"] is True and result["context_continuity_observed"] is False
     assert result["causality"]=="not_proved_by_status"
+    # An automatic Tailscale update alone is the same context; the daemon still counts.
+    recorded=record["proposal"]["binding"]
+    monkeypatch.setattr(module,"binding",lambda *args:{**recorded,"version":"1.106.4-t1a2b3c4d5-g6e7f8a9b0"})
+    assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is True
+    monkeypatch.setattr(module,"binding",lambda *args:{**recorded,"daemon":{"pid":9}})
+    assert module.observe(record,lambda *args:(200,"etag",plan["after"]))["context_continuity_observed"] is False
 
 
 def test_manager_wait_is_bounded_and_never_repairs(monkeypatch):

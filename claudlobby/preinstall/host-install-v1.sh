@@ -1491,6 +1491,9 @@ the LocalAPI allow-list, the answer shapes and the serve-config ETag
 compare-and-set are checked separately and fail closed with their own codes. A
 weekly CI canary (.github/workflows/tailscale-canary.yml) installs the newest
 stable release and checks it through these readers against the real daemon.
+Unstable-track builds (an odd minor) at or above MINIMUM are admitted on
+purpose: they carry the same official stamp and pass the same daemon checks.
+The canary qualifies stable releases only.
 
 Three readers carry these exact bytes, so the file imports only re: the sealed
 root SYSTEM artifact (pack_linux_system.py seals it as its own module), the
