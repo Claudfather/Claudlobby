@@ -1439,6 +1439,22 @@ assert_eq "the refusal names the mode that stayed" "1" "$r"
 r=$(grep -cF "$CM_PAYLOAD" "$SENT_LOG" || true)
 assert_eq "the payload was not typed" "0" "$r"
 
+# Stacked modes: "#{pane_in_mode}" counts the modes on a pane, so a tree chooser
+# opened over copy mode reads 2, and a cancel goes to the chooser, which takes
+# none, so the count stays 2. Any count above 0 is a mode, so no key is typed.
+r=$(export DISPLAY_ANSWERS=$'2 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "two stacked modes, a client attached: no key of any kind, definite refusal" "0 4" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the stacked-mode refusal says that nothing was sent" "1" "$r"
+r=$(export DISPLAY_ANSWERS=$'2 0\n2'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "two stacked modes, no client, still 2 after the cancel: one cancel, no payload, definite refusal" "1 4" "$r"
+r=$(grep -cF 'pane_send: recipient-mode-not-left; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the stacked-mode refusal names the mode that stayed" "1" "$r"
+r=$(grep -cF "$CM_PAYLOAD" "$SENT_LOG" || true)
+assert_eq "two stacked modes: the payload was not typed" "0" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "two stacked modes: no Enter was pressed" "0" "$r"
+
 # H5: the pane enters copy mode after the first Enter did not clear the box. The
 # looks read "0 0" before typing and before the first Enter, "1 1" before the retry.
 cap_reset

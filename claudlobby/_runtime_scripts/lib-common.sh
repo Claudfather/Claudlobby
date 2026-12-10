@@ -3549,13 +3549,16 @@ _pane_box_end() {
 #         cancel. `recipient-copy-mode`: a client is attached, so someone may be
 #         reading the pane and nothing is sent; `recipient-mode-not-left`: the
 #         cancel did not leave the mode, or the read after it failed.
+# #{pane_in_mode} counts the modes stacked on the pane (a tree chooser opened
+# over copy mode reads 2), so any count above 0 is a mode. One cancel exits at
+# most the top one, so a pane with two stays in a mode and is refused.
 # Called only by the locked send body, the receipt Enter and the repair look,
 # which run under the recipient's send lock, so the cancel is a locked keystroke.
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached
     look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
     read -r mode attached <<< "$look"
-    case "$mode" in 0) return 0 ;; 1) ;; *) return 1 ;; esac
+    case "$mode" in 0) return 0 ;; ''|*[!0-9]*) return 1 ;; esac
     case "$attached" in ''|*[!0-9]*) return 1 ;; esac
     if [ "$attached" -gt 0 ]; then
         printf 'recipient-copy-mode'
