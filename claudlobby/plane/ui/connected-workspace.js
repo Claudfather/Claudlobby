@@ -118,6 +118,27 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     return doc.references.some(ref => ref.reference_id === id) ? id : null;
   }
   const shown = reference => { const id = boundReference(); return id === null || id === reference.reference_id; };
+  // Opened from the website's setup (the browser carrier, not a saved return), the person's Open workspace is their
+  // request to connect: the bound computer gets one Connect, sent as its panel's Connect would be, once the account
+  // check admitted it and the carrier bound it. Core still decides the grant, nothing retries it and nothing else
+  // connects by itself: a refused or failed Connect leaves the panel's Connect with its reason. A saved return
+  // (savedEntry) keeps its explicit Connect.
+  let connectOnOpen = browserTransport && !returning;
+  function connectOpened() {
+    const id = boundReference(), index = clients.findIndex(({reference}) => reference.reference_id === id);
+    if (!connectOnOpen || disposed || phase !== 'ready' || !current || id === null || index === -1) return;
+    connectOnOpen = false;
+    const row = clients[index], at = sequence;
+    const send = () => {
+      if (disposed || at !== sequence || phase !== 'ready' || clients[index] !== row || pending.has(index)
+        || ['ready','setup_only'].includes(row.client.snapshot().state)) return;
+      if (row.setup?.followConnect) row.setup.followConnect(() => act(index,'connect'));
+      else void act(index,'connect');
+    };
+    // A read-only check of this computer, sent before the carrier bound it, ends first: the two never overlap.
+    if (row.starting) void Promise.resolve(row.starting).catch(() => {}).then(send);
+    else send();
+  }
   // An offer admitted after the account check repaints the computers and asks the boards to read again.
   let bridgeSettled = false;
   const settledMarker = browserTransport ? fetch.browserOwnerSettled : null;
@@ -125,6 +146,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (disposed) return;
     bridgeSettled = true;
     if (boundReference() !== null) transport?.presentationChanged?.();
+    connectOpened();
     changed();
   }, () => {});
   // The browser carrier's frame is the body of the website's setup step: a setup-only view of the bound
@@ -376,9 +398,13 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         if (result.status !== 200) throw new Error();
         const created = admit(result.data); accountUnavailable = false;
         phase = clients.length ? 'ready' : doc.references.length ? 'unsupported' : 'empty';
-        if (created) for (const [index,{client}] of clients.entries()) {
-          if (entryMode) void act(index, 'connect');
-          else void client.start();
+        if (created) {
+          for (const [index,row] of clients.entries()) {
+            if (entryMode) void act(index, 'connect');
+            // The bound computer of a view opened from the website's setup connects instead (connectOpened).
+            else if (!(connectOnOpen && row.reference.reference_id === boundReference())) row.starting = row.client.start();
+          }
+          connectOpened();
         }
         changed();
         if (paused && mount) { paused = false; invoke(mount.onResume); }
