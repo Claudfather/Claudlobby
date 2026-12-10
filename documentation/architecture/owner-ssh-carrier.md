@@ -508,14 +508,17 @@ computer's own settings and keeps its lasting owner service; on Linux
 `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, so the operator check and the
 cutover reach the account's user manager; and never `PLANE_EMIT_DISABLED`. On
 a Mac it is the managed runtime's environment without `PLANE_EMIT_DISABLED`,
-plus the selectors. `prepare` and `status` keep their own. On a Mac the managed
-Python keeps its byte pin: a runtime replaced since preparation is reported as
-`interpreter: changed`. On Linux the system Python is admitted by trust rather
-than bytes, so a security update that replaces `/usr/bin/python3.12` is still
-`interpreter: same` while the receipt names that path and the file is a regular
-executable owned by root, writable by nobody else, in a root-owned `/usr/bin`
-that is not a link; it reads `changed` only when that trust fails. Every action
-goes on and the receipt keeps its digest.
+plus the selectors. `prepare` and `status` keep their own. On Linux the system
+Python is admitted by trust rather than bytes: a security update that replaces
+`/usr/bin/python3.12` still reads `interpreter: same` while the receipt names
+that path and the file is a regular executable owned by root, writable by
+nobody else, in a root-owned `/usr/bin` that is not a link. Every action goes
+on and the receipt keeps its digest. An interpreter that fails that trust is
+refused `prerequisite_unusable` before anything is read. On a Mac the managed
+Python keeps its byte pin, and a runtime replaced since preparation is refused
+`identity_changed`. `update-status` answers either refusal as `unavailable`
+(exit 6). So in practice the answer is `same` or a refusal;
+`interpreter: changed` is only a defensive fallback.
 
 ### Tailscale releases
 

@@ -1306,12 +1306,12 @@ def update_frame(**value):
                        separators=(",", ":")) + "\n").encode()
 
 
-def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent"):
+def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent", source=UPDATE_DRIVER):
     """One update action against the fixture preparation. The real launcher answers
     `host update status --browser-status --json`; `updater` stands in for `host update apply|continue`,
     or for one status read named by its whole arguments."""
     driver, log = tmp_path / "update-driver.py", tmp_path / "children.jsonl"
-    driver.write_text(UPDATE_DRIVER)
+    driver.write_text(source)
     log.write_text("")
     started = time.monotonic()
     result = subprocess.run([sys._base_executable, "-I", "-B", str(driver), str(SCRIPT), str(home), action,
@@ -1914,6 +1914,34 @@ def test_update_status_after_a_system_python_update_reports_it_and_every_action_
     # prepare's status still answers as before.
     status = invoke_fixture(tmp_path, home, local_install_source, "status")
     assert status.returncode == 0 and json.loads(status.stdout)["state"] == "recorded_in_use"
+
+
+UNTRUSTED_DRIVER_STUBS = ("m.independent_python=lambda: python\n"
+                          "# This test Python is not root-owned; the Linux trust check has its own test.\n"
+                          "m.trusted_python=lambda path: None\n")
+# The real admission, watched: the test Python is user-owned and outside /usr/bin.
+WATCHED_ADMISSION = '''admit=m.independent_python
+def watched():
+ try: return admit()
+ except m.Refusal as error:
+  log.with_name("admission-refusal").write_text(error.code); raise
+m.independent_python=watched
+'''
+
+
+def test_update_status_refuses_an_untrusted_linux_interpreter_before_reading(tmp_path, local_install_source):
+    """Trust, not bytes: a Linux interpreter that fails it is refused prerequisite_unusable before
+    anything is read, and update-status answers unavailable rather than any interpreter value."""
+    assert UPDATE_DRIVER.count(UNTRUSTED_DRIVER_STUBS) == 1
+    source = UPDATE_DRIVER.replace(UNTRUSTED_DRIVER_STUBS, "").replace(
+        "pwd.getpwuid=", WATCHED_ADMISSION + "pwd.getpwuid=", 1)
+    home, family = _prepared(tmp_path, local_install_source, setup="started")
+    before = snapshot(home)
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), source=source)
+    assert (tmp_path / "admission-refusal").read_text() == "prerequisite_unusable"
+    assert result.returncode == 6 and answer == {"schema_version": 1, "operation": "host-update-status-v1",
+                                                 "state": "unavailable", "code": "unavailable"}, answer
+    assert children == [] and snapshot(home) == before
 
 
 def _record_shape(home, revision):

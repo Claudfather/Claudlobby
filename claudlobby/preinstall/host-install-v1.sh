@@ -555,9 +555,10 @@ def independent_python():
 
 
 def trusted_python(python):
-    # What admits the Ubuntu system Python (owner-guide-v1.sh trusted_executable):
-    # a regular executable in a real root-owned /usr/bin, owned by root and
-    # writable by nobody else. Its bytes are not part of it.
+    # What admits the Ubuntu system Python (owner-guide-v1.sh independent_python's
+    # /usr/bin parent and folder checks, then its trusted_executable): a regular
+    # executable in a real root-owned /usr/bin, owned by root and writable by
+    # nobody else. Its bytes are not part of it.
     folder = Path("/usr/bin").lstat()
     if (python.parent != Path("/usr/bin")
             or not stat.S_ISDIR(folder.st_mode) or folder.st_uid != 0 or folder.st_mode & 0o022):
@@ -1336,6 +1337,9 @@ def interpreter_status(state, python):
     # The managed Mac Python keeps its byte pin. The Ubuntu /usr/bin Python is
     # admitted by trust, as receipt() and prepare admit it: a security update
     # replaces its bytes and leaves nothing for the owner to approve again.
+    # Reached only after independent_python and receipt() admitted it, so
+    # "changed" is a defensive fallback: an untrusted Linux interpreter refuses
+    # prerequisite_unusable first, and replaced Mac bytes identity_changed.
     if platform.system() == "Darwin":
         return "same" if digest(python) == state["interpreter_sha256"] else "changed"
     try:
