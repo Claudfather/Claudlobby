@@ -9,7 +9,7 @@ rewrote, so the raw-body comparison read every multi-line / tabbed dispatch as
 ALTERED though fully delivered. These pin the four verdicts on a seeded plane,
 the fold's guard (altered needs a wire proof) and destination match (F3), the
 TRUNCATED-vs-ALTERED boundary (`<`, not `<=`/`!=`), and the view's story-first
-phrasing (DELIVERED -> "confirmed by the receiver", TRUNCATED -> loud "ARRIVED
+phrasing (DELIVERED -> "Delivered", TRUNCATED -> loud "ARRIVED
 SHORT by N bytes", UNCONFIRMED -> "sent, not yet confirmed").
 """
 
@@ -234,7 +234,7 @@ def _channel(root):
 def test_view_renders_each_delivery_verdict_in_plain_language(tmp_path):
     _seed(tmp_path)
     msgs = _channel(tmp_path)
-    assert msgs[_mid("1")]["delivery_state"] == "confirmed by the receiver"
+    assert msgs[_mid("1")]["delivery_state"] == "Delivered"
     assert msgs[_mid("2")]["delivery_state"] == "ARRIVED SHORT by 10 bytes"
     assert msgs[_mid("3")]["delivery_state"] == "sent, not yet confirmed"
     assert msgs[_mid("4")]["delivery_state"] == "ARRIVED ALTERED"
@@ -257,7 +257,7 @@ def test_view_excludes_the_received_row_from_the_display_tx(tmp_path):
     _seed(tmp_path)
     msgs = _channel(tmp_path)
     m1 = msgs[_mid("1")]
-    assert m1["delivery_state"] == "confirmed by the receiver"
+    assert m1["delivery_state"] == "Delivered"
     assert [t["event"] for t in m1["tx"]] == ["pane_submitted"]  # no 'received'
     assert all(t["event"] != "received" for t in m1["tx"])
 
@@ -364,7 +364,7 @@ def test_the_newest_typed_fact_that_carries_a_proof_is_read(tmp_path):
 def test_the_view_says_a_typed_send_submitted_later_was_confirmed(tmp_path):
     _seed_typed(tmp_path)
     msgs = _channel(tmp_path)
-    assert msgs[_mid("a")]["delivery_state"] == "confirmed by the receiver"
+    assert msgs[_mid("a")]["delivery_state"] == "Delivered"
     assert msgs[_mid("b")]["delivery_state"] == "ARRIVED ALTERED"
     assert msgs[_mid("c")]["delivery_state"] == "ARRIVED SHORT by 10 bytes"
     assert msgs[_mid("d")]["delivery_state"] is None

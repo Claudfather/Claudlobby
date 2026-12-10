@@ -489,9 +489,9 @@ test('only receiver delivery verdict confirms receipt; submission remains unconf
     assert.match(visible(html(t)), /Delivery to the lead is unconfirmed\./);
     assert.doesNotMatch(visible(html(t)), /The lead received/);
   }
-  const t = thread(); t.messages[0].delivery = 'delivered'; t.messages[0].delivery_state = 'confirmed by the receiver';
+  const t = thread(); t.messages[0].delivery = 'delivered'; t.messages[0].delivery_state = 'Delivered';
   assert.match(visible(html(t)), /The lead received this update request\./);
-  assert.match(html(t), /receipt confirmed by the receiver/);
+  assert.match(html(t), /receipt Delivered/);
 });
 
 test('failed transmission remains a visible failure and receiver proof takes precedence', () => {
@@ -687,9 +687,9 @@ test('mixed task history shows recorded acts without deriving work from nudge de
 
 test('task-linked chat receipt never implies assignment or work has started', () => {
   const t = thread(); Object.assign(t.messages[0], { message_class: 'chat', body: 'Ordinary <text>', body_words: 'Ordinary <text>',
-    delivery: 'delivered', delivery_state: 'confirmed by the receiver' });
+    delivery: 'delivered', delivery_state: 'Delivered' });
   const rendered = visible(html(t));
-  assert.match(rendered, /Ordinary &lt;text&gt;/); assert.match(rendered, /confirmed by the receiver/);
+  assert.match(rendered, /Ordinary &lt;text&gt;/); assert.match(rendered, /Delivered/);
   assert.doesNotMatch(rendered, /dispatched|working…|>delivered</);
   t.task_events = [{ event: 'accepted' }, { event: 'progress' }, { event: 'completed' }];
   assert.match(visible(html(t)), /Task history:.*accepted.*progress.*completed/);
@@ -709,9 +709,9 @@ test('captured parent-only answer on a queued task never invents dispatch or wor
   assert.doesNotMatch(rendered, /t-ladder|dispatched|working…|>delivered</);
   // A later receipt proves this answer only, even if the thread is stamped delivered.
   t.delivered = true; t.messages[0].delivery = 'delivered';
-  t.messages[0].delivery_state = 'confirmed by the receiver';
+  t.messages[0].delivery_state = 'Delivered';
   rendered = visible(html(t));
-  assert.match(rendered, /confirmed by the receiver/);
+  assert.match(rendered, /Delivered/);
   assert.doesNotMatch(rendered, /t-ladder|dispatched|working…|>delivered</);
 });
 
@@ -720,13 +720,13 @@ test('task-linked messages without a task dispatch render only recorded task his
     const t = thread(); t.task_events = [];
     Object.assign(t.messages[0], { message_class, command_type: 'query',
       body: 'Recorded conversation', body_words: 'Recorded conversation',
-      delivery: 'delivered', delivery_state: 'confirmed by the receiver' });
+      delivery: 'delivered', delivery_state: 'Delivered' });
     assert.doesNotMatch(visible(html(t)), /t-ladder|dispatched|working…|>delivered</, message_class);
     t.task_events = [{ event: 'accepted' }, { event: 'progress' }, { event: 'completed' }];
     t.terminal = 'completed';
     const rendered = visible(html(t));
     assert.match(rendered, /Task history:.*accepted.*progress.*completed/, message_class);
-    assert.match(rendered, /confirmed by the receiver/, message_class);
+    assert.match(rendered, /Delivered/, message_class);
     assert.doesNotMatch(rendered, /dispatched|working…|>delivered</, message_class);
   }
 });
@@ -735,7 +735,7 @@ test('ordinary task dispatch preserves its ladder alongside a recent answer', ()
   const t = thread();
   Object.assign(t.messages[0], { command_type: 'task', assignment_id: `asg_${'3'.repeat(32)}`,
     body: 'Do the assigned work', body_words: 'Do the assigned work',
-    delivery: 'delivered', delivery_state: 'confirmed by the receiver' });
+    delivery: 'delivered', delivery_state: 'Delivered' });
   t.messages.push({ ...t.messages[0], msg_id: `msg_${'4'.repeat(32)}`, message_class: 'answer',
     command_type: null, body: 'Reply only', body_words: 'Reply only', tx: [] });
   t.task_events = [{ event: 'accepted' }, { event: 'progress' }];
@@ -757,13 +757,13 @@ test('a received reply cannot confirm an unconfirmed task dispatch', () => {
     delivery: 'unconfirmed', delivery_state: 'delivery unconfirmed' });
   t.messages.push({ ...t.messages[0], msg_id: `msg_${'4'.repeat(32)}`, message_class: 'answer',
     command_type: null, body: 'Received reply', body_words: 'Received reply',
-    delivery: 'delivered', delivery_state: 'confirmed by the receiver',
+    delivery: 'delivered', delivery_state: 'Delivered',
     tx: [{ event: 'pane_submitted', activated: true, carrier: 'tmux', attempt_no: 1 }] });
   assert.equal(t.delivered, true); // Aggregate thread delivery belongs to the reply.
   const rendered = visible(html(t));
   assert.match(rendered, />dispatched</);
   assert.match(rendered, /delivery unconfirmed/);
-  assert.match(rendered, /Received reply.*confirmed by the receiver/s);
+  assert.match(rendered, /Received reply.*Delivered/s);
   assert.doesNotMatch(rendered, />delivered<|working…/);
   t.task_events = [{ event: 'accepted' }, { event: 'progress' }];
   assert.match(visible(html(t)), />accepted<.*>progress</s);
@@ -775,7 +775,7 @@ test('confirmed task dispatch without recorded work never claims working', () =>
   const t = thread(); t.task_events = [];
   Object.assign(t.messages[0], { command_type: 'task', assignment_id: `asg_${'3'.repeat(32)}`,
     body: 'Do the assigned work', body_words: 'Do the assigned work',
-    delivery: 'delivered', delivery_state: 'confirmed by the receiver' });
+    delivery: 'delivered', delivery_state: 'Delivered' });
   const rendered = visible(html(t));
   assert.match(rendered, />dispatched<.*>delivered</s);
   assert.doesNotMatch(rendered, /working…|>accepted<|>progress</);
