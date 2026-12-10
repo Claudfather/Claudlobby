@@ -489,7 +489,7 @@ _ACTIVATION_SET = frozenset(ACTIVATION_TX_EVENTS)
 # names it. TRUNCATED is loud and quantified; a message with no verdict (None —
 # nothing was submitted to a pane) shows no delivery line at all.
 _DELIVERY_PHRASE = {
-    "delivered": "confirmed by the receiver",
+    "delivered": "Delivered",
     "unconfirmed": "sent, not yet confirmed",
     "altered": "ARRIVED ALTERED",
 }
