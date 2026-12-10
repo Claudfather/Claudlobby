@@ -147,6 +147,18 @@ bot_tmux() {
                 return 1
             fi
             ;;
+        display-message)
+            # #3301: the copy-mode look, "#{pane_in_mode} #{session_attached}",
+            # then (after a cancel) "#{pane_in_mode}" alone. Each call pops the
+            # next answer of DISPLAY_ANSWERS (a line "<mode> <attached>"); an
+            # exhausted list answers "0 0", a pane in no mode with no client.
+            local answer
+            answer=$(head -1 "$DISPLAY_SCRIPT" 2>/dev/null || true)
+            [ -n "$answer" ] || answer="0 0"
+            tail -n +2 "$DISPLAY_SCRIPT" > "$DISPLAY_SCRIPT.tmp" 2>/dev/null && mv "$DISPLAY_SCRIPT.tmp" "$DISPLAY_SCRIPT"
+            printf 'display\n' >> "$ORDER_LOG"
+            if [ "${*: -1}" = '#{pane_in_mode}' ]; then printf '%s\n' "${answer%% *}"; else printf '%s\n' "$answer"; fi
+            ;;
         capture-pane)
             local remaining fixture
             # FAIL_LOCKED_CAPTURE=1: the capture under the send lock fails, as
@@ -182,8 +194,10 @@ bot_tmux() {
 
 # _send_prep <fixture...>: a clean slate for one send (empty logs and chunk
 # dir) and the frames the stub's captures return, in order.
+DISPLAY_SCRIPT="$TMPD/display-answers"
 _send_prep() {
     rm -f "$TMPD/last-ready"
+    printf '%s' "${DISPLAY_ANSWERS:-}" > "$DISPLAY_SCRIPT"
     : > "$SENT_LOG"; : > "$ORDER_LOG"; : > "$RAW_LOG"
     rm -f "$CHUNK_DIR"/*; CHUNK_N=0
     printf '%s\n' "$@" > "$PANE_SCRIPT"
@@ -1383,6 +1397,74 @@ r=$(grep -cF 'pane_send: recipient-unreadable; no payload or Enter was sent' "$S
 assert_eq "the unreadable refusal says that nothing was sent" "1" "$r"
 r=$(export FAIL_LOCKED_CAPTURE=1; run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD'))
 assert_eq "without the flag, an unreadable capture is typed past as before" "2 0" "$r"
+
+echo "=== a pane in tmux copy mode takes no keystroke from a send (#3301) ==="
+# Copy mode gives every key to the copy-mode key table, so a payload or an Enter
+# sent into one is lost. The look is "#{pane_in_mode} #{session_attached}": a pane
+# in a mode with a client attached is refused (someone may be reading it); with no
+# client the send cancels the mode with `send-keys -X cancel`, reads again, and
+# goes on only when the pane left it.
+CM_PAYLOAD='copy mode probe payload'
+r=$(export DISPLAY_ANSWERS=$'1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "copy mode with a client attached: no key of any kind, definite refusal" "0 4" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the copy-mode refusal says that nothing was sent" "1" "$r"
+r=$(wc -l < "$RAW_LOG" | tr -d ' ')
+assert_eq "the refusal sent no send-keys at all" "0" "$r"
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD") >/dev/null; count_events '"reason": ?"recipient-copy-mode"')
+assert_eq "the copy-mode refusal is recorded as a send_miss" "1" "$r"
+
+r=$(export DISPLAY_ANSWERS=$'1 0\n0'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "copy mode, no client: cancelled, then the payload and the Enter go" "3 0" "$r"
+r=$(grep -c -e '-X cancel' "$SENT_LOG" || true)
+assert_eq "exactly one cancel was sent" "1" "$r"
+r=$(head -1 "$SENT_LOG")
+assert_eq "the cancel is the first key sent" "-X cancel" "$r"
+
+r=$(export DISPLAY_ANSWERS=$'0 0\n1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "copy mode entered after the typing, client attached: payload typed, no Enter" "1 3" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "no Enter was pressed" "0" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; payload typed, Enter not pressed' "$SEND_ERR" || true)
+assert_eq "the unsubmitted line names the reason" "1" "$r"
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'0 0\n1 1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD") >/dev/null; count_events '"event": ?"send_unsubmitted".*"reason": ?"recipient-copy-mode"')
+assert_eq "the Enter kept back is recorded as send_unsubmitted with the reason" "1" "$r"
+
+r=$(export DISPLAY_ANSWERS=$'1 0\n1'; run_send_rc "$CM_PAYLOAD" $(sent_frames "$CM_PAYLOAD"))
+assert_eq "a cancel that leaves the pane in its mode: one cancel, no payload, definite refusal" "1 4" "$r"
+r=$(grep -cF 'pane_send: recipient-mode-not-left; no payload or Enter was sent' "$SEND_ERR" || true)
+assert_eq "the refusal names the mode that stayed" "1" "$r"
+r=$(grep -cF "$CM_PAYLOAD" "$SENT_LOG" || true)
+assert_eq "the payload was not typed" "0" "$r"
+
+# H5: the pane enters copy mode after the first Enter did not clear the box. The
+# looks read "0 0" before typing and before the first Enter, "1 1" before the retry.
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'0 0\n0 0\n1 1'; run_send_rc '/claudna:session resume --auto' $(stuck_then_gone "$FIXTURES/input-stuck-literal.txt"))
+assert_eq "copy mode before a retry Enter: the first Enter only, no submit (rc 3)" "2 3" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "copy mode before a retry Enter: exactly one Enter was sent" "1" "$r"
+r=$(grep -cF 'pane_send: recipient-copy-mode; payload typed, Enter not pressed' "$SEND_ERR" || true)
+assert_eq "copy mode before a retry Enter: the line names the reason" "1" "$r"
+r=$(count_events '"event": ?"send_unsubmitted".*"reason": ?"recipient-copy-mode"')
+assert_eq "copy mode before a retry Enter: one send_unsubmitted with the reason" "1" "$r"
+r=$(count_events '"event": ?"send_retry"')
+assert_eq "copy mode before a retry Enter: no send_retry event" "0" "$r"
+
+# H6: the box never drew, then drew empty; the pane is in copy mode when the one
+# resend is due. The looks read "0 0" before typing, "1 1" before the resend.
+cap_reset
+r=$(export DISPLAY_ANSWERS=$'0 0\n1 1'; run_send_rc 'LOSTPAYLOAD860' \
+    $(rep "$PANE_READY_TICKS" "$FIXTURES/predraw-empty.txt") "$FIXTURES/idle-prompt.txt")
+assert_eq "copy mode before the resend: no resend and no Enter, not submitted (rc 3)" "1 3" "$r"
+r=$(grep -c '^LOSTPAYLOAD860$' "$SENT_LOG" || true)
+assert_eq "copy mode before the resend: the payload was typed once only" "1" "$r"
+r=$(grep -cx 'Enter' "$SENT_LOG" || true)
+assert_eq "copy mode before the resend: no Enter was pressed" "0" "$r"
+r=$(count_events '"event": ?"send_blind_recovered"')
+assert_eq "copy mode before the resend: no send_blind_recovered event" "0" "$r"
 
 echo "=== $PASS/$TOTAL passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
