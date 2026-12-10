@@ -616,7 +616,9 @@ def test_candidate_initial_and_added_bindings_allow_but_removal_refuses():
     candidate = {"installation": "/install", "data_root": "/root", "units": [item]}
     services.validate_candidate_consumers(None, candidate, "Linux")
     services.validate_candidate_consumers({**candidate, "units": []}, candidate, "Linux")
-    with pytest.raises(UpdateError, match="removal is unsupported"):
+    # The refusal names each removed unit and the likeliest cause (2026-12-10).
+    with pytest.raises(UpdateError, match="removal is unsupported in this update: example.service; .*"
+                                          "CLAUDLOBBY_HOST_SYSTEM_YAML does not name that file"):
         services.validate_candidate_consumers(candidate, {**candidate, "units": []}, "Linux")
 
 

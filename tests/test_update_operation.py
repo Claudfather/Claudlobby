@@ -1167,8 +1167,11 @@ def _recorded_source(case, tmp_path, *, at=None):
     return later, path.read_bytes()
 
 
-def _as_the_script_runs(case, monkeypatch, *argv, without=()):
-    """`host update <argv>` in the update actions' environment, through the launcher's update route."""
+def _as_the_script_runs(case, monkeypatch, *argv, without=(), launched=False):
+    """`host update <argv>` in the update actions' environment, through the launcher's update route.
+
+    `launched`: the environment the stable launcher hands the updater, built from that one.
+    """
     import contextlib
     import io
     import json as _json
@@ -1176,6 +1179,8 @@ def _as_the_script_runs(case, monkeypatch, *argv, without=()):
     environment = _script().update_environment(case.home)
     for key in without:
         environment.pop(key)
+    if launched:
+        environment = launcher._launch_environment(case.installation, environment)
     arguments = ["--root", str(case.root), "host", "update", *argv]
     output = io.StringIO()
     with monkeypatch.context() as patch:
@@ -1322,6 +1327,132 @@ def test_the_update_renders_this_computers_settings_through_the_built_environmen
     record = read_update(case.installation)
     assert (record["target"], record["phase"], record["maintenance"]) == (later, "prepare", False)
     assert record.get("job_dispatch") is None and case.installation.preflight() == case.target
+
+
+SETTINGS = ("CLAUDLOBBY_HOST_SYSTEM_YAML",)
+
+
+def _refused_without_settings(tmp_path, monkeypatch):
+    """A started computer whose update to a later revision was refused at prepare, its settings unnamed."""
+    from claudlobby.git_update import read_update
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner="on", home=tmp_path / "account")
+    case.start()
+    later, _ = _recorded_source(case, tmp_path)
+    with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}; "
+                                          ".*CLAUDLOBBY_HOST_SYSTEM_YAML does not name that file"):
+        _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
+    refused = read_update(case.installation)
+    assert (refused["target"], refused["phase"], refused["finalized"]) == (later, "prepare", False)
+    assert refused["candidate_render"] and refused.get("job_dispatch") is None
+    return case, later, refused
+
+
+def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, monkeypatch):
+    """A prepare refusal before consent does not replay its stale render for good (2026-12-10).
+
+    Continuing with the cause unfixed renders again and refuses the same way; a
+    different target still waits for this one; continuing with the settings named
+    renders afresh and finishes the same request.
+    """
+    from claudlobby.git_update import read_update
+    case, later, refused = _refused_without_settings(tmp_path, monkeypatch)
+    case.trace.clear()
+    with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}"):
+        _as_the_script_runs(case, monkeypatch, "continue", without=SETTINGS)
+    assert case.trace == ["authorize", "retire-render", "render", "prepare"]
+    again = read_update(case.installation)
+    assert again["request_id"] == refused["request_id"] and again["candidate_render"] == refused["candidate_render"]
+    assert "render_retirement" not in again
+    with pytest.raises(UpdateError, match="continue the existing frozen target"):
+        _as_the_script_runs(case, monkeypatch, "apply", case.add_target())
+    case.trace.clear()
+    code, continued = _as_the_script_runs(case, monkeypatch, "continue")
+    assert code == 0 and continued["job"] == {"dispatch": "started"}
+    assert case.trace[:4] == ["authorize", "retire-render", "render", "prepare"]
+    record = continued["update"]
+    assert (record["request_id"], record["target"], record["phase"]) == (refused["request_id"], later, "quiesce")
+    assert record["config_fingerprint"] != refused["candidate_render"] and LASTING in record["consumers"]
+    finished = case.run_job()
+    assert finished["phase"] == "done" and finished["health_errors"] == {} and LASTING in finished["consumers"]
+    assert case.installation.preflight() == later
+
+
+@pytest.mark.parametrize("held", ["finalized", "dispatched", "bound"])
+def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, monkeypatch, held):
+    """Once finalized, dispatched or bound to its job, a refused operation never re-renders."""
+    from claudlobby import update_entry
+    from claudlobby.git_update import UpdateStore, read_update, unconsented_candidate
+    case, _, refused = _refused_without_settings(tmp_path, monkeypatch)
+    with UpdateStore(case.installation) as store:
+        record = store.load()
+        if held == "finalized":
+            store.finalize_prepare(config_fingerprint=record["candidate_render"], scope={})
+        else:
+            record.update({"job_dispatch": {"state": "pending", "attempt": 1}} if held == "dispatched"
+                          else {"updater_job": {}})
+            store.save(record)
+        assert not unconsented_candidate(store.load())
+        with pytest.raises(UpdateError, match="candidate render has consent or effects; retained"):
+            update_entry._retire_unconsented_render(store)
+    render = case.root / "state/update-work/render"
+    manifest = (render / "render.json").read_bytes()
+    case.trace.clear()
+    # The cause is fixed, but this render is the operation's: it is never replaced.
+    with pytest.raises(UpdateError, match="removal is unsupported"):
+        _as_the_script_runs(case, monkeypatch, "continue")
+    assert "retire-render" not in case.trace and "render" not in case.trace
+    assert (render / "render.json").read_bytes() == manifest
+    assert read_update(case.installation)["candidate_render"] == refused["candidate_render"]
+
+
+def test_retiring_an_unconsented_render_keeps_unknown_scratch_and_finds_an_unnamed_render(tmp_path, monkeypatch):
+    """Only the operation's own render files go; one the record never named is still its own target's."""
+    from claudlobby import update_entry
+    from claudlobby.git_update import UpdateStore, read_update
+    case, _, refused = _refused_without_settings(tmp_path, monkeypatch)
+    render = case.root / "state/update-work/render"
+    (render / "scratch").write_text("not the render's\n")
+    with UpdateStore(case.installation) as store:
+        with pytest.raises(UpdateError, match="candidate render includes unknown scratch; retained"):
+            update_entry._retire_unconsented_render(store)
+        assert (render / "render.json").is_file() and store.load()["candidate_render"]
+        (render / "scratch").unlink()
+        # The render stage stopped after writing the render, before the record named it.
+        record = store.load()
+        record.pop("candidate_render")
+        store.save(record)
+        update_entry._retire_unconsented_render(store)
+        assert not render.exists()
+    retired = read_update(case.installation)
+    assert retired["request_id"] == refused["request_id"] and retired["finalized"] is False
+    assert "candidate_render" not in retired and "render_retirement" not in retired
+
+
+def test_the_launcher_names_its_browser_familys_host_policy(tmp_path, monkeypatch):
+    """An operator shell names no host policy; a browser-set-up installation's launcher does (2026-12-10).
+
+    The family is this account's, derived as the preparation script derives it.
+    An explicit variable wins, and any other layout gets nothing. Through it, the
+    update the shell asks for keeps the lasting service its policy arms.
+    """
+    from claudlobby import installation as launcher
+    from tests.no_team_start import Case
+    home = tmp_path / "account"
+    case = Case(tmp_path, monkeypatch, owner="on", home=home)
+    policy = home / ".local/share/claudlobby-browser/host-policy/system.yaml"
+    monkeypatch.setattr(launcher, "_account_home", lambda: home)
+    assert launcher._launch_environment(case.installation, {})[SETTINGS[0]] == str(policy)
+    explicit = {SETTINGS[0]: str(tmp_path / "elsewhere.yaml")}
+    assert launcher._launch_environment(case.installation, explicit)[SETTINGS[0]] == explicit[SETTINGS[0]]
+    monkeypatch.setattr(launcher, "_account_home", lambda: tmp_path / "another-account")
+    assert SETTINGS[0] not in launcher._launch_environment(case.installation, {})
+    monkeypatch.setattr(launcher, "_account_home", lambda: home)
+    case.start()
+    later, _ = _recorded_source(case, tmp_path)
+    code, dispatched = _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS, launched=True)
+    assert code == 0 and dispatched["job"] == {"dispatch": "started"}
+    assert LASTING in dispatched["update"]["consumers"]
 
 
 @pytest.mark.parametrize("kind", ["update", "start"])
