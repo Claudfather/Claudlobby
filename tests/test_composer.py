@@ -97,7 +97,20 @@ class TestRevenueWebAppCandidate:
             assert "check its current scope immediately before acting" in instructions
         assert bot.channels == []
         assert not bot.remote_control
-        assert bot.permission_mode == "default"
+        # Unattended bots must not stop on approval prompts nobody can see.
+        assert bot.permission_mode == "auto"
+        assert "--permission-mode auto" in conf
+        assert "--permission-mode default" not in conf
+        assert settings["skipAutoPermissionPrompt"] is True
+        assert settings["skillOverrides"]["auto-mode-setup"] == "off"
+        # Auto mode must not widen what is denied: the workers keep exactly the
+        # sudo-family deny, the lead has none, and nothing turns auto mode off
+        # or picks another mode from settings.
+        assert sorted(_sudo_rules(settings["permissions"]["deny"])) == (
+            [] if bot_id == "lead" else _SUDO_RULES
+        )
+        assert "disableAutoMode" not in settings["permissions"]
+        assert "defaultMode" not in settings["permissions"]
         assert not bot.dangerously_skip_permissions
         assert "--dangerously-skip-permissions" not in conf
         assert "--remote-control" not in conf

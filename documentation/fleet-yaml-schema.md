@@ -904,7 +904,7 @@ Valid values:
 | `"bypassPermissions"` | Skip all permission prompts (equivalent to `dangerously_skip_permissions: true`) |
 | `"plan"` | Plan mode — read-only exploration, no writes |
 | `"dontAsk"` | Skip tool calls that would require permission instead of prompting |
-| `"auto"` | Auto-approve safe operations, prompt for risky ones |
+| `"auto"` | A classifier approves or blocks each call the deny rules and the narrow allow rules leave open (broad allow rules are set aside), and a block is reported to Claude. Some cases still prompt, and a session that cannot use auto mode starts in the prompting mode: see [Auto mode behaviors](decisions/permissions-model.md#headless-mode-behavior) |
 
 Can be set in `defaults:` to apply fleet-wide; bot-level overrides.
 
