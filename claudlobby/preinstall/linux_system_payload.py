@@ -47,7 +47,8 @@ TTL = 600
 RECORD_BUDGET = LIMIT // 4
 MANAGER_POLLS = 20
 SEEDS = ("git", "python3-venv", "ca-certificates", "tmux", "jq")
-NATIVE_VERSION = "1.104.7-tfb3b9b296-g0651cc45e"  # static official ELF stamp, not native proof
+# Admitted Tailscale releases: native_versions (plane/native_versions.py, sealed into
+# this artifact as its own module). The stamp is a compatibility gate, not native proof.
 SOCKET = "/var/run/tailscale/tailscaled.sock"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C",
        "DEBIAN_FRONTEND": "noninteractive"}
@@ -96,6 +97,14 @@ class Refusal(Exception):
 def require(ok, code):
     if not ok:
         raise Refusal(code)
+
+
+class VersionRefusal(Refusal):
+    # native_version_unqualified with the validated tokens a client shows: the
+    # release found and the minimum, never the daemon's own text.
+    def __init__(self, stamp):
+        super().__init__("native_version_unqualified")
+        self.detail = native_versions.refusal(stamp)
 
 
 def canonical(value):
@@ -458,7 +467,8 @@ def binding(selection, api, planned=False):
             and status.get("TUN") is True and status.get("Self", {}).get("PublicKey") == selection["node_key"]
             and profile.get("ID") == selection["profile_id"], "node_or_profile_changed")
     version = status.get("Version", "")
-    require(version == NATIVE_VERSION, "native_version_unqualified")
+    if not native_versions.qualified(version):
+        raise VersionRefusal(version)
     dns = status["Self"].get("DNSName", "").rstrip(".")
     require(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,240}[a-z0-9])?\.ts\.net", dns), "native_dns_unavailable")
     require(dns in (status.get("CertDomains") or []), "native_https_capability_required")
@@ -1311,9 +1321,11 @@ def observe(record, api):
 
 
 def continuity(value):
-    # Account, node, profile, DNS name, version and machine: what a daemon
-    # restart leaves as it was.
-    return {key: item for key, item in value.items() if key != "daemon"} if type(value) is dict else value
+    # Account, node, profile, DNS name and machine: what a daemon restart, an
+    # automatic Tailscale update among them, leaves as it was. binding() still
+    # admits only a qualified release.
+    return ({key: item for key, item in value.items() if key not in ("daemon", "version")}
+            if type(value) is dict else value)
 
 
 def reconcile(record, api):
@@ -1639,7 +1651,10 @@ def main():
         sys.stdout.buffer.write(raw + b"\n"); return 0
     except (Refusal, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, http.client.HTTPException) as exc:
         code = exc.code if isinstance(exc, Refusal) else "inspection_unavailable"
-        sys.stdout.buffer.write(canonical({"schema_version": 1, "state": "refused", "code": code}) + b"\n")
+        answer = {"schema_version": 1, "state": "refused", "code": code}
+        if isinstance(exc, VersionRefusal):
+            answer.update(exc.detail)  # found and minimum, both validated tokens
+        sys.stdout.buffer.write(canonical(answer) + b"\n")
         return 4
 
 

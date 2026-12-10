@@ -60,7 +60,7 @@ def test_publish_and_remove_via_original_receipts(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", files)
     dns = "owner.fixture.ts.net"
     node = {
-        "Version": pf._NATIVE_VERSION,
+        "Version": "1.104.7-tfb3b9b296-g0651cc45e",
         "BackendState": "Running",
         "TUN": True,
         "Self": {

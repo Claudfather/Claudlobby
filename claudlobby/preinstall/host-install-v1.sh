@@ -1469,12 +1469,72 @@ def dispatched(result, request_id=None, target=None):
 # import it, so its predicate is copied below byte for byte; tests hold the copy to
 # the original and run both on the same cases. The read writes nothing and never
 # refuses: anything it cannot read answers unknown.
-NATIVE_VERSION = "1.104.7-tfb3b9b296-g0651cc45e"  # linux-system-v1.sh NATIVE_VERSION
 TAILSCALE_SOCKET = "/var/run/tailscale/tailscaled.sock"  # linux-system-v1.sh SOCKET
 LOCAL_API_LIMIT = 262144  # linux-system-v1.sh LIMIT
 DNS_NAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,240}[a-z0-9])?\.ts\.net")  # linux-system-v1.sh binding
 # The longest the read takes, and it ends 5 s before the action's own budget.
 INGRESS_SECONDS = 4
+
+# The Tailscale releases the root card admits: claudlobby/plane/native_versions.py,
+# the one source, embedded here by pack_linux_system.py (never edited by hand; a
+# test holds it to that file). It runs in a namespace of its own, like the predicate.
+_NATIVE_VERSIONS_SOURCE = r'''
+# BEGIN PLANE NATIVE VERSIONS
+"""Which official Tailscale releases setup admits: the one source of truth.
+
+An official build reports its version (LocalAPI status `Version`) as
+<major>.<minor>.<patch>-t<hash>-g<hash>. Setup admits a well-formed official
+stamp at or above MINIMUM, the oldest release qualified against what setup
+reads and writes (LocalAPI status, profiles/current, and serve-config with its
+ETag). The stamp is a compatibility gate, not proof of the daemon: its identity,
+the LocalAPI allow-list, the answer shapes and the serve-config ETag
+compare-and-set are checked separately and fail closed with their own codes. A
+weekly CI canary (.github/workflows/tailscale-canary.yml) installs the newest
+stable release and checks it through these readers against the real daemon.
+
+Three readers carry these exact bytes, so the file imports only re: the sealed
+root SYSTEM artifact (pack_linux_system.py seals it as its own module), the
+installed workspace entry preflight, and host-install-v1.sh, which embeds it
+between fixed markers (pack_linux_system.py refreshes that block and a test
+holds it to this file).
+"""
+import re
+
+MINIMUM = (1, 104, 7)
+_PART = r"(0|[1-9][0-9]{0,3})"
+_STAMP = re.compile(_PART + r"\." + _PART + r"\." + _PART + r"-t[0-9a-f]{9,40}-g[0-9a-f]{9,40}")
+
+
+def release(stamp):
+    """(major, minor, patch) of a well-formed official build stamp, else None."""
+    if type(stamp) is not str:
+        return None
+    match = _STAMP.fullmatch(stamp)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def qualified(stamp):
+    """True only for a well-formed official build stamp at or above MINIMUM."""
+    found = release(stamp)
+    return found is not None and found >= MINIMUM
+
+
+def refusal(stamp):
+    """The validated tokens a native_version_unqualified answer carries: the
+    release found (or unrecognized, for anything not an official stamp) and the
+    minimum. Neither ever repeats the daemon's own text."""
+    found = release(stamp)
+    return {"found": "unrecognized" if found is None else ".".join(str(part) for part in found),
+            "minimum": ".".join(str(part) for part in MINIMUM)}
+# END PLANE NATIVE VERSIONS
+'''
+
+
+def _native_versions():
+    namespace = {"__name__": "_claudlobby_fixed_native_versions"}
+    exec(compile(_NATIVE_VERSIONS_SOURCE, "<plane native versions>", "exec"), namespace)
+    return namespace
+
 
 _SERVE_PREDICATE_SOURCE = r'''
 # BEGIN LINUX SYSTEM SERVE PREDICATE
@@ -1647,7 +1707,7 @@ def ingress(node_key, home, uid, deadline):
     try:
         if platform.system() != "Linux":
             return "unknown"
-        predicate = _serve_predicate()
+        predicate, versions = _serve_predicate(), _native_versions()
         def read(endpoint):
             raw = tailscale_get(endpoint, end)
             return predicate["decode"](raw) if raw else None
@@ -1661,7 +1721,9 @@ def ingress(node_key, home, uid, deadline):
                 or domains is not None and not isinstance(domains, list)):
             return "unknown"
         dns = name.rstrip(".")
-        if (state != "Running" or tun is not True or version != NATIVE_VERSION or key != node_key
+        # Any release the card admits reads alike, so an automatic Tailscale update
+        # at or above the minimum leaves an exact route exact.
+        if (state != "Running" or tun is not True or not versions["qualified"](version) or key != node_key
                 or not DNS_NAME.fullmatch(dns) or dns not in (domains or [])):
             return "differs"
         before = read("serve-config")

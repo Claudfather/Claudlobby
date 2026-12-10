@@ -14,6 +14,8 @@ from tests.conftest import constructed_env
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "claudlobby/preinstall/linux-system-v1.sh"
 SOURCE = ROOT / "claudlobby/preinstall/linux_system_payload.py"
+# The official build stamp of the minimum release (plane/native_versions.py MINIMUM).
+STAMP = "1.104.7-tfb3b9b296-g0651cc45e"
 
 
 def payload():
@@ -532,10 +534,65 @@ def test_native_binding_rechecks_selected_account_node_profile_and_daemon(monkey
         with pytest.raises(module.Refusal): module.binding(selection(), api)
     with pytest.raises(module.Refusal):
         module.binding({**selection(), "uid": 1002}, API())
-    for version in ("1.104.7", "1.105.0", "1.104.7-tfb3b9b296-g0651cc45e-dev", "1.104.7-tcbc74fe48"):
+    # Any well-formed official build at or above the minimum is admitted; the
+    # version is retained in the binding as the daemon reported it.
+    for version in (STAMP, "1.104.8-t1a2b3c4d5-g6e7f8a9b0", "1.106.4-t1a2b3c4d5-g6e7f8a9b0",
+                    "2.0.0-t1a2b3c4d5e6f-g6e7f8a9b0c1d"):
+        api = API(); api.version = version
+        assert module.binding(selection(), api)["version"] == version
+    refused = {"1.104.7": "unrecognized", "1.105.0": "unrecognized", "1.104.7-tfb3b9b296-g0651cc45e-dev": "unrecognized",
+               "1.104.7-tcbc74fe48": "unrecognized", "1.104.7-TFB3B9B296-G0651CC45E": "unrecognized",
+               "01.104.7-tfb3b9b296-g0651cc45e": "unrecognized", "1.104.7-tfb3b9b2-g0651cc45e": "unrecognized",
+               "1.104.7-tfb3b9b296-g0651cc45e\n": "unrecognized", "": "unrecognized", "1.104.6-tfb3b9b296-g0651cc45e": "1.104.6",
+               "1.98.0-t1a2b3c4d5-g6e7f8a9b0": "1.98.0", "0.200.0-t1a2b3c4d5-g6e7f8a9b0": "0.200.0"}
+    for version, found in refused.items():
         api = API(); api.version = version
         with pytest.raises(module.Refusal) as error: module.binding(selection(), api)
         assert error.value.code == "native_version_unqualified"
+        assert error.value.detail == {"found": found, "minimum": "1.104.7"}
+    for version in (None, 1104, ["1.106.4-t1a2b3c4d5-g6e7f8a9b0"]):
+        api = API(); api.version = version
+        with pytest.raises(module.Refusal) as error: module.binding(selection(), api)
+        assert error.value.detail == {"found": "unrecognized", "minimum": "1.104.7"}
+
+
+def test_an_unqualified_release_is_refused_with_validated_tokens(monkeypatch, capsys):
+    """The structured answer names the release found and the minimum, both tokens,
+    and never the daemon's own text."""
+    module = payload()
+    def refuse(verb, value, source, api):
+        raise module.VersionRefusal("1.98.0-t1a2b3c4d5-g6e7f8a9b0")
+    monkeypatch.setattr(module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(module, "read_request", lambda verb: request())
+    monkeypatch.setattr(module, "execute", refuse)
+    monkeypatch.setattr(module.sys, "argv", ["leaf", "inspect", "/fixture/bundle.sh"])
+    assert module.main() == 4
+    answer = json.loads(capsys.readouterr().out)
+    assert answer == {"schema_version": 1, "state": "refused", "code": "native_version_unqualified",
+                      "found": "1.98.0", "minimum": "1.104.7"}
+    assert all(module.TOKEN.fullmatch(answer[key]) for key in ("found", "minimum"))
+    def hostile(verb, value, source, api):
+        raise module.VersionRefusal('1.200.0"><script>')
+    monkeypatch.setattr(module, "execute", hostile)
+    assert module.main() == 4
+    assert json.loads(capsys.readouterr().out)["found"] == "unrecognized"
+    # Every other refusal keeps its three keys.
+    def other(verb, value, source, api):
+        raise module.Refusal("node_or_profile_changed")
+    monkeypatch.setattr(module, "execute", other)
+    assert module.main() == 4
+    assert json.loads(capsys.readouterr().out) == {"schema_version": 1, "state": "refused",
+                                                   "code": "node_or_profile_changed"}
+
+
+def test_reconcile_continuity_survives_a_tailscale_update():
+    """A daemon restart, an automatic update among them, leaves the context as it was."""
+    module = payload()
+    before = {"selection": selection(), "dns": DNS, "version": STAMP, "profile_digest": "e" * 64,
+              "daemon": {"pid": 1}, "machine": "9" * 64}
+    after = {**before, "version": "1.106.4-t1a2b3c4d5-g6e7f8a9b0", "daemon": {"pid": 2}}
+    assert module.continuity(before) == module.continuity(after)
+    assert module.continuity(before) != module.continuity({**after, "dns": "other.example.ts.net"})
 
 
 @pytest.mark.parametrize("mutation", ["trailing", "duplicate", "noncanonical", "float", "oversize", "multi", "nonascii"])
@@ -1035,7 +1092,7 @@ def test_other_accounts_proposals_match_the_golden_copy(monkeypatch, kind):
     """Byte for byte what the leaf proposed for them before the team account."""
     module = payload()
     native_root(module, monkeypatch)
-    api = Daemon(module.NATIVE_VERSION)
+    api = Daemon(STAMP)
     derived = module.derive_selection(minimal_selection(), api)
     assert module.canonical(derived).decode() == GOLDEN["selection"]
     assert module.canonical(module.inspect_plan(kind, derived, api)).decode() == GOLDEN["proposals"][kind]
@@ -1097,7 +1154,7 @@ class Computer:
         self.nss_uids, self.nss_gids = set(), set()  # ids NSS answers for beyond the files
         self.nodes, self.units, self.effects = {}, {}, []
         self.useradd_rc, self.apt_rc, self.made_shell = 0, 0, "/bin/bash"
-        self.daemon = Daemon(module.NATIVE_VERSION)
+        self.daemon = Daemon(STAMP)
         # The store and staged source first: native_root fences pathlib reads.
         store = tmp_path / "store"
         store.mkdir(mode=0o700)
@@ -2319,26 +2376,26 @@ def test_ingress_inspect_asks_for_the_relay_before_proposing(monkeypatch):
     def unavailable(uid, account, home):
         raise module.Refusal("relay_unavailable")
     monkeypatch.setattr(module, "relay_ready", unavailable)
-    derived = module.derive_selection(minimal_selection(), Daemon(module.NATIVE_VERSION))
+    derived = module.derive_selection(minimal_selection(), Daemon(STAMP))
     with pytest.raises(module.Refusal) as error:
-        module.inspect_plan("ingress", derived, Daemon(module.NATIVE_VERSION))
+        module.inspect_plan("ingress", derived, Daemon(STAMP))
     assert error.value.code == "relay_unavailable"
 
 
 def test_the_system_proposal_carries_the_relay_block_and_its_disclosure(monkeypatch):
     module = payload(); native_root(module, monkeypatch)
-    derived = module.derive_selection(minimal_selection(), Daemon(module.NATIVE_VERSION))
-    proposal = module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))
+    derived = module.derive_selection(minimal_selection(), Daemon(STAMP))
+    proposal = module.inspect_plan("system", derived, Daemon(STAMP))
     assert proposal["relay"]["state"] == "install" and len(proposal["relay"]["units"]) == 2
     assert proposal["disclosure"].endswith(module.RELAY_DISCLOSURE + " " + module.SETTLED_DISCLOSURE)
     assert "systemctl daemon-reload" in module.RELAY_DISCLOSURE
     monkeypatch.setattr(module, "relay_state", lambda uid, account, home: "present")
-    assert module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))["relay"]["state"] == "present"
+    assert module.inspect_plan("system", derived, Daemon(STAMP))["relay"]["state"] == "present"
     def custom(uid, account, home):
         raise module.Refusal("relay_custom")
     monkeypatch.setattr(module, "relay_state", custom)
     with pytest.raises(module.Refusal) as error:
-        module.inspect_plan("system", derived, Daemon(module.NATIVE_VERSION))
+        module.inspect_plan("system", derived, Daemon(STAMP))
     assert error.value.code == "relay_custom"
 
 
