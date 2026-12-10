@@ -97,6 +97,6 @@ Tracked, not built. Nothing here is a defect in a fleet that lacks it:
 ## References
 
 - Original plan (superseded, historical): EPIC #509 (children #510–#514, all closed); the plan document is in git history
-- Current follow-through: #1248 (open residuals #560, #562, #564, #745, #746)
+- Current follow-through: #745 (open: a rule for what a bot may write into a vault note). The other residuals under #1248 closed on 2026-12-10: #560 and #562 are done, and #564 and #746 wait until setup wires a vault for new teams.
 - Claudron roadmap: Claudfather/Claudron#14 · MCP contract: Claudfather/Claudron#17
 - Schema SSOT: `SCHEMA.md` at the Claudron repo root (their E1)

@@ -74,8 +74,10 @@ whole-deployment reads**, with separately approved per-fleet ordinary messages.
 It does not authenticate a browser. The internal
 `plane/owner_view.py:create_owner_app` factory exercises it with an explicitly
 injected verifier; no CLI command, environment flag or startup job enables
-that factory. The current runtime view is unchanged. This is bounded owner-access work
-related to #1623, not completion of that issue or permission to expose Plane.
+that factory. The current runtime view is unchanged. This is bounded owner-access work,
+not permission to expose Plane. #1623, where it began, is closed: remote reads now pass
+the owner server's identity gate (see "Private-socket owner server and source binding"
+below), and the raw `--host` bind is tracked in #1670.
 
 Explicit initialization requires the existing private `state/host-uid`, using
 `ids.read_host_uid` (also used by operation identity resolution). Reads never
