@@ -297,9 +297,12 @@ class ConfigPlanBuilder:
     def freeze(self, revision: str) -> RenderedConfiguration:
         """Freeze this operation's render without a permanent plan/release store.
 
-        Caller holds the current update lock and clears only completed owned
-        scratch before preparing a different operation. Existing pending bytes
-        are immutable; they are never replaced by a repeated preview.
+        Caller holds the current update lock and clears only owned scratch: a
+        completed operation's render before preparing a different operation,
+        or an unfinalized operation's candidate render that nothing consented
+        to before rendering it again (`update_entry._retire_unconsented_render`).
+        Otherwise existing pending bytes are immutable; a repeated render never
+        replaces them.
         """
         if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
             raise PlanError("render needs an exact Git revision")

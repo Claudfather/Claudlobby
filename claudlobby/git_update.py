@@ -1032,6 +1032,8 @@ def prepare_candidate_render(store, *, interpreter):
     record = store.load()
     if record is None or record["phase"] != "prepare" or record.get("finalized", True):
         raise UpdateError("candidate render requires the unfinalized frozen target")
+    if record.get("render_retirement") is not None:
+        raise UpdateError("an earlier candidate render's retirement is unfinished; continue the retained operation")
     if _head(store.installation) != record["before"]:
         raise UpdateError("candidate preparation requires the unchanged current checkout")
     store.prepare_dependencies(interpreter=interpreter)
@@ -1728,6 +1730,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         record = store.load()
         if record["phase"] == "prepare":
             if unconsented_candidate(record) and (record.get("candidate_render")
+                                                  or record.get("render_retirement") is not None
                                                   or os.path.lexists(store.work / "render")):
                 # Never replay a render nothing consented to: retire it, then render
                 # again from this computer's current inputs, same frozen target.

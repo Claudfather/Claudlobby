@@ -1340,7 +1340,7 @@ def _refused_without_settings(tmp_path, monkeypatch):
     case.start()
     later, _ = _recorded_source(case, tmp_path)
     with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}; "
-                                          ".*CLAUDLOBBY_HOST_SYSTEM_YAML does not name that file"):
+                                          ".*check that CLAUDLOBBY_HOST_SYSTEM_YAML names that file"):
         _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
     refused = read_update(case.installation)
     assert (refused["target"], refused["phase"], refused["finalized"]) == (later, "prepare", False)
@@ -1378,7 +1378,7 @@ def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, mon
     assert case.installation.preflight() == later
 
 
-@pytest.mark.parametrize("held", ["finalized", "dispatched", "bound"])
+@pytest.mark.parametrize("held", ["finalized", "dispatched", "bound", "job support"])
 def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, monkeypatch, held):
     """Once finalized, dispatched or bound to its job, a refused operation never re-renders."""
     from claudlobby import update_entry
@@ -1389,8 +1389,8 @@ def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, mo
         if held == "finalized":
             store.finalize_prepare(config_fingerprint=record["candidate_render"], scope={})
         else:
-            record.update({"job_dispatch": {"state": "pending", "attempt": 1}} if held == "dispatched"
-                          else {"updater_job": {}})
+            record.update({"dispatched": {"job_dispatch": {"state": "pending", "attempt": 1}},
+                           "bound": {"updater_job": {}}, "job support": {"job_support": {}}}[held])
             store.save(record)
         assert not unconsented_candidate(store.load())
         with pytest.raises(UpdateError, match="candidate render has consent or effects; retained"):
@@ -1427,6 +1427,60 @@ def test_retiring_an_unconsented_render_keeps_unknown_scratch_and_finds_an_unnam
     retired = read_update(case.installation)
     assert retired["request_id"] == refused["request_id"] and retired["finalized"] is False
     assert "candidate_render" not in retired and "render_retirement" not in retired
+
+
+def test_a_render_of_another_target_is_never_retired(tmp_path, monkeypatch):
+    """A render the record never named must be this operation's target, or it stays."""
+    import json as _json
+    from claudlobby import update_entry
+    from claudlobby.config_plan import _json as canonical
+    from claudlobby.git_update import UpdateStore
+    case, _, _ = _refused_without_settings(tmp_path, monkeypatch)
+    manifest = case.root / "state/update-work/render/render.json"
+    payload = _json.loads(manifest.read_bytes())
+    payload["revision"] = case.before
+    manifest.write_bytes(canonical(payload))
+    with UpdateStore(case.installation) as store:
+        record = store.load()
+        record.pop("candidate_render")
+        store.save(record)
+        with pytest.raises(UpdateError, match="candidate render belongs to another target"):
+            update_entry._retire_unconsented_render(store)
+        assert manifest.read_bytes() == canonical(payload) and "render_retirement" not in store.load()
+
+
+def test_an_interrupted_retirement_is_finished_before_the_next_render(tmp_path, monkeypatch):
+    """Files gone, record not yet saved: continuing finishes the retirement, so the done
+    record carries no stale cleanup intent into the next update's retirement."""
+    from claudlobby import update_entry
+    from claudlobby.git_update import UpdateStore, read_update
+    case, later, refused = _refused_without_settings(tmp_path, monkeypatch)
+    render = case.root / "state/update-work/render"
+    with UpdateStore(case.installation) as store:
+        record = store.load()
+        record.pop("candidate_render")
+        store.save(record)
+        # The unnamed-render retirement, stopped after its rmdir and before its last save.
+        update_entry._retire_render(store, store.load(), refused["candidate_render"], "candidate")
+    stalled = read_update(case.installation)
+    assert not render.exists() and "candidate_render" not in stalled
+    assert stalled["render_retirement"]["fingerprint"] == refused["candidate_render"]
+    case.trace.clear()
+    code, continued = _as_the_script_runs(case, monkeypatch, "continue")
+    assert code == 0 and case.trace[:4] == ["authorize", "retire-render", "render", "prepare"]
+    assert "render_retirement" not in continued["update"]
+    finished = case.run_job()
+    assert finished["phase"] == "done" and finished["health_errors"] == {} and "render_retirement" not in finished
+    with UpdateStore(case.installation) as store:
+        # What the next apply runs first: it retires this render, not a stale intent.
+        update_entry._retire_completed_render(store)
+        assert not render.exists()
+        assert store.load()["render_retirement"]["fingerprint"] == finished["config_fingerprint"]
+
+
+def test_the_launcher_copies_the_host_policy_variable_name():
+    from claudlobby import config, installation
+    assert installation._HOST_POLICY_ENV == config.HOST_OVERRIDE_ENV
 
 
 def test_the_launcher_names_its_browser_familys_host_policy(tmp_path, monkeypatch):

@@ -140,7 +140,8 @@ def _owner_override_plan(root, config):
     if (not os.environ.get(HOST_OVERRIDE_ENV) or not path.is_absolute() or path.resolve() != path
             or path == Path.home()/".config/claudlobby/system.yaml"
             or path.is_relative_to(root/"state") or path.parent.stat().st_uid != os.getuid()):
-        raise CommandFailure("invalid_argument", "managed connection requires an explicit owned private host override")
+        raise CommandFailure("invalid_argument", "managed connection requires an owned private host override named by "
+                             "CLAUDLOBBY_HOST_SYSTEM_YAML, or by a browser-set-up installation's own CLI")
     try:
         private_owner_override_parent(path)
     except AccessDenied as exc:

@@ -17,5 +17,7 @@ arms (the lasting owner service), and the updater refused the removal. The stabl
 launcher of a browser-set-up installation (this account's
 `~/.local/share/claudlobby-browser`, holding exactly that `install` and `data`) now
 names the family's `host-policy/system.yaml` when the variable is unset, as its own
-units do; an explicit variable still wins. The removal refusal now names the units it
-would remove and the variable.
+units do; an explicit variable still wins. This changes every command run through that
+launcher: composition writes the family path into units, host backup captures the
+family policy, and the owner-service setup checks accept it. The removal refusal now
+names the units it would remove and, for a host job, the variable.

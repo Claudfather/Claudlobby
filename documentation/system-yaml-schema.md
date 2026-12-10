@@ -311,7 +311,9 @@ different native label. Set `CLAUDLOBBY_HOST_SYSTEM_YAML` to that private
 override for the update that composes the host units; generated host units carry the path
 so later CLI job invocations resolve the same namespace. A browser-set-up installation's
 stable CLI (`~/.local/share/claudlobby-browser/install/bin/claudlobby`) names its family's
-`host-policy/system.yaml` itself when the variable is unset; an explicit value wins. The retired
+`host-policy/system.yaml` itself when the variable is unset; an explicit value wins.
+That default counts as the explicit owned host override the owner-service setup
+commands require. The retired
 `host activate` discovery used `claudlobby-*` and did not enroll custom
 prefixes; it is not an instruction path.
 
