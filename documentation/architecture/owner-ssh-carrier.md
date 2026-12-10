@@ -350,8 +350,9 @@ lowercase hex digits). The script then reads, last and writing nothing, the
 system `tailscaled`'s local API (`status`, then `serve-config`) over its
 root-owned socket from a peer running as root; the executable behind that peer
 is not checked, because an ordinary account cannot read it. The answer is
-`exact` when the daemon is `Running` with `TUN`, at the `Version` the root card
-admits, its own `PublicKey` is the named key, its DNS name is a `ts.net` name
+`exact` when the daemon is `Running` with `TUN`, at a `Version` the root card
+admits (any qualified release, so an automatic Tailscale update alone never
+turns `exact` into `differs`; see "Tailscale releases" below), its own `PublicKey` is the named key, its DNS name is a `ts.net` name
 listed in `CertDomains`, and Serve already holds exactly what the card would set
 for this account and uid (the root-owned relay socket for that uid, see
 `owner-workspace.md`): the card's own predicate (`ingress_after`), copied byte for
@@ -399,7 +400,8 @@ node, account or home, a note or folder that is not exactly root's, no relay
 socket, anything that cannot be read, and always on a Mac. `settled` is root's
 verification when its request completed, not a fresh inspection; the card's own
 inspect still decides when it runs. It is read before `ingress`, writes nothing
-and never refuses, and without the key the answer is unchanged.
+and never refuses, and without the key the answer is unchanged. The note names
+no Tailscale version, so a Tailscale update leaves it `settled`.
 
 `update` in a status answer is `null` or the update record in the names a
 client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
@@ -510,6 +512,62 @@ plus the selectors. `prepare` and `status` keep their own. A system Python
 replaced since preparation is reported as `interpreter: changed`; on Linux the
 trusted system Python is admitted by trust rather than bytes, so every action
 goes on and the receipt keeps its digest.
+
+### Tailscale releases
+
+Every reader of the system `tailscaled` admits the same releases, from one
+source, `claudlobby/plane/native_versions.py`: the root card
+(`linux-system-v1.sh`, which seals the file as its own module), the ingress read
+above (`host-install-v1.sh`, which embeds the file byte for byte between fixed
+markers, written by `pack_linux_system.py` and held to the file by a test), and
+the installed workspace entry preflight. A release is admitted when the status
+`Version` is a well-formed official build stamp,
+`<major>.<minor>.<patch>-t<hash>-g<hash>` (lowercase hex, 9 to 40 digits each),
+at or above the minimum, `1.104.7`. Unstable-track builds (an odd minor) at or
+above the minimum are admitted on purpose, as official builds; the canary below
+qualifies stable releases only. The stamp is a compatibility gate, not proof
+of the daemon: the daemon's identity (a root peer, its `/proc` executable named
+`tailscaled` under root-owned folders; the binary's hash and file identity are
+recorded at inspect and compared at apply, not pinned to any release), the LocalAPI
+allow-list, the bounded answer shapes and the serve-config ETag compare-and-set
+are checked as before, each failing closed with its own code. Users are never
+asked to pin, hold or downgrade Tailscale, and setup never installs or upgrades
+`tailscaled`.
+
+Below the minimum, or for anything that is not an official stamp, the root
+card refuses `native_version_unqualified` and its answer adds two validated
+tokens, the release found and the minimum, never the daemon's own text:
+
+```json
+{"code":"native_version_unqualified","found":"1.98.0","minimum":"1.104.7","schema_version":1,"state":"refused"}
+```
+
+`found` is `unrecognized` when the `Version` is not an official stamp. Every
+other refusal keeps its three keys. For a release below the minimum the fix to
+show is "update Tailscale" (`sudo tailscale update`), never a downgrade; for
+`unrecognized` it is "install Tailscale from tailscale.com's packages". A
+client must accept the two extra keys on this refusal only (the website's
+transport decoder needs that change in the same pin bump as this leaf). The ingress read answers
+`differs` and the preflight refuses `native_version_unqualified` (code only)
+for the same releases. After a Tailscale update to a release at or above the
+minimum, with `tailscaled` restarted from a new binary, the card's status still
+reports `context_continuity_observed` as true and the reconcile of an uncertain
+ingress request still counts it as the same context: both compare the binding
+without the daemon and the version. The account, the node key and the profile
+are still enforced by the binding itself, and the DNS name, machine and profile
+digest still count.
+
+A weekly canary, `.github/workflows/tailscale-canary.yml`, installs the newest
+stable Tailscale with its own installer on a fresh Ubuntu 24.04 runner and runs
+`harness/tailscale-canary.py` against the real daemon, as root through the
+sealed card's own LocalAPI door and as an ordinary account through the installed
+preflight: the release is admitted, `status` keeps its `BackendState` and `TUN`,
+`profiles/current` is an object, and `serve-config` answers with an ETag and a
+config the reader's schema accepts. The runner is not signed in, so what needs a
+signed-in node (`Running`, `Self`, `CertDomains`, `CapMap`, a serve-config POST)
+is not checked. A scheduled failure opens, or comments on, an issue labelled
+`tailscale-canary`; the fix is a core change or, as a last resort, a temporary
+maximum in `native_versions.py`.
 
 ## Launch
 

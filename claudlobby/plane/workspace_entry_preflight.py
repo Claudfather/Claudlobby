@@ -12,8 +12,10 @@ import sys
 import time
 from urllib.parse import parse_qs
 
+if "native_versions" not in globals():  # the sealed SYSTEM artifact supplies its own sealed copy
+    from . import native_versions
+
 _SYSTEM_SOCKET = Path("/run/tailscale/tailscaled.sock")
-_NATIVE_VERSION = "1.104.7-tfb3b9b296-g0651cc45e"
 _BODY_LIMIT = 262144
 _CAP_PORTS = "https://tailscale.com/cap/funnel-ports"
 _PORT = re.compile(r"[1-9][0-9]{0,4}")
@@ -108,7 +110,7 @@ def _node(status, *, require_funnel=True):
     if (type(status) is not dict or status.get("BackendState") != "Running"
             or status.get("TUN") is not True or type(status.get("Self")) is not dict):
         raise PreflightRefused("native_not_running")
-    if status.get("Version") != _NATIVE_VERSION:
+    if not native_versions.qualified(status.get("Version")):
         raise PreflightRefused("native_version_unqualified")
     own = status["Self"]
     ident, key, dns = (own.get(field) for field in ("ID", "PublicKey", "DNSName"))

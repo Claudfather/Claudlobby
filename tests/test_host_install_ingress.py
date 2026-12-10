@@ -14,7 +14,8 @@ import types
 
 import pytest
 
-from claudlobby.plane import workspace_entry_preflight
+from claudlobby.plane import native_versions, workspace_entry_preflight
+from claudlobby.preinstall import pack_linux_system
 from tests import test_linux_system_preinstall as root_card
 from tests.conftest import constructed_env
 from tests.test_host_install import (  # noqa: F401 — the preparation fixture and its helpers
@@ -29,7 +30,9 @@ UID = 1001
 ROUTE = {"Proxy": "unix:/run/claudlobby-owner-1001.sock"}
 OLD_ROUTE = {"Proxy": "unix:" + HOME + "/.local/share/claudlobby-browser/data/state/owner/owner.sock"}
 EXACT = {"TCP": {"443": {"HTTPS": True}}, "Web": {TARGET: {"Handlers": {"/": ROUTE}}}}
-VERSION = root_card.payload().NATIVE_VERSION
+VERSION = root_card.STAMP
+NEWER = "1.106.4-t1a2b3c4d5-g6e7f8a9b0"
+OLDER = "1.98.0-t1a2b3c4d5-g6e7f8a9b0"
 
 
 def daemon_status(**changes):
@@ -72,7 +75,12 @@ STATUS = {
     "stopped": (daemon_status(BackendState="Stopped"), "differs"),
     "needs_login": (daemon_status(BackendState="NeedsLogin"), "differs"),
     "no_tun": (daemon_status(TUN=False), "differs"),
+    # Any official release at or above the minimum reads alike, so an automatic
+    # Tailscale update leaves an exact route exact.
+    "newer_release": (daemon_status(Version=NEWER), "exact"),
+    "older_release": (daemon_status(Version=OLDER), "differs"),
     "other_version": (daemon_status(Version="1.105.0"), "differs"),
+    "unofficial_build": (daemon_status(Version="1.106.4-t1a2b3c4d5"), "differs"),
     "other_node": (daemon_status(Self={"PublicKey": "nodekey:" + "d" * 64}), "differs"),
     "no_https": (daemon_status(CertDomains=None), "differs"),
     "other_certificate": (daemon_status(CertDomains=["other.example.ts.net"]), "differs"),
@@ -154,10 +162,11 @@ def test_the_predicate_is_the_root_cards_own_byte_for_byte():
             if not isinstance(node, (ast.FunctionDef, ast.ClassDef))]
     assert [(type(node).__name__, [(alias.name, alias.asname) for alias in node.names]) for node in rest] == [
         ("Import", [("json", None)]), ("Import", [("re", None)])]
-    # What the read shares with the root card beside the predicate.
-    assert workspace_entry_preflight._NATIVE_VERSION == root.NATIVE_VERSION
-    assert (host.NATIVE_VERSION, host.TAILSCALE_SOCKET, host.LOCAL_API_LIMIT) == (root.NATIVE_VERSION, root.SOCKET,
-                                                                                  root.LIMIT)
+    # What the read shares with the root card beside the predicate. The admitted
+    # releases come from one file, which each reader carries (see the test below).
+    assert workspace_entry_preflight.native_versions is native_versions
+    assert root.native_versions.MINIMUM == host._native_versions()["MINIMUM"] == native_versions.MINIMUM
+    assert (host.TAILSCALE_SOCKET, host.LOCAL_API_LIMIT) == (root.SOCKET, root.LIMIT)
     assert 're.fullmatch(r"' + host.DNS_NAME.pattern + '", dns)' in body
     # Both copies answer each case alike: the same route, or the same refusal.
     predicate = host._serve_predicate()
@@ -171,6 +180,19 @@ def test_the_predicate_is_the_root_cards_own_byte_for_byte():
         assert outcomes[0] == outcomes[1], serve
 
 
+def test_the_admitted_releases_are_native_versions_byte_for_byte():
+    """No hand copy: the installer's block is plane/native_versions.py exactly, and
+    pack_linux_system.py, which writes it, would change nothing."""
+    text = SCRIPT.read_text()
+    block = text.split("# BEGIN PLANE NATIVE VERSIONS\n", 1)[1].split("# END PLANE NATIVE VERSIONS\n", 1)[0]
+    assert block == Path(native_versions.__file__).read_text()
+    assert pack_linux_system.render_host_install(text) == text
+    assert "NATIVE_VERSION =" not in text
+    versions = payload()._native_versions()
+    for stamp, admitted in ((VERSION, True), (NEWER, True), (OLDER, False), ("1.105.0", False), (None, False)):
+        assert versions["qualified"](stamp) is native_versions.qualified(stamp) is admitted, stamp
+
+
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_read_agrees_with_the_root_cards_own_inspect(name, monkeypatch):
     """With everything else the root card checks in order, exact exactly when its
@@ -180,7 +202,7 @@ def test_the_read_agrees_with_the_root_cards_own_inspect(name, monkeypatch):
     verdict, reads = host_verdict(monkeypatch, {"status": json.dumps(status).encode(),
                                                 "serve-config": json.dumps(serve).encode()})
     assert verdict == expected
-    assert reads == (["status", "serve-config"] if name.startswith("serve_") else ["status"])
+    assert reads == (["status", "serve-config"] if name.startswith("serve_") or expected == "exact" else ["status"])
 
 
 def test_a_listed_name_outside_the_tailnet_is_never_exact(monkeypatch):

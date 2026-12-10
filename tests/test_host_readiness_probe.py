@@ -793,7 +793,7 @@ def test_a_receipt_the_leaf_writes_is_one_the_probe_reads(host, tmp_path, monkey
     request_id = "44444444-4444-4444-8444-444444444444"
     chosen = {"account": "demo", "uid": 1000, "gid": 1000, "home": HOME,
               "node_key": NODE_KEY, "profile_id": "p001"}
-    bound = {"selection": chosen, "dns": "box.example.ts.net", "version": leaf.NATIVE_VERSION,
+    bound = {"selection": chosen, "dns": "box.example.ts.net", "version": "1.104.7-tfb3b9b296-g0651cc45e",
              "profile_digest": "e" * 64, "machine": "9" * 64,
              "daemon": {"pid": 812, "start": "4242", "binary_sha256": "f" * 64,
                         "binary": [64768, 131, 1700000000000000000, 30000000], "socket": [25, 1020, 1]}}

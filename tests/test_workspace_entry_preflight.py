@@ -31,7 +31,7 @@ def native(tmp_path, monkeypatch):
     config = {"TCP": {"443": HTTPS_ROUTE.copy()}, "Web": {DNS + ":443": {
         "Handlers": {"/": {"Proxy": "unix:" + str(socket)}}}}}
     caps = {"https": None, "funnel": None, FUNNEL_PORTS + "443,8440-8444,10000": None}
-    status = {"Version": preflight._NATIVE_VERSION, "BackendState": "Running", "TUN": True,
+    status = {"Version": "1.104.7-tfb3b9b296-g0651cc45e", "BackendState": "Running", "TUN": True,
               "Self": {"ID": "synthetic-host-id", "PublicKey": "nodekey:" + "a" * 64,
                        "DNSName": DNS + ".", "CapMap": caps}, "CertDomains": [DNS]}
     calls = []
@@ -108,6 +108,18 @@ def test_custom_owner_socket_requires_the_direct_route(native, tmp_path, capsys,
 def test_disabled_public_route_does_not_occupy_port(native, tmp_path, capsys):
     native[1]["AllowFunnel"] = {DNS + ":8443": False}
     assert inspect(tmp_path, capsys) == {"state": "ready"}
+
+
+@pytest.mark.parametrize("version, expected", [
+    ("1.104.7-tfb3b9b296-g0651cc45e", {"state": "ready"}),
+    ("1.106.4-t1a2b3c4d5-g6e7f8a9b0", {"state": "ready"}),
+    ("1.104.6-tfb3b9b296-g0651cc45e", {"state": "blocked", "code": "native_version_unqualified"}),
+    ("1.106.4-t1a2b3c4d5", {"state": "blocked", "code": "native_version_unqualified"}),
+    (None, {"state": "blocked", "code": "native_version_unqualified"}),
+])
+def test_any_official_release_at_or_above_the_minimum_is_admitted(native, tmp_path, capsys, version, expected):
+    native[0]["Version"] = version
+    assert inspect(tmp_path, capsys) == expected
 
 
 def test_private_listener_must_respond(native, tmp_path, capsys, monkeypatch):
