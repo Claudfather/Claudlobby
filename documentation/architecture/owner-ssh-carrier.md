@@ -508,9 +508,13 @@ computer's own settings and keeps its lasting owner service; on Linux
 `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, so the operator check and the
 cutover reach the account's user manager; and never `PLANE_EMIT_DISABLED`. On
 a Mac it is the managed runtime's environment without `PLANE_EMIT_DISABLED`,
-plus the selectors. `prepare` and `status` keep their own. A system Python
-replaced since preparation is reported as `interpreter: changed`; on Linux the
-trusted system Python is admitted by trust rather than bytes, so every action
+plus the selectors. `prepare` and `status` keep their own. On a Mac the managed
+Python keeps its byte pin: a runtime replaced since preparation is reported as
+`interpreter: changed`. On Linux the system Python is admitted by trust rather
+than bytes, so a security update that replaces `/usr/bin/python3.12` is still
+`interpreter: same` while the receipt names that path and the file is a regular
+executable owned by root, writable by nobody else, in a root-owned `/usr/bin`
+that is not a link; it reads `changed` only when that trust fails. Every action
 goes on and the receipt keeps its digest.
 
 ### Tailscale releases

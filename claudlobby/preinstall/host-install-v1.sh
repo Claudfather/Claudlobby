@@ -548,16 +548,24 @@ def independent_python():
         if python != profile.python or sys.prefix != sys.base_prefix:
             raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
         return python
+    if sys.implementation.name != "cpython" or sys.version_info < (3, 10) or sys.prefix != sys.base_prefix:
+        raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
+    trusted_python(python)
+    return python
+
+
+def trusted_python(python):
+    # What admits the Ubuntu system Python (owner-guide-v1.sh trusted_executable):
+    # a regular executable in a real root-owned /usr/bin, owned by root and
+    # writable by nobody else. Its bytes are not part of it.
     folder = Path("/usr/bin").lstat()
-    if (sys.implementation.name != "cpython" or sys.version_info < (3, 10)
-            or sys.prefix != sys.base_prefix or python.parent != Path("/usr/bin")
+    if (python.parent != Path("/usr/bin")
             or not stat.S_ISDIR(folder.st_mode) or folder.st_uid != 0 or folder.st_mode & 0o022):
         raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
     info = python.stat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
             or not os.access(python, os.X_OK)):
         raise Refusal("prerequisite_unusable", "unavailable", exit_code=6)
-    return python
 
 
 def fixed_environment(home):
@@ -1319,9 +1327,22 @@ def installed(home, python, runner, env):
         setup = ("started" if os.path.lexists(data / "state/config.json") else "in_use" if touched else "untouched")
         return {"receipt": state, "head": head, "setup": setup, "install": install, "data": data, "source": source,
                 "binding": bound({key: state[key] for key in BINDING_KEYS}),
-                "interpreter": "same" if digest(python) == state["interpreter_sha256"] else "changed"}
+                "interpreter": interpreter_status(state, python)}
     finally:
         os.close(lock)
+
+
+def interpreter_status(state, python):
+    # The managed Mac Python keeps its byte pin. The Ubuntu /usr/bin Python is
+    # admitted by trust, as receipt() and prepare admit it: a security update
+    # replaces its bytes and leaves nothing for the owner to approve again.
+    if platform.system() == "Darwin":
+        return "same" if digest(python) == state["interpreter_sha256"] else "changed"
+    try:
+        trusted_python(python)
+    except Refusal:
+        return "changed"
+    return "same" if state["interpreter"] == str(python) else "changed"
 
 
 def progress(record, dispatch, now):
