@@ -180,15 +180,15 @@ Select one real absolute project directory beneath the native user home locally;
 data/installation directory, native service directory or an ancestor of those.
 Symlinked paths, authority/provider directories and wildcard path characters are refused. No project files are created or copied by setup.
 
-The team runs like any other operational team: system guardrails, protocols and
-skills, the manager check-in and the usual fleet jobs, and the normal lead and
-reviewer roles. Its bots plan, delegate, edit inside the approved folder, install
-the project's dependencies, run its tests, review and use local Git. They push,
-open pull requests or message people outside the team only where the project
-already has that connection, and they ask you first before merging into or
-pushing to the main branch, deploying, new spending, outside messages or
-deleting data. Default plugins are not included: setup installs none into the
-selected Claude profile.
+The team runs like other operational teams: system guardrails, protocols and
+skills, the manager check-in and the usual fleet jobs. Its bots plan, delegate,
+edit inside the approved folder, install the project's dependencies, run its
+tests, review and use local Git. Nobody pushes to the main branch: a change
+reaches it only through a merge you approve as a task permission. Other pushes,
+pull requests and messages to people outside the team happen only where the
+project already has that connection, and the bots ask you first before
+deploying, new spending, outside messages or deleting data. Default plugins
+are not included: setup installs none into the selected Claude profile.
 
 Its bots start in Claude Code auto mode, so a shell call outside their narrow
 allow rules is judged by Claude Code's classifier instead of waiting on a prompt

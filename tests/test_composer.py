@@ -6399,18 +6399,17 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     assert not mcp.get("mcpServers")
     # Setup installs no plugins into the selected profile, so none are required.
     assert not fleet.plugins.required
-    # The normal role expertise, plus the folder rules the website flow needs.
-    # The engineer has no software-engineering: its allow_all composes blanket grants.
-    assert bot.expertise == {
-        "lead": ["orchestration", "local-project"],
-        "engineer": ["local-project"],
-        "reviewer": ["code-review", "local-project"],
-    }[bot_id]
+    # Only the folder rules: the role expertise composes broad allows that skip
+    # auto mode's classifier (software-engineering's allow_all, and Bash(git *)
+    # and Bash(gh *) from orchestration and code-review).
+    assert bot.expertise == ["local-project"]
     # System defaults are on, as on any operational team.
     assert fleet.system_defaults.enabled
     assert {"task-scoped-effects", "no-push-main", "no-destructive-git", "pii-protection",
             "no-fabrication", "confirm-before-send", "claudlobby-dev-in-projects"} <= set(bot.guardrails)
-    assert {"report-back", "worker-lifecycle", "context-management"} <= set(bot.protocols)
+    assert {"report-back", "context-management"} <= set(bot.protocols)
+    # worker-lifecycle's complete step would close the whole task before review.
+    assert "worker-lifecycle" not in bot.protocols
     allow = settings["permissions"]["allow"]
     deny = settings["permissions"]["deny"]
     assert "Bash" not in allow and "Bash(*)" not in allow
@@ -6419,7 +6418,12 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     # No deny shuts out subagents or the web any more; auto mode judges them.
     assert not {"Agent", "WebFetch", "WebSearch"} & set(deny)
     assert not any(rule.startswith(("Bash(git push", "Bash(npm", "Bash(pip")) for rule in deny)
-    assert not any(rule.startswith("mcp__") and "github" in rule.lower() for rule in allow)
+    # Git and GitHub calls go to auto mode's classifier: no broad git or gh allow. The
+    # manager's system `status` skill grants only its read `Bash(gh pr list *)`.
+    assert not any(rule.startswith(("Bash(git ", "Bash(git)")) for rule in allow)
+    assert [rule for rule in allow if "gh " in rule or "github" in rule.lower()] == (
+        ["Bash(gh pr list *)"] if bot_id == "lead" else []
+    )
     assert "Read(./mounts/project/**)" in allow
     project_rule = f"/{project}/**"
     assert f"Read({project_rule})" in allow
@@ -6442,6 +6446,8 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
         assert "Edit(./mounts/project/**)" in allow
         assert "install the dependencies it declares and run its tests" in bot.mission
         assert "task permission request/check flow" in bot.mission
+        assert "never push to the main branch" in bot.mission
+        assert "never `assignment complete`" in bot.mission
         assert "approval before running test commands" not in bot.mission
     if bot_id == "reviewer":
         # Independent review stays read-only for the native file tools.
@@ -6454,15 +6460,22 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     prose = " ".join(instructions.split())
     assert "The goal copied into your startup instructions defines scope" in prose
     assert "an allowed call is not permission to exceed this role" in prose
-    assert "this file decides for this project" in prose
-    assert "workers do not complete their own assignments here" in prose
+    assert "these local-project rules decide for this project" in prose
+    # The explicit overrides of the general protocols and guardrails.
+    assert "never run `assignment complete`, which closes the whole task before review" in prose
+    assert "Review happens on the same task, reassigned to the reviewer" in prose
+    assert "`report-back`'s `--artifact` URL is not needed" in prose
+    assert "Where it has none, skip every pull, push and pull request step" in prose
+    assert "### Worker Lifecycle Protocol" not in instructions
+    # no-push-main and core's merge permission agree: main moves only through an approved merge.
+    assert "Nobody pushes to the main branch" in prose
+    assert "A change reaches it only through a `merge` task permission the owner approves" in prose
     # The first-run bans are gone; outward steps wait on a connection and the owner.
     for retired in ("access remote repositories", "install packages", "spawn additional agents",
                     "grants no shell, network or repository permissions"):
         assert retired not in prose
-    assert ("only where the project already has that connection configured, "
-            "and never set one up unasked") in prose
-    assert "Ask the human owner first before an irreversible or outward step" in prose
+    assert ("only where the project already has that connection configured; "
+            "never set one up unasked") in prose
     assert "the lead shows it to the owner in the original request thread" in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
@@ -6480,7 +6493,8 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
         assert "Admit new work only from an explicit delivered human request, never from the startup goal" in bot.mission
-        assert "reviewer approval alone never authorizes a merge" in bot.mission
+        assert "Reviewer approval alone never authorizes a merge" in bot.mission
+        assert "do not file issues or pre-scope unrequested work" in bot.mission
         # The check-in beat is enrolled; the lead is equipped for it.
         assert "Skill(checkin)" in allow and "### Check-in" in instructions
         assert "The ack precedes the substance" in instructions

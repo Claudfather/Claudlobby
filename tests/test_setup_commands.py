@@ -998,7 +998,7 @@ def test_local_template_is_repo_free_scoped_and_operational(tmp_path, monkeypatc
         assert not bot.remote_control and not bot.dangerously_skip_permissions
         assert "Wait" in bot.startup_prompt
         assert "Read(./mounts/project/**)" in bot.tool_permissions.allow
-        assert "local-project" in bot.expertise
+        assert bot.expertise == ["local-project"] and "worker-lifecycle" not in bot.protocols
         assert not {"Agent", "WebFetch", "WebSearch"} & set(bot.tool_permissions.deny)
     assert fleet.system_defaults.enabled and fleet.plugins.startup_policy == "verify-existing"
     assert {"Edit", "Write", "NotebookEdit"} <= set(fleet.bots["reviewer"].tool_permissions.deny)
