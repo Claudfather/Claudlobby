@@ -1488,6 +1488,7 @@ test('Disconnect during a first-team renewal signs out the rotated session and n
     h.overrides.set('renew', () => held.promise);
     await advance(h, 780000);
     assert.equal(renewCount(h), 1, 'the automatic renewal is in flight');
+    assert.equal(h.api.continuity().renewing, true, 'a first-team renewal says it is under way');
     await h.api.logout(); // pressed while it holds the session
     assert.equal(h.calls.filter(c => c.url.endsWith('/logout')).length, 0, 'not sent beside the renewal');
     if (outcome === 'renewed') held.resolve(reply(200, setupBody(ROTATED))); else held.resolve(Promise.reject(new Error('lost')));
@@ -1495,6 +1496,7 @@ test('Disconnect during a first-team renewal signs out the rotated session and n
     assert.equal(h.calls.filter(c => c.url.endsWith('/logout')).length, outcome === 'renewed' ? 1 : 0,
       outcome === 'renewed' ? 'the rotated session is signed out' : 'no session was left to sign out');
     if (outcome === 'renewed') assert.equal(h.calls.at(-1).init.headers.Authorization, 'Bearer ' + ROTATED);
+    assert.equal(h.api.continuity().renewing, false);
     assert.notEqual(h.api.snapshot().state, 'setup_only');
     assert.equal(h.api.continuity().reconnectRequired, false, 'a Disconnect is not a lapse');
     await advance(h, 4 * 3600000);
