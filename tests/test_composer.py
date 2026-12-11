@@ -6540,6 +6540,7 @@ def _skill_frontmatter(text: str) -> dict:
     ("opusplan", "sonnet"), ("some-future-model", "sonnet"), ("sonnet", "sonnet"),
     ("claude-sonnet-4-5", "claude-sonnet-4-5"), ("haiku", "haiku"),
     ("claude-haiku-4-5", "claude-haiku-4-5"), ("haiku[1m]", "haiku[1m]"),
+    ("haiku-sonnet-blend", "sonnet"),  # two families: unranked, so the tier's model
 ])
 def test_a_claude_bots_checkin_copy_runs_forked_on_the_light_model_never_above_its_own(
         tmp_path, bot_model, installed):
@@ -6567,7 +6568,9 @@ def test_a_claude_bots_checkin_copy_runs_forked_on_the_light_model_never_above_i
 
 def test_a_codex_bot_is_declared_but_its_tier_row_is_inactive(tmp_path):
     """The codex row names its light model, and nothing reads it: core composes
-    no Codex bot yet (#2149), so a codex bot is handed the text as authored."""
+    no Codex bot yet (#2149), so a codex bot is handed the text as authored,
+    and the install says so once, since the skill then runs on the bot's own
+    model."""
     from claudlobby.composer import link_skills, skill_text_for_bot
     from claudlobby.known_values import MODEL_TIER_TRANSLATIONS
     codex = MODEL_TIER_TRANSLATIONS["codex"]
@@ -6580,8 +6583,17 @@ def test_a_codex_bot_is_declared_but_its_tier_row_is_inactive(tmp_path):
     bot = BotConfig(bot_id="lead", name="lead", expertise=["eng"], agent_cli="codex")
     library = paths.find_library_dir("skills", "checkin") / "SKILL.md"
     assert skill_text_for_bot(library.read_text(), bot, skill="checkin") == library.read_text()
-    link_skills(bot, paths, lambda *_: None, skills=["checkin"])
+    said = []
+    link_skills(bot, paths, said.append, skills=["checkin"])
     assert (paths.bot_runtime("lead") / ".claude/skills/checkin").is_symlink()
+    assert said == ["  skill 'checkin': model_tier/context are not translated for agent_cli 'codex'"
+                    " yet (#3312); it runs as written, inline on the bot's own model"]
+    # a claude bot's install, and a skill without the neutral keys, say nothing
+    for who, skill in ((BotConfig(bot_id="lead", name="lead", expertise=["eng"]), "checkin"),
+                       (bot, "status")):
+        said.clear()
+        link_skills(who, paths, said.append, skills=[skill])
+        assert said == [], (who.agent_cli, skill)
 
 
 def test_the_tier_translation_keeps_every_other_byte_and_refuses_what_it_cannot_write():

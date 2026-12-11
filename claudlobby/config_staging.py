@@ -111,7 +111,7 @@ def _bot(builder, context, bot, delay, cascade, log) -> None:
             content, mode = snapshot["SKILL.md"]
             try:
                 text = content.decode("utf-8")
-                handed = compose.skill_text_for_bot(text, bot, skill=leaf)
+                handed = compose.skill_text_for_bot(text, bot, skill=leaf, log=log)
             except UnicodeDecodeError:
                 handed = text = None
             except ValueError as exc:

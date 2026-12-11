@@ -1683,7 +1683,7 @@ def link_skills(bot: BotConfig, paths: Paths, log, *, skills: list[str]) -> None
                 shutil.rmtree(entry)
     bot_skills_dir.mkdir(parents=True, exist_ok=True)
     for leaf, src in resolve_skill_sources(paths, skills, log).items():
-        handed = translated_skill_md(src, bot, leaf)
+        handed = translated_skill_md(src, bot, leaf, log=log)
         if handed is None:
             (bot_skills_dir / leaf).symlink_to(src.resolve())
             continue
@@ -1691,7 +1691,7 @@ def link_skills(bot: BotConfig, paths: Paths, log, *, skills: list[str]) -> None
         (bot_skills_dir / leaf / "SKILL.md").write_text(handed)
 
 
-def translated_skill_md(src: Path, bot: BotConfig, leaf: str) -> str | None:
+def translated_skill_md(src: Path, bot: BotConfig, leaf: str, *, log=None) -> str | None:
     """*src*'s SKILL.md as *bot* is handed it, or None when the bot gets the
     library file unchanged (no SKILL.md, or nothing to translate). The read
     and translate step :func:`link_skills` and ``validate`` share."""
@@ -1699,7 +1699,7 @@ def translated_skill_md(src: Path, bot: BotConfig, leaf: str) -> str | None:
         text = (src / "SKILL.md").read_text()
     except FileNotFoundError:
         return None
-    handed = skill_text_for_bot(text, bot, skill=leaf)
+    handed = skill_text_for_bot(text, bot, skill=leaf, log=log)
     return None if handed == text else handed
 
 
@@ -1711,7 +1711,8 @@ def _tier_model(row, tier: str, bot_model) -> str | None:
     """The model a tier runs on for one bot: the row's model for the tier,
     unless the bot's own model ranks at or below it, when the bot keeps its
     own (a tier is a ceiling, never a floor). A model the row cannot rank (no
-    model set, `default`, a name it does not know) takes the tier's model."""
+    model set, `default`, a name it does not know, a name with two families
+    in it) takes the tier's model."""
     target = row["models"][tier]
     if target is None:
         return None
@@ -1727,7 +1728,7 @@ def _tier_model(row, tier: str, bot_model) -> str | None:
     return target
 
 
-def skill_text_for_bot(text: str, bot: BotConfig, *, skill: str) -> str:
+def skill_text_for_bot(text: str, bot: BotConfig, *, skill: str, log=None) -> str:
     """The SKILL.md text a bot is handed, its library metadata translated (#3312).
 
     A library skill may say how heavy it is and where it runs, never which
@@ -1738,7 +1739,9 @@ def skill_text_for_bot(text: str, bot: BotConfig, *, skill: str) -> str:
     :func:`_tier_model`), and for a fork ``context: fork`` with ``background:
     false``, so the invoking turn waits for the fork's result and the fork
     keeps the full tool set. Every other byte is kept. An agent CLI whose row
-    is inactive (codex, #2149) gets the text as authored. A skill without the
+    is inactive (codex, #2149) or missing gets the text as authored, and *log*
+    (the install's, when given) says so once for the skill, since the bot then
+    runs it inline on its own model. A skill without the
     neutral keys is returned unchanged; a value outside the vocabulary, or a
     neutral key beside the ``model:`` or ``background:`` it would write,
     raises ``ValueError`` naming the skill."""
@@ -1769,6 +1772,9 @@ def skill_text_for_bot(text: str, bot: BotConfig, *, skill: str) -> str:
             "the neutral keys only, and core writes the agent CLI's own")
     row = MODEL_TIER_TRANSLATIONS.get(bot.agent_cli)
     if row is None or not row["active"]:
+        if log is not None:
+            log(f"  skill '{skill}': model_tier/context are not translated for agent_cli "
+                f"'{bot.agent_cli}' yet (#3312); it runs as written, inline on the bot's own model")
         return text
     written = []
     model = _tier_model(row, tier, bot.model) if tier is not None else None

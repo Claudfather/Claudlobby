@@ -303,6 +303,55 @@ def test_checkin_quiet_names_what_changed_after_the_beat(tmp_path):
         assert int(verdict[2]) >= 1, (name, verdict)
 
 
+def test_checkin_quiet_sees_each_arm_alone(tmp_path):
+    """Each read of the gate, landed with nothing else after the beat, names
+    itself, so a read dropped from the gate fails here instead of skipping a
+    change until the ceiling. The work item and workstream exist before the
+    beat, so an assignment or a workstream step lands on its own."""
+    from tests.plane_fixtures import _checkin_decision
+    wi, ws = "wi_" + "a" * 32, "ws-quiet"
+
+    def comm(msg, fleet, sender, recipient):
+        return {"event_type": "communication", "emitter": "t", "fleet": fleet,
+                "payload": {"msg_id": msg, "sender": sender, "recipient": recipient,
+                            "recipient_raw": recipient.rsplit("/", 1)[-1],
+                            "message_class": "report", "body": "r"}}
+
+    cases = {
+        "assignments": [{"event_type": "assignment", "emitter": "t", "fleet": F,
+                         "payload": {"assignment_id": "asg_" + "b" * 32, "work_item_id": wi,
+                                     "assignee": f"bot:{F}/w1", "assigned_by": f"bot:{F}/{MGR}"}}],
+        "workstream_events": [{"event_type": "workstream_event", "emitter": "t", "fleet": F,
+                               "source_ref": f"workstreams:{ws}",
+                               "payload": {"workstream_id": ws, "event": "progressed",
+                                           "actor": f"bot:{F}/w1", "next_step": "ship"}}],
+        # a worker on another fleet reporting to this fleet's manager: the
+        # row's fleet is the sender's, so only the recipient arm sees it
+        "messages-from-another-fleet": [comm("msg_" + "9" * 32, "g", "bot:g/w9", f"bot:{F}/{MGR}")],
+    }
+    for name, events in cases.items():
+        root = _root(tmp_path / name)
+        _receipt_history(root)
+        emit_batch(root, [
+            {"event_type": "work_item", "emitter": "t", "fleet": F,
+             "payload": {"work_item_id": wi, "title": "t", "created_by": f"bot:{F}/{MGR}",
+                         "workstream_id": ws}},
+            {"event_type": "workstream", "emitter": "t", "fleet": F, "source_ref": f"workstreams:{ws}",
+             "payload": {"workstream_id": ws, "title": "q", "opened_by": f"bot:{F}/{MGR}",
+                         "owner": f"bot:{F}/{MGR}", "goal": "g"}}])
+        _checkin_triggered(root, _now())
+        _checkin_decision(root, 1)
+        assert _verdict(_quiet(root))[0] == "unchanged", name
+        emit_batch(root, events)
+        assert _verdict(_quiet(root)) == ["changed", name.split("-")[0], "1"], name
+    # the same message on another fleet's room, to another fleet's bot, is not
+    # this manager's
+    root = _root(tmp_path / "elsewhere")
+    _quiet_scene(root)
+    emit_batch(root, [comm("msg_" + "8" * 32, "g", "bot:g/w9", "bot:g/lead")])
+    assert _verdict(_quiet(root))[0] == "unchanged"
+
+
 def test_checkin_quiet_counts_a_task_event_after_the_beat(tmp_path):
     from tests.plane_fixtures import _checkin_decision
     root = _root(tmp_path)
