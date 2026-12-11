@@ -650,9 +650,10 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     } catch {
       if (!disposed && gen === epoch) {
         pending = null;
-        // Once the replacing issue was sent, the computer may already have deleted the token this view holds.
-        if (stage === 'issue' && !accessRejected) renewUnconfirmed = true;
         if (accessRejected) stop('This computer refused the website access check. Choose Connect to check again.');
+        // Once the replacing issue was sent, the computer may already have deleted the token this view holds: never
+        // offer it again (Keep connected would be refused). The session runs out, or a refusal of it means reconnect.
+        else if (stage === 'issue') { renewUnconfirmed = true; renewalUnknown = true; }
         else refreshFailure = 'Couldn’t extend this connection. Choose Keep connected.';
       }
       return false;
@@ -681,9 +682,10 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     }
   }
   async function logout() {
-    if (setupOnly) return lifecycle('logout');
+    // Asked for first, so a first-team renewal or check in flight signs out what it leaves (lifecycle) and nothing renews.
     disconnectRequested = true; continuityPaused = true; renewUnconfirmed = false;
     clearTimeout(continuityTimer); continuityTimer = null;
+    if (setupOnly) return lifecycle('logout');
     if (renewing) return; // The renewal completion signs out its rotated token.
     if (busy) { stop('Disconnected. Choose Connect again to return.'); return; }
     if (!valid(true)) return;
@@ -715,7 +717,14 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       else { setupOnly = false; await handle.start(); notify(); }
       return ['ready','setup_only'].includes(snapshot().state);
     } catch { lifecycleEnded(action, 'Connection outcome unknown. Check again explicitly.'); return false; }
-    finally { busy = false; }
+    finally {
+      busy = false;
+      // A Disconnect asked for while this call held the session signs out whatever session it left.
+      if (disconnectRequested && action !== 'logout') {
+        if (token) await logout();
+        else { reconnectRequired = false; stop('Disconnected. Choose Connect again to return.'); }
+      }
+    }
   }
   // A first-team session keeps no token through a failed renewal, so only a fresh Connect can continue it: a renewal
   // that got no answer, or one answered without a refusal, ends the connection; a refusal stays a refusal.
@@ -823,8 +832,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     if (readOnly()) throw Object.assign(new Error('This connection allows workspace reads only.'), {status:403});
     if (!valid(true)) throw new Error('Setup outcome unknown. Check the original update receipt.');
     // Preview waits 95 s: the listener gives it 90 (owner_setup_http.py), and this side must never give up first.
-    const result = await http(ref.endpoint_origin + '/api/owner/connected/setup/' + operation,
-      {method:'POST',body:input,timeout:operation === 'launch' ? 45000 : operation === 'preview' ? 95000 : 15000,limit:131072});
+    // Like an action, a setup call in flight holds automatic renewal: a rotated bearer would discard its answer.
+    actionRequests++;
+    let result;
+    try {
+      result = await http(ref.endpoint_origin + '/api/owner/connected/setup/' + operation,
+        {method:'POST',body:input,timeout:operation === 'launch' ? 45000 : operation === 'preview' ? 95000 : 15000,limit:131072});
+    } finally { actionRequests--; scheduleContinuity(); }
     if (result.status !== 200) {
       const error = new Error('Setup unavailable or refused. A lost launch must be inspected, never repeated.');
       error.status = result.status; throw error;

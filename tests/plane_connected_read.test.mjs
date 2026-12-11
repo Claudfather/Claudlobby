@@ -1184,7 +1184,7 @@ test('a failed short-session refresh is visible and gets no automatic retry', as
   h.overrides.set('issue', () => reply(200, websiteReady(TOKEN, 60)));
   assert.equal(await h.api.connect(), true);
   const epoch = h.api.snapshot().epoch;
-  h.overrides.set('issue', () => { throw new Error('lost refresh response'); });
+  h.overrides.set('challenge', () => { throw new Error('the computer was not reached'); });
   h.api.activity({visible:true,userInput:true});
   h.time = 40000;
   h.runTimer(40000);
@@ -1192,10 +1192,10 @@ test('a failed short-session refresh is visible and gets no automatic retry', as
   assert.equal(h.api.snapshot().state, 'ready');
   assert.equal(h.api.snapshot().epoch, epoch);
   assert.match(h.api.continuity().refreshFailure, /Couldn’t extend this connection\. Choose Keep connected\./);
-  assert.equal(h.signings.length, 2);
+  assert.equal(h.signings.length, 1, 'the challenge failed before any statement');
   h.api.activity({visible:true,userInput:true});
   await flush();
-  assert.equal(h.signings.length, 2);
+  assert.equal(h.signings.length, 1);
   h.time = 60000;
   h.runTimer(60000);
   assert.equal(h.api.continuity().reconnectRequired, true);
@@ -1212,7 +1212,14 @@ for (const lost of ['issue', 'challenge'])
     h.overrides.set(lost, () => { throw new Error('answer lost'); });
     h.api.activity({ visible: true });
     h.time = 100000; h.runTimer(100000); await flush();
-    assert.match(h.api.continuity().refreshFailure, /Couldn’t extend this connection/);
+    assert.equal(h.api.snapshot().state, 'ready', 'the session it holds still reads');
+    if (lost === 'issue') {
+      // Keep connected would send the deleted token as replace_token and be refused: it is not offered.
+      assert.equal(h.api.continuity().refreshFailure, null);
+      assert.equal(h.api.continuity().renewalUnknown, true);
+      const signed = h.signings.length; h.api.activity({ visible: true, userInput: true }); await flush();
+      assert.equal(h.signings.length, signed, 'no further refresh of a token that may be gone');
+    } else assert.match(h.api.continuity().refreshFailure, /Couldn’t extend this connection/);
     h.overrides.delete(lost);
     h.overrides.set('status', () => reply(401, { state: 'denied' }));
     await h.api.check();
@@ -1362,7 +1369,7 @@ test('a read-only entry session refreshes with a fresh statement about every 100
   const statements = h.signings.length;
   assert.ok(statements >= 6 && statements <= 8, `${statements} statements in ten minutes`);
   assert.equal(h.api.snapshot().state, 'ready');
-  assert.equal(h.calls.filter(c => c.url.endsWith('/renew')).length, 0, 'never a host-local renewal');
+  assert.equal(renewCount(h), 0, 'never a host-local renewal');
   const replaced = h.calls.filter(c => c.url.endsWith('/issue')).slice(1);
   assert.ok(replaced.every(c => JSON.parse(c.init.body).replace_token), 'each refresh replaces the token it holds');
   h.api.activity({ visible: false });
@@ -1381,7 +1388,7 @@ test('the wall clock ends a session the monotonic clock still counts, and only e
   assert.equal(h.api.continuity().reconnectRequired, true);
   assert.equal(h.api.continuity().refused, false);
   assert.match(h.api.snapshot().remediation, /Your connection to this computer ended\./);
-  assert.equal(h.calls.filter(c => c.url.endsWith('/renew')).length, 0);
+  assert.equal(renewCount(h), 0);
   h.api.dispose();
 
   const back = harness(); await back.api.connect();
@@ -1425,7 +1432,7 @@ for (const status of [401, 403])
     h.overrides.delete('status'); h.overrides.delete('renew');
     assert.equal(await h.api.connect(), true, 'a fresh challenge and statement');
     assert.equal(h.signings.length, 2);
-    assert.equal(h.calls.filter(c => c.url.endsWith('/renew')).length, 1, 'the lost renewal is never replayed');
+    assert.equal(renewCount(h), 1, 'the lost renewal is never replayed');
     h.api.dispose();
 
     const withdrawn = harness(); await withdrawn.api.connect();
@@ -1440,6 +1447,48 @@ for (const status of [401, 403])
     assert.equal(withdrawn.api.connectionState(), 'denied');
     withdrawn.api.dispose();
   });
+
+test('Disconnect during a first-team renewal signs out the rotated session and nothing renews after it', async () => {
+  for (const outcome of ['renewed', 'lost']) {
+    const h = harness(), held = deferred();
+    h.overrides.set('issue', () => reply(200, setupBody(TOKEN))); h.overrides.set('status', () => reply(200, setupBody()));
+    h.overrides.set('logout', () => reply(200, { version: 1, state: 'signed_out' }));
+    await h.api.connect(); h.api.activity({ visible: true });
+    h.overrides.set('renew', () => held.promise);
+    await advance(h, 780000);
+    assert.equal(renewCount(h), 1, 'the automatic renewal is in flight');
+    await h.api.logout(); // pressed while it holds the session
+    assert.equal(h.calls.filter(c => c.url.endsWith('/logout')).length, 0, 'not sent beside the renewal');
+    if (outcome === 'renewed') held.resolve(reply(200, setupBody(ROTATED))); else held.resolve(Promise.reject(new Error('lost')));
+    await flush();
+    assert.equal(h.calls.filter(c => c.url.endsWith('/logout')).length, outcome === 'renewed' ? 1 : 0,
+      outcome === 'renewed' ? 'the rotated session is signed out' : 'no session was left to sign out');
+    if (outcome === 'renewed') assert.equal(h.calls.at(-1).init.headers.Authorization, 'Bearer ' + ROTATED);
+    assert.notEqual(h.api.snapshot().state, 'setup_only');
+    assert.equal(h.api.continuity().reconnectRequired, false, 'a Disconnect is not a lapse');
+    await advance(h, 4 * 3600000);
+    assert.equal(renewCount(h), 1, 'nothing renews after Disconnect');
+    h.api.dispose();
+  }
+});
+
+test('an automatic renewal waits for a first-team Launch in flight, so its answer is not discarded', async () => {
+  let n = 0; const h = harness(), launch = deferred();
+  h.overrides.set('issue', () => reply(200, setupBody(TOKEN))); h.overrides.set('status', () => reply(200, setupBody()));
+  h.overrides.set('renew', () => reply(200, setupBody(fresh(++n))));
+  await h.api.connect(); h.api.activity({ visible: true });
+  h.overrides.set('setup/launch', () => launch.promise);
+  h.time = 770000;
+  const launching = h.api.setupLaunch({ generation: setupRequest.generation }); await flush();
+  await advance(h, 800000);
+  assert.equal(renewCount(h), 0, 'no rotation under the Launch');
+  launch.resolve(reply(200, { state: 'launched' }));
+  assert.deepEqual(await launching, { state: 'launched' });
+  await advance(h, h.time);
+  assert.equal(renewCount(h), 1, 'renews once the Launch answered');
+  assert.equal(h.api.snapshot().state, 'setup_only');
+  h.api.dispose();
+});
 
 test('a first-team renewal that gets no answer ends the connection for a fresh Connect; a refused one stays refused', async () => {
   const h = harness();

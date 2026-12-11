@@ -1479,9 +1479,11 @@ visible (best effort, since some browsers suspend hidden pages), and a visible
 view with no trusted input (keyboard, pointer, input, user wheel or touch
 movement; a tab switched back to also counts) for 24 hours stops renewing until
 its next input. Polling, stream traffic and programmatic events never count.
-Renewal never runs while a Claude sign-in holds the session, during an action, or
-after Disconnect. **Keep connected** stays under Connection options; it is asked
-for only after a renewal failed.
+Renewal never runs while a Claude sign-in holds the session, during an action or
+first-team setup call (a rotated bearer would discard its answer), or after
+Disconnect; a Disconnect pressed during a renewal signs out the session it
+leaves. **Keep connected** stays under Connection options; it is asked for only
+after a renewal failed before its request was sent.
 
 The client keeps a wall-clock end beside its monotonic one, both counted from the
 request start, and uses the earlier: a laptop woken from sleep, where some
@@ -1490,18 +1492,22 @@ back extends nothing.
 
 A visible view whose connection lapsed reconnects by itself when it is seen
 again: the tab shown, the window focused, the page restored, the network back, or
-the first click or key after the 24-hour stop. The lapse itself, seen as it
-happens in a visible view, reconnects at once unless the view was idle that long.
-Every trigger feeds one reconnect per computer, two tries per lapse: the second,
-10 seconds later, only when the first could not reach the computer (Tailscale
-still waking). Each try is a fresh challenge and website statement, never a
-replay. The row shows a ring and "Reconnecting…" while it works, keeps the chat on
-screen and does not move focus; after two failed tries it offers **Reconnect**. A
-hidden view, a refusal at challenge or issue, an ended page, Disconnect and a held
-Claude sign-in never reconnect by itself. A renewal whose answer was lost first
-gets one read-only status check: if the computer refuses the old token (it may
-already have rotated it away), that counts as needing a fresh Connect, not as a
-refusal.
+the lapse itself as it happens in a visible view. After the 24-hour stop only
+input reconnects it (a click or key, or the tab shown again). Every trigger feeds
+one reconnect per computer, two tries per lapse: the second, 10 seconds later,
+only when the first could not reach the computer (Tailscale still waking); a try
+that reached the computer and failed waits for **Reconnect**. A reconnect that
+admits a session with under 40 seconds left (a read-only entry whose website
+statement is about to expire) still counts as a try. Each try is a fresh
+challenge and website statement, never a replay. The row shows a ring and
+"Reconnecting…" while it works, keeps the chat on screen and does not move focus;
+after the tries it offers **Reconnect**. A hidden view, a refusal at challenge or
+issue, an ended page, Disconnect, an account change and a held Claude sign-in
+never reconnect by itself. A renewal whose answer was lost first gets one
+read-only status check: if the computer refuses the old token (it may already
+have rotated it away), that counts as needing a fresh Connect, not as a refusal.
+A read-only refresh lost after its replacing issue was sent is treated the same
+way and never offered again through **Keep connected**.
 
 Renewal waits for an in-flight action to finish, fences replies using the old
 bearer and never resends an action. Explicit disconnect during rotation signs out

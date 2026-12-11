@@ -14,7 +14,7 @@ const workspaceText = await read('connected-workspace.js');
 const partsURL = new URL('../claudlobby/plane/ui/workspace-parts.js',import.meta.url).href;
 const workspaceURL = uri(workspaceText.replace('"./guided-setup.js"',JSON.stringify(new URL('../claudlobby/plane/ui/guided-setup.js',import.meta.url).href)).replace('"./workspace-parts.js"',JSON.stringify(partsURL)).replace('"./workspace-enrollment.js"',JSON.stringify(enrollmentURL)).replace('"./connected-read-client.js"',JSON.stringify(carrierURL)).replace('"./two-source-read.js"',JSON.stringify(adapterURL)));
 const {createConnectedWorkspace} = await import(workspaceURL);
-const {createConnectedReadClient} = await import(carrierURL);
+const {createConnectedReadClient, IDLE_CAP} = await import(carrierURL);
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const wi = 'wi_'+'1'.repeat(32), fleetUID='fleet_'+'2'.repeat(32);
 const refs = ['a','b'].map((n,i)=>({reference_id:id(i+4),endpoint_origin:`https://${n}.example.test`,revision:1}));
@@ -78,7 +78,7 @@ const sessionTimer=t=>t.ms>=780000;
 function harness(options={}) {
   const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count),...options.documentFields},calls=[],timers=[],streams=[],overrides=new Map();
   if(options.entry)doc.workspace_entry={reference_id:doc.references[0].reference_id,connector_origin:'https://connector.example.test',...options.entry};
-  let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0;
+  let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0,renewals=0;
   const tokens=new Map(),receipts=new Map(), grants=new Set(['message','nudge','feedback']);
   const fetch=async(url,init)=>{
     calls.push({url,init});const u=new URL(url),path=u.pathname;
@@ -96,14 +96,14 @@ function harness(options={}) {
       assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');
     }
     const n=options.entry ? 'a' : u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
-    const ready=token=>({version:1,state:'ready',expires_in:options.connector?120:900,...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
+    const ready=token=>({version:1,state:'ready',expires_in:options.sessionSeconds??(options.connector?120:900),...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
     if(path==='/api/owner/workspace/challenge')return reply(202,{version:1,state:'awaiting_assertion',issuer:doc.shell_origin,host_uid:host,nonce:'A'.repeat(43),operational_origin:doc.operational_origin,expires_at:1800000300});
     if(path==='/api/owner/workspace/stage')return reply(202,{version:1,state:'awaiting_local_approval',expires_at:1800000120});
     if(path.endsWith('/challenge'))return reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),issuer:doc.shell_origin,host_uid:host,operational_origin:doc.operational_origin,...binding,expires_at:1800000120});
     if(path.endsWith('/issue')){const token=(options.connector&&issueCount++ ? 'R' : n.toUpperCase()).repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
     if(init.headers.Authorization!=='Bearer '+tokens.get(n))return reply(403,{state:'denied'});
     if(path.endsWith('/status'))return reply(200,ready());
-    if(path.endsWith('/renew')){const token='R'.repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
+    if(path.endsWith('/renew')){const token=(renewals++?String(renewals).padStart(42,'R'):'R'.repeat(42))+'A';tokens.set(n,token);return reply(200,ready(token));}
     if(path.endsWith('/logout')){tokens.delete(n);return reply(200,{version:1,state:'signed_out'});}
     if(path.startsWith('/api/owner/connected/actions/')) {
       const input=JSON.parse(init.body),operation=path.split('/').at(-1),kind=input.kind || 'message';
@@ -137,7 +137,7 @@ function harness(options={}) {
     throw new Error('Unexpected host route');
   };
   const ui=dom({rail:options.rail??true});const dependencies={documentContext:doc,documentOrigin:doc.operational_origin,fetch,
-    now:()=>1800000000,monotonicNow:()=>time,setTimeout(fn,ms){const t={fn,ms,active:true};timers.push(t);return t;},clearTimeout(t){if(t)t.active=false;},MutationObserver:ui.MutationObserver,...options.dependencies};
+    now:()=>1800000000,monotonicNow:()=>time,setTimeout(fn,ms){const t={fn,ms,active:true,at:time};timers.push(t);return t;},clearTimeout(t){if(t)t.active=false;},MutationObserver:ui.MutationObserver,...options.dependencies};
   const api=createConnectedWorkspace(dependencies);
   return {api,doc,ui,calls,timers,streams,overrides,dependencies,grants,receipts,
     get metadata(){return metadata;},set metadata(v){metadata=v;},set metadataStatus(v){metadataStatus=v;},
@@ -4742,7 +4742,11 @@ test('F62-6: a healthy launched team left visible with no input for 20 minutes s
     return reply(200,{...body,token:'R'.repeat(42)+'A'});});
   l.h.time=780000;l.h.timer(780000);await flush();
   assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'renewed with no input');
-  l.h.time=1200000;await flush();
+  // Twenty minutes in, every session timer still armed belongs to the renewed session: the first one's end is gone.
+  l.h.time=1200000;
+  const ends=l.h.timers.filter(t=>t.active&&t.ms>=60000);
+  assert.ok(ends.length&&ends.every(t=>t.at===780000&&t.at+t.ms>1200000),'nothing is due to end the session');
+  await flush();
   assert.equal(l.workspace.snapshot().computers[0].state,'ready');
   assert.match(l.cards()[0].children[0].textContent,/Connected$/);
   assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working']);assert.equal(l.frame.sizes().length,posts);
@@ -6137,12 +6141,37 @@ test('two failed tries end in Reconnect; nothing more is tried by itself until i
   h.api.dispose();
 });
 test('a try that reached the computer and failed is not tried again by itself',async()=>{
-  const w=await lapsedWhileHidden(),{h}=w;
+  const {view,handlers}=frameWindow(),w=await lapsedWhileHidden({view}),{h}=w;
+  const issues=()=>h.calls.filter(c=>c.url.endsWith('/issue')).length;
   h.overrides.set(refs[0].endpoint_origin+'/api/owner/connected/issue',()=>Promise.reject(new Error('lost')));
   w.show();await flush();
   assert.equal(h.timers.filter(t=>t.active&&t.ms===10000).length,0,'no second try: the computer answered the challenge');
-  assert.equal(w.statements(),2);
+  assert.equal(w.statements(),2);assert.equal(issues(),2);
   assert.equal(w.primary().textContent,'Reconnect');
+  h.overrides.delete(refs[0].endpoint_origin+'/api/owner/connected/issue');
+  handlers.get('focus')();handlers.get('pageshow')();handlers.get('online')();w.show();await flush();
+  assert.equal(w.statements(),2,'later triggers send no statement');assert.equal(issues(),2,'and no second issue');
+  w.primary().click();await flush();
+  assert.equal(h.api.snapshot().computers[0].state,'ready','Reconnect pressed connects');
+  h.api.dispose();
+});
+test('after a day with no input, only a click or key reconnects; a focus or the network coming back does not',async()=>{
+  const {view,handlers}=frameWindow(),h=harness({count:1});h.ui.document.defaultView=view;h.mount();
+  await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  const challenges=()=>h.calls.filter(c=>c.url===refs[0].endpoint_origin+'/api/owner/connected/challenge').length;
+  // Visible the whole time with no input: the renewals run until the idle cap, then the session runs out.
+  for(let i=0;i<200&&h.api.snapshot().computers[0].state==='ready';i++){
+    const next=h.timers.filter(t=>t.active&&t.ms>=60000).sort((a,b)=>a.at+a.ms-(b.at+b.ms))[0];if(!next)break;
+    h.time=next.at+next.ms;next.active=false;next.fn();await flush();
+  }
+  assert.ok(h.time>IDLE_CAP,'it renewed until the idle cap');
+  assert.notEqual(h.api.snapshot().computers[0].state,'ready');
+  assert.equal(challenges(),1,'the lapse itself does not reconnect an idle view');
+  handlers.get('focus')();handlers.get('pageshow')();handlers.get('online')();await flush();
+  assert.equal(challenges(),1,'focus, a restored page or the network back do not');
+  h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});await flush();
+  assert.equal(challenges(),2,'the first click reconnects');
+  assert.equal(h.api.snapshot().computers[0].state,'ready');
   h.api.dispose();
 });
 test('a view never reconnects by itself after Disconnect or a refusal',async()=>{
@@ -6215,14 +6244,28 @@ test('signed out or changed, found by the open view’s account check: it says w
     h.api.dispose();
   }
 });
-test('a workspace entry shows a ring while its Connect waits, and the card is busy while it reconnects by itself',async()=>{
+test('a reconnect that admits a session about to end counts as a try, so short entry sessions cannot loop on statements',async()=>{
+  const h=harness({entry:{},connector:true,sessionSeconds:5});h.mount();
+  const statements=()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length;
+  try {
+    assert.equal(await h.api.checkAccount(),true);await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    for(let i=0;i<20;i++){
+      const t=h.timers.find(t=>t.active&&t.ms===5000);if(!t)break;
+      h.time=t.at+t.ms;t.active=false;t.fn();await flush();
+    }
+    assert.equal(statements(),3,'the Connect on open, then two tries for the lapse');
+    assert.notEqual(h.api.snapshot().computers[0].state,'ready');
+  } finally {h.api.dispose();}
+});
+test('a workspace entry shows a ring while its Connect waits, and its status line says Reconnecting…',async()=>{
   const h=harness({entry:{},connector:true});h.mount();
   const session=h.ui.get('owner-session'),card=()=>session.children[0],note=()=>card().children[0];
   try {
     assert.equal(await h.api.checkAccount(),true);await flush();
     assert.equal(h.api.snapshot().computers[0].state,'ready');
     assert.equal(note().dataset.tone,undefined);
-    assert.equal(card().getAttribute('aria-busy'),'false');
+    assert.equal(note().getAttribute('role'),'status');
     h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();
     h.time=120001;h.timer(120000);await flush(); // it ran out while nobody could see it
     assert.match(note().textContent,/connection expired\. Choose Reconnect/);
@@ -6231,10 +6274,9 @@ test('a workspace entry shows a ring while its Connect waits, and the card is bu
     h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();
     assert.match(note().textContent,/Reconnecting…/);
     assert.equal(note().dataset.tone,'working','a ring beside the words');
-    assert.equal(card().getAttribute('aria-busy'),'true');
+    assert.equal(card().getAttribute('aria-busy'),null,'nothing holds the status line back');
     held.resolve(reply(503,{}));await flush();
     assert.equal(note().dataset.tone,undefined);
-    assert.equal(card().getAttribute('aria-busy'),'false');
   } finally {h.api.dispose();}
 });
 test('the view no longer promises renewal only with active use, nor warns before an automatic renewal',async()=>{
