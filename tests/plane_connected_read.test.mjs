@@ -1570,3 +1570,29 @@ test('a held Claude sign-in says so and is never renewed; an expiry during the h
   assert.equal(h.api.continuity().refused, false);
   h.api.dispose();
 });
+
+test('the starter team reads: team stays under 32 KiB; one bot\'s instructions may be 512 KiB and wait 45 s; read-only refuses both', async () => {
+  const h = await setupOnlyHarness();
+  const team = { version: 1, team: null }, text = { version: 1, bot: 'lead', revision: 'r:' + 'a'.repeat(64), text: '# lead' };
+  h.overrides.set('setup/team', () => reply(200, padded(team, 32768)));
+  assert.equal(bytesOf(await h.api.setupTeam()), 32768, 'team exactly at its limit');
+  h.overrides.set('setup/team', () => reply(200, padded(team, 32769)));
+  await assert.rejects(h.api.setupTeam(), 'team one byte over');
+  h.overrides.set('setup/instructions', init => { assert.deepEqual(JSON.parse(init.body), { bot: 'lead' }); return reply(200, padded(text, 524288)); });
+  const before = h.timers.length;
+  assert.equal(bytesOf(await h.api.setupInstructions('lead')), 524288, 'instructions exactly at their limit');
+  assert.ok(h.timers.slice(before).some(t => t.ms === 45000), 'its own 45 s wait');
+  assert.equal(h.timers.slice(before).some(t => t.ms === 15000), false);
+  h.overrides.set('setup/instructions', () => reply(200, padded(text, 524289)));
+  await assert.rejects(h.api.setupInstructions('lead'), 'instructions one byte over');
+  h.overrides.set('setup/state', () => reply(200, padded({ version: 1 }, SETUP_LIMIT + 1)));
+  await assert.rejects(h.api.setupState(), 'other setup answers keep their own limit');
+  h.api.dispose();
+  const viewer = harness(); viewer.overrides.set('issue', () => reply(200, websiteReady(TOKEN)));
+  assert.equal(await viewer.api.connect(), true);
+  const sent = viewer.calls.length;
+  for (const call of [() => viewer.api.setupTeam(), () => viewer.api.setupInstructions('lead')])
+    await assert.rejects(call(), error => error.status === 403);
+  assert.equal(viewer.calls.length, sent, 'nothing reaches the computer');
+  viewer.api.dispose();
+});

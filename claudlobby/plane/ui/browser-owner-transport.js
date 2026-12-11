@@ -14,7 +14,7 @@ const fields = {
   'action-receipt':['request_id','kind','scope','target','submitted_at'],
   pair:[], 'workspace-challenge':[], 'workspace-stage':['nonce','assertion'],
   'session-challenge':[], 'session-issue':['nonce','assertion'], 'session-status':[], 'session-renew':[], 'session-logout':[],
-  'setup-context':[], 'setup-state':[], 'setup-signin-begin':['generation','attempt_id'], 'setup-signin-status':['generation','attempt_id'],
+  'setup-context':[], 'setup-state':[], 'setup-team':[], 'setup-instructions':['bot'], 'setup-signin-begin':['generation','attempt_id'], 'setup-signin-status':['generation','attempt_id'],
   'setup-signin-cancel':['generation','attempt_id'], 'setup-signin-code':['generation','attempt_id','code'],
   'setup-preview':['generation','goal'], 'setup-launch':['generation','request_id','config_fingerprint','source_revision'],
   'setup-receipt':['generation','request_id','config_fingerprint','source_revision'],
@@ -70,6 +70,7 @@ function validInput(operation, input) {
     if (key === 'goal' && [...value].length > 2000) return false;
     if (key === 'code' && ([...value].length < 1 || [...value].length > 2305)) return false;
     if (key === 'task_id' && !/^wi_[a-f0-9]{32}$/.test(value)) return false;
+    if (key === 'bot' && !/^[a-z][a-z0-9-]{0,39}$/.test(value)) return false;
     if ((key === 'cursor' && operation === 'read-stream' || key === 'limit') && !decimal(value)) return false;
     if (key === 'once' && !['0','1'].includes(value)) return false;
     if (read && value.length > 8192) return false;
@@ -255,10 +256,10 @@ export function createBrowserOwnerTransport({documentContext, window = globalThi
     return new Promise((resolve,reject) => {
       const stream=request.operation === 'read-stream';
       const active={id,resolve,reject,stream,signal:options.signal,controller:null,chunks:[],credit:4,total:0,ended:false,
-        limit:stream?Infinity:request.operation==='action-context'?2*1024*1024:request.operation.startsWith('action-')?32768:request.operation.startsWith('read-')?8*1024*1024:request.operation.startsWith('setup-')?131072:16384};
+        limit:stream?Infinity:request.operation==='action-context'?2*1024*1024:request.operation.startsWith('action-')?32768:request.operation.startsWith('read-')?8*1024*1024:request.operation === 'setup-instructions'?524288:request.operation.startsWith('setup-')?131072:16384};
       active.abort=()=>{if(requests.has(id)) fail(active,true);};requests.set(id,active);
       active.signal?.addEventListener('abort',active.abort,{once:true});
-      active.timer=setTimeout(()=>fail(active,true),['setup-launch','action-send'].includes(request.operation)?45000:request.operation === 'setup-preview'?95000:request.operation === 'pair'||request.operation.startsWith('workspace-')?35000:15000);
+      active.timer=setTimeout(()=>fail(active,true),['setup-launch','setup-instructions','action-send'].includes(request.operation)?45000:request.operation === 'setup-preview'?95000:request.operation === 'pair'||request.operation.startsWith('workspace-')?35000:15000);
       try {post('request',{id,request,credit:4});} catch {dispose();}
     });
   }

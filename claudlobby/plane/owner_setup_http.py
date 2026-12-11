@@ -9,11 +9,17 @@ from .owner_connected_http import _token
 from .owner_workspace_http import _header, _json, _DEADLINE, InvalidRequest
 from .owner_setup import SetupEngine, _uuid
 from .owner_source import source_host_uid
+from .starter_team import BOT
 
 PREFIX="/api/owner/connected/setup/"
-OPERATIONS=frozenset({"context","state","preview","launch","receipt","signin-begin","signin-status","signin-code","signin-cancel"})
-#: Admitted by a connected session alone: the parts read needs no setup approval and changes nothing.
-SESSION_ONLY=frozenset({"state"})
+OPERATIONS=frozenset({"context","state","team","instructions","preview","launch","receipt","signin-begin","signin-status","signin-code","signin-cancel"})
+#: Admitted by a connected session alone: the parts read and the two starter-team reads need no setup approval
+#: and change nothing. They describe the signed-in owner's own computer, sent over the direct road to that
+#: owner's session, which the connected reads already trust with far more (tasks, conversations). A read-only
+#: connection never sends them: the view client and the Go read-only carrier both refuse them.
+SESSION_ONLY=frozenset({"state","team","instructions"})
+#: Exempt from the generation check: they read no approval.
+NO_GENERATION=frozenset({"context","state","team","instructions"})
 #: The sign-in calls: a team approval's or a link approval's. On a computer that holds no link approval
 #: they admit the team approval first, as every other call does, so their answers are today's; on one
 #: that does, the approval is read once the payload names its generation (SetupEngine.signin_approval).
@@ -52,9 +58,10 @@ class SetupHTTP(ConnectedActionsHTTP):
         if binding.issuer!=self.config.issuer or binding.operational_origin!=self.config.operational_origin: raise AccessDenied("setup_denied")
         payload=await asyncio.wait_for(_json(receive,32768),5)
         expected={"signin-begin":{"generation","attempt_id"},"signin-status":{"generation","attempt_id"},
-            "signin-code":{"generation","attempt_id","code"},"signin-cancel":{"generation","attempt_id"},"context":set(),"state":set(),"preview":{"generation","goal"},"launch":{"generation","request_id","config_fingerprint","source_revision"},"receipt":{"generation","request_id","config_fingerprint","source_revision"}}[operation]
+            "signin-code":{"generation","attempt_id","code"},"signin-cancel":{"generation","attempt_id"},"context":set(),"state":set(),"team":set(),"instructions":{"bot"},"preview":{"generation","goal"},"launch":{"generation","request_id","config_fingerprint","source_revision"},"receipt":{"generation","request_id","config_fingerprint","source_revision"}}[operation]
         if set(payload)!=expected: raise InvalidRequest
-        if operation not in {"context","state"} and (not _uuid(payload["generation"]) or grant is not None and payload["generation"]!=grant.generation): raise InvalidRequest
+        if operation not in NO_GENERATION and (not _uuid(payload["generation"]) or grant is not None and payload["generation"]!=grant.generation): raise InvalidRequest
+        if operation=="instructions" and (not isinstance(payload["bot"],str) or not BOT.fullmatch(payload["bot"])): raise InvalidRequest
         if operation=="preview" and (not isinstance(payload["goal"],str) or len(payload["goal"])>2000): raise InvalidRequest
         if operation in {"launch","receipt"}:
             if (not isinstance(payload["config_fingerprint"],str) or not re.fullmatch(r"[0-9a-f]{64}",payload["config_fingerprint"])
@@ -86,7 +93,7 @@ class SetupHTTP(ConnectedActionsHTTP):
         operation=scope["path"][len(PREFIX):]
         if operation not in OPERATIONS:
             await JSONResponse({"state":"denied"},404,headers={"Cache-Control":"private, no-store"})(scope,receive,send);return
-        mapped={"signin-begin":"prepare","signin-status":"receipt","signin-code":"prepare","signin-cancel":"receipt","context":"context","state":"context","preview":"prepare","launch":"send","receipt":"receipt"}[operation]
+        mapped={"signin-begin":"prepare","signin-status":"receipt","signin-code":"prepare","signin-cancel":"receipt","context":"context","state":"context","team":"context","instructions":"context","preview":"prepare","launch":"send","receipt":"receipt"}[operation]
         # Concurrent requests must never modify an instance callback. Dispatch
         # translation belongs in the protected method using immutable path.
         translated={**scope,"path":"/api/owner/connected/actions/"+mapped,"setup_operation":operation}

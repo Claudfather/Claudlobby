@@ -19,6 +19,13 @@ from ..bootstrap import trusted_system_python
 from ..plane.owner_consent import TrustedWorkspacePresenter
 from .owner_stdio import StdioRefused, _unique
 
+#: The typed guide's folders under the team account's home: its own family (installation, data, Claude
+#: profile) and the first team's project folder. The workspace's starter-team read (plane/starter_team.py)
+#: composes the same folders into what it shows.
+BROWSER_FAMILY = ".local/share/claudlobby-browser"
+FIRST_TEAM_PROJECT = "claudfather-projects/first-team"
+PROVIDER_PROFILE = "provider-profile"
+
 
 def _digest(path):
     value = hashlib.sha256()
@@ -97,7 +104,7 @@ class FixedOwnerProfile:
             if not self.home.is_absolute():
                 raise StdioRefused("account_changed")
             _directory(self.home, private=False)
-            self.family = self.home / ".local/share/claudlobby-browser"
+            self.family = self.home / BROWSER_FAMILY
             self.install, self.data, self.staging = (self.family / name for name in ("install", "data", "staging"))
             for path in (self.install, self.data, self.staging):
                 _directory(path)
@@ -147,8 +154,8 @@ class FixedOwnerProfile:
                     and receipt["ref"] != request["source_revision"]):
                 raise StdioRefused("installation_changed")
             self.receipt_revision = receipt["ref"]
-            self.project = self.home / "claudfather-projects/first-team"
-            self.account = self.family / "provider-profile"
+            self.project = self.home / FIRST_TEAM_PROJECT
+            self.account = self.family / PROVIDER_PROFILE
             self.policy = self.family / "host-policy/system.yaml"
             self.provider = self.family / "provider-bin/claude"
             self.units = self.home / ("Library/LaunchAgents" if self.runtime is not None else ".config/systemd/user")

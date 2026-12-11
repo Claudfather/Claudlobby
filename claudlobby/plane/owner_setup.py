@@ -208,6 +208,24 @@ def managed_setup(root, grant=None, *, current=True):
     return package
 
 
+def launch_unfinished(installation):
+    """Whether a team preparation a Launch dispatched has not finished cleanly. Reads only.
+
+    True while its update record is not ``done``, or is ``done`` with health errors (a failed Launch), and
+    when the update record cannot be read; False with no record. The parts read's ``launch_unfinished`` and
+    the starter team read's null rule (``SetupEngine._starter_shown``) both decide with this one function.
+    """
+    from ..git_update import UpdateError, read_update, team_preparation
+    try:
+        record = read_update(installation)
+        return (record is not None and team_preparation(record) and record.get("job_dispatch") is not None
+                and (record["phase"] != "done" or bool(record.get("health_errors"))))
+    except FileNotFoundError:
+        return False
+    except (UpdateError, OSError, ValueError, KeyError, TypeError):
+        return True
+
+
 def setup_still_stands(access, conn, active, grant):
     """Whether a stored approval still stands, without its time window: ``None`` when it does.
 
@@ -770,7 +788,6 @@ class SetupEngine:
         """
         from ..active_config import read_current_config
         from ..config_plan import PlanError
-        from ..git_update import UpdateError, read_update, team_preparation
         from .owner_source import start_state
         from .provider_signin import _TEAM_TABLES, SigninRefused, _names, environment_linked, team_retained
         self.store.session(reader)
@@ -788,12 +805,7 @@ class SetupEngine:
         try: linked=environment_linked(self.root)
         except (SigninRefused,OSError): linked=False  # no environment file, or one the sign-in check refuses
         signin=None if linked else self._link_signin_part()  # linked wins
-        try:
-            record=read_update(installation)
-            unfinished=(record is not None and team_preparation(record) and record.get("job_dispatch") is not None
-                and (record["phase"]!="done" or bool(record.get("health_errors"))))
-        except FileNotFoundError: unfinished=False
-        except (UpdateError,OSError,ValueError,KeyError,TypeError): unfinished=True  # the guide's own view stays
+        unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False
         if not unfinished and fleets is not None:
             try:
@@ -807,6 +819,68 @@ class SetupEngine:
         return {"version":1,"computer":"started" if started else "not_started",
             "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},"team":{"state":team},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
+
+    def _starter_shown(self, installation):
+        """Whether the workspace may show the starter team: nothing configured, launching or launched. Reads only.
+
+        False when the committed configuration lists a team, or exists and cannot be read (an absent one is
+        the fresh state, which shows it); when a team preparation a Launch dispatched has not finished cleanly
+        (``launch_unfinished``, which ``state`` also reads: not done, or done with health errors, which is also
+        a failed Launch), or the update record cannot be read; and when the team setup's tables hold a Launch
+        reservation or a prepared request (``context``'s ``launch_reserved`` and ``request``), or cannot be
+        read. ``approved`` alone, the normal guided state before Preview, still shows it.
+
+        Anything it cannot read hides the team on purpose (fails closed): a starter team drawn over a Launch
+        this cannot see would describe a team that may not be the one running.
+        """
+        from ..active_config import _snapshot_path, read_current_config
+        from ..config_plan import PlanError
+        from .provider_signin import _TEAM_TABLES, _names
+        try:
+            if read_current_config(self.root,installation=installation)["fleets"]: return False
+        except (PlanError,OSError,ValueError,KeyError,TypeError):
+            try:
+                snapshot=_snapshot_path(self.root)
+                if snapshot.exists() or snapshot.is_symlink(): return False
+            except (PlanError,OSError,ValueError): return False
+        if launch_unfinished(installation): return False
+        try:
+            with self.store.access._connection() as conn:
+                if _names(conn)&_TEAM_TABLES:
+                    if self.store._retained_state(conn).launch_id is not None: return False
+                    for row in conn.execute("SELECT payload FROM setup_previews"):
+                        if json.loads(row["payload"]).get("request") is not None: return False
+        except (AccessDenied,AccessUnavailable,ValueError,TypeError,KeyError,AttributeError): return False
+        return True
+
+    def team(self,reader):
+        """The starter team read: the team the website will start, before Claude and before Launch. Reads only.
+
+        Admitted by a connected session alone, like ``state``. ``team`` is null whenever anything is configured,
+        launching or launched (``_starter_shown``); otherwise it describes the installed ``local-project``
+        template as the browser guide would start it (plane/starter_team.py), composed in memory: nothing is
+        written. ``revision`` names the installed source and the composed configuration, so a view can tell
+        whether instructions it already holds are still current.
+        """
+        from .starter_team import starter_team
+        self.store.session(reader)
+        package=managed_setup(self.root)
+        if not self._starter_shown(package.installation): return {"version":1,"team":None}
+        return {"version":1,"team":starter_team(self.root,package)}
+
+    def instructions(self,reader,bot):
+        """One starter bot's full instructions (its composed CLAUDE.md), as this computer would compose them today.
+
+        Admitted by a connected session alone, like ``team``, and refused wherever ``team`` is null or the bot is
+        not a starter member. Composes in memory, one at a time, and writes nothing. An answer whose serialized
+        body would pass ``starter_team.INSTRUCTIONS_MAX`` says ``too_long`` instead of carrying the text.
+        """
+        from .starter_team import StarterRefused, starter_instructions
+        self.store.session(reader)
+        package=managed_setup(self.root)
+        if not self._starter_shown(package.installation): raise AccessDenied("starter_team_absent")
+        try: return starter_instructions(self.root,package,bot)
+        except StarterRefused as refused: raise AccessDenied(refused.code) from None
 
     def _link_signin_part(self):
         """The parts read's ``provider.signin``: the link approval's sign-in, which a view resumes from alone.

@@ -34,6 +34,7 @@ _FIELDS = {
     'status': (), 'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
     'session-challenge': (), 'session-issue': ('nonce', 'assertion'),
     'session-status': (), 'session-renew': (), 'session-logout': (), 'setup-context': (), 'setup-state': (),
+    'setup-team': (), 'setup-instructions': ('bot',),
     'setup-signin-begin': ('generation', 'attempt_id'), 'setup-signin-status': ('generation', 'attempt_id'),
     'setup-signin-cancel': ('generation', 'attempt_id'), 'setup-signin-code': ('generation', 'attempt_id', 'code'),
     'setup-preview': ('generation', 'goal'),
@@ -105,6 +106,8 @@ def operation_request(operation, payload, token, last_event_id):
             raise ValueError('invalid owner revision')
         if key == 'task_id' and re.fullmatch('wi_[a-f0-9]{32}', value) is None:
             raise ValueError('invalid owner task')
+        if key == 'bot' and re.fullmatch('[a-z][a-z0-9-]{0,39}', value) is None:
+            raise ValueError('invalid owner bot')
         if key == 'goal' and len(value) > 2000 or key == 'code' and not 1 <= len(value) <= 2305:
             raise ValueError('invalid owner text')
         if key == 'limit' or key == 'cursor' and operation == 'read-stream':

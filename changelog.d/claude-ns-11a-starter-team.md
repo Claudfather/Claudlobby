@@ -1,0 +1,11 @@
+### Added — the workspace shows the starter team before Claude
+
+Before anything is launched, and before anyone signs in to Claude, the workspace now shows the team the website's guide will start: a lead, an engineer and a reviewer under "You", drawn as a small org chart. Each bot has one plain line, an "Equipped with" disclosure and a secondary link to the full instructions this computer would give it today. Nothing is edited, stored or started.
+
+- Two new setup reads, `setup-team` and `setup-instructions` (`POST /api/owner/connected/setup/team` and `/instructions`), are admitted by a connected session alone, take exact bodies and write nothing. They build the fleet from the installed `local-project` template as the browser guide does (fleet `web-app`, the fixed local profile's folders, which need not exist yet) and compose in memory, one at a time. The team read answers `team: null` whenever anything is configured, launching or launched; the instructions read refuses there. An instructions answer whose serialized body would pass 256 KiB says `too_long` instead.
+- `claudlobby/plane/team_words.py` holds the plain words for the starter team's parts and for "What your team can do" and "It's told to ask you before". Each team-level line names the template rule it rests on and shows only while that rule holds; its tests fail when the starter template changes without it.
+- `claudlobby/plane/ui/team-chart.js` draws the chart. In the nine-card panel it is the "Meet your team" step, directly above "Sign in to Claude", and folds to one line once Claude is linked or a Launch is under way. In the parts view it replaces the Bots row's "None yet" with "Starter team · not started". The disabled "Create a bot" button is removed.
+- The view client and the iframe transport admit the instructions answer up to 512 KiB with a 45 s wait; every other setup answer keeps 128 KiB. The SSH route learns both names.
+- The parts read and the starter team share one rule for an unfinished Launch (`launch_unfinished`).
+
+The website publishes this view only once its carrier admits both names and its core pin moves. A computer on an older core answers 404, and the view then leaves the team out, as before.
