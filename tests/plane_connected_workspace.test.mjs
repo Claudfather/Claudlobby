@@ -14,7 +14,7 @@ const workspaceText = await read('connected-workspace.js');
 const partsURL = new URL('../claudlobby/plane/ui/workspace-parts.js',import.meta.url).href;
 const workspaceURL = uri(workspaceText.replace('"./guided-setup.js"',JSON.stringify(new URL('../claudlobby/plane/ui/guided-setup.js',import.meta.url).href)).replace('"./workspace-parts.js"',JSON.stringify(partsURL)).replace('"./workspace-enrollment.js"',JSON.stringify(enrollmentURL)).replace('"./connected-read-client.js"',JSON.stringify(carrierURL)).replace('"./two-source-read.js"',JSON.stringify(adapterURL)));
 const {createConnectedWorkspace} = await import(workspaceURL);
-const {createConnectedReadClient} = await import(carrierURL);
+const {createConnectedReadClient, IDLE_CAP} = await import(carrierURL);
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const wi = 'wi_'+'1'.repeat(32), fleetUID='fleet_'+'2'.repeat(32);
 const refs = ['a','b'].map((n,i)=>({reference_id:id(i+4),endpoint_origin:`https://${n}.example.test`,revision:1}));
@@ -72,10 +72,13 @@ function stubGlobal(name,descriptor){
 }
 const stubLocalStorage=()=>{const store=new Map();return stubGlobal('localStorage',{value:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)}});};
 const visible=node=>{for(let n=node;n;n=n.parentNode)if(n.hidden)return false;return true;};
+// The session's own renewal and expiry timers (13 and 15 minutes) renew or end it, and a visible view then reconnects
+// by itself. Tests that fire "every timer" to show nothing retries leave those out: a new session is not a retry.
+const sessionTimer=t=>t.ms>=780000;
 function harness(options={}) {
   const count=options.count??2,doc={...documentContext,references:options.references??refs.slice(0,count),...options.documentFields},calls=[],timers=[],streams=[],overrides=new Map();
   if(options.entry)doc.workspace_entry={reference_id:doc.references[0].reference_id,connector_origin:'https://connector.example.test',...options.entry};
-  let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0;
+  let metadata=context(doc.references),metadataStatus=200,time=0,issueCount=0,renewals=0;
   const tokens=new Map(),receipts=new Map(), grants=new Set(['message','nudge','feedback']);
   const fetch=async(url,init)=>{
     calls.push({url,init});const u=new URL(url),path=u.pathname;
@@ -93,14 +96,14 @@ function harness(options={}) {
       assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');
     }
     const n=options.entry ? 'a' : u.hostname[0],host='host_'+n.repeat(32),binding={binding_revision:1,binding_generation:id(n==='a'?6:7)};
-    const ready=token=>({version:1,state:'ready',expires_in:options.connector?120:900,...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
+    const ready=token=>({version:1,state:'ready',expires_in:options.sessionSeconds??(options.connector?120:900),...(options.connector?{session_mode:'website-read-only'}:{}),read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:host},session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,operational_origin:doc.operational_origin,...binding},...(token?{token}:{})});
     if(path==='/api/owner/workspace/challenge')return reply(202,{version:1,state:'awaiting_assertion',issuer:doc.shell_origin,host_uid:host,nonce:'A'.repeat(43),operational_origin:doc.operational_origin,expires_at:1800000300});
     if(path==='/api/owner/workspace/stage')return reply(202,{version:1,state:'awaiting_local_approval',expires_at:1800000120});
     if(path.endsWith('/challenge'))return reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),issuer:doc.shell_origin,host_uid:host,operational_origin:doc.operational_origin,...binding,expires_at:1800000120});
     if(path.endsWith('/issue')){const token=(options.connector&&issueCount++ ? 'R' : n.toUpperCase()).repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
     if(init.headers.Authorization!=='Bearer '+tokens.get(n))return reply(403,{state:'denied'});
     if(path.endsWith('/status'))return reply(200,ready());
-    if(path.endsWith('/renew')){const token='R'.repeat(42)+'A';tokens.set(n,token);return reply(200,ready(token));}
+    if(path.endsWith('/renew')){const token=(renewals++?String(renewals).padStart(42,'R'):'R'.repeat(42))+'A';tokens.set(n,token);return reply(200,ready(token));}
     if(path.endsWith('/logout')){tokens.delete(n);return reply(200,{version:1,state:'signed_out'});}
     if(path.startsWith('/api/owner/connected/actions/')) {
       const input=JSON.parse(init.body),operation=path.split('/').at(-1),kind=input.kind || 'message';
@@ -134,7 +137,7 @@ function harness(options={}) {
     throw new Error('Unexpected host route');
   };
   const ui=dom({rail:options.rail??true});const dependencies={documentContext:doc,documentOrigin:doc.operational_origin,fetch,
-    now:()=>1800000000,monotonicNow:()=>time,setTimeout(fn,ms){const t={fn,ms,active:true};timers.push(t);return t;},clearTimeout(t){if(t)t.active=false;},MutationObserver:ui.MutationObserver,...options.dependencies};
+    now:()=>1800000000,monotonicNow:()=>time,setTimeout(fn,ms){const t={fn,ms,active:true,at:time};timers.push(t);return t;},clearTimeout(t){if(t)t.active=false;},MutationObserver:ui.MutationObserver,...options.dependencies};
   const api=createConnectedWorkspace(dependencies);
   return {api,doc,ui,calls,timers,streams,overrides,dependencies,grants,receipts,
     get metadata(){return metadata;},set metadata(v){metadata=v;},set metadataStatus(v){metadataStatus=v;},
@@ -181,22 +184,37 @@ test('rendered connected controls acknowledge only their exact shell without wai
   }
 });
 
-test('known expiry offers explicit Connect without reconnecting or disturbing another computer',async()=>{
+test('a known expiry in a visible view reconnects once by itself, without disturbing another computer',async()=>{
   const h=harness();h.mount();await h.api.checkAccount();await flush();
   await h.api.act(0,'connect');h.time=1000;await h.api.act(1,'connect');
   const rows=h.ui.get('owner-session').children.filter(e=>e.className==='connection-card');
-  const primary=rows[0].children[1].children[0];
   const issued=()=>h.calls.filter(c=>c.url.endsWith('/issue')).length;
   assert.equal(issued(),2);
   h.time=900000;h.timer(900000);await flush();
+  assert.equal(issued(),3,'one quiet reconnect: a fresh challenge and website statement');
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')||c.url.endsWith('/logout')).length,0,'nothing replayed');
+  assert.equal(h.api.snapshot().computers[0].state,'ready');
+  assert.match(rows[0].children[0].textContent,/Connected$/);
+  assert.equal(rows[0].getAttribute('aria-busy'),null,'the label says it in words; nothing holds it back');
+  assert.equal(h.ui.document.activeElement,null,'focus does not move');
+  assert.equal(h.api.snapshot().computers[1].state,'ready');h.api.dispose();
+});
+
+test('a known expiry in a hidden view waits with Reconnect, and reconnects by itself once shown again',async()=>{
+  const h=harness();h.mount();await h.api.checkAccount();await flush();
+  await h.api.act(0,'connect');h.time=1000;await h.api.act(1,'connect');
+  const rows=h.ui.get('owner-session').children.filter(e=>e.className==='connection-card');
+  const primary=rows[0].children[1].children[0],detail=rows[0].children.find(e=>e.className==='connection-detail');
+  const issued=()=>h.calls.filter(c=>c.url.endsWith('/issue')).length;
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();await flush();
+  h.time=900000;h.timer(900000);await flush();
   assert.equal(h.api.snapshot().computers[0].state,'unavailable','expiry still revokes read admission');
-  assert.match(rows[0].children[0].textContent,/Session expired$/);
-  assert.equal(primary.textContent,'Connect');assert.equal(primary.disabled,false);
-  assert.equal(rows[1].children[1].children[0].textContent,'Disconnect');
-  assert.equal(issued(),2,'no automatic reconnect');
-  primary.click();await flush();
-  assert.equal(issued(),3,'only the explicit click creates a fresh session');
-  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')||c.url.endsWith('/logout')).length,0);
+  assert.match(rows[0].children[0].textContent,/Connection ended$/);
+  assert.match(detail.textContent,/^Your connection to this computer ended\.$/);
+  assert.equal(primary.textContent,'Reconnect');assert.equal(primary.disabled,false);
+  assert.equal(issued(),2,'a hidden view never reconnects by itself');
+  h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(issued(),3,'shown again, it reconnects with no click');
   assert.equal(primary.textContent,'Disconnect');
   assert.match(rows[0].children[0].textContent,/Connected$/);
   assert.equal(h.api.snapshot().computers[1].state,'ready');h.api.dispose();
@@ -218,15 +236,16 @@ test('unreadable Rooms and Tasks retain known expiry guidance without hiding rea
   const h=harness();h.mount();await h.api.checkAccount();await flush();
   assert.match(h.ui.get('view-nav').children[0].children[0].textContent,/Recorder and activity search are unavailable/);
   await h.api.act(0,'connect');h.time=1000;await h.api.act(1,'connect');
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')(); // a visible view would reconnect
   h.time=900000;h.timer(900000);await flush();
   const partial=await h.api.jget('/api/tasks');
   assert.equal(partial.state,'ok');
-  assert.match(partial.data.sources[0].remediation,/expired.*Connect again/);
+  assert.match(partial.data.sources[0].remediation,/connection to this computer ended\./);
   h.time=901000;h.timer(900000);await flush();
   for(const path of ['/api/tasks','/api/channel?limit=120']) {
     const value=await h.api.jget(path);
     assert.equal(value.state,'unavailable');
-    assert.match(value.remediation,/expired.*Connect again/);
+    assert.match(value.remediation,/connection to this computer ended\./);
   }
   assert.equal(h.calls.filter(c=>c.url.endsWith('/issue')).length,2);
   h.api.dispose();
@@ -264,21 +283,35 @@ for(const [stage, guidance] of [
   h.api.dispose();
  });
 
-test('idle warning requires trusted visible input to renew and removes activity listeners on close',async()=>{
+test('a visible view renews with no input and shows no expiry warning; listeners go on close',async()=>{
   const h=harness({count:1});h.mount();await flush();await h.api.act(0,'connect');
-  h.time=780000;h.timer(780000);await flush();
   const card=h.ui.get('owner-session').children.find(e=>e.className==='connection-card');
   const detail=card.children.find(e=>e.className==='connection-detail');
-  assert.match(detail.textContent,/expires soon.*Keep connected/);
-  h.ui.listeners.get('input')({isTrusted:false});await flush();
-  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')).length,0);
-  h.ui.document.visibilityState='hidden';h.ui.listeners.get('pointerdown')({isTrusted:true});await flush();
-  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')).length,0);
-  h.ui.document.visibilityState='visible';h.ui.listeners.get('keydown')({isTrusted:true});h.timer(0);await flush();
-  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')).length,1);
-  assert.doesNotMatch(detail.textContent,/expires soon/);
+  h.time=780000;h.timer(780000);await flush();
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'renewed at the warning boundary with no input');
+  assert.doesNotMatch(detail.textContent,/expires soon|Keep connected/);
+  assert.match(card.children[0].textContent,/Connected$/);
   h.api.dispose();
   for(const name of ['visibilitychange','pointerdown','keydown','input','wheel','touchmove'])assert.equal(h.ui.listeners.has(name),false);
+});
+
+test('a view with no input for a day stops renewing and waits; the first click or key reconnects it quietly',async()=>{
+  const h=harness({count:1});h.mount();await flush();await h.api.act(0,'connect');
+  const card=h.ui.get('owner-session').children.find(e=>e.className==='connection-card');
+  const issued=()=>h.calls.filter(c=>c.url.endsWith('/issue')).length;
+  h.time=24*3600000+780000;h.timer(780000);await flush(); // the renewal time comes after a day with no input
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')).length,0);
+  assert.equal(issued(),1,'the lapse of an idle view waits for the person');
+  assert.match(card.children[0].textContent,/Connection ended$/);
+  assert.equal(card.children[1].children[0].textContent,'Reconnect');
+  h.ui.listeners.get('input')({isTrusted:true,type:'input'});await flush();
+  assert.equal(issued(),1,'typing into a field is not the trigger');
+  h.ui.listeners.get('pointerdown')({isTrusted:false,type:'pointerdown'});await flush();
+  assert.equal(issued(),1,'an untrusted event is never input');
+  h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});await flush();
+  assert.equal(issued(),2,'the first click reconnects with no button');
+  assert.match(card.children[0].textContent,/Connected$/);
+  h.api.dispose();
 });
 
 test('fresh account admission precedes explicit host handshake; aggregate and outside-board detail use genuine core handles',async()=>{
@@ -358,7 +391,9 @@ test('observed account refusal retires clients, fences held private reads and cl
   for(const name of ['fleet-totals','presence-strip','task-detail-content','focus-pane'])assert.equal(h.ui.get(name).children.length,0);
   assert.deepEqual(h.ui.get('main').children,[h.ui.get('owner-session')],'only the safe recovery scaffold remains in the rendered main');
   const recovery=descendants(h.ui.get('main')).map(node=>node.textContent).join(' ');
-  assert.match(recovery,/Your account or saved computers changed.*open your workspace again/);
+  // Signed out (401) says so, with no claim that anything changed; the others say what changed.
+  if(refusal===401){assert.match(recovery,/You’re signed out\. Sign in on this page to continue\./);assert.doesNotMatch(recovery,/changed/);}
+  else assert.match(recovery,/Your account or saved computers changed.*open your workspace again/);
   assert.doesNotMatch(recovery,/private stale content|late private|[ab]\.example\.test/);
   assert.equal(h.ui.get('task-detail').closed,true);assert.equal(h.ui.get('focus-overlay').hidden,true);
   h.metadataStatus=200;assert.equal(await h.api.checkAccount(),false);assert.equal(await h.api.act(0,'connect'),false);h.api.dispose();
@@ -2493,7 +2528,8 @@ test('buttons held by an automatic check look held once it takes a moment',async
 });
 test('a waiting line turns a ring beside its text, and stands still for reduced motion',async()=>{
   const css=await read('workspace.css');
-  assert.match(css,/:is\(\.setup-panel \[data-tone="working"\], \.setup-only-status\[data-tone="working"\]\)::before\s*\{[^}]*animation:setup-spin /);
+  assert.match(css,/:is\(\.setup-panel \[data-tone="working"\], \.setup-only-status\[data-tone="working"\], \.connection-name\[data-tone="working"\],\s*\.connection-card > \[role="status"\]\[data-tone="working"\]\)::before\s*\{[^}]*animation:setup-spin /,
+    'the same ring beside a computer\'s label, or a workspace entry\'s words, while it connects, checks or reconnects');
   assert.match(css,/\.setup-step\[data-state="done"\] \.setup-step-mark::before\s*\{\s*content:"✓";\s*\}/,'a done step is checked off');
   assert.match(css,/@keyframes setup-spin\s*\{\s*to\s*\{\s*transform:rotate\(360deg\)/);
   assert.match(css,/@media\(prefers-reduced-motion:reduce\)\s*\{\s*\*, ::before, ::after\s*\{[^}]*animation:none!important/,
@@ -2986,7 +3022,7 @@ test('a failed approval read after the view\'s own Connect keeps Check setup app
   assert.equal(l.h.ui.document.activeElement,before,'no press here, so focus is not moved');
   assertPlain(l.shownText());
   assert.ok(l.shownText().includes('Could not confirm setup approval. Make sure setup was approved on this computer, then check again.'));
-  for(let round=0;round<3;round++){for(const t of l.h.timers.filter(t=>t.active)){t.active=false;t.fn();}await flush();}
+  for(let round=0;round<3;round++){for(const t of l.h.timers.filter(t=>t.active&&!sessionTimer(t))){t.active=false;t.fn();}await flush();}
   assert.equal(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).length,1,'one automatic read, never a retry');
 });
 test('a failed approval read after a panel Connect keeps Check setup approval, focuses it and does not retry',async t=>{
@@ -3000,7 +3036,7 @@ test('a failed approval read after a panel Connect keeps Check setup approval, f
   assert.equal(l.h.ui.document.activeElement?.textContent,'Check setup approval');
   assertPlain(l.shownText());
   assert.ok(l.shownText().includes('Could not confirm setup approval. Make sure setup was approved on this computer, then check again.'));
-  for(let round=0;round<3;round++){for(const t of l.h.timers.filter(t=>t.active)){t.active=false;t.fn();}await flush();}
+  for(let round=0;round<3;round++){for(const t of l.h.timers.filter(t=>t.active&&!sessionTimer(t))){t.active=false;t.fn();}await flush();}
   assert.equal(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).length,1,'one automatic read, never a retry');
 });
 test('the approval read after Connect does not take focus the visitor moved elsewhere',async t=>{
@@ -3952,7 +3988,7 @@ test('a started computer with no team shows its parts in order, with no working 
   buttons[0].click();
   assert.equal(stateCalls(w.h).length,1,'one parts read for the connection');
   assert.deepEqual(w.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state'],'no approval read, no setup call');
-  for(const timer of w.h.timers.filter(t=>t.active)){timer.active=false;timer.fn();}await flush();
+  for(const timer of w.h.timers.filter(t=>t.active&&!sessionTimer(t))){timer.active=false;timer.fn();}await flush();
   assert.equal(stateCalls(w.h).length,1,'nothing reads the parts again on a timer');
   assert.ok(descendants(parts).every(n=>!/fleet|pane/i.test(n.textContent)));
 });
@@ -4689,26 +4725,45 @@ test('in the working form the first-team panel is not offered, not even in the c
   assert.ok(l.panel(),'and its first-team panel');
   assert.deepEqual(formsPosted(l),['setup','working','setup']);
 });
-// 41-07: a page left idle after a healthy Launch. No input reaches the frame, so the renewal window passes without a
-// renewal and the 900-second session runs out. The working form stays, with its card's Connect as the way back.
+// 41-07, F62-6: a page left open after a healthy Launch, with no input reaching the frame, stays connected: a visible
+// view renews by itself. It lapses only when nobody can see it: hidden past its renewal (here its expiry timer fires
+// while the page is hidden). The working form stays, with its card's Reconnect as the way back.
 const idleUntilExpiry=async l=>{
-  l.h.time=780000;for(const timer of l.h.timers.filter(timer=>timer.active&&timer.ms===780000)){timer.active=false;timer.fn();}await flush();
-  assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,0,'an idle page is not renewed');
+  l.h.ui.document.visibilityState='hidden';l.h.ui.listeners.get('visibilitychange')();await flush();
   l.h.time=900000;l.h.timer(900000);await flush();
+  assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,0,'nothing renewed it');
   assert.equal(l.workspace.snapshot().computers[0].state,'unavailable','the session ran out');
 };
-test('a healthy launched team left idle until its session runs out keeps the working form, and Connect brings it back',async t=>{
+test('F62-6: a healthy launched team left visible with no input for 20 minutes stays connected in the working form',async t=>{
+  const {l}=await bridgedLaunch(t,cleanDone),a=landingRefs[0].endpoint_origin,posts=l.frame.sizes().length;
+  // The computer rotates the session: the ready answer bridgedLaunch's status gives, with a new token.
+  l.h.overrides.set(a+'/api/owner/connected/renew',async init=>{
+    const body=await (await l.h.dependencies.fetch(a+'/api/owner/connected/status',init)).json();
+    return reply(200,{...body,token:'R'.repeat(42)+'A'});});
+  l.h.time=780000;l.h.timer(780000);await flush();
+  assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'renewed with no input');
+  // Twenty minutes in, every session timer still armed belongs to the renewed session: the first one's end is gone.
+  l.h.time=1200000;
+  const ends=l.h.timers.filter(t=>t.active&&t.ms>=60000);
+  assert.ok(ends.length&&ends.every(t=>t.at===780000&&t.at+t.ms>1200000),'nothing is due to end the session');
+  await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  assert.match(l.cards()[0].children[0].textContent,/Connected$/);
+  assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working']);assert.equal(l.frame.sizes().length,posts);
+  assert.equal(l.h.calls.filter(c=>c.url.endsWith('/issue')).length,1,'no new sign-in');
+});
+test('a healthy launched team that lapsed while hidden keeps the working form, and reconnects by itself once shown',async t=>{
   const {l}=await bridgedLaunch(t,cleanDone),a=landingRefs[0].endpoint_origin,posts=l.frame.sizes().length;
   assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working']);
   await idleUntilExpiry(l);
   assert.equal(setupMarker(l),undefined,'the working form stays');assert.equal(l.panel(),undefined,'the finished panel does not come back');
   assert.deepEqual(formsPosted(l),['setup','working']);assert.equal(l.frame.sizes().length,posts,'no new height');
   const card=l.cards()[0],primary=card.children[1].children[0];
-  assert.ok(visible(card));assert.match(card.children[0].textContent,/Session expired$/);
-  assert.equal(primary.textContent,'Connect');assert.equal(primary.disabled,false);
+  assert.ok(visible(card));assert.match(card.children[0].textContent,/Connection ended$/);
+  assert.equal(primary.textContent,'Reconnect');assert.equal(primary.disabled,false);
   l.h.overrides.delete(a+'/api/owner/connected/issue'); // this time the computer issues a reading session
-  primary.click();await flush();
-  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','shown again, it reconnected with no click');
   assert.equal(partsOf(l.host)?.hidden,false,'the new session\'s parts read answers');
   assert.equal(setupMarker(l),undefined);assert.equal(l.rail.dataset.setupFocus,'shared');
   assert.deepEqual(formsPosted(l),['setup','working'],'the form never changed, not even while connecting');
@@ -4719,21 +4774,35 @@ test('after a lapse the next parts answer decides the form: a computer with no t
   await idleUntilExpiry(l);
   assert.equal(setupMarker(l),undefined);
   l.h.overrides.set(a+'/api/owner/connected/setup/state',()=>reply(200,partsAnswer({teams:0})));
+  l.h.ui.document.visibilityState='visible'; // shown, before its own reconnect: the card's Reconnect here
   await l.workspace.act(0,'connect');await flush();
   assert.equal(l.workspace.snapshot().computers[0].state,'ready');
   assert.equal(setupMarker(l),'setup');assert.deepEqual(formsPosted(l),['setup','working','setup']);
 });
-test('on a bridged working page a renewal whose answer is lost keeps the working form and offers Check connection',async t=>{
+test('on a bridged working page a renewal whose answer is lost keeps the working form and checks the connection by itself',async t=>{
+  const {l}=await workingPage(t),a=landingRefs[0].endpoint_origin,renew=a+'/api/owner/connected/renew',posts=l.frame.sizes().length;
+  const statuses=()=>l.h.calls.filter(c=>c.url===a+'/api/owner/connected/status').length,before=statuses();
+  l.h.overrides.set(renew,()=>Promise.reject(new Error('lost')));
+  assert.equal(await l.workspace.act(0,'renew'),false);await flush();
+  assert.equal(statuses(),before+1,'one status check, sent by the view itself');
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','the session the renewal kept is still good');
+  assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'the renewal is never replayed');
+  assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working']);assert.equal(l.panel(),undefined);
+  assert.equal(l.frame.sizes().length,posts,'no new height');
+});
+test('on a hidden bridged working page a renewal whose answer is lost keeps the working form and offers Reconnect',async t=>{
   const {l}=await workingPage(t),renew=landingRefs[0].endpoint_origin+'/api/owner/connected/renew',posts=l.frame.sizes().length;
+  l.h.ui.document.visibilityState='hidden';l.h.ui.listeners.get('visibilitychange')();await flush();
   l.h.overrides.set(renew,()=>Promise.reject(new Error('lost')));
   assert.equal(await l.workspace.act(0,'renew'),false);await flush();
   assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
   assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working']);assert.equal(l.panel(),undefined);
   assert.equal(l.frame.sizes().length,posts,'no new height');
-  const primary=l.cards()[0].children[1].children[0];
-  assert.equal(primary.textContent,'Check connection');assert.equal(primary.disabled,false);
+  const card=l.cards()[0],primary=card.children[1].children[0];
+  assert.match(card.children.find(e=>e.className==='connection-detail').textContent,/^Couldn’t confirm the connection\. Choose Reconnect\.$/);
+  assert.equal(primary.textContent,'Reconnect');assert.equal(primary.disabled,false);
   primary.click();await flush();
-  assert.equal(l.workspace.snapshot().computers[0].state,'ready','the session the renewal kept is still good');
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','a fresh Connect');
   assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working']);
 });
 for(const [name,answer,offer] of [['a refusal',()=>reply(403,{state:'denied'}),'Connect'],['a lost answer',()=>Promise.reject(new Error('lost')),'Check connection']])
@@ -4754,17 +4823,15 @@ for(const [name,answer,offer] of [['a refusal',()=>reply(403,{state:'denied'}),'
 // An automatic renewal whose answer is lost keeps the working form, as Keep connected does: the transport reports
 // unavailable before the renewal's outcome is recorded, and the renewal under way holds the lapse until it is.
 for(const [how,answer] of [['rejected',()=>Promise.reject(new Error('lost'))],['answered 503',()=>reply(503,{state:'unavailable'})]])
-  test(`on a working page an automatic renewal ${how} keeps the working form and offers Check connection`,async t=>{
+  test(`on a working page an automatic renewal ${how} keeps the working form and checks the connection by itself`,async t=>{
     const {l}=await workingPage(t),a=landingRefs[0].endpoint_origin,posts=l.frame.sizes().length;
     l.h.overrides.set(a+'/api/owner/connected/renew',answer);
     l.h.time=780000;for(const timer of l.h.timers.filter(timer=>timer.active&&timer.ms===780000)){timer.active=false;timer.fn();}
-    await flush();l.h.ui.listeners.get('pointerdown')({isTrusted:true});l.h.timer(0);await flush();
-    assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'one automatic renewal');
-    assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+    await flush();
+    assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'one automatic renewal, with no input');
+    assert.equal(l.workspace.snapshot().computers[0].state,'ready','its status check found the session still good');
     assert.equal(setupMarker(l),undefined);assert.deepEqual(formsPosted(l),['setup','working'],'no form change');
     assert.equal(l.panel(),undefined);assert.equal(l.frame.sizes().length,posts,'no new height');
-    const primary=l.cards()[0].children[1].children[0];
-    assert.equal(primary.textContent,'Check connection');assert.equal(primary.disabled,false);
   });
 // A renewal the computer refused is an answer, not a lapse: the setup form comes back whatever the follow-up check says.
 for(const [how,status] of [['refused',()=>reply(403,{state:'denied'})],['lost',()=>Promise.reject(new Error('lost'))]])
@@ -4775,7 +4842,6 @@ for(const [how,status] of [['refused',()=>reply(403,{state:'denied'})],['lost',(
       l.h.overrides.set(a+'/api/owner/connected/status',status);
       if(automatic){
         l.h.time=780000;for(const timer of l.h.timers.filter(timer=>timer.active&&timer.ms===780000)){timer.active=false;timer.fn();}
-        await flush();l.h.ui.listeners.get('pointerdown')({isTrusted:true});l.h.timer(0);
       }else assert.equal(await l.workspace.act(0,'renew'),false);
       await flush();
       assert.equal(l.h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'one renewal was asked for');
@@ -4790,6 +4856,7 @@ for(const [name,change] of [['another computer',{host_uid:'host_'+'d'.repeat(32)
     const {l}=await workingPage(t),a=landingRefs[0].endpoint_origin,url=a+'/api/owner/connected/challenge';
     await idleUntilExpiry(l);
     assert.equal(setupMarker(l),undefined);
+    l.h.ui.document.visibilityState='visible'; // shown, before its own reconnect: the card's Reconnect here
     const issued=l.h.calls.filter(c=>c.url.endsWith('/issue')).length;
     l.h.overrides.set(url,init=>{l.h.overrides.delete(url);return l.h.dependencies.fetch(url,init).then(r=>r.json()).then(c=>reply(202,{...c,...change}));});
     await l.workspace.act(0,'connect');await flush();
@@ -5825,7 +5892,7 @@ test('the read-only browser workspace keeps the board through fresh website proo
   l.h.ui.listeners.get('visibilitychange')();
   l.h.time = 220000;
   l.h.timer(120000);
-  assert.deepEqual(l.shownCards(), ['a.example.test · Session expired']);
+  assert.deepEqual(l.shownCards(), ['a.example.test · Connection ended']);
   assert.equal(l.h.calls.filter(c => c.url.endsWith('/session-assertion')).length, 2);
   const before = l.h.calls.length;
   assert.notEqual((await l.workspace.jget('/api/summary')).state, 'ok');
@@ -5913,7 +5980,7 @@ test('workspace entry rejects native sessions and clears account scope on ticket
   } finally {h.api.dispose();}
 });
 
-test('workspace entry restores recovery attention and gives a monotonic expiry warning despite wall clock skew', async () => {
+test('workspace entry restores recovery attention, asks for Keep connected only after a failed refresh, and expires on the monotonic clock despite wall clock skew', async () => {
   const h=harness({entry:{},connector:true,dependencies:{now:()=>1800000600}});
   const path=h.doc.shell_origin+'/api/plane/workspace-entry-ticket';
   h.overrides.set(path,()=>reply(503,{}));
@@ -5941,19 +6008,24 @@ test('workspace entry restores recovery attention and gives a monotonic expiry w
     held.resolve(reply(403,{state:'denied'}));
     await loggingOut;
     reconnect().click(); await flush();
+    const challenge=h.doc.workspace_entry.connector_origin+'/api/owner/connected/challenge';
+    h.overrides.set(challenge,()=>reply(503,{})); // the refresh with no input cannot reach the computer
     h.time=100001;
     const timer=h.timers.find(t=>t.active && t.ms===100000);
-    assert.ok(timer); h.timer(timer.ms);
+    assert.ok(timer); h.timer(timer.ms); await flush();
     assert.equal(attention.at(-1),'warning');
-    assert.match(card().children[0].textContent,/expires soon.*Keep connected/);
+    assert.match(card().children[0].textContent,/Couldn’t extend this connection\. Choose Keep connected\./);
+    assert.doesNotMatch(card().children[0].textContent,/expires soon/);
+    assert.equal(card().children[1].children[1].hidden,false,'Keep connected shows after a failed refresh');
     assert.equal(session.dataset.reconnectRequired,undefined);
+    h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')(); // a visible view would reconnect
     h.time=120001;
     h.timer(120000);
     await flush();
+    h.ui.document.visibilityState='visible';
     assert.equal(session.dataset.reconnectRequired,'');
     assert.equal(reconnect().hidden,false);
     assert.match(card().children[0].textContent,/connection expired\. Choose Reconnect/);
-    const challenge=h.doc.workspace_entry.connector_origin+'/api/owner/connected/challenge';
     const challengeReply=deferred();
     h.overrides.set(challenge,()=>challengeReply.promise);
     reconnect().focus();
@@ -6009,4 +6081,256 @@ test('invalid workspace entry still omits every action capability',()=>{
     for (const action of ['interactionContext','nudgeContext','feedbackContext','permissionContext','prepareAction','sendAction','actionReceipt'])
       assert.equal(h.api[action],undefined);
   } finally {h.api.dispose();}
+});
+
+// Phase 04: a lapsed connection reconnects by itself when the view is seen again.
+const frameWindow=()=>{const handlers=new Map();const view={addEventListener:(n,fn)=>handlers.set(n,fn),removeEventListener:n=>handlers.delete(n)};view.parent=view;return {view,handlers};};
+async function lapsedWhileHidden({view}={}){
+  const h=harness({count:1});if(view)h.ui.document.defaultView=view;h.mount();
+  await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();await flush();
+  h.time=900000;h.timer(900000);await flush(); // a lid closed: the session ran out while nobody could see it
+  const card=h.ui.get('owner-session').children.find(e=>e.className==='connection-card');
+  return {h,card,label:()=>card.children[0],primary:()=>card.children[1].children[0],
+    detail:()=>card.children.find(e=>e.className==='connection-detail'),
+    challenges:()=>h.calls.filter(c=>c.url===refs[0].endpoint_origin+'/api/owner/connected/challenge').length,
+    statements:()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length,
+    show(){h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();}};
+}
+test('waking fires every trigger at once: one reconnect in flight with a ring, then a second try 10 s later if the computer was not reached',async()=>{
+  const {view,handlers}=frameWindow(),w=await lapsedWhileHidden({view}),{h}=w;
+  const url=refs[0].endpoint_origin+'/api/owner/connected/challenge',held=deferred();
+  h.overrides.set(url,()=>held.promise);
+  w.show();handlers.get('focus')();handlers.get('pageshow')();handlers.get('online')();
+  h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});h.ui.listeners.get('keydown')({isTrusted:true,type:'keydown'});
+  await flush();
+  assert.equal(w.challenges(),2,'the first Connect, then exactly one reconnect in flight');
+  assert.match(w.label().textContent,/ · Reconnecting…$/);
+  assert.equal(w.label().dataset.tone,'working','a ring beside the label');
+  assert.equal(w.card.getAttribute('aria-busy'),null,'no aria-busy that could hold “Reconnecting…” back');
+  assert.equal(h.ui.document.activeElement,null,'focus does not move');
+  assert.ok(h.ui.get('owner-session').children.includes(w.card),'the view stays on screen');
+  held.resolve(Promise.reject(new Error('Tailscale is still waking')));await flush();
+  assert.equal(w.label().dataset.tone,undefined,'the ring stops while the second try waits');
+  handlers.get('focus')();w.show();await flush();
+  assert.equal(w.challenges(),2,'nothing else starts while the second try waits');
+  h.overrides.delete(url);
+  h.timer(10000);await flush();
+  assert.equal(w.challenges(),3,'the second try, ten seconds later');
+  assert.equal(h.api.snapshot().computers[0].state,'ready');
+  assert.match(w.label().textContent,/ · Connected$/);
+  assert.equal(w.label().dataset.tone,undefined);
+  assert.equal(w.statements(),2,'one statement for the first Connect and one for the reconnect');
+  h.api.dispose();
+  for(const name of ['focus','pageshow','online'])assert.equal(handlers.has(name),false,name+' listener removed');
+});
+test('two failed tries end in Reconnect; nothing more is tried by itself until it is pressed',async()=>{
+  const w=await lapsedWhileHidden(),{h}=w,url=refs[0].endpoint_origin+'/api/owner/connected/challenge';
+  h.overrides.set(url,()=>Promise.reject(new Error('unreachable')));
+  w.show();await flush();h.timer(10000);await flush();
+  assert.equal(w.challenges(),3,'the first Connect and two tries');
+  assert.equal(w.statements(),1,'neither try reached the computer, so no statement was asked for');
+  assert.equal(w.detail().textContent,'Couldn’t reconnect. Check that the computer is on, then choose Reconnect.');
+  assert.equal(w.primary().textContent,'Reconnect');assert.equal(w.primary().disabled,false);
+  w.show();h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});await flush();
+  assert.equal(w.challenges(),3,'no third try by itself');
+  assert.equal(h.timers.filter(t=>t.active&&t.ms===10000).length,0);
+  h.overrides.delete(url);
+  w.primary().click();await flush();
+  assert.equal(w.challenges(),4);assert.equal(h.api.snapshot().computers[0].state,'ready');
+  h.api.dispose();
+});
+test('a try that reached the computer and failed is not tried again by itself',async()=>{
+  const {view,handlers}=frameWindow(),w=await lapsedWhileHidden({view}),{h}=w;
+  const issues=()=>h.calls.filter(c=>c.url.endsWith('/issue')).length;
+  h.overrides.set(refs[0].endpoint_origin+'/api/owner/connected/issue',()=>Promise.reject(new Error('lost')));
+  w.show();await flush();
+  assert.equal(h.timers.filter(t=>t.active&&t.ms===10000).length,0,'no second try: the computer answered the challenge');
+  assert.equal(w.statements(),2);assert.equal(issues(),2);
+  assert.equal(w.primary().textContent,'Reconnect');
+  h.overrides.delete(refs[0].endpoint_origin+'/api/owner/connected/issue');
+  handlers.get('focus')();handlers.get('pageshow')();handlers.get('online')();w.show();await flush();
+  assert.equal(w.statements(),2,'later triggers send no statement');assert.equal(issues(),2,'and no second issue');
+  w.primary().click();await flush();
+  assert.equal(h.api.snapshot().computers[0].state,'ready','Reconnect pressed connects');
+  h.api.dispose();
+});
+test('after a day with no input, only a click or key reconnects; a focus or the network coming back does not',async()=>{
+  const {view,handlers}=frameWindow(),h=harness({count:1});h.ui.document.defaultView=view;h.mount();
+  await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  const challenges=()=>h.calls.filter(c=>c.url===refs[0].endpoint_origin+'/api/owner/connected/challenge').length;
+  // Visible the whole time with no input: the renewals run until the idle cap, then the session runs out.
+  for(let i=0;i<200&&h.api.snapshot().computers[0].state==='ready';i++){
+    const next=h.timers.filter(t=>t.active&&t.ms>=60000).sort((a,b)=>a.at+a.ms-(b.at+b.ms))[0];if(!next)break;
+    h.time=next.at+next.ms;next.active=false;next.fn();await flush();
+  }
+  assert.ok(h.time>IDLE_CAP,'it renewed until the idle cap');
+  assert.notEqual(h.api.snapshot().computers[0].state,'ready');
+  assert.equal(challenges(),1,'the lapse itself does not reconnect an idle view');
+  handlers.get('focus')();handlers.get('pageshow')();handlers.get('online')();await flush();
+  assert.equal(challenges(),1,'focus, a restored page or the network back do not');
+  h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});await flush();
+  assert.equal(challenges(),2,'the first click reconnects');
+  assert.equal(h.api.snapshot().computers[0].state,'ready');
+  h.api.dispose();
+});
+test('a view never reconnects by itself after Disconnect or a refusal',async()=>{
+  const off=await lapsedWhileHidden();
+  await off.h.api.act(0,'logout');off.show();await flush();
+  assert.equal(off.challenges(),1,'after Disconnect only the person reconnects');
+  off.h.api.dispose();
+  const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  h.overrides.set(refs[0].endpoint_origin+'/api/owner/connected/status',()=>reply(403,{state:'denied'}));
+  await h.api.act(0,'check');await flush();
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();
+  h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/challenge')).length,1,'a refusal is final for automatic reconnects');
+  assert.match(h.ui.get('owner-session').children.find(e=>e.className==='connection-card').children[0].textContent,/Access denied$/);
+  h.api.dispose();
+});
+test('a renewal answer lost after the computer rotated the token: the view checks once, then reconnects with a fresh statement',async()=>{
+  const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  const a=refs[0].endpoint_origin,fresh='Q'.repeat(42)+'A';
+  const readyA=token=>({version:1,state:'ready',expires_in:900,read_profile:{version:1,profile:'direct-owner-read-v1',host_uid:'host_'+'a'.repeat(32)},
+    session_context:{issuer:documentContext.shell_origin,subject:documentContext.user_id,workspace_id:documentContext.workspace_id,
+      operational_origin:documentContext.operational_origin,binding_revision:1,binding_generation:id(6)},...(token?{token}:{})});
+  // The computer rotates, deleting the old token row, and the answer is lost on the way back: the old token is refused.
+  h.overrides.set(a+'/api/owner/connected/renew',()=>Promise.reject(new Error('lost after rotation')));
+  h.overrides.set(a+'/api/owner/connected/status',init=>init.headers.Authorization==='Bearer '+fresh ? reply(200,readyA()) : reply(401,{state:'sign_in_required'}));
+  h.overrides.set(a+'/api/owner/connected/issue',()=>reply(200,readyA(fresh)));
+  h.time=780000;h.timer(780000);await flush();await flush();
+  assert.deepEqual(h.calls.filter(c=>c.url.endsWith('/status')).map(c=>c.init.headers.Authorization),['Bearer '+'A'.repeat(43)],
+    'one status check, of the old token');
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')).length,1,'never replayed');
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/issue')).length,2,'a fresh Connect');
+  assert.equal(h.calls.filter(c=>c.url.endsWith('/session-assertion')).length,2,'with a fresh statement');
+  assert.equal(h.api.snapshot().computers[0].state,'ready');
+  h.api.dispose();
+});
+test('signed out on the website: a 401 from the statement request clears the view and says so',async()=>{
+  const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();
+  h.overrides.set(documentContext.shell_origin+'/api/plane/session-assertion',()=>reply(401,{}));
+  assert.equal(await h.api.act(0,'connect'),false);
+  assert.equal(h.api.snapshot().phase,'denied');
+  const text=descendants(h.ui.get('owner-session')).map(n=>n.textContent).join(' ');
+  assert.match(text,/You’re signed out\. Sign in on this page to continue\./);
+  assert.doesNotMatch(text,/changed|a\.example\.test/);
+  h.api.dispose();
+  for(const status of [403,409]){
+    const c=harness({count:1});c.mount();await c.api.checkAccount();await flush();
+    c.overrides.set(documentContext.shell_origin+'/api/plane/session-assertion',()=>reply(status,{}));
+    await c.api.act(0,'connect');
+    assert.match(descendants(c.ui.get('owner-session')).map(n=>n.textContent).join(' '),/Your account or saved computers changed/);
+    c.api.dispose();
+  }
+});
+test('signed out or changed, found by the open view’s account check: it says which, and nothing reconnects by itself',async()=>{
+  for(const status of [401,403,409]){
+    const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    h.metadataStatus=status;assert.equal(await h.api.checkAccount(),false);await flush();
+    assert.equal(h.api.snapshot().phase,'denied');
+    const text=descendants(h.ui.get('owner-session')).map(n=>n.textContent).join(' ');
+    if(status===401){
+      assert.match(text,/You’re signed out\. Sign in on this page to continue\./);
+      assert.doesNotMatch(text,/changed/);
+    } else {
+      assert.match(text,/Your account or saved computers changed/);
+      assert.doesNotMatch(text,/signed out/);
+    }
+    h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();
+    h.ui.listeners.get('pointerdown')({isTrusted:true,type:'pointerdown'});await flush();
+    assert.equal(h.calls.filter(c=>c.url.endsWith('/issue')).length,1,'nothing reconnects after an account change');
+    h.api.dispose();
+  }
+});
+test('a reconnect that admits a session about to end counts as a try, so short entry sessions cannot loop on statements',async()=>{
+  const h=harness({entry:{},connector:true,sessionSeconds:5});h.mount();
+  const statements=()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length;
+  try {
+    assert.equal(await h.api.checkAccount(),true);await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    for(let i=0;i<20;i++){
+      const t=h.timers.find(t=>t.active&&t.ms===5000);if(!t)break;
+      h.time=t.at+t.ms;t.active=false;t.fn();await flush();
+    }
+    assert.equal(statements(),3,'the Connect on open, then two tries for the lapse');
+    assert.notEqual(h.api.snapshot().computers[0].state,'ready');
+  } finally {h.api.dispose();}
+});
+test('a workspace entry shows a ring while its Connect waits, and its status line says Reconnecting…',async()=>{
+  const h=harness({entry:{},connector:true});h.mount();
+  const session=h.ui.get('owner-session'),card=()=>session.children[0],note=()=>card().children[0];
+  try {
+    assert.equal(await h.api.checkAccount(),true);await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    assert.equal(note().dataset.tone,undefined);
+    assert.equal(note().getAttribute('role'),'status');
+    h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();
+    h.time=120001;h.timer(120000);await flush(); // it ran out while nobody could see it
+    assert.match(note().textContent,/connection expired\. Choose Reconnect/);
+    const challenge=h.doc.workspace_entry.connector_origin+'/api/owner/connected/challenge',held=deferred();
+    h.overrides.set(challenge,()=>held.promise);
+    h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();
+    assert.match(note().textContent,/Reconnecting…/);
+    assert.equal(note().dataset.tone,'working','a ring beside the words');
+    assert.equal(card().getAttribute('aria-busy'),null,'nothing holds the status line back');
+    held.resolve(reply(503,{}));await flush();
+    assert.equal(note().dataset.tone,undefined);
+  } finally {h.api.dispose();}
+});
+test('a lapse seen while a renewal is still in flight waits for it, then reconnects once: no try is spent, no Reconnect shows',async()=>{
+  const h=harness({entry:{},connector:true});h.mount();
+  const origin=h.doc.workspace_entry.connector_origin,challenge=origin+'/api/owner/connected/challenge',held=deferred();
+  const note=()=>h.ui.get('owner-session').children[0].children[0];
+  const issues=()=>h.calls.filter(c=>c.url===origin+'/api/owner/connected/issue').length;
+  const statements=()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length;
+  try {
+    assert.equal(await h.api.checkAccount(),true);await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    h.overrides.set(challenge,()=>held.promise);
+    h.time=100000;h.timer(100000);await flush(); // the refresh starts 20 s before the end and waits on the computer
+    h.time=120000;h.timer(120000);await flush(); // the session ends while it is still in flight
+    assert.equal(issues(),1,'nothing is sent while the renewal settles');
+    h.overrides.delete(challenge);
+    held.resolve(Promise.reject(new Error('answered too late')));await flush();await flush();
+    assert.equal(issues(),2,'its end tries once');assert.equal(statements(),2);
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    assert.doesNotMatch(note().textContent,/Reconnect/);
+  } finally {h.api.dispose();}
+});
+test('hidden, an owner view renews only after the website confirms the account, so a sign-out in another tab stops renewal',async()=>{
+  const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  const contexts=()=>h.calls.filter(c=>c.url.includes('/api/plane/context')).length,renewals=()=>h.calls.filter(c=>c.url.endsWith('/renew')).length;
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();await flush();
+  let before=contexts();
+  h.time=780000;h.timer(780000);await flush();await flush();
+  assert.equal(contexts(),before+1,'one account check before the hidden renewal');assert.equal(renewals(),1,'confirmed: it renews');
+  h.metadataStatus=401;before=contexts();
+  h.time=1560000;h.timer(780000);await flush();await flush();
+  assert.equal(contexts(),before+1);assert.equal(renewals(),1,'signed out: no renewal');
+  assert.equal(h.api.snapshot().phase,'denied');
+  assert.match(descendants(h.ui.get('owner-session')).map(n=>n.textContent).join(' '),/You’re signed out\. Sign in on this page to continue\./);
+  h.api.dispose();
+});
+test('a wake asks at most one website statement per saved computer, and none for a computer it could not reach',async()=>{
+  const three=['a','b','c'].map((n,i)=>({reference_id:id(i+4),endpoint_origin:`https://${n}.example.test`,revision:1}));
+  const h=harness({references:three});h.mount();await h.api.checkAccount();await flush();
+  for(const i of [0,1,2])assert.equal(await h.api.act(i,'connect'),true);
+  const statements=()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length;
+  assert.equal(statements(),3);
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();await flush();
+  h.time=900000;for(const t of h.timers.filter(t=>t.active&&t.ms===900000)){t.active=false;t.fn();}await flush();
+  h.overrides.set(three[2].endpoint_origin+'/api/owner/connected/challenge',()=>Promise.reject(new Error('asleep')));
+  h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();await flush();
+  assert.equal(statements(),5,'one each for the two computers reached; none for the one asleep');
+  h.timer(10000);await flush();
+  assert.equal(statements(),5,'its second try did not reach it either');
+  assert.deepEqual(h.api.snapshot().computers.map(c=>c.state==='ready'),[true,true,false]);
+  h.api.dispose();
+});
+test('the view no longer promises renewal only with active use, nor warns before an automatic renewal',async()=>{
+  const text=workspaceText+await read('connected-read-client.js');
+  for(const gone of ['Active use keeps','renews it automatically','Nothing will retry automatically','Session expired','ACTIVITY_WINDOW','expires soon'])
+    assert.equal(text.includes(gone),false,gone);
 });
