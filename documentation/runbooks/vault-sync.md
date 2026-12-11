@@ -73,8 +73,9 @@ Metric samples per vault (subject `vault:<name>`):
 | metric | meaning |
 |---|---|
 | `vault.sync_ok` | `1` / `0` — every run, both directions, so a missing sync has a denominator |
+| `vault.sync_result` | `ok` / `warning` / `failed` on every run. A warning is a sync that succeeded but left files uncommitted (`left_behind_count` above 0) or whose commit did not take (`commit_error`). The log line gives the count or the error's first line and points at `claudron sync --check`; it never names a left-behind file. A warning pages no one: #1741 and #2268 own that. `vault.sync_ok` keeps the engine's own verdict, so it reads 1 on a warning run |
 | `vault.state` | Claudron's `sync --check` verdict, or **`unknown`** when the installed engine has no such flag |
-| `vault.ahead` / `vault.behind` / `vault.uncommitted` | when the envelope carries them |
+| `vault.ahead` / `vault.behind` / `vault.uncommitted` | from the `sync --check` output, read before the sync, when it carries them |
 
 Plus one `vault_sync` system event on any failure, carrying the refusal text.
 

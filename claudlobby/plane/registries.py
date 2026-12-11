@@ -438,6 +438,11 @@ METRIC_NAMES: dict[str, dict] = {
     "vault.fetch_failed": {"unit": "bool",
                            "description": "a failed fetch must never render"
                                           " as up-to-date"},
+    "vault.sync_result": {"unit": "state",
+                          "description": "ok, warning or failed; a warning is"
+                                         " a sync that succeeded but left"
+                                         " files uncommitted or whose commit"
+                                         " did not take (#3308)"},
     "bot.session_up": {"unit": "bool", "description": "tmux session alive"},
     "bot.bridge_up": {"unit": "bool", "description": "telegram poller alive"},
     "bot.rc_ok": {"unit": "bool", "description": "remote control live"},
