@@ -121,6 +121,14 @@ _BLESSED_RAW_READS = {
     # No value crosses into a path, a grant, or composed output, so this adds no
     # fleet.yaml-shaped source surface for L1 to miss.
     ("composer.py", "dotenv.read(tier)"),
+    # translated_skill_md reads a selected skill's SKILL.md, a source that
+    # resolve_skill_sources already resolved, to rewrite only its neutral
+    # model_tier/context lines (#3312). EXEMPT, narrowly: both values must be in
+    # a closed vocabulary, the only text written is a model from known_values'
+    # table or the bot's own audited `model`, and the skill's grants still come
+    # through the grant choke (iter_skill_grants). No value becomes a path or a
+    # grant.
+    ("composer.py", "(src/'SKILL.md').read_text()"),
     # _fleet_manager_worker_counts reads a SIBLING fleet's manifest to size its
     # manager and worker blocks of the host-global boot ladder (#1002). EXEMPT,
     # narrowly, on the dotenv.read(tier) precedent: the only things consumed are
