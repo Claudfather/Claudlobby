@@ -6411,7 +6411,13 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     )
     assert "Edit" not in allow and "Write" not in allow
     assert not any(rule.startswith("Write(") for rule in allow)
-    assert bot.permission_mode == "default"
+    # Browser first-team setup uses this example; a prompt nobody can see stalls a bot.
+    assert bot.permission_mode == "auto"
+    conf = compose_bot_conf(bot, fleet, paths)
+    assert "--permission-mode auto" in conf
+    assert "--permission-mode default" not in conf
+    assert "disableAutoMode" not in settings["permissions"]
+    assert "defaultMode" not in settings["permissions"]
     assert "additionalDirectories" not in settings["permissions"]
     if bot_id == "engineer":
         assert "Edit(./mounts/project/**)" in allow
