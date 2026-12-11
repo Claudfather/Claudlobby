@@ -16,6 +16,7 @@ refusals made before any scope exists run on every Linux host.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -1165,6 +1166,9 @@ spec = importlib.util.spec_from_file_location("heavy_slot", script)
 hs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hs)
 hs._cgroup_of = lambda pid: f"/no-such-cgroup-{unit}/{unit}.scope"
+if flag == "stub-kernel":  # exercise exec errors on hosts without prctl
+    hs._set_no_new_privs = lambda: True
+    hs._arm_parent_death = lambda sig: True
 if flag == "unset":  # a kernel that cannot set the flag
     hs._set_no_new_privs = lambda: False
 sys.exit(hs.cmd_keep([unit, report_fd, slot_fd, str(os.getppid()), "--", *sys.argv[6:]]))
@@ -1249,6 +1253,21 @@ def test_a_keeper_that_cannot_set_the_flag_starts_nothing(tmp_path):
     assert status == 125, (err, report)
     assert "no_new_privs" in report.get("error", "") and "pid" not in report, report
     assert not ran.exists()
+
+
+@pytest.mark.parametrize("through_file", [False, True], ids=["exec-format", "not-a-directory"])
+def test_a_keeper_that_cannot_execute_its_command_reports_why(tmp_path, through_file):
+    command = tmp_path / "program"
+    command.write_text("invalid executable\n")
+    command.chmod(0o755)
+    if through_file:
+        command = command / "child"
+    status, _, err, report = _keep_plainly(
+        tmp_path, str(command), flag="set" if LINUX else "stub-kernel")
+    reason = os.strerror(errno.ENOTDIR if through_file else errno.ENOEXEC)
+    assert report["error"] == f"{command.name}: cannot execute: {reason}"
+    assert "pid" not in report and "exit" not in report  # no job to report as completed
+    assert status == 125 and "Traceback" not in err
 
 
 @needs_linux
@@ -1495,19 +1514,29 @@ def test_a_page_render_does_not_run_beside_a_managed_browser_policy(rs, pages, f
     assert r.returncode == 0, r.stderr
 
 
+def test_a_proxy_that_never_reports_ready_is_reaped(rs, monkeypatch):
+    # Stand in for the child interpreter. Keep the report pipe open until the
+    # runner gives up and closes the control pipe, as a slow lookup would.
+    _stub(rs, "silent-proxy", """#!/usr/bin/env python3
+import os, sys
+control_fd = int(sys.argv[sys.argv.index("_proxy") + 3])
+os.read(control_fd, 1)
+""")
+    monkeypatch.setattr(sys, "executable", str(rs.tmp / "bin" / "silent-proxy"))
+    proxy = hs_page._RenderProxy("127.0.0.1")
+    assert proxy.start() == "the render's proxy was not ready within 5 s"
+    assert proxy.proc.returncode == 0
+    assert proxy.rd is None and proxy.ctl is None
+
+
 @browser_needs_linux
-@pytest.mark.parametrize("page, extra, said", [
-    ("http://nonexistent-host.invalid/", {}, "nonexistent-host.invalid could not be looked up"),
-    ("http://127.0.0.1:{a}/", {"HEAVY_SLOT_PROXY_DELAY_S": "8"},
-     "the render's proxy was not ready within 5 s"),
-])
-def test_a_render_whose_proxy_is_not_ready_is_refused_and_lets_its_slot_go(rs, pages, page,
-                                                                          extra, said):
+def test_a_render_whose_proxy_is_not_ready_is_refused_and_lets_its_slot_go(rs, pages):
     (a, _), _ = pages
     _browser(rs)
-    r = _plain(rs, "--", "chromium", page.format(a=a), **extra)
+    r = _plain(rs, "--", "chromium", "http://nonexistent-host.invalid/")
     assert r.returncode == EX_REFUSED, r.stderr
-    assert said in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
+    assert "nonexistent-host.invalid could not be looked up" in r.stderr
+    assert _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
     assert not (rs.tmp / "stub.json").exists() and _record(rs) == {}
     assert _of(rs, "heavy_slot_refused") == [{"where": "proxy", "shape": "chromium", "why": "host"}]
     assert not _of(rs, "heavy_slot_acquired")
