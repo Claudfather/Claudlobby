@@ -104,7 +104,21 @@ def _bot(builder, context, bot, delay, cascade, log) -> None:
     frozen = {}
     for leaf, source in sources.items():
         builder.input(source)
-        frozen.update({f"{leaf}/{name}": item for name, item in _snapshot(source).items()})
+        snapshot = _snapshot(source)
+        if "SKILL.md" in snapshot:
+            # The library's neutral model_tier/context, translated for this
+            # bot's agent CLI (#3312); a skill without them keeps its bytes.
+            content, mode = snapshot["SKILL.md"]
+            try:
+                text = content.decode("utf-8")
+                handed = compose.skill_text_for_bot(text, bot, skill=leaf)
+            except UnicodeDecodeError:
+                handed = text = None
+            except ValueError as exc:
+                raise PlanError(f"bot {bot.bot_id!r}: {exc}") from exc
+            if handed != text:
+                snapshot["SKILL.md"] = (handed.encode("utf-8"), mode)
+        frozen.update({f"{leaf}/{name}": item for name, item in snapshot.items()})
     # Each shared partial sits beside the copied skills, as in library/skills/,
     # so a skill's ../_<name>.md link resolves in the bot's copy too.
     for name, partial in paths.skill_partials().items():

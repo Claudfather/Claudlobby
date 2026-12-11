@@ -4746,6 +4746,37 @@ ck2_n4=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
 { [ "$ck2_n4" -eq "$ck2_n3" ] && grep -q unreachable "$CK2_ROOT2/logs/manager-checkin.log" 2>/dev/null; } && r=yes || r=no
 harness_check "checkin: an unreachable plane does NOT fire (fail closed for a spending action)" "$r"
 
+# --- a quiet fleet costs no model call ----------------------------------------
+# The first beat above recorded a trigger. The check-in it started records its
+# decision through `checkin record`, seeded here because the scripted pane
+# cannot run the skill. Nothing the check-in reads lands after it, so a tick
+# past the gap (--min-gap-s 0 removes the gap as a confound) asks the Plane,
+# hears `unchanged`, injects nothing and records one checkin_skipped row with
+# reason unchanged. A worker report then lands, and the next tick injects and
+# logs what changed. Each count is compared with the one just before it.
+rm -f "$CK2_DIR/data/.last-tool-call"
+ck2_f="$(safe_mktemp)"
+printf '{"events":[{"event_type":"system","emitter":"checkin-record","fleet":"%s","source_ref":"checkin:ck_%s","payload":{"event":"checkin_decision","subject_kind":"actor","subject":"bot:%s/%s","data":{"schema":1,"action":"nothing"}}}]}\n' \
+    "$CK2_FLEET" "$(sha256_hex32 "ck:$CK2_FLEET:$CK2_BOT")" "$CK2_FLEET" "$CK2_BOT" > "$ck2_f"
+"$VAL_CLI" --root "$ROOT" plane emit-batch --require-commit --file "$ck2_f" >/dev/null 2>&1 \
+    || harness_refuse "seeding the manager's check-in decision was not committed"
+rm -f "$ck2_f"
+CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" --min-gap-s 0 || true
+sleep 1
+ck2_n5=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
+ck2_quiet=$(val_events "$ROOT" "$CK2_FLEET" "$CK2_BOT" checkin_skipped)
+{ [ "$ck2_n5" -eq "$ck2_n4" ] && printf '%s' "$ck2_quiet" | grep -q '"reason":"unchanged"' \
+    && grep -q "SKIP $CK2_FLEET/$CK2_BOT -- unchanged since the beat at" "$ROOT/logs/manager-checkin.log"; } && r=yes || r=no
+harness_check "checkin: a quiet fleet (a decision after the last beat, nothing new) is not injected, and the skip is recorded as unchanged" "$r"
+
+val_seed_report "$ROOT" "$CK2_FLEET" valckworker "" completed "$(date +%s)" "done" "$CK2_BOT"
+CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" --min-gap-s 0 || true
+sleep 3
+ck2_n6=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
+{ [ "$ck2_n6" -gt "$ck2_n5" ] \
+    && grep -q "FIRE $CK2_FLEET/$CK2_BOT -- changed since the last beat: messages" "$ROOT/logs/manager-checkin.log"; } && r=yes || r=no
+harness_check "checkin: a report after the quiet beat brings the next tick's /checkin, and the log names the change" "$r"
+
 rm -rf "$CK2_ROOT2"
 command tmux -L "$(vsock "$CK2_BOT")" kill-server 2>/dev/null || true
 

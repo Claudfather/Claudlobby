@@ -33,9 +33,20 @@ argument-hint: "[24h|7d|since <ISO>]"
 
 The compositor also reads three optional lists of permission rules from this frontmatter: `tool_grants:`, `ask_grants:` and `deny_grants:` (see Grant contract below).
 
+### Model tier and context (`model_tier:`, `context:`)
+
+A skill that should run on a cheaper model, or in its own context, says so in neutral terms, never with a vendor model id (#3312):
+
+```yaml
+model_tier: light   # light | strong
+context: fork       # inline | fork
+```
+
+The compositor translates both when it installs the skill into a bot, by the bot's `agent_cli`, from the one table in `claudlobby/known_values.py` (`MODEL_TIER_TRANSLATIONS`). For `claude` the installed `SKILL.md` gets Claude Code's own fields where the neutral lines stood: `model:` (`light` is `sonnet`; `strong` writes none, so the bot's own model runs it), and for `fork` `context: fork` with `background: false`, so the invoking turn waits for the result and the fork keeps the full tool set. The tier is a ceiling: a bot whose own `model:` is in a cheaper family (Haiku) keeps its own model. The `codex` row is declared but inactive until Codex bots compose (#2149). A forked skill sees none of the invoking conversation, so its text must stand alone and end with what the invoking session needs; `checkin` is the example. Keep Claude Code's `model:` and `background:` out of a library `SKILL.md` that carries the neutral keys: `validate` reports the clash.
+
 **Open the description with when to use the skill.** Claude Code lists every installed skill to the model by its description, so the description is what gets a skill invoked without someone pointing at it. Say the situation first, in a sentence that opens with `Use when` (or `Use before`, `Use to`, `You MUST use this before`), then what the skill does. `tests/test_skill_descriptions.py` fails any skill here whose description does not open with one (#2330).
 
-The H1 is a human-cased version of `name` (`status` → `# Status`, `fleet-pulse` → `# Fleet Pulse`), but unlike every other library category it is **not** stripped or demoted — `composer.py::link_skills` only creates a filesystem symlink into the bot's `.claude/skills/`; it never reads or parses `SKILL.md` content, so it never passes through `load_library_item`/`_demote_headings`. Claude Code reads the file natively at invocation time, H1 and all.
+The H1 is a human-cased version of `name` (`status` → `# Status`, `fleet-pulse` → `# Fleet Pulse`), but unlike every other library category it is **not** stripped or demoted — `composer.py::link_skills` links (or, for a skill with the neutral keys above, copies) it into the bot's `.claude/skills/` and changes nothing outside those frontmatter lines, so it never passes through `load_library_item`/`_demote_headings`. Claude Code reads the file natively at invocation time, H1 and all.
 
 ## Grant contract (`tool_grants:`)
 

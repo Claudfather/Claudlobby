@@ -30,6 +30,7 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import datetime
 
 # The package twin of this read went with the importer (F18 R3); the dispatch
 # door's supersession closure and the report door's link ride this stdlib read
@@ -365,6 +366,116 @@ def _checkin_early(a) -> int:
     return _with_plane(a.root, fn)
 
 
+# `--checkin-quiet`: what changed for a fleet since its manager's last beat.
+# Each read seeks an index from the watermark up (the unique ingest_seq of
+# work_items and assignments, idx_events_kind_seq, idx_intents_fleet_seq and
+# idx_intents_recipient_fleet), so it reads only the rows since the last beat.
+# Every read takes the same named binds; {marks} names the manager's uids.
+_QUIET_DECISION_SQL = (
+    "SELECT source_ref FROM events"
+    " WHERE kind = 'system' AND event = 'checkin_decision'"
+    " AND subject_uid IN ({marks}) AND ingest_seq > :seq ORDER BY ingest_seq DESC LIMIT 1")
+_QUIET_LEDGER_SQL = ("SELECT ingest_seq, ingested_at FROM ingest_ledger"
+                     " WHERE ingest_seq <= :seq ORDER BY ingest_seq DESC")
+_QUIET_CHANGES = (
+    ("tasks", "SELECT COUNT(*) FROM work_items WHERE ingest_seq > :mark AND fleet_uid = :fleet_uid"),
+    ("assignments", "SELECT COUNT(*) FROM assignments WHERE ingest_seq > :mark"
+     " AND fleet_uid = :fleet_uid"),
+    ("task_events", "SELECT COUNT(*) FROM events WHERE kind = 'task' AND ingest_seq > :mark"
+     " AND fleet_uid = :fleet_uid"),
+    ("workstream_events", "SELECT COUNT(*) FROM events WHERE kind = 'workstream'"
+     " AND ingest_seq > :mark AND fleet_uid = :fleet_uid"),
+    ("alerts", "SELECT COUNT(*) FROM events WHERE kind = 'system' AND ingest_seq > :mark"
+     " AND fleet_uid = :fleet_uid AND severity = 'critical'"),
+    # A message sent in, to or from the fleet by anyone but this manager: a
+    # report, a request, a question, an answer, a person's message. The two
+    # arms are counted apart so each seeks its own index.
+    ("messages", "SELECT COUNT(*) FROM communications WHERE fleet_uid = :fleet_uid"
+     " AND ingest_seq > :mark AND sender_uid NOT IN ({marks})"),
+    ("messages", "SELECT COUNT(*) FROM communications WHERE recipient_fleet = :fleet"
+     " AND ingest_seq > :mark AND (fleet_uid IS NULL OR fleet_uid <> :fleet_uid)"
+     " AND sender_uid NOT IN ({marks})"),
+)
+
+
+def _instant(iso):
+    """Epoch seconds of a stored ISO instant, or None. `Z` is read as UTC, so
+    the system python3 (3.9) parses what the beat stamps."""
+    if not iso:
+        return None
+    try:
+        at = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at.timestamp() if at.tzinfo else None
+
+
+def _checkin_quiet(a) -> int:
+    """`--checkin-quiet --fleet F --bot B --max-quiet-s N`: whether manager
+    B's check-in beat can skip the model call because nothing it reads has
+    changed. One line, TAB-separated:
+
+    - `unchanged <trigger_at> <checkin_id>`: B's newest `checkin_triggered`
+      was stamped at <trigger_at>, less than N seconds ago; B recorded a
+      `checkin_decision` after it (<checkin_id>); and nothing below was
+      ingested after the last ledger row at or before that stamp.
+    - `changed <reason> <detail>`, reason one of: `no_trigger` (no beat
+      recorded for B), `ceiling` (the newest beat is N seconds old or older;
+      detail is its age), `unrecorded` (no decision after the newest beat,
+      so the check-in it started never finished), or the first kind of row
+      found since the beat, detail its count: `tasks` (work items),
+      `assignments`, `task_events`, `workstream_events`, `alerts` (a
+      critical system event) or `messages` (a communication in, to or from
+      the fleet that B did not send).
+
+    The watermark is the ledger, not the trigger's own row: the check-in reads
+    only after the beat sent `/checkin`, so a row ingested after that send is
+    one it may not have shown. A trigger that reached the Plane late (staged
+    through an outage) walks the ledger back to its stamp, so rows ingested
+    between the send and the late trigger still count. Heartbeats, metric
+    samples, delivery transmissions, non-critical system events (the beat's
+    own rows among them) and B's own messages never count. rc 0 either way,
+    3 unreachable, 2 usage: the caller skips only on `unchanged` and fires on
+    anything else, its read failing included."""
+    def say(*fields) -> int:
+        print("\t".join(str(f) for f in fields))
+        return 0
+
+    def fn(pr, conn):
+        fleet_uid = pr.fleet_uid(conn, a.fleet)
+        newest = pr.fleet_events(conn, a.fleet, bot=a.bot, event_type="checkin_triggered",
+                                 descending=True, limit=1)
+        entry = pr.bot_entry(conn, a.fleet, a.bot)
+        if not newest or entry is None:
+            return say("changed", "no_trigger", "-")
+        trigger = newest[0]
+        at = _instant(trigger["_occurred_at"])
+        if at is None:
+            return say("changed", "no_trigger", "unreadable stamp")
+        age = int(time.time() - at)
+        if age >= a.max_quiet_s:
+            return say("changed", "ceiling", f"{age}s")
+        marks = ",".join(f":u{i}" for i in range(len(entry["uids"])))
+        binds = {f"u{i}": uid for i, uid in enumerate(entry["uids"])}
+        binds.update(seq=trigger["_ingest_seq"], mark=0, fleet_uid=fleet_uid, fleet=a.fleet)
+        decision = conn.execute(_QUIET_DECISION_SQL.format(marks=marks), binds).fetchone()
+        if decision is None:
+            return say("changed", "unrecorded", "-")
+        for row_seq, ingested_at in conn.execute(_QUIET_LEDGER_SQL, binds):
+            row_at = _instant(ingested_at)
+            if row_at is not None and row_at <= at:
+                binds["mark"] = row_seq
+                break
+        for reason, sql in _QUIET_CHANGES:
+            n = conn.execute(sql.format(marks=marks), binds).fetchone()[0]
+            if n:
+                return say("changed", reason, n)
+        ref = decision[0] or ""
+        return say("unchanged", trigger["_occurred_at"],
+                   ref[len("checkin:"):] if ref.startswith("checkin:") else "-")
+    return _with_plane(a.root, fn)
+
+
 def _escalated(a) -> int:
     """`--escalated --fleet F`: `<event_id> <task_id> <by> <occurred_at>
     <question>` per OPEN escalation, oldest first, TAB-separated so a question
@@ -441,6 +552,12 @@ def main(argv=None) -> int:
                     " its minimum gap: unacknowledged, addressed to it, after its newest"
                     " checkin_triggered, and with no receipt for its notice (needs --fleet and"
                     " --bot; #2842)")
+    ap.add_argument("--checkin-quiet", action="store_true",
+                    help="print `unchanged <trigger_at> <checkin_id>` when nothing --bot's check-in"
+                    " reads has changed since its newest checkin_triggered, which is younger than"
+                    " --max-quiet-s and has a checkin_decision after it; else `changed <reason>"
+                    " <detail>` (needs --fleet, --bot and --max-quiet-s)")
+    ap.add_argument("--max-quiet-s", type=int, default=None)
     ap.add_argument("--wait", type=float, default=0)
     ap.add_argument("--fleet", default=None)
     ap.add_argument("--bot", default=None)
@@ -461,6 +578,10 @@ def main(argv=None) -> int:
         if not (a.fleet and a.bot):
             ap.error("--checkin-early needs --fleet and --bot")
         return _checkin_early(a)
+    if a.checkin_quiet:
+        if not (a.fleet and a.bot and a.max_quiet_s and a.max_quiet_s > 0):
+            ap.error("--checkin-quiet needs --fleet, --bot and a --max-quiet-s of 1 or more")
+        return _checkin_quiet(a)
     if a.escalated:
         if not a.fleet:
             ap.error("--escalated needs --fleet")

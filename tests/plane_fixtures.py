@@ -325,3 +325,29 @@ def _reports_acked(root, through, bot="mgr"):
                                    "subject": f"bot:{F}/{bot}",
                                    "data": {"acked_through_seq": seq,
                                             "acked_through_ts": "2026-11-22T12:05:00Z", "count": 1}}}])
+
+
+def _checkin_decision(root, n, bot="mgr"):
+    """The `checkin_decision` row `checkin record` lands for *bot* (the quiet
+    gate's proof that the check-in a beat started finished). Returns its id."""
+    ck = f"ck_{n:0>32}"
+    initialize_plane(root)
+    emit_batch(root, [{"event_type": "system", "emitter": "checkin-record", "fleet": F,
+                       "source_ref": f"checkin:{ck}",
+                       "payload": {"event": "checkin_decision", "subject_kind": "actor",
+                                   "subject": f"bot:{F}/{bot}",
+                                   "data": {"schema": 1, "checkin_id": ck, "action": "nothing"}}}])
+    return ck
+
+
+def _fleet_event(root, event, bot="w1", at=None):
+    """A fleet event as emit_fleet_event lands it (`activity_stuck` is critical,
+    `checkin_skipped` a notice)."""
+    import hashlib
+    from datetime import datetime, timezone
+    at = at or datetime.now(timezone.utc).isoformat()
+    emit_batch(root, [{"event_type": "system", "emitter": "t", "fleet": F,
+                       "source_ref": "fleet-events:sha:" + hashlib.sha256(f"{at} {event} {bot}".encode()).hexdigest(),
+                       "occurred_at": at,
+                       "payload": {"event": event, "subject_kind": "actor", "subject": f"bot:{F}/{bot}",
+                                   "data": {"source": "t", "data": {"bot": bot}}}}])

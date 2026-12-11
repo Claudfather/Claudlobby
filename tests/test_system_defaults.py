@@ -1591,7 +1591,7 @@ class TestLeafManagerCheckinOptOut:
         allow = settings["permissions"]["allow"]
         return {
             "section": "Silence is the default" in md,
-            "symlink": link.is_symlink(),
+            "skill": (link / "SKILL.md").is_file(),  # a translated copy since #3312
             "grant": "Skill(checkin)" in allow,
         }
 
@@ -1616,14 +1616,14 @@ class TestLeafManagerCheckinOptOut:
         assert "lead" in fleet.leaf_manager_bots()
 
         got = self._checkin_state(fleet, paths, "lead")
-        assert got == {"section": False, "symlink": False, "grant": False}, got
+        assert got == {"section": False, "skill": False, "grant": False}, got
 
     def test_the_same_fleet_with_no_opt_out_equips_only_the_leaf_manager(
         self, fleet_dir, monkeypatch
     ):
         """The contrasting positive, in the SAME file as the opt-out it is
         the baseline for: a leaf manager with no opt-out gets the section,
-        the symlink AND the grant; its worker and a separate singleton
+        the skill AND the grant; its worker and a separate singleton
         coordinator fleet get none of the three."""
         monkeypatch.setenv("TELEGRAM_TOKEN_LEAD", "123:abc")
         monkeypatch.setenv("TELEGRAM_TOKEN_WORKER1", "456:def")
@@ -1635,18 +1635,18 @@ class TestLeafManagerCheckinOptOut:
         assert fleet.leaf_manager_bots() == {"lead"}
 
         lead_got = self._checkin_state(fleet, paths, "lead")
-        assert lead_got == {"section": True, "symlink": True, "grant": True}, lead_got
+        assert lead_got == {"section": True, "skill": True, "grant": True}, lead_got
 
         assert coordinator.manager_bots() == {"coord"}
         assert coordinator.leaf_manager_bots() == set()
         coord_got = self._checkin_state(coordinator, coordinator_paths, "coord")
         assert coord_got == {
-            "section": False, "symlink": False, "grant": False,
+            "section": False, "skill": False, "grant": False,
         }, coord_got
 
         worker_got = self._checkin_state(fleet, paths, "worker-1")
         assert worker_got == {
-            "section": False, "symlink": False, "grant": False,
+            "section": False, "skill": False, "grant": False,
         }, worker_got
 
 

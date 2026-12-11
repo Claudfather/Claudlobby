@@ -53,11 +53,20 @@ from .config import (
     HOST_OVERRIDE_ENV,
     host_override_path,
 )
-from .known_values import ENV_TIERS, HEADLESS_TRIM_VARS, NATIVE_1M_MODELS, SHELL_IDENT_RE
+from .known_values import (
+    ENV_TIERS,
+    HEADLESS_TRIM_VARS,
+    LIBRARY_MODEL_TIERS,
+    LIBRARY_SKILL_CONTEXTS,
+    MODEL_TIER_TRANSLATIONS,
+    NATIVE_1M_MODELS,
+    SHELL_IDENT_RE,
+)
 from .loader import (
     ExpertisePermissions,
     LibraryItem,
     _demote_headings,
+    _split_frontmatter,
     iter_guardrail_permissions,
     iter_library_requires,
     iter_skill_grants,
@@ -1661,7 +1670,9 @@ def link_skills(bot: BotConfig, paths: Paths, log, *, skills: list[str]) -> None
     Symlinks are created under the skill's leaf name in `.claude/skills/`
     (Claude Code looks up skills by directory name, not nested path).
     Collisions (two source dirs with the same leaf) are first-wins; the
-    second is logged and skipped.
+    second is logged and skipped. A skill whose SKILL.md carries the library's
+    neutral `model_tier:` or `context:` is copied instead, its SKILL.md
+    translated for this bot's agent CLI (:func:`skill_text_for_bot`, #3312).
     """
     bot_skills_dir = paths.bot_runtime(bot.bot_id) / ".claude" / "skills"
     if bot_skills_dir.exists():
@@ -1672,7 +1683,102 @@ def link_skills(bot: BotConfig, paths: Paths, log, *, skills: list[str]) -> None
                 shutil.rmtree(entry)
     bot_skills_dir.mkdir(parents=True, exist_ok=True)
     for leaf, src in resolve_skill_sources(paths, skills, log).items():
-        (bot_skills_dir / leaf).symlink_to(src.resolve())
+        handed = translated_skill_md(src, bot, leaf)
+        if handed is None:
+            (bot_skills_dir / leaf).symlink_to(src.resolve())
+            continue
+        shutil.copytree(src.resolve(), bot_skills_dir / leaf, symlinks=True)
+        (bot_skills_dir / leaf / "SKILL.md").write_text(handed)
+
+
+def translated_skill_md(src: Path, bot: BotConfig, leaf: str) -> str | None:
+    """*src*'s SKILL.md as *bot* is handed it, or None when the bot gets the
+    library file unchanged (no SKILL.md, or nothing to translate). The read
+    and translate step :func:`link_skills` and ``validate`` share."""
+    try:
+        text = (src / "SKILL.md").read_text()
+    except FileNotFoundError:
+        return None
+    handed = skill_text_for_bot(text, bot, skill=leaf)
+    return None if handed == text else handed
+
+
+_NEUTRAL_SKILL_KEYS = ("model_tier", "context")
+_PLAIN_YAML_SCALAR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _tier_model(row, tier: str, bot_model) -> str | None:
+    """The model a tier runs on for one bot: the row's model for the tier,
+    unless the bot's own model ranks at or below it, when the bot keeps its
+    own (a tier is a ceiling, never a floor). A model the row cannot rank (no
+    model set, `default`, a name it does not know) takes the tier's model."""
+    target = row["models"][tier]
+    if target is None:
+        return None
+
+    def rank(model) -> int | None:
+        name = str(model or "").strip().lower()
+        hits = [i for i, family in enumerate(row["families"]) if family in name]
+        return hits[0] if len(hits) == 1 else None
+
+    own, ceiling = rank(bot_model), rank(target)
+    if own is not None and ceiling is not None and own <= ceiling:
+        return str(bot_model).strip()
+    return target
+
+
+def skill_text_for_bot(text: str, bot: BotConfig, *, skill: str) -> str:
+    """The SKILL.md text a bot is handed, its library metadata translated (#3312).
+
+    A library skill may say how heavy it is and where it runs, never which
+    vendor model: ``model_tier:`` (light | strong) and ``context:`` (inline |
+    fork). For a bot whose ``agent_cli`` is ``claude`` those lines become
+    Claude Code's own frontmatter, written where they stood: ``model:`` from
+    ``known_values.MODEL_TIER_TRANSLATIONS`` (never above the bot's own model,
+    :func:`_tier_model`), and for a fork ``context: fork`` with ``background:
+    false``, so the invoking turn waits for the fork's result and the fork
+    keeps the full tool set. Every other byte is kept. An agent CLI whose row
+    is inactive (codex, #2149) gets the text as authored. A skill without the
+    neutral keys is returned unchanged; a value outside the vocabulary, or a
+    neutral key beside the ``model:`` or ``background:`` it would write,
+    raises ``ValueError`` naming the skill."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        return text
+    close = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
+    if close is None:
+        return text
+    neutral = [i for i in range(1, close) if lines[i].split(":", 1)[0] in _NEUTRAL_SKILL_KEYS]
+    if not neutral:
+        return text
+    where = f"skill {skill!r}"
+    if any(not lines[i].split(":", 1)[1].strip() for i in neutral):
+        raise ValueError(f"{where}: write model_tier and context as one-line values")
+    fm, _body, err = _split_frontmatter(text)
+    if err is not None:
+        raise ValueError(f"{where}: {err}")
+    tier, context = fm.get("model_tier"), fm.get("context", "inline")
+    if "model_tier" in fm and tier not in LIBRARY_MODEL_TIERS:
+        raise ValueError(f"{where}: model_tier {tier!r} is not one of {', '.join(LIBRARY_MODEL_TIERS)}")
+    if context not in LIBRARY_SKILL_CONTEXTS:
+        raise ValueError(f"{where}: context {context!r} is not one of {', '.join(LIBRARY_SKILL_CONTEXTS)}")
+    clash = sorted({"model", "background"} & fm.keys())
+    if clash:
+        raise ValueError(
+            f"{where}: {', '.join(clash)} beside model_tier/context; a library skill carries "
+            "the neutral keys only, and core writes the agent CLI's own")
+    row = MODEL_TIER_TRANSLATIONS.get(bot.agent_cli)
+    if row is None or not row["active"]:
+        return text
+    written = []
+    model = _tier_model(row, tier, bot.model) if tier is not None else None
+    if model is not None:
+        written.append(f"model: {model if _PLAIN_YAML_SCALAR.fullmatch(model) else json.dumps(model)}\n")
+    if context == "fork":
+        written += ["context: fork\n", "background: false\n"]
+    kept = [line for i, line in enumerate(lines[:close]) if i not in neutral]
+    first = neutral[0]  # nothing before the first neutral line is dropped
+    return "".join(kept[:first] + written + kept[first:] + lines[close:])
 
 
 def resolve_skill_sources(paths: Paths, skills: list[str], log) -> dict[str, Path]:

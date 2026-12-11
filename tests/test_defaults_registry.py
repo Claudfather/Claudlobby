@@ -484,7 +484,7 @@ class TestLeafManagerCheckinDefault:
         compose_bot(bot, fleet, paths, log=lambda m: None)
 
         link = paths.bot_runtime("lead") / ".claude" / "skills" / "checkin"
-        assert link.is_symlink()
+        assert (link / "SKILL.md").is_file()  # a translated copy since #3312
         settings = json.loads(
             (paths.bot_runtime("lead") / ".claude" / "settings.local.json").read_text()
         )

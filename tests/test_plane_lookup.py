@@ -229,3 +229,133 @@ def test_checkin_early_needs_fleet_and_bot_and_a_fleet_the_plane_never_saw_is_un
     stranger = _early(root, fleet="nosuchfleet")
     assert stranger.returncode == 3 and stranger.stdout == "", stranger.stderr
     assert "unreachable" in stranger.stderr
+
+
+# --- `--checkin-quiet`: whether nothing a manager's check-in reads changed
+# since its last beat, so the beat may skip the model call. Each scene stamps
+# the beat NOW, after its setup rows were ingested, as a live beat is: the
+# watermark is the last ledger row ingested at or before the beat's stamp.
+
+def _quiet(root, *args, bot=MGR, fleet=F, max_quiet_s="21600"):
+    flags = ["--fleet", fleet] + (["--bot", bot] if bot else [])
+    if max_quiet_s is not None:
+        flags += ["--max-quiet-s", max_quiet_s]
+    return subprocess.run([sys.executable, "-S", "-E", str(LOOKUP), "--root", str(root),
+                           "--checkin-quiet", *flags, *args],
+                          capture_output=True, text=True, timeout=60)
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _quiet_scene(root) -> tuple[str, str]:
+    """mgr has handled a report, then a beat fired and its check-in recorded a
+    decision. Returns the beat's stamp and the decision's id."""
+    from tests.plane_fixtures import _checkin_decision
+    _receipt_history(root)
+    _report_to(root, 1, _now())
+    at = _now()
+    _checkin_triggered(root, at)
+    return at, _checkin_decision(root, 1)
+
+
+def _verdict(r) -> list[str]:
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    return r.stdout.rstrip("\n").split("\t")
+
+
+def test_checkin_quiet_is_unchanged_when_nothing_landed_after_the_beat(tmp_path):
+    from tests.plane_fixtures import _fleet_event
+    root = _root(tmp_path)
+    at, ck = _quiet_scene(root)
+    assert _verdict(_quiet(root)) == ["unchanged", at, ck]
+    # what never counts: the beat's own rows, a notice, a heartbeat-class row,
+    # the manager's own message, the manager's own receipt of a message
+    _fleet_event(root, "checkin_skipped", bot=MGR)
+    emit_batch(root, [{"event_type": "communication", "emitter": "t", "fleet": F,
+                       "payload": {"msg_id": "msg_" + "f" * 32, "sender": f"bot:{F}/{MGR}",
+                                   "recipient": "human:operator", "message_class": "chat",
+                                   "body": "an ask"}}])
+    assert _verdict(_quiet(root)) == ["unchanged", at, ck]
+
+
+def test_checkin_quiet_names_what_changed_after_the_beat(tmp_path):
+    from tests.plane_fixtures import _fleet_event
+    cases = {
+        "messages": lambda root: _report_to(root, 2, _now()),
+        "tasks": lambda root: _dispatch(root, "a", "t-9-aaaa"),
+        "alerts": lambda root: _fleet_event(root, "activity_stuck"),
+        "messages-from-a-person": lambda root: emit_batch(root, [{
+            "event_type": "communication", "emitter": "t", "fleet": F,
+            "payload": {"msg_id": "msg_" + "c" * 32, "sender": "human:operator",
+                        "recipient": f"bot:{F}/{MGR}", "recipient_raw": MGR,
+                        "message_class": "chat", "body": "any news?"}}]),
+    }
+    for name, land in cases.items():
+        root = _root(tmp_path / name)
+        _quiet_scene(root)
+        land(root)
+        verdict = _verdict(_quiet(root))
+        assert verdict[0] == "changed", (name, verdict)
+        assert verdict[1] == name.split("-")[0], (name, verdict)
+        assert int(verdict[2]) >= 1, (name, verdict)
+
+
+def test_checkin_quiet_counts_a_task_event_after_the_beat(tmp_path):
+    from tests.plane_fixtures import _checkin_decision
+    root = _root(tmp_path)
+    wi, asg, _ = _dispatch(root, "a", "t-1-aaaa")
+    _checkin_triggered(root, _now())
+    _checkin_decision(root, 1)
+    assert _verdict(_quiet(root))[0] == "unchanged"
+    _report(root, wi, asg, _now())               # the worker's completion: task event + report
+    assert _verdict(_quiet(root))[:2] == ["changed", "task_events"]
+
+
+def test_checkin_quiet_fires_with_no_beat_no_decision_or_an_old_beat(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from tests.plane_fixtures import _checkin_decision
+    root = _root(tmp_path)
+    _receipt_history(root)
+    assert _verdict(_quiet(root)) == ["changed", "no_trigger", "-"]
+    _checkin_triggered(root, _now())
+    assert _verdict(_quiet(root)) == ["changed", "unrecorded", "-"]
+    _checkin_decision(root, 1, bot="lead")       # another manager's decision is not this one's
+    assert _verdict(_quiet(root)) == ["changed", "unrecorded", "-"]
+    _checkin_decision(root, 2)
+    assert _verdict(_quiet(root))[0] == "unchanged"
+    old = _root(tmp_path / "old")
+    _receipt_history(old)
+    _checkin_triggered(old, (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat())
+    _checkin_decision(old, 3)
+    verdict = _verdict(_quiet(old))
+    assert verdict[:2] == ["changed", "ceiling"] and verdict[2].endswith("s")
+    assert int(verdict[2][:-1]) >= 7 * 3600
+    # the same beat under a ceiling above its age is judged on what changed
+    assert _verdict(_quiet(old, max_quiet_s="86400"))[:2] == ["changed", "messages"]
+
+
+def test_a_beat_that_reached_the_plane_late_still_counts_what_landed_before_it(tmp_path):
+    """A trigger staged through an outage is ingested after rows that landed
+    after its stamp: the ledger walk, not the trigger's own row, is the mark."""
+    from datetime import datetime, timedelta, timezone
+    from tests.plane_fixtures import _checkin_decision
+    root = _root(tmp_path)
+    _receipt_history(root)
+    stamp = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    _report_to(root, 1, _now())                 # landed after the stamp, before the trigger
+    _checkin_triggered(root, stamp)
+    _checkin_decision(root, 1)
+    assert _verdict(_quiet(root))[:2] == ["changed", "messages"]
+
+
+def test_checkin_quiet_needs_its_flags_and_a_fleet_the_plane_never_saw_is_unreachable(tmp_path):
+    root = _root(tmp_path)
+    _receipt_history(root)
+    for kwargs in ({"bot": None}, {"max_quiet_s": None}, {"max_quiet_s": "0"}):
+        usage = _quiet(root, **kwargs)
+        assert usage.returncode == 2 and "--checkin-quiet needs" in usage.stderr, kwargs
+    stranger = _quiet(root, fleet="nosuchfleet")
+    assert stranger.returncode == 3 and stranger.stdout == "", stranger.stderr

@@ -6526,3 +6526,82 @@ def test_local_project_effective_composition_is_operational_and_folder_scoped(
     assert all(enrolled[job] for job in (
         "manager-checkin", "task-recheck", "data-sweep", "creds-check", "session-export"))
     assert not enrolled["reload-fleet"] and not enrolled["weekly-worker-restart"]
+
+
+# --- library model tiers (#3312): the check-in on a light model, in a fork ----
+
+def _skill_frontmatter(text: str) -> dict:
+    from claudlobby.loader import parse_frontmatter
+    return parse_frontmatter(text)[0]
+
+
+@pytest.mark.parametrize("bot_model,installed", [
+    (None, "sonnet"), ("opus", "sonnet"), ("fable", "sonnet"), ("claude-opus-4-8", "sonnet"),
+    ("opusplan", "sonnet"), ("some-future-model", "sonnet"), ("sonnet", "sonnet"),
+    ("claude-sonnet-4-5", "claude-sonnet-4-5"), ("haiku", "haiku"),
+    ("claude-haiku-4-5", "claude-haiku-4-5"), ("haiku[1m]", "haiku[1m]"),
+])
+def test_a_claude_bots_checkin_copy_runs_forked_on_the_light_model_never_above_its_own(
+        tmp_path, bot_model, installed):
+    """The library says `model_tier: light` and `context: fork`; a claude bot's
+    installed copy says what Claude Code reads instead, in the same place:
+    `model:` (Sonnet, or the bot's own model when that is no costlier), then
+    `context: fork` and `background: false`. Nothing else in the file moves."""
+    from claudlobby.composer import link_skills
+    root = tmp_path / "claudlobby"
+    (root / "runtime" / "bots" / "lead").mkdir(parents=True)
+    paths = Paths(root=root, fleet_dir=None, package=git_package(root))
+    bot = BotConfig(bot_id="lead", name="lead", expertise=["eng"], model=bot_model)
+    link_skills(bot, paths, lambda *_: None, skills=["checkin"])
+    installed_dir = paths.bot_runtime("lead") / ".claude/skills/checkin"
+    library_text = (paths.find_library_dir("skills", "checkin") / "SKILL.md").read_text()
+    text = (installed_dir / "SKILL.md").read_text()
+    assert not installed_dir.is_symlink()
+    fm = _skill_frontmatter(text)
+    assert (fm["model"], fm["context"], fm["background"]) == (installed, "fork", False)
+    assert not {"model_tier", "agent", "effort"} & set(fm)
+    assert fm["tool_grants"] == _skill_frontmatter(library_text)["tool_grants"]
+    written = f"model: {json.dumps(installed) if '[' in installed else installed}\ncontext: fork\nbackground: false\n"
+    assert text.replace(written, "model_tier: light\ncontext: fork\n", 1) == library_text
+
+
+def test_a_codex_bot_is_declared_but_its_tier_row_is_inactive(tmp_path):
+    """The codex row names its light model, and nothing reads it: core composes
+    no Codex bot yet (#2149), so a codex bot is handed the text as authored."""
+    from claudlobby.composer import link_skills, skill_text_for_bot
+    from claudlobby.known_values import MODEL_TIER_TRANSLATIONS
+    codex = MODEL_TIER_TRANSLATIONS["codex"]
+    assert codex["active"] is False and codex["models"]["light"]
+    assert MODEL_TIER_TRANSLATIONS["claude"]["active"] is True
+    assert set(codex["models"]) == set(MODEL_TIER_TRANSLATIONS["claude"]["models"]) == {"light", "strong"}
+    root = tmp_path / "claudlobby"
+    (root / "runtime" / "bots" / "lead").mkdir(parents=True)
+    paths = Paths(root=root, fleet_dir=None, package=git_package(root))
+    bot = BotConfig(bot_id="lead", name="lead", expertise=["eng"], agent_cli="codex")
+    library = paths.find_library_dir("skills", "checkin") / "SKILL.md"
+    assert skill_text_for_bot(library.read_text(), bot, skill="checkin") == library.read_text()
+    link_skills(bot, paths, lambda *_: None, skills=["checkin"])
+    assert (paths.bot_runtime("lead") / ".claude/skills/checkin").is_symlink()
+
+
+def test_the_tier_translation_keeps_every_other_byte_and_refuses_what_it_cannot_write():
+    from claudlobby.composer import skill_text_for_bot
+    claude = BotConfig(bot_id="b", name="b", expertise=["eng"])
+    head, tail = "---\nname: s\ndescription: \"Use when: x\"\n", "tool_grants:\n  - \"Bash(x *)\"\n---\nmodel_tier: light\n"
+    # strong writes no model; inline writes no context; the neutral lines go
+    assert skill_text_for_bot(head + "model_tier: strong\n" + tail, claude, skill="s") == head + tail
+    assert skill_text_for_bot(head + "context: inline\n" + tail, claude, skill="s") == head + tail
+    assert skill_text_for_bot(head + "context: fork\n" + tail, claude, skill="s") == (
+        head + "context: fork\nbackground: false\n" + tail)
+    assert skill_text_for_bot(head + "model_tier: light\ncontext: inline\n" + tail, claude, skill="s") == (
+        head + "model: sonnet\n" + tail)
+    # a skill without the neutral keys, or without frontmatter, is untouched
+    for text in (head + tail, "model_tier: light\n", "---\nname: s\n", head + "  model_tier: light\n" + tail):
+        assert skill_text_for_bot(text, claude, skill="s") == text
+    for bad, why in (("model_tier: heavy\n", "model_tier 'heavy'"), ("context: background\n", "context 'background'"),
+                     ("model_tier: light\nmodel: opus\n", "model beside"),
+                     ("context: fork\nbackground: true\n", "background beside"),
+                     ("model_tier:\n  light\n", "one-line values")):
+        with pytest.raises(ValueError, match=why) as caught:
+            skill_text_for_bot(head + bad + tail, claude, skill="s")
+        assert "skill 's'" in str(caught.value)
