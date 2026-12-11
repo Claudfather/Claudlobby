@@ -12,36 +12,75 @@ from pathlib import Path
 import sys
 
 from .git_update import (UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
-                         _initialization_scope, _check_initialization_intent, _plain)
+                         _initialization_scope, _check_initialization_intent, _plain, unconsented_candidate)
 from .installation import read_installation
 
 
 def _retire_completed_render(store):
     """Persist exact cleanup intent before removing completed owned render files."""
+    store._assert_locked()
+    record = store.load()
+    if record is None or record["phase"] != "done" or record.get("health_errors"):
+        raise UpdateError("pending update render must be retained")
+    _retire_render(store, record, record["config_fingerprint"], "completed")
+
+
+def _retire_unconsented_render(store):
+    """Retire a candidate render nothing consented to, so continuing renders it afresh.
+
+    Only for `unconsented_candidate`: never once finalized, bound or dispatched.
+    The frozen intent stays; only `candidate_render` and its owned files go, with
+    the same recorded cleanup intent a completed render's retirement keeps, so an
+    interruption resumes it. A render the record never named (the render stage
+    stopped after writing it) is read by its own manifest's digest and must
+    still be this operation's target.
+    """
+    from .config_plan import _digest, _json
+    store._assert_locked()
+    record = store.load()
+    if not unconsented_candidate(record):
+        raise UpdateError("candidate render has consent or effects; retained")
+    intent = record.get("render_retirement")
+    fingerprint = intent.get("fingerprint") if isinstance(intent, dict) else record.get("candidate_render")
+    if fingerprint is None:
+        directory = store.work / "render"
+        if not os.path.lexists(directory):
+            return
+        manifest = directory / "render.json"
+        if directory.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+            raise UpdateError("candidate render is redirected or incomplete; retained")
+        fingerprint = _digest(_json(json.loads(manifest.read_bytes())))
+    if record.get("candidate_render") not in (None, fingerprint):
+        raise UpdateError("candidate render cleanup intent changed")
+    _retire_render(store, record, fingerprint, "candidate")
+    record = store.load()
+    record.pop("candidate_render", None)
+    record.pop("render_retirement", None)
+    store.save(record)
+
+
+def _retire_render(store, record, fingerprint, kind):
+    """Remove the owned render `fingerprint` names, recording the exact files first."""
     from .config_plan import read_rendered
     import hashlib
     import re
     import stat
 
-    store._assert_locked()
-    record = store.load()
-    if record is None or record["phase"] != "done" or record.get("health_errors"):
-        raise UpdateError("pending update render must be retained")
     directory = store.work / "render"
     if directory.is_symlink() or directory.resolve() != directory:
-        raise UpdateError("completed render directory is redirected")
+        raise UpdateError(f"{kind} render directory is redirected")
     intent = record.get("render_retirement")
     if intent is None:
         if not directory.exists():
             return
-        rendered = read_rendered(store.root, record["config_fingerprint"])
+        rendered = read_rendered(store.root, fingerprint)
         if rendered.revision != record["target"]:
-            raise UpdateError("completed render belongs to another target")
+            raise UpdateError(f"{kind} render belongs to another target")
         if {path.name for path in directory.iterdir()} != {"render.json", "files"}:
-            raise UpdateError("completed render includes unknown scratch; retained")
+            raise UpdateError(f"{kind} render includes unknown scratch; retained")
         files = directory / "files"
         if files.is_symlink() or not files.is_dir() or files.resolve() != files:
-            raise UpdateError("completed render content directory is redirected")
+            raise UpdateError(f"{kind} render content directory is redirected")
         referenced = set()
         def collect(value):
             if isinstance(value, dict):
@@ -56,10 +95,10 @@ def _retire_completed_render(store):
         paths = [directory / "render.json"]
         for path in files.iterdir():
             if path.name not in referenced or path.is_symlink() or not path.is_file():
-                raise UpdateError("completed render includes unknown content; retained")
+                raise UpdateError(f"{kind} render includes unknown content; retained")
             rendered.blob(path.name)
             paths.append(path)
-        intent = {"fingerprint": record["config_fingerprint"],
+        intent = {"fingerprint": fingerprint,
                   "directories": {"": stat.S_IMODE(directory.stat().st_mode),
                                   "files": stat.S_IMODE(files.stat().st_mode)},
                   "files": {str(path.relative_to(directory)): {
@@ -70,35 +109,35 @@ def _retire_completed_render(store):
     # This narrowly recorded set survives deletion of the original manifest or
     # any blob. Missing owned paths are complete; changed or foreign paths refuse.
     if (not isinstance(intent, dict) or set(intent) != {"fingerprint", "directories", "files"}
-            or intent["fingerprint"] != record["config_fingerprint"]
+            or intent["fingerprint"] != fingerprint
             or not isinstance(intent["directories"], dict) or set(intent["directories"]) != {"", "files"}
             or not isinstance(intent["files"], dict) or "render.json" not in intent["files"]):
-        raise UpdateError("completed render cleanup intent changed")
+        raise UpdateError(f"{kind} render cleanup intent changed")
     for name, mode in intent["directories"].items():
         if type(mode) is not int or mode < 0 or mode > 0o777:
-            raise UpdateError("completed render cleanup directory mode is invalid")
+            raise UpdateError(f"{kind} render cleanup directory mode is invalid")
         path = directory / name
         if os.path.lexists(path) and (path.is_symlink() or not path.is_dir()
                 or path.resolve() != path or stat.S_IMODE(path.stat().st_mode) != mode):
-            raise UpdateError("completed render cleanup directory changed")
+            raise UpdateError(f"{kind} render cleanup directory changed")
     for name, saved in intent["files"].items():
         if (name != "render.json" and re.fullmatch(r"files/[0-9a-f]{64}", name) is None
                 or not isinstance(saved, dict) or set(saved) != {"sha256", "mode"}
                 or not isinstance(saved["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", saved["sha256"]) is None
                 or type(saved["mode"]) is not int or not 0 <= saved["mode"] <= 0o777):
-            raise UpdateError("completed render cleanup file intent changed")
+            raise UpdateError(f"{kind} render cleanup file intent changed")
         path = directory / name
         if os.path.lexists(path) and (path.is_symlink() or not path.is_file()
                 or stat.S_IMODE(path.stat().st_mode) != saved["mode"]
                 or hashlib.sha256(path.read_bytes()).hexdigest() != saved["sha256"]):
-            raise UpdateError("completed render cleanup file changed")
+            raise UpdateError(f"{kind} render cleanup file changed")
     if not directory.exists():
         return
     if any(path.name not in {"render.json", "files"} for path in directory.iterdir()):
-        raise UpdateError("completed render includes unknown scratch; retained")
+        raise UpdateError(f"{kind} render includes unknown scratch; retained")
     files = directory / "files"
     if files.exists() and any("files/" + path.name not in intent["files"] for path in files.iterdir()):
-        raise UpdateError("completed render includes unknown content; retained")
+        raise UpdateError(f"{kind} render includes unknown content; retained")
     for name in sorted(intent["files"]):
         (directory / name).unlink(missing_ok=True)
     if files.exists():
@@ -232,8 +271,11 @@ def main(argv=None):
             _candidate_revision(store, source)
             expected_python = Path(record["candidate_python"])
         else:
+            # A candidate's retirement runs before its cutover, at `before`.
+            before = (args.stage in {"prepare", "conversion-check", "quiesce", "quiet"}
+                      or args.stage == "retire-render" and record["phase"] == "prepare")
             expected = (_head(installation) if args.stage == "authorize" else
-                        record["before"] if args.stage in {"prepare", "conversion-check", "quiesce", "quiet"} else record["target"])
+                        record["before"] if before else record["target"])
             if source != installation.source or _head(installation) != expected:
                 raise UpdateError("application stage source differs from required Git revision")
             expected_python = installation.environment / "bin/python"
@@ -264,6 +306,9 @@ def main(argv=None):
             if placement is None:
                 raise UpdateError("current configuration has no committed native placement")
             print(json.dumps({"directory": placement["directory"], "revision": snapshot["revision"]}))
+            return 0
+        if args.stage == "retire-render" and record["phase"] == "prepare":
+            _retire_unconsented_render(store)
             return 0
         if args.stage == "retire-render":
             from .update_services import retire_native_parking

@@ -369,7 +369,9 @@ class Case:
                     "revision": snapshot["revision"],
                 }
             return {**authorized, "interpreter": str(self.python)}
-        if stage == "retire-render":
+        if stage == "retire-render" and record["phase"] == "prepare":
+            update_entry._retire_unconsented_render(store)
+        elif stage == "retire-render":
             update_entry._retire_completed_render(store)
         elif stage == "render":
             update_entry._render_candidate(

@@ -68,8 +68,15 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
             raise UpdateError("sealed conversion must preserve native enrollment policy")
     if baseline is not None and (baseline.manager != manager or set(old) != set(candidate)):
         raise UpdateError('sealed conversion must preserve the exact native consumer roster')
-    if set(old) - set(candidate):
-        raise UpdateError("candidate removes native consumers; removal is unsupported in this update")
+    removed = sorted(Path(source).name for source in set(old) - set(candidate))
+    if removed:
+        from .config import HOST_OVERRIDE_ENV
+        named = ", ".join(removed[:10]) + (f" and {len(removed) - 10} more" if len(removed) > 10 else "")
+        # The units by name, and one likely cause for a host job: a job armed only
+        # by this computer's host policy leaves the render when that file is not selected.
+        raise UpdateError(f"candidate removes native consumers; removal is unsupported in this update: {named}; "
+                          f"if a listed unit is a host job armed only by this computer's host policy, check "
+                          f"that {HOST_OVERRIDE_ENV} names that file")
     if any(old[key] != candidate[key] for key in old):
         raise UpdateError("candidate relocates or rebinds a retained native consumer")
     names = [Path(source).name for source in candidate]

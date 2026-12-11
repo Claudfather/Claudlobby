@@ -1545,6 +1545,45 @@ def _setup_wait(installation, values, environment, *, seconds=600, read_seconds=
             signal.signal(number, handler)
 
 
+#: Names this host's policy file (config.HOST_OVERRIDE_ENV; this file is copied
+#: outside the package, so the name is written out here).
+_HOST_POLICY_ENV = "CLAUDLOBBY_HOST_SYSTEM_YAML"
+
+
+def _account_home() -> Path:
+    return Path(pwd.getpwuid(os.geteuid()).pw_dir)
+
+
+def browser_family_host_policy(installation) -> Path | None:
+    """The host policy a browser-set-up installation's own units name, else None.
+
+    The family is derived as the preparation script derives it: this account's
+    `.local/share/claudlobby-browser`, holding exactly this installation at
+    `install` and its data at `data`. Its units carry `host-policy/system.yaml`
+    in their environment; any other layout gets nothing, never a search.
+    """
+    family = _account_home() / ".local/share/claudlobby-browser"
+    if installation.directory != family / "install" or installation.data_root != family / "data":
+        return None
+    return family / "host-policy/system.yaml"
+
+
+def _launch_environment(installation, inherited) -> dict:
+    """The launcher's environment: the installation, and its family's host policy when none is named.
+
+    An operator shell carries no host-policy variable, so a render from it would
+    take the shared default and drop every job only that policy arms. An
+    explicit variable always wins.
+    """
+    environment = {**inherited, "CLAUDLOBBY_INSTALLATION": str(installation.directory),
+                   "CLAUDLOBBY_ROOT": str(installation.data_root), "PYTHONDONTWRITEBYTECODE": "1"}
+    if not environment.get(_HOST_POLICY_ENV):
+        policy = browser_family_host_policy(installation)
+        if policy is not None:
+            environment[_HOST_POLICY_ENV] = str(policy)
+    return environment
+
+
 def _launch(argv: list[str]) -> int:
     # This file is copied outside both changing trees. No application imports
     # occur until the recorded root and current maintenance fence are checked.
@@ -1562,8 +1601,7 @@ def _launch(argv: list[str]) -> int:
         except (IndexError, ValueError):
             raise InstallationError("runtime entry requires its inherited reader lock") from None
     arguments = _bound_arguments(installation, argv[2:] if runtime else argv)
-    environment = {**os.environ, "CLAUDLOBBY_INSTALLATION": str(installation.directory),
-                   "CLAUDLOBBY_ROOT": str(installation.data_root), "PYTHONDONTWRITEBYTECODE": "1"}
+    environment = _launch_environment(installation, os.environ)
     if "_setup-wait" in arguments:
         if runtime or len(arguments) != 7 or arguments[2] != "_setup-wait":
             raise InstallationError("setup continuation has an invalid argument vector")

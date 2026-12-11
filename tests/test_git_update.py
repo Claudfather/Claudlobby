@@ -2954,6 +2954,41 @@ def test_conversion_changed_history_under_legacy_ex_preserves_original_selector(
 
 
 @pytest.mark.parametrize("wrong_head", [False, True])
+def test_candidate_retirement_entry_runs_at_before_for_an_unfinalized_operation(update, monkeypatch, wrong_head):
+    """The real stage entry: a prepare-phase retire-render runs the unconsented retirement at `before`."""
+    import os
+    from claudlobby import update_entry as entry
+    installation, before, target, _ = update
+    assert before != target
+    with UpdateStore(installation) as parent:
+        record = parent.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+        assert record["phase"] == "prepare" and record["finalized"] is False
+        monkeypatch.setattr(entry, "__file__", str(installation.source / "claudlobby/update_entry.py"))
+        monkeypatch.setattr(entry.sys, "executable", str(installation.environment / "bin/python"))
+        def inherited(cls, actual, *, fd, parent_pid, request_id):
+            assert actual == installation and fd == parent._fd
+            assert parent_pid == os.getpid() and request_id == record["request_id"]
+            borrowed = UpdateStore(actual)
+            borrowed._fd = os.dup(fd)
+            return borrowed
+        monkeypatch.setattr(UpdateStore, "from_parent", classmethod(inherited))
+        calls = []
+        monkeypatch.setattr(entry, "_retire_unconsented_render", lambda store: calls.append(store.load()["request_id"]))
+        monkeypatch.setattr(entry, "_retire_completed_render", lambda store: pytest.fail("completed retirement"))
+        if wrong_head:
+            _run(["git", "-C", installation.source, "checkout", "--quiet", target], installation.source.parent)
+        args = [str(installation.directory), "retire-render", str(parent._fd), str(os.getpid()), record["request_id"]]
+        if wrong_head:
+            with pytest.raises(UpdateError, match="required Git revision"):
+                entry.main(args)
+            assert calls == []
+        else:
+            assert entry.main(args) == 0
+            assert calls == [record["request_id"]]
+        parent._assert_locked()
+
+
+@pytest.mark.parametrize("wrong_head", [False, True])
 def test_conversion_check_entry_requires_original_before_revision(update, monkeypatch, wrong_head):
     import os
     from claudlobby import update_entry as entry, update_operation, resources, supervision_inventory

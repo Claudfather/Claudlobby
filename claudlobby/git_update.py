@@ -1032,6 +1032,8 @@ def prepare_candidate_render(store, *, interpreter):
     record = store.load()
     if record is None or record["phase"] != "prepare" or record.get("finalized", True):
         raise UpdateError("candidate render requires the unfinalized frozen target")
+    if record.get("render_retirement") is not None:
+        raise UpdateError("an earlier candidate render's retirement is unfinished; continue the retained operation")
     if _head(store.installation) != record["before"]:
         raise UpdateError("candidate preparation requires the unchanged current checkout")
     store.prepare_dependencies(interpreter=interpreter)
@@ -1639,6 +1641,24 @@ def team_preparation(record):
     return bool(isinstance(scope, dict) and scope.get("manifests")) or record.get("addition_scope") is not None
 
 
+def unconsented_candidate(record):
+    """An unfinalized preparation that nothing has consented to or acted on.
+
+    Its prepare (or render) stage stopped before finalizing: the record keeps its
+    frozen intent (request, before, target, dependencies and scopes) and no
+    consumer, job, dispatch, maintenance or Git cutover. Such a candidate render
+    is retired and made again from current inputs when the operation continues,
+    so a refusal whose cause was fixed (a host policy not selected, say) does not
+    replay the same stale render for good. Once finalized, bound or dispatched,
+    the render is the operation's consent and is always retained.
+    """
+    return (isinstance(record, dict) and record.get("phase") == "prepare"
+            and record.get("finalized", True) is False
+            and record.get("maintenance") is False and record.get("git_complete") is False
+            and "consumers" not in record
+            and all(record.get(key) is None for key in ("job_dispatch", "updater_job", "job_support")))
+
+
 def _require_continuable(record, expected_request_id):
     """`continue --expected-request`: the named record, and never a team preparation nothing dispatched."""
     _require_expected_request(record, expected_request_id)
@@ -1709,6 +1729,13 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             store.prepare_target(target, request_id=str(uuid.uuid4()), **intent)
         record = store.load()
         if record["phase"] == "prepare":
+            if unconsented_candidate(record) and (record.get("candidate_render")
+                                                  or record.get("render_retirement") is not None
+                                                  or os.path.lexists(store.work / "render")):
+                # Never replay a render nothing consented to: retire it, then render
+                # again from this computer's current inputs, same frozen target.
+                _application_stage(store, "retire-render")
+                record = store.load()
             if not record.get("candidate_render"):
                 prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
             prepare_application_operation(store, install_directory=Path(authorized["directory"]),
