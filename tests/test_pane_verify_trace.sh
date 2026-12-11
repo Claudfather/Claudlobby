@@ -46,6 +46,8 @@ TYPED="$TMPD/typed.txt"; printf '%s\n' "> hello world payload" > "$TYPED"
 bot_tmux() {
     shift
     case "${1:-}" in
+        # #3301: the copy-mode look (pane_in_mode, session_attached): in no mode.
+        display-message) case "${*: -1}" in '#{pane_in_mode}') echo 0 ;; *) echo "0 0" ;; esac ;;
         send-keys) shift 3; printf '%s\n' "$*" >> "$SENT_LOG" ;;
         capture-pane)
             local remaining fixture

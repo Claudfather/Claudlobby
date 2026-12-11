@@ -3539,6 +3539,38 @@ _pane_box_end() {
         }'
 }
 
+# _pane_leave_mode <socket> <target>
+# A pane in a tmux mode (copy mode) gives every key to the mode's key table, not
+# to the program in it, so a payload or an Enter sent into one is lost (#3301).
+# One read of "#{pane_in_mode} #{session_attached}", then:
+#   rc 1  the pane could not be read
+#   rc 0  in no mode, or it was in one with no client attached and a cancel left it
+#   rc 4  still in a mode: the reason is on stdout, and nothing was sent past a
+#         cancel. `recipient-copy-mode`: a client is attached, so someone may be
+#         reading the pane and nothing is sent; `recipient-mode-not-left`: the
+#         cancel did not leave the mode, or the read after it failed.
+# #{pane_in_mode} counts the modes stacked on the pane (a tree chooser opened
+# over copy mode reads 2), so any count above 0 is a mode. One cancel exits at
+# most the top one, so a pane with two stays in a mode and is refused.
+# Called only by the locked send body, the receipt Enter and the repair look,
+# which run under the recipient's send lock, so the cancel is a locked keystroke.
+_pane_leave_mode() {
+    local socket="$1" target="$2" look mode attached
+    look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
+    read -r mode attached <<< "$look"
+    case "$mode" in 0) return 0 ;; ''|*[!0-9]*) return 1 ;; esac
+    case "$attached" in ''|*[!0-9]*) return 1 ;; esac
+    if [ "$attached" -gt 0 ]; then
+        printf 'recipient-copy-mode'
+        return 4
+    fi
+    bot_tmux "$socket" send-keys -t "$target" -X cancel >/dev/null 2>&1 || true
+    mode=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode}' 2>/dev/null) || mode=
+    [ "$mode" = 0 ] && return 0
+    printf 'recipient-mode-not-left'
+    return 4
+}
+
 # _pane_await_payload_shown <socket> <session> <text> <box> <repair>
 # The gate between the keystrokes and the Enter (#1236): poll until the input
 # box shows the END of the payload (pane_shows_payload_end). rc 0 = shown, so
@@ -3597,7 +3629,9 @@ _pane_await_payload_shown() {
         # per line, and the same frame keeps giving the same answer.
         if [ "$repair" = 1 ] && [ "$box" = "$_PANE_BOX_NEVER" ]; then
             repair=0
-            if ! pane_shows_payload "$pane" "$text"; then
+            # #3301: a pane in a mode would lose the resend too, so it is not sent.
+            if ! pane_shows_payload "$pane" "$text" &&
+                _pane_leave_mode "$socket" "$session" >/dev/null; then
                 # Recorded, because a repair nobody can see is how the pre-draw
                 # loss stayed invisible through two fix attempts.
                 emit_fleet_event send_blind_recovered dispatch \
@@ -3895,6 +3929,22 @@ _pane_send_verified_locked() {
         printf 'pane_send: recipient-menu-open; no payload or Enter was sent\n' >&2
         return 4
     fi
+    # #3301: a pane in a tmux mode (copy mode) takes the payload as key bindings.
+    # Left first when no client is attached; with one attached, or when the mode
+    # stays, nothing is typed. An unreadable look is refused only where an
+    # unreadable capture is (idle-only), as above.
+    local mode_rc=0 mode_why
+    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    if [ "$mode_rc" -eq 4 ]; then
+        emit_fleet_event send_miss dispatch \
+            "$(printf '{"session":"%s","reason":"%s"}' \
+                "$(json_escape "$session")" "$mode_why")"
+        printf 'pane_send: %s; no payload or Enter was sent\n' "$mode_why" >&2
+        return 4
+    elif [ "$mode_rc" -ne 0 ] && [ "${PANE_SEND_IDLE_ONLY:-}" = 1 ]; then
+        printf 'pane_send: recipient-unreadable; no payload or Enter was sent\n' >&2
+        return 4
+    fi
 
     # #1236: arm the trace BEFORE the send, so the one mkdir this costs happens
     # outside the window whose timing is under investigation.
@@ -3921,6 +3971,17 @@ _pane_send_verified_locked() {
             "$(printf '{"session":"%s","reason":"payload-not-shown","box":"%s"}' \
                 "$(json_escape "$session")" "$box")"
         printf 'pane_send: %s never showed the typed payload, so the Enter was withheld and nothing was submitted; the text may still arrive in its box, unsubmitted\n' "$session" >&2
+        return 3
+    fi
+    # #3301: the pane may have entered a tmux mode since the payload was typed.
+    mode_rc=0
+    mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+    if [ "$mode_rc" -ne 0 ]; then
+        [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
+        emit_fleet_event send_unsubmitted dispatch \
+            "$(printf '{"session":"%s","reason":"%s"}' \
+                "$(json_escape "$session")" "$mode_why")"
+        printf 'pane_send: %s; payload typed, Enter not pressed\n' "$mode_why" >&2
         return 3
     fi
     bot_tmux "$socket" send-keys -t "$session" Enter || return 1
@@ -3966,6 +4027,16 @@ _pane_send_verified_locked() {
         # "the retry cannot fire" look identical from outside. Distinct from
         # send_miss -- the send DID reach the pane, so this must not read as a
         # dropped dispatch to fleet-pulse's escalation.
+        mode_rc=0
+        mode_why=$(_pane_leave_mode "$socket" "$session") || mode_rc=$?
+        if [ "$mode_rc" -ne 0 ]; then
+            [ "$mode_rc" -ne 1 ] || mode_why=recipient-unreadable
+            emit_fleet_event send_unsubmitted dispatch \
+                "$(printf '{"session":"%s","reason":"%s"}' \
+                    "$(json_escape "$session")" "$mode_why")"
+            printf 'pane_send: %s; payload typed, Enter not pressed\n' "$mode_why" >&2
+            return 3
+        fi
         enters=$((enters + 1))
         emit_fleet_event send_retry dispatch \
             "$(printf '{"session":"%s","reason":"enter-swallowed","enter":%s}' \
@@ -3993,6 +4064,9 @@ _PANE_RECEIPT_WAIT_DEFAULT=10
 # pane_await_receipt's one repair Enter, recorded as send_retry first. Run only
 # under the recipient's send lock (#2036), by pane_await_receipt below.
 _pane_receipt_enter() {
+    # #3301: no Enter into a pane in a tmux mode, or one that cannot be read; the
+    # wait that follows still ends in its own send_miss when no receipt comes.
+    _pane_leave_mode "$1" "$2" >/dev/null || return 0
     emit_fleet_event send_retry dispatch "$3"
     bot_tmux "$1" send-keys -t "$2" Enter 2>/dev/null || true
 }

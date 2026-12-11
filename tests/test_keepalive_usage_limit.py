@@ -58,6 +58,11 @@ def log(s):
 cmd = args[0] if args else ""
 if cmd == "has-session":
     sys.exit(0)
+if cmd == "display-message":
+    # The mode look before a send: a pane in no mode, no client attached.
+    if args[-1:] == ["#{pane_in_mode} #{session_attached}"]:
+        sys.stdout.write("0 0\n")
+    sys.exit(0)
 if cmd == "capture-pane":
     frame, typed = rd("frame"), rd("typed")
     if typed:

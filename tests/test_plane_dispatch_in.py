@@ -406,7 +406,7 @@ def test_a_held_box_gets_one_more_enter_and_stays_loud_if_still_held(tmp_path, *
     # An earlier dispatch was received, so this recipient's hook is armed.
     assert _run_committed(_hookjson(_arrival(safe), ensure_ascii=False), env, root, scratch_plane_env).returncode == 0
     prog = ('. "$LIB/lib-common.sh"; set +e; '
-            'bot_tmux() { case "$*" in *capture-pane*) return 0;; esac;'  # a read, not a key
+            'bot_tmux() { case "$*" in *capture-pane*) return 0;; *display-message*) echo 0; return 0;; esac;'  # reads, not keys
             ' echo "$*"; [ "$TUI" = submits ] || return 0;'
             ' printf %s "$PROMPT" | bash "$LIB/plane-dispatch-in.sh"; }; '
             'pane_await_receipt sock "${DEST:-$BOT_ID}" "$MSG"')
@@ -453,6 +453,7 @@ def test_a_queued_delivery_is_not_a_miss(tmp_path, *, scratch_plane_env):
     prog = ('. "$LIB/lib-common.sh"; set +e; '
             'bot_tmux() { case "$*" in'
             ' *capture-pane*) [ -f "$FLAG" ] && echo "esc to interrupt"; return 0;;'
+            ' *display-message*) echo 0; return 0;;'
             ' *send-keys*) [ "$TURN" = after-enter ] && : > "$FLAG";; esac; echo "$*"; }; '
             'pane_await_receipt sock "$BOT_ID" "$MSG"')
 

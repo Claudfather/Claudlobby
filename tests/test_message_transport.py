@@ -1,5 +1,6 @@
 """One native call, explicit targets and honest outcomes; no tmux/services."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 import io
 from pathlib import Path
@@ -380,3 +381,142 @@ def test_timeout_allows_shell_exit_cleanup(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired):
         transport._run(command, input=b"", env={"PATH": "/usr/bin:/bin"}, timeout=0.5)
     assert not temporary.exists()
+
+
+# #3301: a pane in tmux copy mode gives every key to the copy-mode key table, not
+# to the program in it, so a send typed into one is lost. These run a real tmux
+# server on a private socket, with the input-box stand-in as the recipient.
+@contextmanager
+def _copy_mode_recipient(prefix):
+    tmux = shutil.which("tmux")
+    assert tmux, "native transport requires tmux"
+    with TemporaryDirectory(prefix=prefix, dir="/tmp") as scratch:
+        root = Path(scratch)
+        sockets, home = root / "s", root / "h"
+        sockets.mkdir(); home.mkdir()
+        env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+               "HOME": str(home), "TMUX_TMPDIR": str(sockets), "TMPDIR": str(sockets)}
+        socket = "private-" + prefix.strip("-")
+        box = Path(__file__).resolve().parent / "fixtures" / "input-box-stub.py"
+        log = root / "submissions"
+        def native(*args):
+            return subprocess.run([tmux, "-L", socket, "-f", "/dev/null", *args],
+                                  env=env, capture_output=True, text=True, timeout=5, check=True)
+        try:
+            native("new-session", "-d", "-s", "worker",
+                   f"python3 {shlex.quote(str(box))} "
+                   f"--log {shlex.quote(str(log))}")
+            native("set-option", "-g", "mode-keys", "emacs")
+            native("set-option", "-g", "mouse", "off")
+            def wait_for(text):
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    pane = native("capture-pane", "-t", "worker", "-p").stdout
+                    if text in pane:
+                        return pane
+                    time.sleep(0.02)
+                pytest.fail("private input fixture did not render expected text")
+            wait_for(">")
+            destination = transport.TransportDestination(root, "fleet", socket, "worker", sockets)
+            package = replace(source_package(),
+                              native=Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts")
+            yield native, wait_for, log, destination, package
+        finally:
+            subprocess.run([tmux, "-L", socket, "kill-server"], env=env, capture_output=True, timeout=5)
+
+
+def _enter_copy_mode(native):
+    native("copy-mode", "-t", "worker")
+    mode = native("display-message", "-p", "-t", "worker", "#{pane_in_mode} #{session_attached}").stdout
+    assert mode.split() == ["1", "0"], mode
+
+
+def _read_submissions(log, expected):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        received = log.read_bytes() if log.exists() else b""
+        if received == expected:
+            return received
+        time.sleep(0.02)
+    return log.read_bytes() if log.exists() else b""
+
+
+@pytest.mark.parametrize("body", ["a whole message typed into a pane in copy mode",
+                                  "quit queue q: a first chunk that holds a q"])
+def test_real_native_send_into_a_pane_in_copy_mode_is_submitted_whole(body):
+    """R1 and R2: no client is attached, so the send leaves copy mode first and
+    the stand-in records the whole payload. A `q` in the first chunk would have
+    left copy mode itself, one key into the text."""
+    with _copy_mode_recipient("-cm1-") as (native, wait_for, log, destination, package):
+        _enter_copy_mode(native)
+        result = transport.send(package, destination, message_id=MSG, body=body, timeout=30)
+        received = _read_submissions(log, f"{body} ⟦plane:{MSG}⟧\n".encode())
+        assert received == f"{body} ⟦plane:{MSG}⟧\n".encode(), (result, received)
+        assert result.status == "submitted", result
+
+
+def test_real_native_repair_enter_reaches_a_box_whose_pane_entered_copy_mode():
+    """R3: the payload was typed and left unsubmitted, then the pane went into
+    copy mode. The repair's one Enter would go to the copy-mode key table; it
+    leaves copy mode first, so the stand-in records the submit."""
+    with _copy_mode_recipient("-cm3-") as (native, wait_for, log, destination, package):
+        wire = f"[Claudlobby message] note ⟦plane:{MSG}⟧"
+        native("send-keys", "-t", "worker", "-l", "--", wire)
+        wait_for(wire)
+        _enter_copy_mode(native)
+        outcome = transport.press_held_enter(package, destination, message_id=MSG, before="empty")
+        received = _read_submissions(log, (wire + "\n").encode())
+        assert received == (wire + "\n").encode(), (outcome, received)
+        assert (outcome.verdict, outcome.pressed) == ("text", True), outcome
+
+
+@pytest.mark.parametrize(("marker", "reason"), [
+    (b"pane_send: recipient-copy-mode; no payload or Enter was sent\n",
+     "recipient pane was in tmux copy mode with a client attached; nothing was sent"),
+    (b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n",
+     "recipient pane stayed in a tmux mode after a cancel; nothing was sent"),
+])
+def test_a_tmux_mode_refusal_is_a_definite_failure_with_its_reason(destination, marker, reason):
+    def runner(command, **kwargs):
+        return subprocess.CompletedProcess(command, 4,
+            f"transport-v1\tinvoked\ntransport-v1\tresult\t4\t{HASH}\t42\n".encode(), marker)
+    result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+    assert (result.status, result.reason) == ("failed", reason)
+    assert result.wire_sha256 is result.wire_bytes is None
+
+
+@pytest.mark.parametrize(("reason", "named"), [
+    ("recipient-copy-mode", "entered tmux copy mode with a client attached"),
+    ("recipient-mode-not-left", "stayed in a tmux mode after a cancel"),
+    ("recipient-unreadable", "could not be read"),
+])
+def test_an_enter_not_pressed_stays_unknown_and_names_what_the_pane_did(destination, reason, named):
+    marker = f"pane_send: {reason}; payload typed, Enter not pressed\n".encode()
+    def runner(command, **kwargs):
+        return subprocess.CompletedProcess(command, 3,
+            f"transport-v1\tinvoked\ntransport-v1\tresult\t3\t{HASH}\t42\n".encode(), marker)
+    result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+    assert (result.status, result.wire_sha256, result.native_returncode) == ("unknown", HASH, 3)
+    assert named in result.reason and result.reason.endswith("Enter not pressed")
+
+
+def test_the_enter_not_pressed_line_needs_rc_3_and_an_unclassified_rc_3_is_unchanged(destination):
+    marker = b"pane_send: recipient-copy-mode; payload typed, Enter not pressed\n"
+    for actual, line in ((1, marker), (3, b"unclassified failure")):
+        def runner(command, **kwargs):
+            return subprocess.CompletedProcess(command, actual,
+                f"transport-v1\tinvoked\ntransport-v1\tresult\t3\t{HASH}\t42\n".encode(), line)
+        result = transport.send(source_package(), destination, message_id=MSG, body="new", runner=runner)
+        assert result.status == "unknown"
+        assert result.reason == "native submission did not complete with a valid success result"
+
+
+@pytest.mark.parametrize(("verdict", "reason"), [
+    ("copy-mode", "pane was in tmux copy mode with a client attached; no Enter pressed"),
+    ("mode-not-left", "pane stayed in a tmux mode after a cancel; no Enter pressed"),
+])
+def test_the_repair_names_a_pane_in_a_tmux_mode_and_presses_nothing(destination, verdict, reason):
+    def runner(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, f"repair-v1\t{verdict}\t0\ttext\n".encode(), b"")
+    outcome = transport.press_held_enter(source_package(), destination, message_id=MSG, runner=runner)
+    assert outcome == transport.EnterRepairOutcome(verdict, False, "text", reason)

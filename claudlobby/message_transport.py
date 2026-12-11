@@ -259,8 +259,27 @@ _REFUSALS = {
         "recipient input already held text; nothing was sent",
     b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
         "recipient pane showed a menu; nothing was sent",
+    b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
+        "recipient pane was in tmux copy mode with a client attached; nothing was sent",
+    b"pane_send: recipient-mode-not-left; no payload or Enter was sent\n":
+        "recipient pane stayed in a tmux mode after a cancel; nothing was sent",
     b"pane_send: recipient-busy; no payload or Enter was sent\n": NOT_IDLE["busy"],
     b"pane_send: recipient-unreadable; no payload or Enter was sent\n": NOT_IDLE["unknown"],
+}
+
+# The native helper's rc 3 after it typed the payload and kept the Enter back
+# because the pane was, or could not be shown not to be, in a tmux mode (#3301):
+# its stderr line, and what the unknown outcome names. The text may still be in
+# the recipient's box, unsubmitted, so the outcome stays unknown.
+_UNSUBMITTED = {
+    b"pane_send: recipient-copy-mode; payload typed, Enter not pressed\n":
+        "recipient pane entered tmux copy mode with a client attached after the payload was typed; "
+        "Enter not pressed",
+    b"pane_send: recipient-mode-not-left; payload typed, Enter not pressed\n":
+        "recipient pane stayed in a tmux mode after a cancel, after the payload was typed; "
+        "Enter not pressed",
+    b"pane_send: recipient-unreadable; payload typed, Enter not pressed\n":
+        "recipient pane could not be read after the payload was typed; Enter not pressed",
 }
 
 
@@ -334,6 +353,10 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
         for line, reason in _REFUSALS.items():
             if line in stderr:
                 return TransportOutcome("failed", reason=reason)
+    if rc == result.returncode == 3:
+        for line, reason in _UNSUBMITTED.items():
+            if line in stderr:
+                return TransportOutcome("unknown", digest, length, 3, reason)
     return TransportOutcome("unknown", digest, length, result.returncode,
                             "native submission did not complete with a valid success result")
 
@@ -363,7 +386,7 @@ _REPAIR_SCRIPT = r'''
 set -uo pipefail
 . "$1" >/dev/null 2>&1 || { printf 'repair-v1\tunknown\t0\t-\n'; exit 3; }
 _repair_look_and_press() {
-    local pane verdict ok match pressed
+    local pane verdict ok match pressed left why
     # #1053 (build PR 6): no Enter while a compaction lease names the bot. With
     # text in its box a compacting pane draws no busy hint, so the look below
     # could read it idle.
@@ -382,7 +405,17 @@ _repair_look_and_press() {
     fi
     pressed=0
     if [ "$ok" = 1 ]; then
-        bot_tmux "$2" send-keys -t "=$3:" Enter >/dev/null 2>&1 && pressed=1
+        # #3301: a pane in a tmux mode gives the Enter to the mode's key table.
+        # Left first when no client is attached; otherwise no Enter, and the
+        # verdict names why (an unreadable look is `unknown`, as for the capture).
+        left=0; why=$(_pane_leave_mode "$2" "=$3:") || left=$?
+        if [ "$left" = 0 ]; then
+            bot_tmux "$2" send-keys -t "=$3:" Enter >/dev/null 2>&1 && pressed=1
+        elif [ "$left" = 4 ]; then
+            case "$why" in recipient-copy-mode) verdict=copy-mode ;; *) verdict=mode-not-left ;; esac
+        else
+            verdict=unknown
+        fi
     fi
     printf 'repair-v1\t%s\t%s\t%s\n' "${verdict:-unknown}" "$pressed" "$match"
 }
@@ -400,7 +433,15 @@ exit 0
 '''
 
 _VERDICTS = frozenset({"text", "chip", "busy", "not-held", "not-shown", "glued", "chips", "chip-lines",
-                       "chip-unproven", "compacting", "changed", "unknown"})
+                       "chip-unproven", "compacting", "changed", "unknown", "copy-mode", "mode-not-left"})
+
+# Why an Enter was not pressed after a look matched, for the verdicts that
+# name a pane left in a tmux mode (#3301).
+_REPAIR_REASONS = {
+    "unknown": "pane could not be read",
+    "copy-mode": "pane was in tmux copy mode with a client attached; no Enter pressed",
+    "mode-not-left": "pane stayed in a tmux mode after a cancel; no Enter pressed",
+}
 
 
 def press_held_enter(package: PackageResources, destination: TransportDestination, *,
@@ -452,7 +493,7 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
         return EnterRepairOutcome("unknown", False, reason="native repair gave no valid result")
     verdict, pressed, match = line
     return EnterRepairOutcome(verdict, pressed, match,
-                              "pane could not be read" if verdict == "unknown" else None)
+                              _REPAIR_REASONS.get(verdict))
 
 
 # One read of the recipient's box just before a send (#2105, chip identity): does

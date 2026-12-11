@@ -472,7 +472,8 @@ def fake_tmux_input_box(path, state, *, echoes=True):
     each typed `send-keys` chunk is appended and drawn after a "> " prompt, and
     Enter submits it, leaving the box empty. echoes=False is a TUI that never
     draws what is typed, so the send must withhold its Enter. A leading
-    "-L <socket>" is skipped, has-session succeeds, anything else exits 0.
+    "-L <socket>" is skipped, has-session succeeds, display-message answers a pane in no tmux
+    mode (#3301), anything else exits 0.
     Shared so every such test models one box, not its own variant of it.
     """
     typed = 'printf %s "${@: -1}" >> "$S"' if echoes else ":"
@@ -482,6 +483,7 @@ def fake_tmux_input_box(path, state, *, echoes=True):
         '[ "$1" = "-L" ] && shift 2\n'
         'case "$1" in\n'
         "    has-session) exit 0 ;;\n"
+        "    display-message) echo 0 ;;\n"
         "    capture-pane) printf '> %s\\n' \"$(cat \"$S\" 2>/dev/null)\" ;;\n"
         '    send-keys) if [ "${@: -1}" = Enter ]; then : > "$S"; else ' + typed + "; fi ;;\n"
         "esac\n"

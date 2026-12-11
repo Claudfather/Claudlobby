@@ -26,6 +26,7 @@ LOCKED = {
     ("lib-common.sh", "_pane_send_payload"): "typed only from the locked send body",
     ("lib-common.sh", "_pane_send_verified_locked"): "the send body, run under pane_send_verified's lock",
     ("lib-common.sh", "_pane_receipt_enter"): "run under pane_await_receipt's lock",
+    ("lib-common.sh", "_pane_leave_mode"): "called only from the locked send body, the receipt Enter and the repair look",
     ("lib-common.sh", "pane_send_key"): "takes the lock itself",
     ("message_transport.py", "_repair_look_and_press"): "run under the repair script's lock",
 }
