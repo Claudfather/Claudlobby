@@ -6,13 +6,12 @@
 When ARGS name a test path or node id, runs `pytest ARGS`. Otherwise (no ARGS, or
 flags only, such as -q or -x) it adds the test files (tests/**/test_*.py) changed
 against origin/main as of your last fetch, committed or not, so it never runs the
-whole suite by accident. Run it
-unsandboxed (documentation/test-suite.md). Steps: export this working tree to a
-fresh directory (tests/fixtures/worktree_export.py), index it, make a Python 3.11
-venv with uv (from uv's cache), install '.[dev]' editable, run
-tests/prepare_resources.py there, run pytest with a scratch HOME/TMPDIR/XDG tree,
-the venv first on PATH and CLAUDLOBBY_TEST_TMPDIR outside the export, then remove
-the export and venv, whatever happened. Kept ct-* roots of failed sessions stay in
+whole suite by accident. Run it unsandboxed (documentation/test-suite.md). Steps:
+export this working tree to a fresh directory (tests/fixtures/worktree_export.py),
+index it, make a Python 3.11 venv with uv (from uv's cache), install '.[dev]'
+editable, run tests/prepare_resources.py there, run pytest with a scratch
+HOME/TMPDIR/XDG tree, the venv first on PATH and CLAUDLOBBY_TEST_TMPDIR outside the
+export, then remove the export and venv, whatever happened. Kept ct-* roots of failed sessions stay in
 the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full suite.
 
 Exit codes: pytest's own code is passed through; 2 means uv is missing, 3 a setup
