@@ -1,3 +1,5 @@
 ### Changed — a push to main skips macOS when its PR passed it; main gets a nightly macOS run; shards split by least duration
 
 Push-to-main runs used 38% of macOS job time and held the account's five macOS slots for half of the time they were all busy, which made pull requests wait. A push to main now runs macOS only when the merged PR has no passing `supported (macos-latest, py3.11)` result on its head; anything unknown still runs it. A nightly scheduled run tests main's macOS shards and harness and opens or comments on a `nightly-macos` issue when it fails. Pull requests keep macOS as before. The shards now use pytest-split's `least_duration` algorithm: after #3244 the shards still ended 9 (macOS) and 13 (Linux) minutes apart, with shard 2 the long pole.
+
+The Plane socket tests that bound under a hard-coded `/tmp/claude` now take a fresh short directory from `tests/ingest_listener.short_socket_dir`. They had passed only when an earlier test in the same shard created `/tmp/claude`, which the new split exposed.

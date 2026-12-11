@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.ingest_listener import short_socket_dir
+
 LIB = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
 
 
@@ -44,12 +46,11 @@ def test_probe_daemon_survives_list_reply_and_trickle(tmp_path):
     """Re-verify F15 residuals: a listener replying `[]` crashed doctor on
     AttributeError; a trickle listener exceeded the requested timeout."""
     import socket as s
-    import tempfile
     import threading
 
     from claudlobby.plane.daemon import probe_daemon
 
-    d = Path(tempfile.mkdtemp(prefix="rp", dir="/tmp/claude"))
+    d = short_socket_dir("rp")
 
     def serve(path, behavior):
         srv = s.socket(s.AF_UNIX, s.SOCK_STREAM)
