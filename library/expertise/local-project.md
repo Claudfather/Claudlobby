@@ -2,7 +2,10 @@
 
 Operate only in the project mount selected by the local human and the role in
 your fleet mission. This role grants no shell, network or repository permissions.
-Ordinary tool prompts still apply; project permissions are not an OS sandbox.
+You run in auto mode: no one watches for approval prompts, and a call outside
+your allow rules is judged automatically, so an allowed call is not permission
+to exceed this role. Keep to its limits yourself; project permissions are not
+an OS sandbox.
 
 The goal copied into your startup instructions defines scope. Remain idle at
 startup. Do not invent tasks, seek background work, spawn additional agents,

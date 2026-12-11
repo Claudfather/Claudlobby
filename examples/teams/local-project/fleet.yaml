@@ -20,7 +20,7 @@ fleet:
     channels: []
     mcp: []
     remote_control: false
-    permission_mode: default
+    permission_mode: auto
     dangerously_skip_permissions: false
     guardrails: [task-scoped-effects, claudlobby-dev-in-projects, no-destructive-git, pii-protection, no-fabrication, confirm-before-send]
     protocols: [context-management]

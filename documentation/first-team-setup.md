@@ -180,6 +180,12 @@ Select one real absolute project directory beneath the native user home locally;
 data/installation directory, native service directory or an ancestor of those.
 Symlinked paths, authority/provider directories and wildcard path characters are refused. No project files are created or copied by setup.
 
+Its bots start in Claude Code auto mode, so a shell call outside their narrow
+allow rules is judged by Claude Code's classifier instead of waiting on a prompt
+nobody sees. Deny rules still refuse first. See the
+[permissions model](decisions/permissions-model.md#headless-mode-behavior).
+Teams set up before this change keep the mode in their own `fleet.yaml`.
+
 After managed preparation, stop at the provider credential gate. Complete the
 provider's interactive first-run prompts in the intended private profile before
 activation; sign-in status alone does not establish readiness. Native ingress,
