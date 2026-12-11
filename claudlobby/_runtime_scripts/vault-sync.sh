@@ -153,13 +153,13 @@ sync_one_vault() {
     #    commit that did not take (commit_error), both with ok true and exit 0,
     #    because neither is in data.detail. That reads as a WARNING: neither OK
     #    nor the failure path. ok and the alert are left unchanged, because
-    #    whether a warning pages is for #1741 and #2268. Only the count and the
-    #    error's first line are kept, never a file name or content from
-    #    left_behind (#3308).
+    #    whether a warning pages is for #1741 and #2268. Only counts reach the
+    #    log, never a file name: left_behind lists files, and commit_error names
+    #    the files it could not commit, as git's message in it can (#3308).
     local result=failed warning=""
     if [ "$ok" = "1" ]; then
         result=ok
-        local parts="" lb_count="" commit_err=""
+        local parts="" lb_count="" commit_err="" not_committed=""
         lb_count="$(_envelope_field "$out" "data.left_behind_count" "")"
         case "$lb_count" in
             ''|*[!0-9]*) ;;
@@ -170,13 +170,16 @@ sync_one_vault() {
                 ;;
         esac
         commit_err="$(_envelope_field "$out" "data.commit_error" "")"
-        commit_err="${commit_err%%$'\n'*}"
-        commit_err="$(printf '%s' "$commit_err" | tr -d '\001-\037\177')"
-        if [ "${#commit_err}" -gt 200 ]; then
-            commit_err="${commit_err:0:200}..."
-        fi
         if [ -n "$commit_err" ]; then
-            parts="${parts:+$parts; }commit failed: $commit_err"
+            # None of its text is logged, only the count it states: the engine
+            # writes "; N staged file(s) ..." or "; N opted-in file(s) ...".
+            commit_err="${commit_err%%$'\n'*}"
+            not_committed="$(printf '%s\n' "$commit_err" \
+                | sed -nE 's/^.*; ([0-9]+) (staged|opted-in) file\(s\) .*$/\1/p')"
+            case "$not_committed" in
+                ''|*[!0-9]*) not_committed="" ;;
+            esac
+            parts="${parts:+$parts; }commit failed${not_committed:+, $not_committed file(s) not committed}"
         fi
         if [ -n "$parts" ]; then
             warning="$parts; see 'claudron sync --check --vault $vault'"

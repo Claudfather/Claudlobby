@@ -479,16 +479,26 @@ class TestAWarningIsNeitherOkNorFailed:
         assert samples["vault.sync_ok"] == 0
         assert marker is not None and marker.startswith("bad:")
 
-    def test_5_a_failed_commit_reads_as_a_warning_first_line_only(
-            self, tmp_path, scratch_plane_env):
-        """#3308: commit_error is kept to its first line; the rest never reaches the log."""
-        sync = _left_behind_run(
-            commit_error="gpg failed to sign the data; 1 staged file(s) stay staged\n"
-                         "SECOND-LINE-SENTINEL")
+    @pytest.mark.parametrize("commit_error, said", [
+        ("gpg failed to sign GIT-MESSAGE-SENTINEL; 2 staged file(s) stay staged for the next sync: "
+         "notes/STAGED-NAME-A.md, notes/STAGED-NAME-B.md",
+         "commit failed, 2 file(s) not committed; see 'claudron sync --check"),
+        ("hook refused GIT-MESSAGE-SENTINEL; 3 opted-in file(s) not committed, left behind: "
+         "notes/STAGED-NAME-A.md, notes/STAGED-NAME-B.md, notes/STAGED-NAME-C.md",
+         "commit failed, 3 file(s) not committed; see 'claudron sync --check"),
+        ("GIT-MESSAGE-SENTINEL could not commit notes/STAGED-NAME-A.md\nSECOND-LINE-SENTINEL",
+         "commit failed; see 'claudron sync --check"),
+    ], ids=["staged", "opted-in", "no-count"])
+    def test_5_a_failed_commit_reads_as_a_warning_naming_no_file(
+            self, tmp_path, scratch_plane_env, commit_error, said):
+        """#3308: a failed commit is a warning; the log gets the count, never the error's text or a file."""
+        sync = _left_behind_run(commit_error=commit_error)
         log, samples, marker = _recorded_run(tmp_path, scratch_plane_env, sync_json=sync)
         assert "result=warning" in log
-        assert "commit failed: gpg failed to sign the data" in log
-        assert "SECOND-LINE-SENTINEL" not in log
+        assert said in log
+        for text in ("STAGED-NAME", "GIT-MESSAGE-SENTINEL", "SECOND-LINE-SENTINEL"):
+            assert text not in log, f"{text} reached the log"
+            assert not any(text in str(v) for v in samples.values()), f"{text} reached a sample"
         assert samples["vault.sync_result"] == "warning"
         assert samples["vault.sync_ok"] == 1
         assert marker == "ok", "a warning must not page"
