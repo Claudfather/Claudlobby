@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from textwrap import dedent
 
@@ -116,6 +117,43 @@ def _silence_plane(patch):
         patch.delenv(key, raising=False)
 
 
+# A failed session leaves this file in the root it keeps (#3102).
+_KEPT_MARKER = ".retained"
+# Failed sessions' roots kept, this session's included, as pytest's own
+# tmp_path_retention_count counts its base temps.
+_KEPT_ROOTS = 3
+# A running session makes a t-* directory in its root for every test, so a
+# root unchanged this long belongs to a session that was killed (or ran
+# before roots were marked).
+_STALE_ROOT_SECONDS = 6 * 60 * 60
+
+
+def _sweep_session_roots(parent, own, now):
+    """Bound the ct-* roots that earlier sessions left in *parent* (#3102).
+
+    Keeps the newest _KEPT_ROOTS - 1 marked roots (with *own*, _KEPT_ROOTS
+    failed sessions' files), and removes unmarked roots unchanged for
+    _STALE_ROOT_SECONDS. Never touches *own*, another user's directory, or
+    a ct-* entry that is not a session root."""
+    marked, stale = [], []
+    for root in parent.glob("ct-*"):
+        try:
+            if (root == own or root.is_symlink() or not (root / "home").is_dir()
+                    or root.stat().st_uid != os.getuid()):
+                continue
+            marker = root / _KEPT_MARKER
+            if marker.is_file():
+                marked.append((marker.stat().st_mtime, root))
+            elif now - root.stat().st_mtime > _STALE_ROOT_SECONDS:
+                stale.append(root)
+        except OSError:
+            continue
+    marked.sort(reverse=True)
+    for root in [root for _, root in marked[_KEPT_ROOTS - 1:]] + stale:
+        # Another session may be sweeping the same root.
+        shutil.rmtree(root, ignore_errors=True)
+
+
 # The session directory a failed session kept, for pytest_terminal_summary to name.
 _KEPT_SESSION_DIRECTORY = pytest.StashKey[Path]()
 
@@ -131,6 +169,7 @@ def _isolate_plane_session(tmp_path_factory, request):
     # directories. A nested pytest tmp_path can exceed sun_path before tmux
     # even opens its socket, and adding children changes directory-scan tests.
     base = _short_test_directory("ct-")
+    _sweep_session_roots(base.parent, own=base, now=time.time())
     with pytest.MonkeyPatch.context() as patch:
         _isolate_home(patch, base)
         _silence_plane(patch)
@@ -146,6 +185,7 @@ def _isolate_plane_session(tmp_path_factory, request):
         # Kept to be read. pytest usually runs this teardown inside the last
         # test's, with output captured, so a line printed here showed only when
         # that test failed (#3102); pytest_terminal_summary names it instead.
+        (base / _KEPT_MARKER).touch()
         request.config.stash[_KEPT_SESSION_DIRECTORY] = base
     else:
         shutil.rmtree(base)
