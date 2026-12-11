@@ -241,7 +241,7 @@ Each library category has its own format. Check the category's `README.md` for s
 ### Adding compositor features
 
 1. Edit Python source in `claudlobby/`
-2. In a disposable checkout with private HOME/TMPDIR, install the dev dependencies, prepare resources with `.venv/bin/python tests/prepare_resources.py --disposable-checkout "$PWD"`, then run the affected existing tests (details below).
+2. In a disposable checkout with private HOME/TMPDIR, install the dev dependencies, prepare resources with `.venv/bin/python tests/prepare_resources.py --disposable-checkout "$PWD"`, then run the affected existing tests (details below). `python3 bin/test-local.py [pytest args]` does this for a few tests.
 3. Review authored changes and run `config validate` in an independent canary installation.
 4. Apply the reviewed commit with `host update apply FULL_COMMIT`; inspect status and behavior. First installation follows the getting-started guide.
 5. Commit to a branch, PR, review
