@@ -323,9 +323,10 @@ def test_a_connection_past_the_limit_is_answered_at_once_and_closed(pages, start
         time.sleep(0.5)  # every one accepted before the next
         answer = _exchange(proxy.port, b"")
         assert answer.startswith(b"HTTP/1.1 503 ")
-        # the 64 are still served
+        # An already admitted client still receives its response.
         open_conns[0].sendall(f"GET http://127.0.0.1:{_port(page)}/ HTTP/1.1\r\n\r\n".encode())
-        assert open_conns[0].recv(65536).startswith(b"HTTP/1.0 200") or page.seen
+        with open_conns[0].makefile("rb") as response:
+            assert response.readline(1024) == b"HTTP/1.0 200 OK\r\n"
     finally:
         for s in open_conns:
             s.close()
@@ -340,6 +341,24 @@ def test_an_idle_connection_is_closed(pages, start):
     began = time.monotonic()
     assert _exchange(proxy.port, b"GET http://127.0.0.1", timeout=20) == b""
     assert 0.9 <= time.monotonic() - began < 10
+    proxy.end()
+
+
+def test_an_active_connection_is_closed_at_its_lifetime_bound(pages, start):
+    page, _ = pages
+    proxy = start(f"http://127.0.0.1:{_port(page)}", opts=("--total-s=1", "--idle-s=30"))
+    assert "ready" in proxy.ready()
+    began = time.monotonic()
+    with socket.create_connection(("127.0.0.1", proxy.port), timeout=10) as client:
+        client.sendall(f"GET http://127.0.0.1:{_port(page)}/".encode())
+        # Keep extending the request path. Only the lifetime can expire while
+        # bytes are arriving and the request is still too short to reject.
+        while not select.select([client], [], [], 0.1)[0]:
+            assert time.monotonic() - began < 8, "active connection outlived --total-s"
+            client.sendall(b"a")
+        assert client.recv(1) == b""
+    assert 0.9 <= time.monotonic() - began < 8
+    assert not page.seen
     proxy.end()
 
 
