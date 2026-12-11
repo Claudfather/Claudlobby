@@ -26,7 +26,8 @@ const RENEW_WINDOW = 120000;
 // Renewal needs no input while a person can see the view. Two bounds stop it when no one is there, both easy to change:
 // a hidden view keeps renewing for HIDDEN_GRACE after it was last visible (best effort: some browsers suspend hidden
 // pages, and a view seen again reconnects by itself), and a visible view with no input for IDLE_CAP stops renewing
-// until its next input.
+// until its next input. A hidden view renews only after the website confirms the account (confirmAccount), so a
+// website sign-out in another tab still stops renewal while the view's own account check is paused.
 export const HIDDEN_GRACE = 1800000, IDLE_CAP = 86400000;
 const ENDED_NOTE = 'Your connection to this computer ended.'; // the view adds "Reconnecting…" or a Reconnect button
 const WEBSITE_REFRESH_WINDOW = 20000, MIN_AUTO_REFRESH_LIFETIME = 40000;
@@ -83,7 +84,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   obtainSessionAssertion, fetch = globalThis.fetch.bind(globalThis),
   documentOrigin = globalThis.location?.origin, requireReadOnly = false,
   monotonicNow = () => globalThis.performance.now(), wallNow = () => Date.now(),
-  onContinuityChange = () => {},
+  onContinuityChange = () => {}, confirmAccount = null,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout } = {}) {
   const browserTransport = fetch.browserOwnerTransport === true;
   if (!referenceShape(reference) || reference.transport !== undefined && !browserTransport
@@ -103,8 +104,9 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   { const created = monotonicNow(); if (Number.isFinite(created) && created >= 0) lastInput = created; } // never touched: renews up to IDLE_CAP
   let renewalUnknown = false, continuityPaused = false, actionRequests = 0;
   let renewing = false, disconnectRequested = false, reconnectRequired = false;
-  // renewUnconfirmed: a renewal got no answer, so the computer may already have rotated this token away (the old row is
-  // deleted before its reply is sent). A refusal of that token then means a fresh Connect, not a refusal of access.
+  // renewUnconfirmed: a renewal, or a status check of this session, got no answer, so the computer may already have
+  // rotated this token away (the old row is deleted before its reply is sent). A refusal of that token then means a fresh
+  // Connect, not a refusal of access.
   let accessRejected = false, connectIncomplete = false, renewUnconfirmed = false, connectFailedAt = null;
   // The session's end by the wall clock, beside the monotonic `expires`: the earlier of the two counts (see left()).
   let wallExpires = Infinity;
@@ -186,10 +188,21 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     try { time = now(); } catch { return false; }
     if (requireToken && (!token || left(time) <= 0)) {
       reconnectRequired ||= !!token && left(time) <= 0;
+      // Ended by the wall clock while the monotonic clock still counts it: sign that token out, best effort, in case
+      // the computer still counts it too.
+      if (token && expires - time > 0) signOutDropped(token);
       stop(ENDED_NOTE);
       return false;
     }
     return true;
+  }
+  function signOutDropped(bearer) {
+    try {
+      void Promise.resolve(fetch(ref.endpoint_origin + '/api/owner/connected/logout', { method: 'POST', body: '{}',
+        credentials: 'omit', cache: 'no-store', redirect: 'error',
+        headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json', 'X-Claudlobby-Owner': '1' } }))
+        .catch(() => {});
+    } catch { /* best effort */ }
   }
   function armExpiry() {
     clearTimeout(expiryTimer);
@@ -244,9 +257,17 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       if (signinHeld()) return; // never consumes the one automatic attempt
       if (eligible()) {
         autoAttempted = true;
-        void renew();
+        // Hidden, a host-local renewal waits for the website to confirm the account. A read-only refresh needs a fresh
+        // website statement anyway. Not confirmed (signed out, changed, or unreachable): the session runs out.
+        if (visible || readOnly() || typeof confirmAccount !== 'function') void renew();
+        else void confirmThenRenew(gen);
       }
     }, Math.max(0, remaining - lead));
+  }
+  async function confirmThenRenew(gen) {
+    let confirmed = false;
+    try { confirmed = await confirmAccount() === true; } catch {}
+    if (confirmed && !disposed && gen === epoch) void renew();
   }
   const idle = (time = now()) => lastInput !== null && time - lastInput > IDLE_CAP;
   // Visible now, or hidden for less than HIDDEN_GRACE; and some input within IDLE_CAP.

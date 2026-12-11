@@ -1479,6 +1479,13 @@ visible (best effort, since some browsers suspend hidden pages), and a visible
 view with no trusted input (keyboard, pointer, input, user wheel or touch
 movement; a tab switched back to also counts) for 24 hours stops renewing until
 its next input. Polling, stream traffic and programmatic events never count.
+The open view checks the website account every 30 seconds while visible; that
+check pauses while the view is hidden, so a hidden view renews a host-local
+session only after one website account check succeeds just before. A website
+sign-out in another tab, an account change or an unreachable website therefore
+stops a hidden view's renewal, and its session ends within its own 15 minutes,
+as before this policy. Entry sessions need a fresh website statement for every
+refresh anyway.
 Renewal never runs while a Claude sign-in holds the session, during an action or
 first-team setup call (a rotated bearer would discard its answer), or after
 Disconnect; a Disconnect pressed during a renewal signs out the session it
@@ -1499,7 +1506,12 @@ only when the first could not reach the computer (Tailscale still waking); a try
 that reached the computer and failed waits for **Reconnect**. A reconnect that
 admits a session with under 40 seconds left (a read-only entry whose website
 statement is about to expire) still counts as a try. Each try is a fresh
-challenge and website statement, never a replay. The row shows a ring and
+challenge and website statement, never a replay, so a wake asks at most one
+statement per saved computer, and none for a computer it could not reach. The
+website signs at most six statements per account per minute: with more than six
+saved computers waking at once, the rest are refused at the statement and offer
+**Reconnect**. A lapse seen while a renewal is still settling waits for it, and
+the renewal's end tries instead. The row shows a ring and
 "Reconnecting…" while it works, keeps the chat on screen and does not move focus;
 after the tries it offers **Reconnect**. A hidden view, a refusal at challenge or
 issue, an ended page, Disconnect, an account change and a held Claude sign-in

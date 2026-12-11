@@ -347,6 +347,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           workspace_id:doc.workspace_id, context_generation:doc.context_generation},
         currentContext:() => current, obtainSessionAssertion:(input,options) => accountAssertion('/api/plane/session-assertion',input,options),
         onContinuityChange:() => { changed(); lapseChanged(row); }, monotonicNow, wallNow:() => now() * 1000, documentOrigin,
+        confirmAccount:() => checkAccount(), // before a hidden renewal: the 30-second check pauses while hidden
         fetch:entryMode ? entryFetch(reference) : fetch,
         requireReadOnly:entryMode, setTimeout, clearTimeout})};
         nextClients.push(row);
@@ -587,18 +588,21 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // Quiet reconnect. A visible view whose connection lapsed (it ran out, our own renewal answer was lost, or a Connect
   // did not complete) connects again by itself: a fresh challenge and website statement, never a replay. One in flight
   // per computer, two tries per lapse (the second 10 s after a first that could not reach the computer), then the
-  // Reconnect button. Never while hidden, after a refusal, an end, Disconnect, or while a Claude sign-in holds the session.
+  // Reconnect button. Never while hidden, after a refusal, an end, Disconnect, while a Claude sign-in holds the session,
+  // or while a renewal is still settling (its end tries instead).
   function lapseOf(row) { return row.lapse ??= {tries:0, timer:null, gaveUp:false, lapsed:null}; }
   // After the current call stack, as a lapse seen during an operation or a client callback.
   const soon = row => void Promise.resolve().then(() => maybeReconnect(row, 'lapse'));
   function resetLapse(row) { const lapse = lapseOf(row); clearTimeout(lapse.timer); Object.assign(lapse, {tries:0, timer:null, gaveUp:false}); }
   // A session that ran out, or a renewal whose answer was lost, while this view is open: try once at once if visible.
-  // An unconfirmed renewal that later runs out is a new edge, so it is seen too.
+  // An unconfirmed renewal that later runs out is a new edge, so it is seen too. A lapse seen while a renewal is still
+  // settling waits for it: the client is busy until then, and the renewal's end is the edge that tries.
   function lapseChanged(row) {
     const c = row.client?.continuity?.(), lapse = lapseOf(row);
     const lapsed = c?.reconnectRequired ? 'ended' : c?.renewalUnknown ? 'unconfirmed' : null;
-    if (lapsed && lapsed !== lapse.lapsed) soon(row);
-    lapse.lapsed = lapsed;
+    const edge = lapsed && c.renewing ? 'renewing' : lapsed;
+    if (edge && edge !== 'renewing' && edge !== lapse.lapsed) soon(row);
+    lapse.lapsed = edge;
   }
   function reconnectAll(trigger = 'seen') { for (const row of clients) void maybeReconnect(row, trigger); }
   // trigger: 'seen' (shown, focused, restored, back online, or the second try): any lapse, an incomplete Connect too.
@@ -613,7 +617,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         || row.reconnecting || lapse.timer || lapse.gaveUp || lapse.tries >= 2 || pending.has(index)
         || row.enrollment?.snapshot().busy || ['ready','setup_only'].includes(row.client.snapshot().state)) return false;
     let c = row.client.continuity?.();
-    if (!c || c.ended || c.refused || c.held || trigger !== 'input' && c.idle
+    if (!c || c.ended || c.refused || c.held || c.renewing || trigger !== 'input' && c.idle
         || !(c.reconnectRequired || trigger !== 'input' && c.renewalUnknown || trigger === 'seen' && c.connectRequired)) return false;
     const at = sequence;
     lapse.tries++; lapse.gaveUp = false; clearTimeout(lapse.timer); lapse.timer = null;
@@ -899,10 +903,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         : {connect:'Connecting',check:'Checking connection',renew:'Keeping connected'}[pending.get(index)]
         || (readOnly && continuity?.renewing ? 'Keeping connected' : null);
       label.textContent = `${name} · ${pendingLabel || (expired ? 'Connection ended' : labels[connection] || 'Connection unconfirmed')}`;
-      // A small ring beside the label while a Connect or check waits on the computer; the row says it is busy.
+      // A small ring beside the label while a Connect or check waits on the computer; the label's words say so.
       const working = reconnecting || ['connect','check'].includes(pending.get(index));
       if (working) label.dataset.tone = 'working'; else delete label.dataset.tone;
-      row.setAttribute('aria-busy', String(!!reconnecting));
       label.title = new URL(reference.endpoint_origin).hostname;
       row.setAttribute('aria-label', name + ' — ' + new URL(reference.endpoint_origin).hostname);
       const toPanel = returning ? 'Open the workspace on this computer.' : 'Finish setting up this computer in the setup panel.';

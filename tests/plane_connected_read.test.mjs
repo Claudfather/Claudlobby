@@ -1318,6 +1318,32 @@ test('a hidden session renews inside the hidden grace and not after it; shown ag
   h.api.dispose();
 });
 
+test('hidden, a host-local renewal waits for the website to confirm the account; unconfirmed, the session runs out', async () => {
+  const asked = []; let answer = true, n = 0;
+  const h = harness({ confirmAccount: async () => { asked.push(h.time); return answer; } });
+  h.overrides.set('renew', () => reply(200, ready(fresh(++n))));
+  await h.api.connect(); h.api.activity({ visible: true });
+  await advance(h, 780000);
+  assert.equal(renewCount(h), 1); assert.equal(asked.length, 0, 'a visible view keeps its own account check');
+  h.api.activity({ visible: false });
+  await advance(h, 1560000);
+  assert.deepEqual(asked, [1560000], 'hidden: the account is confirmed first'); assert.equal(renewCount(h), 2);
+  answer = false; // signed out on the website in another tab
+  await advance(h, 2340000);
+  assert.equal(asked.length, 2); assert.equal(renewCount(h), 2, 'not confirmed: no renewal');
+  await advance(h, 2460001);
+  assert.equal(h.api.continuity().reconnectRequired, true, 'the session ran out');
+  assert.equal(renewCount(h), 2);
+  h.api.dispose();
+  for (const thrown of [true, false]) {
+    const t = harness({ confirmAccount: async () => { if (thrown) throw new Error('website unreachable'); return 'yes'; } });
+    await t.api.connect(); t.api.activity({ visible: true }); t.api.activity({ visible: false });
+    await advance(t, 780000);
+    assert.equal(renewCount(t), 0, 'only a plain true confirms');
+    t.api.dispose();
+  }
+});
+
 test(`the grace and idle cap are ${HIDDEN_GRACE / 60000} minutes and ${IDLE_CAP / 3600000} hours`, () => {
   assert.equal(HIDDEN_GRACE, 30 * 60000); assert.equal(IDLE_CAP, 24 * 3600000);
 });
@@ -1389,6 +1415,10 @@ test('the wall clock ends a session the monotonic clock still counts, and only e
   assert.equal(h.api.continuity().refused, false);
   assert.match(h.api.snapshot().remediation, /Your connection to this computer ended\./);
   assert.equal(renewCount(h), 0);
+  const logouts = () => h.calls.filter(c => c.url.endsWith('/logout'));
+  assert.equal(logouts().length, 1, 'the dropped token is signed out, best effort');
+  assert.equal(logouts()[0].init.headers.Authorization, 'Bearer ' + TOKEN);
+  assert.equal(logouts()[0].init.credentials, 'omit');
   h.api.dispose();
 
   const back = harness(); await back.api.connect();
@@ -1397,6 +1427,7 @@ test('the wall clock ends a session the monotonic clock still counts, and only e
   back.time = 900000;
   assert.equal(await back.api.readHandle.jget('/api/tasks'), null);
   assert.equal(back.api.continuity().reconnectRequired, true);
+  assert.equal(back.calls.filter(c => c.url.endsWith('/logout')).length, 0, 'a token its own clock ended needs no sign-out');
   back.api.dispose();
 });
 

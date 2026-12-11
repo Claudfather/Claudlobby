@@ -195,7 +195,7 @@ test('a known expiry in a visible view reconnects once by itself, without distur
   assert.equal(h.calls.filter(c=>c.url.endsWith('/renew')||c.url.endsWith('/logout')).length,0,'nothing replayed');
   assert.equal(h.api.snapshot().computers[0].state,'ready');
   assert.match(rows[0].children[0].textContent,/Connected$/);
-  assert.equal(rows[0].getAttribute('aria-busy'),'false');
+  assert.equal(rows[0].getAttribute('aria-busy'),null,'the label says it in words; nothing holds it back');
   assert.equal(h.ui.document.activeElement,null,'focus does not move');
   assert.equal(h.api.snapshot().computers[1].state,'ready');h.api.dispose();
 });
@@ -6107,11 +6107,11 @@ test('waking fires every trigger at once: one reconnect in flight with a ring, t
   assert.equal(w.challenges(),2,'the first Connect, then exactly one reconnect in flight');
   assert.match(w.label().textContent,/ · Reconnecting…$/);
   assert.equal(w.label().dataset.tone,'working','a ring beside the label');
-  assert.equal(w.card.getAttribute('aria-busy'),'true');
+  assert.equal(w.card.getAttribute('aria-busy'),null,'no aria-busy that could hold “Reconnecting…” back');
   assert.equal(h.ui.document.activeElement,null,'focus does not move');
   assert.ok(h.ui.get('owner-session').children.includes(w.card),'the view stays on screen');
   held.resolve(Promise.reject(new Error('Tailscale is still waking')));await flush();
-  assert.equal(w.card.getAttribute('aria-busy'),'false');
+  assert.equal(w.label().dataset.tone,undefined,'the ring stops while the second try waits');
   handlers.get('focus')();w.show();await flush();
   assert.equal(w.challenges(),2,'nothing else starts while the second try waits');
   h.overrides.delete(url);
@@ -6278,6 +6278,56 @@ test('a workspace entry shows a ring while its Connect waits, and its status lin
     held.resolve(reply(503,{}));await flush();
     assert.equal(note().dataset.tone,undefined);
   } finally {h.api.dispose();}
+});
+test('a lapse seen while a renewal is still in flight waits for it, then reconnects once: no try is spent, no Reconnect shows',async()=>{
+  const h=harness({entry:{},connector:true});h.mount();
+  const origin=h.doc.workspace_entry.connector_origin,challenge=origin+'/api/owner/connected/challenge',held=deferred();
+  const note=()=>h.ui.get('owner-session').children[0].children[0];
+  const issues=()=>h.calls.filter(c=>c.url===origin+'/api/owner/connected/issue').length;
+  const statements=()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length;
+  try {
+    assert.equal(await h.api.checkAccount(),true);await flush();
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    h.overrides.set(challenge,()=>held.promise);
+    h.time=100000;h.timer(100000);await flush(); // the refresh starts 20 s before the end and waits on the computer
+    h.time=120000;h.timer(120000);await flush(); // the session ends while it is still in flight
+    assert.equal(issues(),1,'nothing is sent while the renewal settles');
+    h.overrides.delete(challenge);
+    held.resolve(Promise.reject(new Error('answered too late')));await flush();await flush();
+    assert.equal(issues(),2,'its end tries once');assert.equal(statements(),2);
+    assert.equal(h.api.snapshot().computers[0].state,'ready');
+    assert.doesNotMatch(note().textContent,/Reconnect/);
+  } finally {h.api.dispose();}
+});
+test('hidden, an owner view renews only after the website confirms the account, so a sign-out in another tab stops renewal',async()=>{
+  const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();await h.api.act(0,'connect');
+  const contexts=()=>h.calls.filter(c=>c.url.includes('/api/plane/context')).length,renewals=()=>h.calls.filter(c=>c.url.endsWith('/renew')).length;
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();await flush();
+  let before=contexts();
+  h.time=780000;h.timer(780000);await flush();await flush();
+  assert.equal(contexts(),before+1,'one account check before the hidden renewal');assert.equal(renewals(),1,'confirmed: it renews');
+  h.metadataStatus=401;before=contexts();
+  h.time=1560000;h.timer(780000);await flush();await flush();
+  assert.equal(contexts(),before+1);assert.equal(renewals(),1,'signed out: no renewal');
+  assert.equal(h.api.snapshot().phase,'denied');
+  assert.match(descendants(h.ui.get('owner-session')).map(n=>n.textContent).join(' '),/You’re signed out\. Sign in on this page to continue\./);
+  h.api.dispose();
+});
+test('a wake asks at most one website statement per saved computer, and none for a computer it could not reach',async()=>{
+  const three=['a','b','c'].map((n,i)=>({reference_id:id(i+4),endpoint_origin:`https://${n}.example.test`,revision:1}));
+  const h=harness({references:three});h.mount();await h.api.checkAccount();await flush();
+  for(const i of [0,1,2])assert.equal(await h.api.act(i,'connect'),true);
+  const statements=()=>h.calls.filter(c=>c.url.endsWith('/session-assertion')).length;
+  assert.equal(statements(),3);
+  h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')();await flush();
+  h.time=900000;for(const t of h.timers.filter(t=>t.active&&t.ms===900000)){t.active=false;t.fn();}await flush();
+  h.overrides.set(three[2].endpoint_origin+'/api/owner/connected/challenge',()=>Promise.reject(new Error('asleep')));
+  h.ui.document.visibilityState='visible';h.ui.listeners.get('visibilitychange')();await flush();await flush();
+  assert.equal(statements(),5,'one each for the two computers reached; none for the one asleep');
+  h.timer(10000);await flush();
+  assert.equal(statements(),5,'its second try did not reach it either');
+  assert.deepEqual(h.api.snapshot().computers.map(c=>c.state==='ready'),[true,true,false]);
+  h.api.dispose();
 });
 test('the view no longer promises renewal only with active use, nor warns before an automatic renewal',async()=>{
   const text=workspaceText+await read('connected-read-client.js');
