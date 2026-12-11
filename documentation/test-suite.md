@@ -110,8 +110,10 @@ attributing it.
 merge base to its head against the same paths as the rollout check
 (`documentation/**`, `README.md`, `CHANGELOG.md` and
 `changelog.d/**`). Both paths of a rename count. Any change outside those paths, an empty diff,
-or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR, and pushes to
-main always run macOS. Cold-host validation still applies to changes to onboarding commands.
+or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR and push to
+main. A push to main runs macOS only when the merged PR has no passing `supported (macos-latest,
+py3.11)` result on its head (unknown means it runs). Every night a scheduled run tests main on
+macOS and opens or comments on a `nightly-macos` issue when it fails. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready starts a fresh run that checks whether macOS is needed. An unlabeled draft skips its
@@ -140,13 +142,13 @@ change that adds a skip on a platform raises its ceiling in the same change and 
 id must not change between runs: a parametrize value that embeds something random (a fresh
 uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run what one shard
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
-harness" --splits 4 --group 3`.
+harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
 make the shards uneven but never skip a test. Its times are macOS's: the slowest platform's
 shards decide how long a pull request waits. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter
-apart run after run, take the `test-durations` artifact of a green `tests` run (the newest on
-main, say) and commit it at the repository root: `rm .test_durations`, since `gh run download`
+apart run after run, take the `test-durations` artifact of a green `tests` run that ran macOS (the
+newest nightly run on main, say) and commit it at the repository root: `rm .test_durations`, since `gh run download`
 will not overwrite it, then `gh run download <run-id> -n test-durations`.

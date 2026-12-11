@@ -8,10 +8,15 @@ on:
     # starts a fresh run that checks whether macOS is needed. The macos-on-draft
     # label is read when a run starts and starts none itself.
     types: [opened, synchronize, reopened, ready_for_review]
+  # Main's macOS check: a push to main skips macOS when its PR's head
+  # passed it, so a break that two PRs make together shows up here.
+  schedule:
+    - cron: "23 7 * * *"
 
 # A push to a pull request cancels the run for the commit it replaced. A push
-# to main has no pull request number, so it falls back to its own run id: each
-# one is a group of its own, never cancelled and never queued behind another.
+# to main, or a scheduled run, has no pull request number, so it falls back to
+# its own run id: each one is a group of its own, never cancelled and never
+# queued behind another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -23,32 +28,39 @@ env:
   # limit on its plan), and harness-macos is the fifth.
   TEST_SPLITS: "4"
 
-# Linux 3.10 runs on every PR and push to main. macOS 3.11 runs on pushes
-# to main, on ready PRs with changes outside the docs-only paths, and on PRs
-# with the macos-on-draft label. Missing scope evidence keeps the ready PR's
-# macOS lane enabled. A full run uses all five account macOS slots.
+# Linux 3.10 runs on every PR and push to main. macOS 3.11 runs on ready PRs
+# with changes outside the docs-only paths, on PRs with the macos-on-draft
+# label, nightly on main, and on a push to main whose PR has no passing macOS
+# gate on its head (unknown means it runs). Missing scope evidence keeps the
+# ready PR's macOS lane enabled. A full run uses all five account macOS slots.
 # Each platform's gate verifies its shards ran the collected suite exactly
 # once (tests/ci_shards.py), with a separate harness. Linux 3.11 runs on push
 # to main only. Every lane excludes quarantine.
 jobs:
   macos-scope:
-    name: Check whether the PR changes only documentation
+    name: Check whether this run needs macOS
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.draft != true &&
-      !contains(github.event.pull_request.labels.*.name, 'macos-on-draft')
+      github.event_name == 'push' || (github.event_name == 'pull_request' &&
+      github.event.pull_request.draft != true &&
+      !contains(github.event.pull_request.labels.*.name, 'macos-on-draft'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
+      checks: read
     outputs:
       docs-only: ${{ steps.scope.outputs.docs-only }}
+      merged-pr-macos-passed: ${{ steps.merged.outputs.merged-pr-macos-passed }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0 # Computing the PR's merge base needs full history.
           sparse-checkout: .github/workflows
           persist-credentials: false
       - id: scope
+        if: github.event_name == 'pull_request'
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           # Keep this in sync with rollout-check.yml. test_ci_lanes.py checks parity.
@@ -89,6 +101,31 @@ jobs:
           else:
               print("macOS CI stays enabled.")
           PY
+      - id: merged
+        # A push to main tests what its PR's run already tested on macOS,
+        # unless main moved in between (the nightly covers that). Skip macOS
+        # only when the PR merged as this commit passed the macOS gate on its
+        # head. Anything unknown runs macOS.
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_NAME: supported (macos-latest, py3.11)
+        run: |
+          set +e
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq "map(select(.merge_commit_sha == \"$GITHUB_SHA\"))[0].head.sha // empty")"
+          verdict=""
+          if [ -n "$head" ]; then
+            verdict="$(gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$head/check-runs" \
+              -f check_name="$CHECK_NAME" -f filter=latest \
+              --jq '[.check_runs[].conclusion] | if length > 0 and all(. == "success") then "passed" else empty end')"
+          fi
+          if [ "$verdict" = passed ]; then
+            echo "merged-pr-macos-passed=true" >> "$GITHUB_OUTPUT"
+            echo "The merged PR's head $head passed $CHECK_NAME. macOS skips on this push."
+          else
+            echo "::notice::No passing $CHECK_NAME on this push's PR head (${head:-not found}). macOS runs."
+          fi
   pytest:
     # Push to main only: a pull request runs the Linux suite on 3.10 and runs
     # 3.11 on macOS (#1945).
@@ -236,7 +273,7 @@ jobs:
           if [ "$result" -eq 0 ]; then
             .venv/bin/python -m pytest -v --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
-              --splits "$TEST_SPLITS" --group "$TEST_GROUP" \
+              --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
               --durations-path durations.json --store-durations --clean-durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
@@ -301,13 +338,15 @@ jobs:
             --splits "$TEST_SPLITS" shards
 
   # A positive docs-only result is the only new reason to skip a ready PR.
-  # The label forces macOS, and a push to main has no pull request metadata.
+  # The label forces macOS. A push to main skips only when its PR's head
+  # passed the macOS gate (macos-scope's merged step); a scheduled run never skips.
   supported-macos-shard:
     name: supported (macos-latest, py3.11) shard ${{ matrix.group }}
     needs: [macos-scope]
     if: &run-macos >-
       ${{ !cancelled() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
-      (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true')) }}
+      (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true' &&
+      needs.macos-scope.outputs.merged-pr-macos-passed != 'true')) }}
     runs-on: macos-latest
     # A shard runs about a quarter of the suite (around 25 minutes).
     timeout-minutes: 40
@@ -381,7 +420,7 @@ jobs:
           if [ "$result" -eq 0 ]; then
             .venv/bin/python -m pytest -v --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
-              --splits "$TEST_SPLITS" --group "$TEST_GROUP" \
+              --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
               --durations-path durations.json --store-durations --clean-durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
@@ -422,7 +461,8 @@ jobs:
     needs: [macos-scope, supported-macos-shard]
     if: >-
       ${{ always() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
-      (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true')) }}
+      (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true' &&
+      needs.macos-scope.outputs.merged-pr-macos-passed != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -565,3 +605,33 @@ jobs:
             pytest.status
             pytest-results.xml
           if-no-files-found: error
+
+  # A failed nightly run of main's macOS lane opens an issue labelled
+  # nightly-macos, or comments on the one already open (tailscale-canary.yml's
+  # pattern). Pushes and pull requests file nothing.
+  report:
+    name: Report a failed nightly macOS run
+    needs: [supported-macos, harness-macos]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly-macos issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create nightly-macos --color B60205 \
+            --description "The nightly macOS run of main failed" 2>/dev/null || true
+          body="The nightly macOS run of main failed at $GITHUB_SHA: $RUN_URL
+
+          A push to main skips macOS when its PR's head passed the macOS gate, so this run is main's macOS check. Fix main, or quarantine a flaky test under its own issue (documentation/test-suite.md)."
+          open="$(gh issue list --label nightly-macos --state open --json number --jq '.[0].number')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "Nightly macOS run of main failed" --label nightly-macos --body "$body"
+          fi

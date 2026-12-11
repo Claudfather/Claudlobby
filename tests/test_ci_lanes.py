@@ -11,8 +11,9 @@ platform.
 
 A pull request runs the rest of the suite on Linux with Python 3.10, in shards
 that pytest-split divides it into. The macOS Python 3.11 lane runs on ready PRs
-with changes outside the docs-only paths and on PRs with the
-``macos-on-draft`` label.
+with changes outside the docs-only paths, on PRs with the ``macos-on-draft``
+label, nightly on main, and on a push to main whose PR has no passing macOS
+gate on its head.
 ``pytest``, Linux with Python 3.11, runs on push
 to main only (#1945). Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
@@ -33,7 +34,9 @@ expression rather than by reading the expressions:
   it in, and each gate waits for every shard and passes only when each passed;
 - the macOS lane skips an unlabeled draft or a PR with a verified docs-only
   diff, marking a draft ready starts a run, and the gate a skipped lane
-  leaves behind does not carry the gate's check name.
+  leaves behind does not carry the gate's check name;
+- a push to main skips macOS only when its PR's head passed the macOS gate,
+  and only a failed nightly run files an issue.
 """
 
 from __future__ import annotations
@@ -372,7 +375,8 @@ MACOS_SCOPE = "macos-scope"
 MACOS_LABEL = "contains(github.event.pull_request.labels.*.name, 'macos-on-draft')"
 MACOS_RUNS = (
     f"{MACOS_LABEL} || (github.event.pull_request.draft != true && "
-    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true')"
+    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true' && "
+    f"needs.{MACOS_SCOPE}.outputs.merged-pr-macos-passed != 'true')"
 )
 # The `if` of each job of the macOS lane: its shards, its harness and its gate.
 MACOS_LANE = {
@@ -388,12 +392,12 @@ MACOS_GATE_NAME_KEY = "macos-ci-not-selected"
 def test_the_linux_311_lane_runs_on_push_to_main_only():
     """A pull request runs the Linux suite once, on 3.10, the floor version;
     3.11 runs on Linux in the push run after the merge. The other Linux test
-    jobs run on both events."""
+    jobs run on every event; `report` files a failed nightly run's issue."""
     jobs = _workflow("test.yml")["jobs"]
     assert jobs["pytest"]["if"] == "github.event_name == 'push'"
     others = {
         job: spec.get("if") for job, spec in jobs.items()
-        if job not in {"pytest", MACOS_SCOPE, *MACOS_LANE}
+        if job not in {"pytest", "report", MACOS_SCOPE, *MACOS_LANE}
     }
     assert set(others.values()) <= {None, "always()"}, others
 
@@ -402,8 +406,8 @@ def test_only_the_macos_lane_depends_on_pr_scope():
     jobs = _workflow("test.yml")["jobs"]
     assert {job: jobs[job].get("if") for job in MACOS_LANE} == MACOS_LANE
     assert jobs[MACOS_SCOPE]["if"] == (
-        "github.event_name == 'pull_request' && github.event.pull_request.draft != true "
-        f"&& !{MACOS_LABEL}"
+        "github.event_name == 'push' || (github.event_name == 'pull_request' && "
+        f"github.event.pull_request.draft != true && !{MACOS_LABEL})"
     )
     on_macos = {
         job for job, spec in jobs.items()
@@ -553,6 +557,99 @@ def test_marking_a_draft_ready_starts_a_run():
         "opened", "synchronize", "reopened", "ready_for_review",
     }
     assert triggers["push"] == {"branches": ["main"]}
+    assert triggers["schedule"] == [{"cron": "23 7 * * *"}]
+
+
+def test_a_failed_nightly_run_files_one_issue_and_nothing_else_does():
+    report = _workflow("test.yml")["jobs"]["report"]
+    assert report["if"] == "failure() && github.event_name == 'schedule'"
+    assert report["needs"] == [GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
+    assert report["permissions"] == {"issues": "write"}
+    run = " ".join(step["run"] for step in report["steps"])
+    assert "gh issue list --label nightly-macos --state open" in run
+
+
+# Stands in for gh in macos-scope's `merged` step: answers each `gh api` with
+# canned JSON put through the step's own --jq filter, and records its calls.
+GH_STAND_IN = '''#!{python}
+import json, os, subprocess, sys
+
+args = sys.argv[1:]
+with open(os.environ["STAND_IN_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if os.environ["STAND_IN_FAILS"]:
+    sys.exit(1)
+endpoint = args[args.index("api") + 1:][0]
+if endpoint == "-X":
+    endpoint = args[args.index("GET") + 1]
+canned = json.loads(os.environ["STAND_IN_RESPONSES"])
+key = "pulls" if endpoint.endswith("/pulls") else "check-runs"
+response = json.dumps(canned[key])
+jq = args[args.index("--jq") + 1]
+sys.exit(subprocess.run(["jq", "-r", jq], input=response, text=True).returncode)
+'''
+MERGE_SHA = "a" * 40
+HEAD_SHA = "b" * 40
+
+
+def _merged_pr(merge_sha=MERGE_SHA):
+    return [{"merge_commit_sha": merge_sha, "head": {"sha": HEAD_SHA}}]
+
+
+def _check_runs(*conclusions):
+    return {"total_count": len(conclusions),
+            "check_runs": [{"conclusion": c} for c in conclusions]}
+
+
+@pytest.mark.parametrize(
+    "responses,fails,skips",
+    [
+        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("success")},
+                     False, True, id="head-passed"),
+        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("failure")},
+                     False, False, id="head-failed"),
+        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs()},
+                     False, False, id="head-not-judged"),
+        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("success", "failure")},
+                     False, False, id="one-of-two-failed"),
+        pytest.param({"pulls": _merged_pr("c" * 40), "check-runs": _check_runs("success")},
+                     False, False, id="other-pr-merged"),
+        pytest.param({}, True, False, id="api-fails"),
+    ],
+)
+def test_a_push_skips_macos_only_when_its_prs_head_passed_it(tmp_path, responses, fails, skips):
+    """The step as Actions runs it (bash -e), with a stand-in gh: only a PR
+    merged as this commit whose head passed the macOS gate skips macOS, and
+    every unknown runs it without failing the step."""
+    step = next(
+        s for s in _workflow("test.yml")["jobs"][MACOS_SCOPE]["steps"] if s.get("id") == "merged"
+    )
+    assert step["if"] == "github.event_name == 'push'"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(GH_STAND_IN.format(python=sys.executable))
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    log = tmp_path / "gh.jsonl"
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_SHA": MERGE_SHA, "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_OUTPUT": str(output), "CHECK_NAME": step["env"]["CHECK_NAME"],
+        "STAND_IN_LOG": str(log), "STAND_IN_FAILS": "1" if fails else "",
+        "STAND_IN_RESPONSES": json.dumps(responses),
+    }
+    proc = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert output.read_text() == ("merged-pr-macos-passed=true\n" if skips else "")
+    assert step["env"]["CHECK_NAME"] == GATES[MACOS_SHARDS][1]
+    if skips:
+        checks = json.loads(log.read_text().splitlines()[-1])
+        assert f"repos/owner/repo/commits/{HEAD_SHA}/check-runs" in checks
+        assert f"check_name={GATES[MACOS_SHARDS][1]}" in checks
 
 
 def test_the_git_installation_rehearsal_runs_on_every_pull_request():
