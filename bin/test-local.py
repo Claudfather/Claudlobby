@@ -3,8 +3,10 @@
 
     python3 bin/test-local.py [PYTEST ARGS...]
 
-With arguments, runs `pytest ARGS`. Without, runs the test files (tests/**/test_*.py)
-changed against origin/main as of your last fetch, committed or not. Run it
+When ARGS name a test path or node id, runs `pytest ARGS`. Otherwise (no ARGS, or
+flags only, such as -q or -x) it adds the test files (tests/**/test_*.py) changed
+against origin/main as of your last fetch, committed or not, so it never runs the
+whole suite by accident. Run it
 unsandboxed (documentation/test-suite.md). Steps: export this working tree to a
 fresh directory (tests/fixtures/worktree_export.py), index it, make a Python 3.11
 venv with uv (from uv's cache), install '.[dev]' editable, run
@@ -70,11 +72,18 @@ def _terminate(signum, _frame):
     raise SystemExit(128 + signum)  # so the finally below still removes the export
 
 
+def _names_tests(arg):
+    """True for a test path or node id (tests/test_x.py, tests/test_x.py::test_y)."""
+    return not arg.startswith("-") and (REPO / arg.split("::")[0]).exists()
+
+
 def main(argv):
-    args = argv or changed_test_files()
-    if not args:
+    named = any(_names_tests(a) for a in argv)
+    changed = [] if named else changed_test_files()
+    if not named and not changed:
         print("test-local: no changed test files; name the tests to run. CI runs the full suite.")
         return 5  # pytest's "nothing collected": not evidence (test-suite.md)
+    args = [*argv, *changed]
     uv = shutil.which("uv")
     if uv is None:
         print("test-local: needs uv (https://docs.astral.sh/uv/)", file=sys.stderr)
@@ -107,9 +116,9 @@ def main(argv):
         rc = subprocess.run(
             [".venv/bin/python", "-m", "pytest", *args], cwd=export, env=env
         ).returncode
-        kind = "argument" if argv else "changed file"
+        ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"
         print(
-            f"test-local: ran {len(args)} {kind}(s): {' '.join(args)}; exit {rc}. "
+            f"test-local: ran {ran}: {' '.join(args)}; exit {rc}. "
             "CI runs the full suite."
         )
         return rc

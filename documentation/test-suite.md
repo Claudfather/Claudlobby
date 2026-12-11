@@ -15,7 +15,7 @@ for recording, standalone-shell, and census conventions.
 
 **Build test resources in the disposable export.** After its editable install, run `.venv/bin/python tests/prepare_resources.py --disposable-checkout "$PWD"`. Index a history-free export with `git init --quiet && git add --all` first. Reprepare after source changes. Compare separate prepared before/after exports; a stash/pop in one prepared tree leaves stale assets and is not a valid comparison.
 
-**`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, with no arguments, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
+**`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
 **Three things about the test suite that will otherwise cost you an hour.**
 

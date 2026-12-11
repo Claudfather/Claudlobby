@@ -82,7 +82,7 @@ def test_the_run_directory_is_removed_when_setup_fails(tl, tmp_path, monkeypatch
     monkeypatch.setattr(tl, "export_working_tree", failing_export)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
-    assert tl.main(["tests/test_x.py"]) == 3
+    assert tl.main(["tests/test_test_local.py"]) == 3
     assert [d.parent.parent for d in made] == [tmp_path]  # it did make a tl-* dir
     assert list(tmp_path.glob("tl-*")) == []
 
@@ -90,3 +90,11 @@ def test_the_run_directory_is_removed_when_setup_fails(tl, tmp_path, monkeypatch
 def test_nothing_to_run_is_not_a_pass(tl, monkeypatch):
     monkeypatch.setattr(tl, "changed_test_files", lambda: [])
     assert tl.main([]) == 5
+
+
+def test_flags_alone_still_select_changed_files_not_the_whole_suite(tl, monkeypatch):
+    """`-q` names no test, so pytest would run the whole suite; select as with no args."""
+    asked = []
+    monkeypatch.setattr(tl, "changed_test_files", lambda: asked.append(1) or [])
+    assert tl.main(["-q"]) == 5
+    assert asked == [1]
