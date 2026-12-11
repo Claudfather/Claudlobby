@@ -113,16 +113,16 @@ jobs:
         run: |
           set +e
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-            --jq "map(select(.merge_commit_sha == \"$GITHUB_SHA\"))[0].head.sha // empty")"
+            --jq "map(select(.merge_commit_sha == \"$GITHUB_SHA\"))[0].head.sha // empty" 2>/dev/null)" || head=""
           verdict=""
           if [ -n "$head" ]; then
             verdict="$(gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$head/check-runs" \
               -f check_name="$CHECK_NAME" -f filter=latest \
-              --jq '[.check_runs[].conclusion] | if length > 0 and all(. == "success") then "passed" else empty end')"
+              --jq '[.check_runs[].conclusion] | if length > 0 and all(. == "success") then "passed" else empty end' 2>/dev/null)" || verdict=""
           fi
           if [ "$verdict" = passed ]; then
             echo "merged-pr-macos-passed=true" >> "$GITHUB_OUTPUT"
-            echo "The merged PR's head $head passed $CHECK_NAME. macOS skips on this push."
+            echo "::notice::The merged PR's head $head passed $CHECK_NAME. macOS skips on this push."
           else
             echo "::notice::No passing $CHECK_NAME on this push's PR head (${head:-not found}). macOS runs."
           fi
@@ -606,13 +606,16 @@ jobs:
             pytest-results.xml
           if-no-files-found: error
 
-  # A failed nightly run of main's macOS lane opens an issue labelled
+  # A nightly run of main whose macOS gate or harness did not succeed (a
+  # timed-out job ends cancelled, not failed) opens an issue labelled
   # nightly-macos, or comments on the one already open (tailscale-canary.yml's
   # pattern). Pushes and pull requests file nothing.
   report:
     name: Report a failed nightly macOS run
     needs: [supported-macos, harness-macos]
-    if: failure() && github.event_name == 'schedule'
+    if: >-
+      always() && github.event_name == 'schedule' &&
+      (needs.supported-macos.result != 'success' || needs.harness-macos.result != 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

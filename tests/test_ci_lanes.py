@@ -562,7 +562,11 @@ def test_marking_a_draft_ready_starts_a_run():
 
 def test_a_failed_nightly_run_files_one_issue_and_nothing_else_does():
     report = _workflow("test.yml")["jobs"]["report"]
-    assert report["if"] == "failure() && github.event_name == 'schedule'"
+    # always(), not failure(): a job that hits its timeout ends cancelled.
+    assert report["if"] == (
+        "always() && github.event_name == 'schedule' && "
+        "(needs.supported-macos.result != 'success' || needs.harness-macos.result != 'success')"
+    )
     assert report["needs"] == [GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
     assert report["permissions"] == {"issues": "write"}
     run = " ".join(step["run"] for step in report["steps"])
@@ -578,6 +582,7 @@ args = sys.argv[1:]
 with open(os.environ["STAND_IN_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
 if os.environ["STAND_IN_FAILS"]:
+    print('{{"message": "Server Error", "status": "500"}}')  # gh prints the error body
     sys.exit(1)
 endpoint = args[args.index("api") + 1:][0]
 if endpoint == "-X":
@@ -645,6 +650,10 @@ def test_a_push_skips_macos_only_when_its_prs_head_passed_it(tmp_path, responses
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert output.read_text() == ("merged-pr-macos-passed=true\n" if skips else "")
+    assert "::notice::" in proc.stdout and ("macOS skips" if skips else "macOS runs") in proc.stdout
+    if fails:  # an error body is not a PR head: nothing more is asked
+        assert "(not found)" in proc.stdout, proc.stdout
+        assert len(log.read_text().splitlines()) == 1
     assert step["env"]["CHECK_NAME"] == GATES[MACOS_SHARDS][1]
     if skips:
         checks = json.loads(log.read_text().splitlines()[-1])
@@ -698,6 +707,7 @@ def test_each_shard_lists_its_suite_with_the_selection_it_runs(lane):
     assert listing[:2] == ["--collect-only", "--verbosity=-1"], listing
     assert run[run.index("--splits") + 1] == "$TEST_SPLITS", run
     assert run[run.index("--group") + 1] == "$TEST_GROUP", run
+    assert run[run.index("--splitting-algorithm") + 1] == "least_duration", run
     assert "--junitxml=pytest-results.xml" in run, run
     assert "tests/ci_shards.py ids collection.txt collected.txt" in step["run"]
     assert _job(lane)["env"]["PYTHONHASHSEED"] == "0"  # one collection order in every shard
