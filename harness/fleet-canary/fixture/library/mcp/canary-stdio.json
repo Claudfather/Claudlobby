@@ -1,0 +1,12 @@
+{
+  "_env_contract": {
+    "CANARY_MCP_URL": {"secret": false, "default_tier": "bot", "description": "Disposable loopback MCP endpoint"},
+    "CANARY_STDIO_TOKEN": {"secret": true, "default_tier": "bot", "description": "Disposable stdio principal"}
+  },
+  "_permissions_contract": {"tools": ["observe", "restricted"], "read_only_tools": ["observe"]},
+  "canary-stdio": {
+    "command": "python3",
+    "args": ["${FLEET_ROOT}/backend.py", "stdio"],
+    "env": {"CANARY_MCP_URL": "${CANARY_MCP_URL}", "CANARY_STDIO_TOKEN": "${CANARY_STDIO_TOKEN}"}
+  }
+}

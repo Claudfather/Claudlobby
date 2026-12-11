@@ -1,0 +1,46 @@
+fleet:
+  name: canary
+  manager: manager
+  service_prefix: org.example.claudlobby-canary
+  system_defaults: false
+  plugins:
+    include_defaults: false
+    startup_policy: verify-existing
+  accounts:
+    manager: ~/.canary-manager
+    worker: ~/.canary-worker
+  defaults:
+    agent_cli: claude
+    model: sonnet
+    protocols: [report-back]
+    guardrails: [canary-limit]
+    hooks:
+      UserPromptSubmit:
+        - command: '"$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh"'
+          timeout: 15
+    channels: []
+    mcp: [canary-stdio]
+    tool_permissions:
+      allow: ["Bash(./tools/canary-stamp.py *)"]
+      deny: [mcp__canary-stdio__restricted, mcp__canary-http__restricted]
+  bots:
+    manager:
+      expertise: [canary]
+      account: manager
+      manages: [worker]
+      mcp:
+        - canary-http:
+            instances: [default, review]
+      tool_permissions:
+        deny: [mcp__canary-http-review__restricted]
+      tools:
+        - canary-stamp:
+            params: {marker: manager-amber}
+    worker:
+      expertise: [canary]
+      account: worker
+      reports_to: manager
+      mcp: [canary-http]
+      tools:
+        - canary-stamp:
+            params: {marker: worker-indigo}
