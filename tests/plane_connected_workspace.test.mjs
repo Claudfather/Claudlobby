@@ -6299,6 +6299,24 @@ test('a lapse seen while a renewal is still in flight waits for it, then reconne
     assert.doesNotMatch(note().textContent,/Reconnect/);
   } finally {h.api.dispose();}
 });
+test('a first-team session that ends during its renewal waits for that renewal, then reconnects once',async()=>{
+  const h=harness({count:1}),a=refs[0].endpoint_origin,held=deferred();h.mount();
+  h.overrides.set(a+'/api/owner/connected/issue',setupOnlyIssue);
+  const challenges=()=>h.calls.filter(c=>c.url===a+'/api/owner/connected/challenge').length;
+  try {
+    await h.api.checkAccount();await flush();
+    assert.equal(await h.api.act(0,'connect'),true);assert.equal(h.api.snapshot().computers[0].state,'setup_only');
+    const card=h.ui.get('owner-session').children.find(e=>e.className==='connection-card');
+    h.overrides.set(a+'/api/owner/connected/renew',()=>held.promise);
+    h.time=780000;h.timer(780000);await flush(); // the renewal waits on the computer
+    h.time=900000;h.timer(900000);await flush(); // the session ends while it is in flight
+    assert.equal(challenges(),1,'nothing is sent while the renewal settles');
+    held.resolve(Promise.reject(new Error('answered too late')));await flush();
+    assert.equal(challenges(),2,'its end tries once');
+    assert.equal(h.api.snapshot().computers[0].state,'setup_only');
+    assert.doesNotMatch(descendants(card).map(n=>n.textContent).join(' '),/Couldn’t reconnect/);
+  } finally {h.api.dispose();}
+});
 test('hidden, an owner view renews only after the website confirms the account, so a sign-out in another tab stops renewal',async()=>{
   const h=harness({count:1});h.mount();await h.api.checkAccount();await flush();await h.api.act(0,'connect');
   const contexts=()=>h.calls.filter(c=>c.url.includes('/api/plane/context')).length,renewals=()=>h.calls.filter(c=>c.url.endsWith('/renew')).length;

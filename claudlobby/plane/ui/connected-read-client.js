@@ -722,7 +722,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     if (!setupOnly && action === 'status') return handle.start();
     if (action === 'renew' && !internal && signinHeld()) { continuityChanged(); return false; }
     if (busy || !valid(true)) return false;
-    busy = true;
+    // A first-team renewal is under way like any other: a lapse the view sees meanwhile waits for its end.
+    busy = true; renewing = action === 'renew';
     try {
       if (!setupOnly) return await (action === 'renew' ? owner.sessionControls.renew() : owner.sessionControls.logout());
       const result = await http(ref.endpoint_origin + '/api/owner/connected/' + action,
@@ -739,12 +740,12 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       return ['ready','setup_only'].includes(snapshot().state);
     } catch { lifecycleEnded(action, 'Connection outcome unknown. Check again explicitly.'); return false; }
     finally {
-      busy = false;
+      busy = false; renewing = false;
       // A Disconnect asked for while this call held the session signs out whatever session it left.
       if (disconnectRequested && action !== 'logout') {
         if (token) await logout();
         else { reconnectRequired = false; stop('Disconnected. Choose Connect again to return.'); }
-      }
+      } else if (action === 'renew') continuityChanged(); // the renewal's end, as settleRenewal reports it
     }
   }
   // A first-team session keeps no token through a failed renewal, so only a fresh Connect can continue it: a renewal
