@@ -1975,7 +1975,10 @@ test('provider-required Preview needs this context\'s attempt confirmed connecte
   assert.equal(await retained.api.run('preview'),false,'a retained attempt with unknown state is not readiness');retained.api.dispose();
 });
 
-const stepsOf=panel=>descendants(panel).filter(n=>n.tagName==='LI'&&n.className==='setup-step');
+// The task steps. The starter team's "Meet your team" step is information, not a task (no mark, never current); its
+// own tests read it with teamStepOf.
+const stepsOf=panel=>descendants(panel).filter(n=>n.tagName==='LI'&&n.className==='setup-step'&&n.dataset.step!=='team');
+const teamStepOf=panel=>descendants(panel).find(n=>n.tagName==='LI'&&n.className==='setup-step'&&n.dataset.step==='team');
 const filledIn=node=>descendants(node).filter(n=>/\bsetup-primary\b/.test(n.className||'')&&visible(n)).map(n=>n.textContent);
 const stepPart=(panel,name,className)=>stepsOf(panel).find(n=>n.dataset.step===name).children.find(n=>n.className===className);
 const stepShape=panel=>stepsOf(panel).filter(visible).map(n=>[n.dataset.step,n.dataset.state]);
@@ -2953,7 +2956,7 @@ test('opened from the website\'s setup, the view connects its bound computer its
   assert.equal(stepPart(panel,'connect','setup-progress').dataset.tone,'working');
   assert.equal(descendants(stepsOf(panel)[0]).find(n=>n.tagName==='BUTTON').disabled,true,'no second Connect while it connects');
   await flush();
-  assert.deepEqual(mutationNames(l),['challenge','issue','context'],'one Connect, then one approval read');
+  assert.deepEqual(mutationNames(l),['challenge','issue','context','team'],'one Connect, then one approval read, then the starter team read');
   assert.equal(l.mutations().every(c=>c.url.startsWith(landingRefs[0].endpoint_origin)),true,'only the bound computer is sent anything');
   assert.equal(l.workspace.snapshot().computers[0].state,'setup_only');
   assert.deepEqual(l.shownCards(),['a.example.test · First-team setup'],'computers this carrier cannot reach are not listed');
@@ -2972,7 +2975,7 @@ test('opened from the website\'s setup, the view connects its bound computer its
   assert.equal(l.attention.some(event=>event.state==='not_connected'),false,'the view never asked the person to connect');
   // Nothing more connects or reads by itself: account rechecks and timers send nothing, and sign-in waits for its click.
   await l.workspace.checkAccount();l.h.timer(30000);await flush();
-  assert.deepEqual(mutationNames(l),['challenge','issue','context']);
+  assert.deepEqual(mutationNames(l),['challenge','issue','context','team']);
 });
 test('opened from the website\'s setup, a computer that cannot be reached keeps an explicit Connect with its reason; one click sends one connect',async t=>{
   const l=landing(t);offlineAtOpen(l);await l.workspace.checkAccount();await flush();
@@ -3002,14 +3005,14 @@ test('opened from the website\'s setup, a computer that cannot be reached keeps 
   button.focus();button.click();
   assert.equal(button.disabled,true);assert.equal(stepPart(panel,'connect','setup-progress').textContent,'Connecting…');
   await flush();
-  assert.deepEqual(mutationNames(l),['challenge','challenge','issue','context'],'one click, one connect, then one approval read');
+  assert.deepEqual(mutationNames(l),['challenge','challenge','issue','context','team'],'one click, one connect, then one approval read and the starter team read');
   assert.equal(l.workspace.snapshot().computers[0].state,'setup_only');
   assert.deepEqual(stepShape(panel).map(row=>row.slice(0,2)),[['connect','done'],['approve','done'],['signin','current'],['goal','upcoming'],['launch','upcoming']]);
   assert.ok(descendants(stepsOf(panel)[0]).some(n=>n.textContent==='Connected'&&visible(n)));
   assert.equal(l.h.ui.document.activeElement?.textContent,'Sign in to Claude','after a click keyboard focus moves on to the next action');
   l.h.timer(30000);await flush();
-  assert.deepEqual(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['context'],
-    'reading the approval is the only setup call; sign-in waits for its own click');
+  assert.deepEqual(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['context','team'],
+    'reading the approval and the starter team are the only setup calls; sign-in waits for its own click');
   assert.deepEqual(l.shownCards(),['a.example.test · First-team setup']);
 });
 test('a failed approval read after the view\'s own Connect keeps Check setup approval and does not retry',async t=>{
@@ -3173,7 +3176,7 @@ test('a panel Connect under way when the view\'s own would go keeps its follow: 
   challenge.resolve(reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),issuer:documentContext.shell_origin,
     host_uid:'host_'+'a'.repeat(32),operational_origin:documentContext.operational_origin,binding_revision:1,binding_generation:id(6),expires_at:1800000120}));
   await flush();
-  assert.deepEqual(mutationNames(l),['challenge','issue','context'],'one connect, then the approval read the click asked for');
+  assert.deepEqual(mutationNames(l),['challenge','issue','context','team'],'one connect, then the approval read the click asked for, and the starter team read');
   assert.equal(l.h.ui.document.activeElement?.textContent,'Sign in to Claude','the click still moves focus on');
 });
 test('the view\'s own Connect belongs to the open: an account check that cannot admit the computers drops it',async t=>{
@@ -3971,8 +3974,9 @@ async function partsWorkspace(t,{answer=partsAnswer(),document={},view,overrides
   return {h,workspace,rail,host,parts:()=>partsOf(host)};
 }
 test('the parts view says only the sentences the owner approved (slice A, with B15 and B17)',()=>{
+  // The disabled Create a bot and its reason are retired (11a): a feature that is not here is left out.
   assert.deepEqual({...PART_TEXT},{linked:'Linked',provider:'Claude',notLinked:'Not linked',bots:'Bots',
-    none:'None yet',create:'Create a bot',createReason:'You can’t create bots here yet.',
+    none:'None yet',starter:'Starter team · not started',
     asleep:'Asleep until Claude is linked',later:'Coming soon',oneTeam:'1 team set up'});
 });
 test('a started computer with no team shows its parts in order, with no working control',async t=>{
@@ -3981,13 +3985,12 @@ test('a started computer with no team shows its parts in order, with no working 
   assert.deepEqual(partRows(parts),[['computer','linked','a.example.test','Linked'],['provider','not_linked','Claude','Not linked'],['bots','none','Bots','None yet']],
     'no helper row: the embedding page did not name it');
   assert.equal(parts.attributes['aria-label'],'a.example.test');
-  const buttons=descendants(parts).filter(n=>n.tagName==='BUTTON'&&!/part-claude-button/.test(n.className));
-  assert.deepEqual(buttons.map(b=>[b.textContent,b.disabled,b.attributes['aria-disabled'],visible(b)]),[['Create a bot',true,'true',true]],'one control, visibly not available');
-  const reason=descendants(parts).find(n=>n.className==='part-reason');
-  assert.equal(reason.textContent,'You can’t create bots here yet.');assert.equal(buttons[0].attributes['aria-describedby'],reason.id);
-  buttons[0].click();
+  // No control: the disabled Create a bot is retired. A computer whose core has no starter team read says None yet.
+  assert.deepEqual(descendants(parts).filter(n=>n.tagName==='BUTTON'&&visible(n)&&!/part-claude-button/.test(n.className)),[],'no control');
+  assert.equal(descendants(parts).some(n=>n.className==='part-reason'),false);
   assert.equal(stateCalls(w.h).length,1,'one parts read for the connection');
-  assert.deepEqual(w.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state'],'no approval read, no setup call');
+  assert.deepEqual(w.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state','team'],
+    'no approval read and no setup call: the parts read, then the starter team read');
   for(const timer of w.h.timers.filter(t=>t.active&&!sessionTimer(t))){timer.active=false;timer.fn();}await flush();
   assert.equal(stateCalls(w.h).length,1,'nothing reads the parts again on a timer');
   assert.ok(descendants(parts).every(n=>!/fleet|pane/i.test(n.textContent)));
@@ -4012,7 +4015,7 @@ test('a computer with a team keeps its parts as a strip above the dashboard',asy
   assert.equal(w.host.children[0],parts,'the parts lead the setup host');
   // The count is the saved configuration's (also true mid-Launch, after a failed Launch and after a stop): "set up".
   assert.deepEqual(partRows(parts)[2],['bots','teams','Bots','1 team set up']);assert.equal(parts.dataset.teams,'1');
-  assert.ok(descendants(parts).every(n=>!/running/i.test(n.textContent)),'nothing says a team is running');
+  assert.ok(descendants(parts).filter(visible).every(n=>!/running/i.test(n.textContent)),'nothing says a team is running');
   assert.equal(descendants(parts).some(n=>n.tagName==='BUTTON'&&visible(n)),false,'Create a bot shows only with no team');
   const fleets=await w.workspace.jget('/api/fleets');assert.equal(fleets.data.fleets.length,1,'the dashboard still reads');
 });
@@ -4044,7 +4047,7 @@ test('on a bridged page a started computer shows its parts instead of the five-s
   const a=landingRefs[0].endpoint_origin,panel=l.panel(),connect=descendants(stepsOf(panel)[0]).find(n=>n.tagName==='BUTTON');
   l.h.overrides.set(a+'/api/owner/connected/setup/state',()=>reply(200,partsAnswer()));
   connect.focus();connect.click();await flush();
-  assert.deepEqual(l.mutations().map(c=>c.url.split('/').at(-1)),['challenge','challenge','issue','state'],'one click, one connect, one parts read');
+  assert.deepEqual(l.mutations().map(c=>c.url.split('/').at(-1)),['challenge','challenge','issue','state','team'],'one click, one connect, one parts read, then the starter team read');
   const parts=partsOf(l.host);
   assert.deepEqual(l.host.children.filter(visible),[parts],'the parts are the whole view');assert.equal(l.panel(),undefined,'the panel left the view');
   assert.equal(l.status().hidden,true);assert.equal(l.rail.dataset.setupFocus,'only');
@@ -5126,7 +5129,7 @@ test('no marker: N12 and "Go to the update", which sends only request-run update
   claudeButton(l,'Go to the update').click();await flush();
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'update'},SHELL]]);
   assert.equal(l.frame.posts.filter(([message])=>message.run==='link').length,0);
-  assert.deepEqual(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state'],'the view starts nothing on the computer');
+  assert.deepEqual(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state','team'],'the view starts nothing on the computer: the parts read, then the starter team read');
   // Off the setup page (a direct connection) nothing can be asked of a page: the sentence about where it continues, no button.
   const direct=await partsWorkspace(t,{answer:partsAnswer()});
   const box=descendants(partsOf(direct.host)).find(n=>n.className==='part-claude');
@@ -5457,7 +5460,8 @@ test('an approval that lands while a parts read is in flight still begins the si
   assert.equal(beginCalls(l).length,0);
   assert.equal(claudeLine(l).textContent,claudeSentences.waiting);assert.deepEqual(claudeButtons(l),[],'Link Claude does not come back meanwhile');
   gate.resolve();await flush();
-  assert.deepEqual(l.h.calls.slice(mark).filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state','signin-begin','state'],
+  // The starter team reads that follow each parts answer are reads too; this test counts the parts reads and the begin.
+  assert.deepEqual(l.h.calls.slice(mark).filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)).filter(x=>x!=='team'),['state','signin-begin','state'],
     'one fresh read for the answer and the focuses, then the begin, then the read that names its attempt');
   assert.equal(JSON.parse(beginCalls(l)[0].init.body).generation,id(30));
   assert.ok(descendants(claudeBox(l)).some(n=>n.textContent==='Open Claude sign-in'&&visible(n)),'the lifted step shows the link');
@@ -5502,7 +5506,7 @@ test('request-run only from a click',async t=>{
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'link'},SHELL]]);
   assert.equal(claudeLine(l).textContent,claudeSentences.waiting);assert.deepEqual(claudeButtons(l),[],'Stop waiting comes only once the wait has lasted');
   l.h.timer(10000);await flush();assert.deepEqual(claudeButtons(l),['Stop waiting']);
-  assert.deepEqual(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)).filter(x=>x!=='state'),[],'nothing but parts reads goes to the computer');
+  assert.deepEqual(l.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)).filter(x=>!['state','team'].includes(x)),[],'nothing but reads (parts and starter team) goes to the computer');
 });
 // B11 after ten seconds (2026-11-26): the setup page answers every request, so Stop waiting is rarely needed, and until
 // then nothing takes Link Claude's place, so a double-click cannot press it and lose the automatic begin.
@@ -6351,4 +6355,132 @@ test('the view no longer promises renewal only with active use, nor warns before
   const text=workspaceText+await read('connected-read-client.js');
   for(const gone of ['Active use keeps','renews it automatically','Nothing will retry automatically','Session expired','ACTIVITY_WINDOW','expires soon'])
     assert.equal(text.includes(gone),false,gone);
+});
+
+// The starter team (team-chart.js): the team the website will start, before Claude and before Launch (11a).
+const STARTER_TEAM={version:1,team:{state:'not_started',template:'local-project',revision:'r:'+'a'.repeat(64),owner:'You',
+  can:['Change files in your project folder.'],asks_first:['deploying'],
+  members:['lead','engineer','reviewer'].map((bot,i)=>({id:bot,title:bot[0].toUpperCase()+bot.slice(1),line:`What the ${bot} does.`,
+    reports_to:i?'lead':null,model:i?'Claude Sonnet':'Claude Opus',shown:[{group:'rules',name:'no-push-main',line:'Works on its own branch.'}],routines:4}))}};
+const visibleLeaves=node=>descendants(node).filter(n=>visible(n)&&!n.children.length&&n.textContent&&!descendants(n).some(()=>false)
+  &&!(function closed(x){for(let p=x.parentNode;p;p=p.parentNode)if(p.tagName==='DETAILS'&&!p.open&&!(x.tagName==='SUMMARY'&&x.parentNode===p))return true;return false;})(n)).map(n=>n.textContent);
+function teamPanel({team=()=>STARTER_TEAM,context={}}={}) {
+  const teamCalls=[];
+  const h=setupHarness({client:{async setupTeam(){teamCalls.push('team');return team();},
+    async setupInstructions(bot){teamCalls.push(bot);return {version:1,bot,revision:STARTER_TEAM.team.revision,text:`# ${bot} — instructions`};}}});
+  Object.assign(h.context,{provider_signin:true,signin_attempt:null},context);
+  const ui=dom(),panel=new ui.Element();h.api.mountPanel({document:ui.document,element:panel});
+  return {h,ui,panel,teamCalls,step:()=>teamStepOf(panel)};
+}
+test('Meet your team sits directly above Sign in to Claude once the approval is read, and reads the team once',async()=>{
+  const t=teamPanel();
+  assert.equal(visible(t.step()),false,'nothing before the approval is read');assert.deepEqual(t.teamCalls,[]);
+  await t.h.api.run('context');await flush();
+  assert.deepEqual(t.teamCalls,['team']);
+  const order=descendants(t.panel).filter(n=>n.tagName==='LI'&&n.className==='setup-step').map(n=>n.dataset.step);
+  assert.deepEqual(order,['approve','team','signin','goal','launch'],'directly above Sign in to Claude');
+  assert.equal(visible(t.step()),true);
+  assert.equal(t.step().children.find(c=>c.className==='setup-step-title').textContent,'Meet your team');
+  assert.equal(t.step().children.find(c=>c.className==='setup-step-mark').textContent,'','no mark and no number: it is not a task');
+  const seen=visibleLeaves(t.step());
+  assert.deepEqual(seen.slice(0,4),['Meet your team','This is your team. Nothing is running yet.',
+    'Sign in to Claude below, then give them their first goal.','This is the team your workspace will start.']);
+  for(const title of ['You','Lead','Engineer','Reviewer'])assert.ok(seen.includes(title),title);
+  // Compact: on a phone, Sign in to Claude and its button stay within about a screen below the top of this step.
+  assert.ok(seen.length<=18,String(seen.length));
+  for(const hidden of ['Change files in your project folder.','Runs on Claude Opus','Works on its own branch.','Read its full instructions (long)'])
+    assert.equal(seen.includes(hidden),false,hidden);
+  const signin=descendants(t.panel).find(n=>n.tagName==='LI'&&n.dataset.step==='signin');
+  assert.equal(t.step().parentNode.children[t.step().parentNode.children.indexOf(t.step())+1],signin);
+  assert.ok(descendants(signin).some(n=>n.tagName==='BUTTON'&&n.textContent==='Sign in to Claude'&&visible(n)));
+  await t.h.api.run('context');await flush();
+  assert.deepEqual(t.teamCalls,['team'],'once for this connection');
+  t.h.api.dispose();
+});
+for(const [label,team] of [['an older core (404)',()=>{throw Object.assign(new Error('old'),{status:404});}],
+  ['a refusal',()=>{throw Object.assign(new Error('refused'),{status:403});}],['a lost answer',()=>{throw new Error('lost');}],
+  ['no starter team',()=>({version:1,team:null})],['an answer it cannot draw',()=>({version:1,team:{state:'running'}})]])
+  test(`with ${label} the panel leaves Meet your team out, says nothing of it and does not read again`,async()=>{
+    const t=teamPanel({team});await t.h.api.run('context');await flush();
+    assert.equal(visible(t.step()),false);
+    assert.equal(descendants(t.panel).some(n=>visible(n)&&/team-chart/.test(n.className||'')),false,'no error line');
+    await t.h.api.run('context');await flush();
+    assert.deepEqual(t.teamCalls,['team'],'never retried');
+    t.h.api.dispose();
+  });
+test('once Claude is linked the team folds to one line with Show; a kept request or reserved launch reads no team',async()=>{
+  const t=teamPanel({context:{signin_attempt:{attempt_id:id(11),generation:id(9),state:'connected',reason:null}}});
+  await t.h.api.run('context');await flush();
+  assert.deepEqual(visibleLeaves(t.step()),['Meet your team','Your team: Lead, Engineer, Reviewer','Show']);
+  descendants(t.step()).find(n=>n.tagName==='BUTTON'&&n.textContent==='Show').click();
+  assert.ok(visibleLeaves(t.step()).includes('This is your team. Nothing is running yet.'));
+  t.h.api.dispose();
+  const reserved=teamPanel({context:{launch_reserved:true}});await reserved.h.api.run('context');await flush();
+  assert.deepEqual(reserved.teamCalls,[],'a reserved launch: nothing to meet before it');assert.equal(visible(reserved.step()),false);
+  reserved.h.api.dispose();
+});
+test('a started computer with no team draws its starter team under the Bots row, read once for the connection',async t=>{
+  const w=await partsWorkspace(t,{overrides:[['team',init=>{assert.equal(init.body,'{}');return reply(200,STARTER_TEAM);}]]}),parts=w.parts();
+  await flush();
+  assert.deepEqual(partRows(parts)[2],['bots','starter','Bots','Starter team · not started']);
+  const chart=descendants(parts).find(n=>/\bteam-chart\b/.test(n.className||'')&&n.dataset.variant==='parts');
+  assert.equal(visible(chart),true);
+  assert.deepEqual(visibleLeaves(chart).slice(0,2),['This is your team. Nothing is running yet.','This is the team your workspace will start.']);
+  assert.deepEqual(descendants(chart).filter(n=>n.dataset.bot).map(n=>n.dataset.bot),['lead','engineer','reviewer']);
+  assert.equal(descendants(parts).some(n=>visible(n)&&n.tagName==='BUTTON'&&n.textContent==='Create a bot'),false);
+  assert.deepEqual(w.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state','team']);
+  for(const timer of w.h.timers.filter(t=>t.active&&!sessionTimer(t))){timer.active=false;timer.fn();}await flush();
+  assert.equal(w.h.calls.filter(c=>c.url.endsWith('/setup/team')).length,1,'never on a timer');
+});
+for(const [label,answer,team,sent] of [['a null answer',partsAnswer(),{version:1,team:null},['state','team']],
+  ['a Launch under way',partsAnswer({team:{state:'launch_unfinished'}}),STARTER_TEAM,['state']],
+  ['a team set up',partsAnswer({teams:1}),STARTER_TEAM,['state']]])
+  test(`with ${label} the Bots row shows no starter team`,async t=>{
+    const w=await partsWorkspace(t,{answer,overrides:[['team',()=>reply(200,team)]]}),parts=w.parts();await flush();
+    assert.equal(descendants(parts).some(n=>visible(n)&&/\bteam-chart\b/.test(n.className||'')),false);
+    assert.notEqual(partRows(parts)[2]?.[1],'starter');
+    assert.deepEqual(w.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),sent);
+  });
+test('browser transport carries a 512 KiB starter instructions answer and retires one byte over; other setup answers keep 128 KiB',async t=>{
+  const pass=async(path,input,body)=>{
+    const h=await bridgeHarness(t);h.admit();await h.bridge.ready;
+    const pending=h.host('/api/owner/connected/setup/'+path,input);await flush();const request=h.frames.find(f=>f.type==='request');
+    h.send('headers',{id:request.id,status:200,headers:{'content-type':'application/json'}});
+    const raw=Buffer.from(JSON.stringify(body)),response=await pending,reading=response.json().then(v=>({v}),error=>({error}));
+    for(let at=0;at<raw.length;at+=16384){h.send('chunk',{id:request.id,data:raw.subarray(at,at+16384).toString('base64')});await flush();}
+    h.send('end',{id:request.id});
+    return {h,request,result:await reading,raw};
+  };
+  const text={version:1,bot:'lead',revision:'r:'+'a'.repeat(64),text:'# lead'};
+  const exact=await pass('instructions',{bot:'lead'},padded(text,524288));
+  assert.equal(exact.request.request.operation,'setup-instructions');assert.deepEqual(exact.request.request.input,{bot:'lead'});
+  assert.equal(exact.raw.length,524288);assert.equal(bytesOf(exact.result.v),524288);
+  const over=await pass('instructions',{bot:'lead'},padded(text,524289));
+  assert.ok(over.result.error,'refused, not delivered');await assert.rejects(over.h.host('/api/owner/connected/setup/team',{}),'the transport retired');
+  const team=await pass('team',{},STARTER_TEAM);assert.equal(team.request.request.operation,'setup-team');assert.deepEqual(team.result.v,STARTER_TEAM);
+  const state=await pass('state',{},padded(partsAnswer(),SETUP_LIMIT+1));
+  assert.ok(state.result.error,'every other setup answer still stops at 128 KiB');
+  const bad=await bridgeHarness(t);bad.admit();await bad.bridge.ready;
+  for(const input of [{bot:'Lead'},{bot:'lead',generation:id(9)},{}])await assert.rejects(bad.host('/api/owner/connected/setup/instructions',input),JSON.stringify(input));
+  await assert.rejects(bad.host('/api/owner/connected/setup/team',{bot:'lead'}));
+});
+test('a 256 KiB starter instructions answer on a slow link (400 ms each round trip) lands inside its own 45 s wait',async t=>{
+  const timers=[];let clock=0;
+  const h=await bridgeHarness(t,{setTimeout:(fn,delay)=>{const timer={fn,delay,live:true};timers.push(timer);return timer;},clearTimeout:timer=>{if(timer)timer.live=false;}});
+  h.admit();await h.bridge.ready;
+  const body=padded({version:1,bot:'lead',revision:'r:'+'a'.repeat(64),text:'# lead'},262144),raw=Buffer.from(JSON.stringify(body));
+  const pending=h.host('/api/owner/connected/setup/instructions',{bot:'lead'});await flush();
+  const request=h.frames.find(f=>f.type==='request'),wait=timers.find(timer=>timer.live&&timer.delay===45000);
+  assert.ok(wait,'its own 45 s wait');assert.equal(timers.filter(timer=>timer.live&&timer.delay===15000).length,0);
+  clock+=400;h.send('headers',{id:request.id,status:200,headers:{'content-type':'application/json'}});
+  const reading=(await pending).json();
+  let credit=request.credit,pulled=0;
+  for(let at=0;at<raw.length;at+=16384){
+    if(!credit){await flush();const pulls=h.frames.filter(f=>f.type==='pull'&&f.id===request.id).length;credit+=pulls-pulled;pulled=pulls;clock+=400;}
+    assert.ok(credit>0,'the view asked for more');
+    h.send('chunk',{id:request.id,data:raw.subarray(at,at+16384).toString('base64')});credit--;await flush();
+  }
+  h.send('end',{id:request.id});
+  assert.deepEqual(await reading,body);
+  assert.ok(clock<wait.delay,`${clock} ms of round trips`);assert.equal(wait.live,false,'the wait ended with the answer');
 });

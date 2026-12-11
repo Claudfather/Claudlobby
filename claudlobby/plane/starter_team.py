@@ -1,0 +1,167 @@
+"""The starter team this computer would start, for the workspace before anything is launched.
+
+Two pure reads over the installed package, for the setup door's ``team`` and ``instructions``
+(owner_setup.py ``SetupEngine.team``/``instructions``). Both build the website's starter team from
+the installed ``local-project`` template, as the browser guide does (fleet ``web-app``, the fixed
+local profile's project folder), compose in memory and write nothing: no folder, no file, no cache.
+Neither reads an approval, so neither needs one. Whether a starter team is shown at all (nothing
+launched, nothing configured) is the engine's call; these only describe it.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import threading
+
+from . import team_words
+
+TEMPLATE = "local-project"
+FLEET = "web-app"
+#: Composed where the goal will go; the instructions view says so.
+GOAL_PLACEHOLDER = "the first goal you give your team"
+#: The most the instructions answer may be, measured on its serialized JSON body (exactly what the
+#: door sends). Every hop's limit for ``setup-instructions`` (512 KiB) is above it.
+INSTRUCTIONS_MAX = 262144
+#: The most parts one bot's card shows; the rest are its routines.
+MAX_SHOWN = 8
+BOT = re.compile(r"[a-z][a-z0-9-]{0,39}")
+# One compose at a time, so repeated reads cannot pile up work on the computer.
+_COMPOSE = threading.Lock()
+
+
+class StarterRefused(ValueError):
+    """Not a starter bot, or an answer over the cap. The code names which; no other detail."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def folders():
+    """(project, Claude profile): the fixed local profile's folders, as the typed guide sets them for every
+    browser guide (owner_setup_consent.py ``FixedOwnerProfile``). Neither need exist yet."""
+    from ..commands.owner_setup_consent import BROWSER_FAMILY, FIRST_TEAM_PROJECT, PROVIDER_PROFILE
+    home = Path.home()
+    return home / FIRST_TEAM_PROJECT, home / BROWSER_FAMILY / PROVIDER_PROFILE
+
+
+def _load(root, package):
+    from ..commands.setup import _template_content
+    from ..config import load_fleet_snapshot
+    from ..paths import Paths
+
+    project, account = folders()
+    content = _template_content(TEMPLATE, FLEET, None, GOAL_PLACEHOLDER, project_directory=str(project),
+                                account_directory=str(account), package=package)
+    source = package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml"
+    fleet, _ = load_fleet_snapshot(source, content, None)
+    # Production composes with the fleet's own folder under local/; it need not exist, and nothing is made.
+    paths = Paths(root=Path(root), package=package, fleet_dir=Path(root) / "local" / FLEET)
+    revision = f"{package.source_revision}:{hashlib.sha256(content).hexdigest()}"
+    return fleet, paths, revision
+
+
+def effective_parts(bot, fleet, paths):
+    """[(kind, name)] for every part the bot is composed with, in compose order, without repeats."""
+    from ..composer import resolve_effective_integrations, resolve_effective_protocols, resolve_effective_skills
+
+    manager = bot.bot_id in fleet.manager_bots()
+    groups = (("expertise", bot.expertise), ("skills", resolve_effective_skills(bot, fleet, paths, is_manager=manager)),
+              ("guardrails", bot.guardrails), ("protocols", resolve_effective_protocols(bot, fleet, paths, is_manager=manager)),
+              ("integrations", resolve_effective_integrations(bot, paths)), ("resources", bot.resources),
+              ("principles", bot.principles), ("permissions", bot.permissions), ("lessons", bot.lessons),
+              ("post_actions", bot.post_actions))
+    seen, out = set(), []
+    for kind, names in groups:
+        for name in names or ():
+            if (kind, name) not in seen:
+                seen.add((kind, name)); out.append((kind, name))
+    return out
+
+
+def _rules(bot, paths):
+    """(allow, deny) as the bot's settings compose them from its config, expertise and guardrails."""
+    from ..composer import _resolve_expertise_permissions, _resolve_guardrail_permissions
+
+    expertise_allow, expertise_deny = _resolve_expertise_permissions(bot, paths)
+    guardrail_allow, guardrail_deny = _resolve_guardrail_permissions(bot, paths)
+    permissions = bot.tool_permissions
+    return ([*(permissions.allow or []), *expertise_allow, *guardrail_allow],
+            [*(permissions.deny or []), *expertise_deny, *guardrail_deny])
+
+
+def holds(rule, fleet, paths, rules=None):
+    """Whether one rule a team-level line rests on holds for this team (team_words).
+
+    ``rules`` is every bot's ``_rules`` when the caller already has them (``_checker``)."""
+    kind, value = rule
+    bots = list(fleet.bots.values())
+    if kind == "guardrail":
+        return all(value in bot.guardrails for bot in bots)
+    if kind == "mission":
+        said = " ".join(str(fleet.mission or "").split()).lower()
+        return " ".join(value.split()).lower() in said
+    rules = rules or [_rules(bot, paths) for bot in bots]
+    if kind == "not_denied":
+        return not any(rule == value or rule.startswith(value + "(") for _, deny in rules for rule in deny)
+    if kind == "allowed":
+        return any(rule.startswith(value) for allow, _ in rules for rule in allow)
+    raise ValueError(f"unknown rule kind {kind!r}")
+
+
+def _checker(fleet, paths):
+    """``holds`` for one read, resolving each bot's permissions once."""
+    rules = [_rules(bot, paths) for bot in fleet.bots.values()]
+    return lambda rule: holds(rule, fleet, paths, rules)
+
+
+def body_bytes(answer):
+    """The answer exactly as the door serializes it (Starlette's JSONResponse)."""
+    return json.dumps(answer, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":")).encode("utf-8")
+
+
+def _shown(parts):
+    """The parts the words table shows, by group and then in the table's own order, at most MAX_SHOWN;
+    every other part is one of the bot's routines."""
+    shown = []
+    for kind, name in parts:
+        words, group = team_words.part(kind, name)
+        if group is not None:
+            shown.append({"group": group, "name": name, "line": words})
+    return sorted(shown, key=lambda item: team_words.rank(item["group"], item["name"]))[:MAX_SHOWN]
+
+
+def starter_team(root, package):
+    """The answer's ``team``: who the starter team is and what each bot is for. Reads only."""
+    fleet, paths, revision = _load(root, package)
+    check, managers = _checker(fleet, paths), fleet.manager_bots()
+    manager = next((bot for bot in fleet.bots if bot in managers), None)
+    members = []
+    # Managers first; sorted() keeps the fleet's own order otherwise.
+    for bot in sorted(fleet.bots.values(), key=lambda bot: bot.bot_id not in managers):
+        title, line = team_words.role(bot.bot_id, check)
+        parts = effective_parts(bot, fleet, paths)
+        shown = _shown(parts)
+        members.append({"id": bot.bot_id, "title": title, "line": line,
+                        "reports_to": None if bot.bot_id in managers else bot.reports_to or manager,
+                        "model": team_words.model_words(bot.model), "shown": shown, "routines": len(parts) - len(shown)})
+    return {"state": "not_started", "template": TEMPLATE, "revision": revision, "owner": "You",
+            "can": [line for line, rules in team_words.CAN if all(map(check, rules))],
+            "asks_first": [line for line, rules in team_words.ASKS_FIRST if all(map(check, rules))],
+            "members": members}
+
+
+def starter_instructions(root, package, bot):
+    """One starter bot's composed instructions, as this computer would compose them today. Reads only."""
+    from ..composer import compose_claude_md
+
+    if not isinstance(bot, str) or not BOT.fullmatch(bot):
+        raise StarterRefused("starter_bot_unknown")
+    with _COMPOSE:
+        fleet, paths, revision = _load(root, package)
+        if bot not in fleet.bots:
+            raise StarterRefused("starter_bot_unknown")
+        answer = {"version": 1, "bot": bot, "revision": revision, "text": compose_claude_md(fleet.bots[bot], fleet, paths)}
+    if len(body_bytes(answer)) > INSTRUCTIONS_MAX:
+        return {"version": 1, "bot": bot, "revision": revision, "too_long": True}
+    return answer

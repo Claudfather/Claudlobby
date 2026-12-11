@@ -196,6 +196,14 @@ nobody sees. Deny rules still refuse first. See the
 [permissions model](decisions/permissions-model.md#headless-mode-behavior).
 Teams set up before these changes keep their own `fleet.yaml`.
 
+Before anyone signs in to Claude, the browser's workspace shows this team as the
+"Meet your team" step, above "Sign in to Claude": the lead, the engineer and the
+reviewer under "You", each with one plain line, what it is equipped with and a
+link to the full instructions this computer would give it today. The computer
+composes them in memory from the installed template and writes nothing; nothing
+is started until Launch. See
+[the starter team, before Claude](architecture/owner-connected-read.md#the-starter-team-before-claude).
+
 After managed preparation, stop at the provider credential gate. Complete the
 provider's interactive first-run prompts in the intended private profile before
 activation; sign-in status alone does not establish readiness. Native ingress,

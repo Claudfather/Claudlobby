@@ -850,7 +850,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       return value;
     });
   }
-  async function setupRequest(operation, input) {
+  // limit and timeout: only the starter team's instructions read sets them (setupInstructions below).
+  async function setupRequest(operation, input, {limit = 131072, timeout} = {}) {
     if (readOnly()) throw Object.assign(new Error('This connection allows workspace reads only.'), {status:403});
     if (!valid(true)) throw new Error('Setup outcome unknown. Check the original update receipt.');
     // Preview waits 95 s: the listener gives it 90 (owner_setup_http.py), and this side must never give up first.
@@ -859,7 +860,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     let result;
     try {
       result = await http(ref.endpoint_origin + '/api/owner/connected/setup/' + operation,
-        {method:'POST',body:input,timeout:operation === 'launch' ? 45000 : operation === 'preview' ? 95000 : 15000,limit:131072});
+        {method:'POST',body:input,timeout:timeout ?? (operation === 'launch' ? 45000 : operation === 'preview' ? 95000 : 15000),limit});
     } finally { actionRequests--; scheduleContinuity(); }
     if (result.status !== 200) {
       const error = new Error('Setup unavailable or refused. A lost launch must be inspected, never repeated.');
@@ -874,6 +875,11 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   return Object.freeze({ connect, start: () => setupOnly ? lifecycle('status') : handle.start(), check, activity, continuity,
     renew, logout,
     setupContext: () => setupRequest('context',{}), setupState, setupPreview: input => setupRequest('preview',input),
+    // The starter team the website will start, before Claude and before Launch (owner_setup.py SetupEngine.team), and
+    // one bot's full instructions. Reads only. The instructions answer has its own 512 KiB bound and 45 s wait on every
+    // hop (core caps its serialized body at 256 KiB); every other setup answer keeps 128 KiB.
+    setupTeam: () => setupRequest('team',{},{limit:32768}),
+    setupInstructions: bot => setupRequest('instructions',{bot},{limit:524288,timeout:45000}),
     setupLaunch: input => setupRequest('launch',input), setupReceipt: input => setupRequest('receipt',input),
     setupSignin: (operation,input) => {
       if (!['begin','status','code','cancel'].includes(operation)) throw new Error('Unsupported sign-in action');

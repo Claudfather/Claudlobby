@@ -519,9 +519,12 @@ and a confirmed team. It has no guided setup or Claude setup controls.
 
 When the answer says `started`, the computer's parts show in the setup host: this
 computer, Claude, bots and, only when the embedding page names it, the helper.
-Each part is one element with `data-part` and `data-state`, a name, one status
-sentence and at most one control; the only control is a "Create a bot" that is
-visibly not available. With no team the parts are the whole view; with a team
+Each part is one element with `data-part` and `data-state`, a name and one status
+sentence. The Bots part has no control: its disabled "Create a bot" is retired,
+because a feature that is not here is left out. With no team, and no Launch
+under way, it reads the starter team (below) once per connection and, when the
+computer describes one, says "Starter team · not started" and draws it under the
+row; otherwise it says "None yet". With no team the parts are the whole view; with a team
 they stay as a strip above its teams. Over the browser carrier the five-step
 panel is the view only while the parts read has no answer or says `not_started`,
 and while that panel follows a launch in this page's lifetime: once this page
@@ -554,6 +557,58 @@ helper row is not drawn: core holds no name for it. The browser carrier admits a
 document with the field and never sends it to the parent. A pane older than this
 refuses any document with the field, so the embedding page adds it only once it
 serves this pane.
+
+## The starter team, before Claude
+
+Before anything is launched, and before anyone signs in to Claude, the
+workspace shows the team the website's guide will start: a lead, an engineer and
+a reviewer under "You", each with one plain line, a disclosure of what it is
+equipped with and a secondary link to its full instructions. Two reads carry it.
+Both are admitted by a connected session alone (a `setup_only` session too), like
+the parts read, are exempt from the generation check, take exact bodies, answer
+within the default 15 s on the computer, and write nothing: no folder, file,
+temporary project or cache. A read-only connection never sends them: the view
+client refuses them and so does the browser carrier's read-only list.
+
+- **`POST /api/owner/connected/setup/team`**, body `{}` (`setup-team`). It
+  answers `{"version":1,"team":null}` whenever anything is configured, launching
+  or launched: the committed configuration lists a team or exists and cannot be
+  read (an absent one is the fresh state, which shows the team); a team
+  preparation a Launch dispatched has not finished cleanly, or its update record
+  cannot be read (`launch_unfinished`, the parts read's own rule); or the team
+  setup's tables hold a Launch reservation or a prepared request, or cannot be
+  read. An approved, unlaunched approval still shows it. Otherwise `team` is
+  `{"state":"not_started","template":"local-project","revision":…,"owner":"You","can":[…],"asks_first":[…],"members":[…]}`.
+  Each member has `id`, `title`, `line`, `reports_to`, `model` in words,
+  `shown` (at most 8 parts, each `{"group":"knows"|"can"|"rules","name","line"}`)
+  and `routines`, the count of its other parts. `revision` is the installed
+  source revision and the SHA-256 of the composed configuration, so a view can
+  tell whether text it already holds is current. It stays inside the 128 KiB
+  setup bound.
+- **`POST /api/owner/connected/setup/instructions`**, body `{"bot":<id>}` with
+  the id matching `^[a-z][a-z0-9-]{0,39}$` (`setup-instructions`). It answers
+  `{"version":1,"bot":…,"revision":…,"text":…}`, the bot's composed `CLAUDE.md`
+  as this computer would compose it today, with the goal written as "the first
+  goal you give your team". It is refused (403) where the team read says `null`
+  or the bot is not a starter member. An answer whose serialized body would pass
+  256 KiB says `"too_long":true` instead of carrying the text. Composing is
+  serialised, one at a time. Every hop admits this one answer up to 512 KiB with
+  a 45 s wait (the view client, the iframe transport, the website's parent port
+  and its carrier); every other setup answer keeps 128 KiB.
+
+Both build the fleet from the installed `local-project` template exactly as the
+browser guide does: fleet `web-app`, and the fixed local profile's project folder
+and Claude profile, which need not exist yet. Neither reads an approval. The
+words come from core's own table (`claudlobby/plane/team_words.py`): each
+team-level line names the template rule it rests on and is shown only while
+that rule holds, and its tests fail when the starter template changes without
+it. "Asks first" is an instruction to the bots, set per project, not a block, so
+the view says "It's told to ask you before". In the nine-card panel the team is
+the "Meet your team" step, directly above "Sign in to Claude"; it folds to one
+line once Claude is linked or a Launch is under way, and is left out for good
+after a Launch, on a refusal, or on a computer whose core has no team read.
+After a lapse the chart and any open text stay, saying "Not connected. Connect
+again to refresh your team."
 
 ## A link approval for Claude sign-ins
 

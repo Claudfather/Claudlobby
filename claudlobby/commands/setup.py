@@ -105,8 +105,12 @@ def _authored_config(source: Path, fleet: str) -> bytes:
     return content
 
 
-def _local_project(value, *, forbidden=()) -> Path:
-    """One locally selected real directory, never a browser-supplied scope."""
+def _local_project(value, *, forbidden=(), present=True) -> Path:
+    """One locally selected real directory, never a browser-supplied scope.
+
+    ``present=False`` checks only the path's shape and its overlap with protected places, not that the
+    directory exists: the workspace's starter-team read describes a project folder Launch has not made yet.
+    """
     if (not isinstance(value, str) or not value or len(value) > 2048 or not value.isprintable()
             or any(char in value for char in "*?[]\\")):
         raise CommandFailure(
@@ -119,7 +123,7 @@ def _local_project(value, *, forbidden=()) -> Path:
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     if configured:
         protected.append(Path(configured).expanduser().resolve())
-    if (not path.is_absolute() or path.resolve() != path or not path.is_dir()
+    if (not path.is_absolute() or path.resolve() != path or present and not path.is_dir()
             or path.is_symlink() or not path.is_relative_to(home) or path == home
             or any(path.is_relative_to(other) or other.is_relative_to(path) for other in (*forbidden, *protected))):
         raise CommandFailure("invalid_argument", "local project directory is absent, redirected or overlaps protected scope")
@@ -144,7 +148,28 @@ def _account_directory(value: str) -> Path:
 
 def _template_config(template: str, fleet: str, repository: str | None, goal: str | None,
                      *, project_directory: str | None = None, account_directory: str | None = None) -> bytes:
-    """Materialize the one package-owned candidate; never use a source checkout."""
+    """Materialize the one package-owned candidate; never use a source checkout.
+
+    Here both folders must exist and be owned; every other argument is checked by ``_template_content``."""
+    if template == "local-project" and repository is None:
+        project_directory = str(_local_project(project_directory))
+        if account_directory is not None:
+            account_directory = str(_account_directory(account_directory))
+    return _template_content(template, fleet, repository, goal,
+                             project_directory=project_directory, account_directory=account_directory)
+
+
+def _template_content(template: str, fleet: str, repository: str | None, goal: str | None,
+                      *, project_directory: str | None = None, account_directory: str | None = None,
+                      package=None) -> bytes:
+    """The candidate's YAML from the installed template, without requiring either folder to exist.
+
+    ``_template_config`` checks that the project folder and the account directory exist and are owned,
+    then calls this, which checks every other argument. The workspace's starter-team read (``plane/starter_team.py``) calls it directly: it
+    describes a team before Launch has made either folder, and writes nothing. The project path's shape
+    and its overlap with protected places are still checked here. ``package``: the resources to read the
+    template from (the installed package when omitted).
+    """
     import yaml
 
     from ..config import ScopeConfig, load_fleet_snapshot
@@ -155,12 +180,12 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
     if template == "local-project":
         if repository is not None:
             raise CommandFailure("invalid_argument", "local-project does not accept --repository")
-        project = _local_project(project_directory)
+        project = _local_project(project_directory, present=False)
     elif project_directory is not None:
         raise CommandFailure("invalid_argument", "revenue-web-app does not accept --project-directory")
     elif account_directory is not None:
         raise CommandFailure("invalid_argument", "revenue-web-app does not accept --account-directory")
-    account = _account_directory(account_directory) if account_directory is not None else None
+    account = account_directory
     parts = repository.split("/") if isinstance(repository, str) else []
     if template == "revenue-web-app" and (len(parts) != 2
             or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", parts[0])
@@ -171,7 +196,7 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
             or goal != goal.strip() or any(ord(char) < 32 or ord(char) == 127 for char in goal)):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires a single-paragraph --goal of 1–2000 characters")
     try:
-        source = get_resources().seeds / f"examples/teams/{template}/fleet.yaml"
+        source = (package if package is not None else get_resources()).seeds / f"examples/teams/{template}/fleet.yaml"
         if source.is_symlink() or not source.is_file():
             raise ValueError("missing template")
         document = yaml.safe_load(source.read_bytes())

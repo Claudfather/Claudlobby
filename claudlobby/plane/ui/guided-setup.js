@@ -1,5 +1,6 @@
 // One first-team approval; the existing Git operation owns preparation and launch.
 import { createClaudeSignin, SIGNIN_PROGRESS, POLL_NOTE } from "./claude-signin.js";
+import { createTeamChart, TEAM_TEXT } from "./team-chart.js";
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
@@ -106,6 +107,8 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
   let context = null, plan = null, pending = null, conflicts = [], legacy = [], incompatible = false;
   let goal = '', planGoal = '', note = '', launchable = false, busy = false, disposed = false, epoch = 0, mount;
+  // The starter team, drawn in its own step above Sign in to Claude (team-chart.js); null until the panel mounts.
+  let teamChart = null;
   let replacedDraftRequest = null;
   let state = client.snapshot();
   // The Claude sign-in step is its own module (claude-signin.js); this page gives it the approval, the one kept
@@ -281,6 +284,7 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
   }
   const RENEWAL_STATES=['renewing','ready','setup_only'];
   function connectionChanged(next) {
+    teamChart?.connectionChanged(next);
     // The client's own pre-begin renewal of a still-valid session rotates the epoch but is not
     // a loss: the approved context and its effect survive it. Any other state (expired, denied,
     // signed out, unavailable, disposed) still takes the full path below.
@@ -365,6 +369,9 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
         // just above, so one still kept is this approval's (a null request under it never proves the request vanished).
         unconfirmed = false;
         holdLaunch(value.launch_reserved);
+        // Meet your team: an approval with nothing launched reads the starter team, once for this connection. The
+        // computer answers null beside a kept request or a reserved launch, so the read is not sent there.
+        if (value.request === null && !value.launch_reserved) void teamChart?.load();
         if (kept) {
           const {goal:keptGoal,...prepared} = kept;
           plan = Object.freeze(prepared); goal = planGoal = keptGoal; launchable = true; previewTried = null;
@@ -553,6 +560,7 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
     // While the computer prepares the preview the goal step keeps Preview team's own line, so nothing changes between checks.
     if (!progress.goal && !pending && !approvalExpired && previewPolling()) progress.goal = PROGRESS.preview[1];
     for (const [name,step] of Object.entries(m.steps)) {
+      if (name === 'team') continue; // drawn below, from the starter team read
       // Before Connect, only Connect (40-02). A Launch the computer said finished cleanly in this page is no stored tick:
       // its done steps stay beside the current Connect step, which is the way back to the team (41-07).
       const state = states[name]; step.root.hidden = state === null || connecting && name !== 'connect' && !finished;
@@ -562,6 +570,14 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
       step.body.hidden = state !== 'current';
       const text = progress[name]; setText(step.progress,text);
       if (text && text !== POLL_NOTE) step.progress.dataset.tone = 'working'; else delete step.progress.dataset.tone;
+    }
+    // Meet your team: shown while the computer's read describes a starter team; folded to one line once Claude is linked
+    // or a Launch is under way, so the next action stays near the top; gone once the team launched.
+    if (m.steps.team) {
+      const teamStep = m.steps.team;
+      teamStep.root.hidden = !teamChart?.shown() || launched() || finished;
+      teamStep.root.dataset.state = 'info'; teamStep.body.hidden = false;
+      teamChart?.collapse(signin.state() === 'connected' || !!pending || underway || holding);
     }
     // An automatic check briefly holds every action; workspace.css dims them only once it takes a moment.
     if (busy && !busyOperation) m.root.dataset.polling = 'true'; else delete m.root.dataset.polling;
@@ -709,6 +725,13 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
     const contextButton = action('Check setup approval','pill setup-primary','context');
     approve.done.append(approveDone);
     approve.body.append(make('p','setup-step-text','Check that this computer approved setup for this workspace.'),row(contextButton),approveHint);
+    // Meet your team: the starter team, before Claude (vision note 13). step() appends in call order, so it lands
+    // directly above Sign in to Claude. No mark and no number: it is not a task. The computer's own read decides whether
+    // it is shown at all; an older core, a refusal or a computer with a team leaves it out, with no retry.
+    const team = step('team',TEAM_TEXT.step,{done:false});
+    teamChart?.dispose();
+    teamChart = createTeamChart({document,client,variant:'guided',onChange:() => { if (!disposed) render(); }});
+    team.body.append(teamChart.root);
     const parts = signin.mount({make,action,row,repaint:render,
       step:before => step('signin','Sign in to Claude',{done:false,before})});
     const goalStep = step('goal','Describe the goal'), goalDone = make('span'), goalText = make('p','setup-step-text');
@@ -746,6 +769,8 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
       signinControls:parts.signinControls,goalDone,goalText,area,goalHint:goalHintNode,repairGoal,summary,restart,launchGoal,launchGoalNote,launchHint,disclosure,declaration,authority,counts,details,
       controls:{context:contextButton,preview,previewCheck,launch,receipt:receiptButton}};
     detailsFor = null; render();
+    // A panel mounted after its approval was read reads the starter team now; otherwise the approval read does.
+    if (context && context.request === null && !context.launch_reserved) void teamChart.load();
   }
   return Object.freeze({mountPanel,run,connectionChanged,snapshot:() => ({busy,context,plan,pending,conflicts:[...conflicts],legacy:[...legacy],note,goal,previewState}),
     setGoal(value) { if (typeof value === 'string' && goalFits(value) && !pending && !legacyBlocked()) { goal = value; if (mount) mount.area.value = value; changed(); } },
@@ -775,5 +800,5 @@ export function createGuidedSetup({client, storage, storageKey, now = () => Date
     // saw before is not about this computer now, so its saw-launch note goes. Nothing this visit confirmed is touched,
     // and the request itself stays kept (it still blocks a second launch and still leads Check launch status).
     noTeam() { if (unconfirmed && launchSeen && !followed && !managedHandoff) { seeLaunch(null); if (!disposed) render(); } },
-    dispose() { disposed = true; stopExpiryRepaint(); stopHandoff(); signin.stopPoll(); stopPreviewPoll(); epoch++; signin.dispose(); mount = null; }});
+    dispose() { disposed = true; stopExpiryRepaint(); stopHandoff(); signin.stopPoll(); stopPreviewPoll(); epoch++; signin.dispose(); teamChart?.dispose(); teamChart = null; mount = null; }});
 }

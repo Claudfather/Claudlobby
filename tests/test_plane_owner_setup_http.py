@@ -699,3 +699,125 @@ def test_signin_door_without_link_approval_answers_as_today(link_signin,profile,
     assert [(answer.status_code,answer.json()) for answer in answers]==[(503,{'state':'unavailable'})]*4
     assert log==['team']*4, 'the team approval is read first, as today, and nothing after it'
     assert _attempts(link_signin.access)==[]
+
+
+def _starter(answer):
+    assert answer.status_code==200,answer.text
+    return answer.json()['team']
+
+
+@pytest.fixture
+def full_package(monkeypatch):
+    """The setup fixture's package names only its installation and seeds; the starter team reads the library too."""
+    from dataclasses import replace
+    from claudlobby import resources
+    from tests.package_fixtures import source_package
+    thin=resources.get_resources()
+    full=replace(source_package(),installation=thin.installation,source_revision=thin.source_revision)
+    monkeypatch.setattr(resources,'get_resources',lambda *args,**kwargs:full)
+    return full
+
+
+@pytest.mark.parametrize('case,shown',[('fresh',True),('approved',True),('started, no team',True),
+    ('configuration absent after a read error',True),('its team set up',False),('configuration unreadable',False),
+    ('launch in progress',False),('launch failed',False),('launch done',True),('preview only',True),
+    ('update record unreadable',False),('launch reserved',False),('preview prepared',False),('team tables unreadable',False)])
+def test_team_read_shows_the_starter_team_only_while_nothing_is_set_up(setup_http,full_package,monkeypatch,tmp_path,case,shown):
+    """The starter team read answers ``team: null`` whenever anything is configured, launching or launched, so the
+    workspace never says "Nothing is running yet" beside a team that runs or is starting."""
+    from claudlobby import active_config, git_update
+    from claudlobby.config_plan import PlanError
+    from claudlobby.plane import owner_source
+    app,access,_,clock,_,grant=setup_http
+    monkeypatch.setenv("HOME",str(tmp_path))
+    if case=='started, no team':
+        monkeypatch.setattr(owner_source,'start_state',lambda root,installation:'started')
+        monkeypatch.setattr(active_config,'read_current_config',lambda root,*,installation,revision=None:{"fleets":{}})
+    if case=='its team set up':
+        monkeypatch.setattr(active_config,'read_current_config',lambda root,*,installation,revision=None:{"fleets":{grant.fleet:{}}})
+    if case in ('configuration unreadable','configuration absent after a read error'):
+        def unreadable(root,*,installation,revision=None): raise PlanError('effective configuration is missing or invalid')
+        monkeypatch.setattr(active_config,'read_current_config',unreadable)
+    records={'launch in progress':{"phase":"git","initialization_scope":SCOPE,"job_dispatch":{"unit":"x"}},
+        'launch failed':{"phase":"done","initialization_scope":SCOPE,"job_dispatch":{"unit":"x"},"health_errors":{"shop/lead":"down"}},
+        'launch done':{"phase":"done","initialization_scope":SCOPE,"job_dispatch":{"unit":"x"},"health_errors":{}},
+        'preview only':{"phase":"quiesce","initialization_scope":SCOPE,"job_dispatch":None}}
+    if case in records: monkeypatch.setattr(git_update,'read_update',lambda installation:records[case])
+    if case=='update record unreadable':
+        def broken(installation): raise git_update.UpdateError('current update record cannot be read')
+        monkeypatch.setattr(git_update,'read_update',broken)
+    store=app.connected_setup.engine.store
+    if case in ('approved','launch reserved','preview prepared'): store.allow(grant)
+    if case=='launch reserved':
+        from dataclasses import replace
+        retained=type(store)._retained_state
+        monkeypatch.setattr(type(store),'_retained_state',lambda self,conn:replace(retained(self,conn),launch_id=str(uuid4())))
+    if case=='preview prepared':
+        request={"generation":grant.generation,"request_id":str(uuid4()),"config_fingerprint":"a"*64,"source_revision":"b"*40}
+        with access._connection(write=True) as conn:
+            conn.execute("INSERT INTO setup_previews VALUES(?,?,?,?,?)",(grant.generation,grant.generation,clock[0],
+                clock[0]+600,json.dumps({"goal":"Ship it","request":request})))
+    if case=='team tables unreadable':
+        with access._connection(write=True) as conn: conn.execute('CREATE TABLE setup_metadata(singleton INTEGER)')
+    with TestClient(app,base_url=HOST) as client:
+        token=session(client,setup_http)['token']
+        if case=='configuration unreadable': (access.root/'state/config.json').write_text('{')
+        team=_starter(post(client,'team',token))
+        instructions=post(client,'instructions',token,{'bot':'lead'})
+    if not shown:
+        assert team is None and instructions.status_code==403 and 'text' not in instructions.text
+        return
+    assert [member['id'] for member in team['members']]==['lead','engineer','reviewer'] and team['state']=='not_started'
+    assert instructions.status_code==200,instructions.text
+    assert instructions.json()['revision']==team['revision'] and instructions.json()['bot']=='lead'
+    assert next(line for line in instructions.json()['text'].splitlines() if line.startswith('# ')).startswith('# lead —')
+
+
+def test_team_reads_answer_a_setup_only_session_and_write_nothing(setup_http,full_package,monkeypatch,tmp_path):
+    app,access,*_=setup_http
+    monkeypatch.setenv("HOME",str(tmp_path/'home')); (tmp_path/'home').mkdir()
+    listing=lambda: sorted((str(path),path.lstat().st_size) for path in (tmp_path/'home').rglob('*'))
+    with TestClient(app,base_url=HOST) as client:
+        s=session(client,setup_http)
+        assert s['state']=='setup_only'
+        assert post(client,'context',s['token']).status_code==503  # no approval: the reads below need none
+        before=listing()
+        team=_starter(post(client,'team',s['token']))
+        texts=[post(client,'instructions',s['token'],{'bot':bot}) for bot in ('lead','engineer','reviewer')]
+    assert all(text.status_code==200 for text in texts) and team['members'][0]['title']=='Lead'
+    assert listing()==before and not (access.root/'local').exists()
+    assert not (tmp_path/'home'/'claudfather-projects').exists()
+    assert 'set-cookie' not in texts[0].headers
+
+
+def test_team_reads_take_exact_input_and_a_live_session(setup_http,full_package):
+    app,*_=setup_http
+    with TestClient(app,base_url=HOST) as client:
+        assert post(client,'team',None).status_code==403 and post(client,'instructions',None,{'bot':'lead'}).status_code==403
+        assert post(client,'team','A'*43).status_code==403
+        s=session(client,setup_http)
+        token=s['token']
+        assert post(client,'team',token,{'generation':str(uuid4())}).status_code==403
+        assert post(client,'team',token,extra={'X-Claudlobby-Owner':'0'}).status_code==403
+        for body in ({},{'bot':'Lead'},{'bot':'lead','generation':str(uuid4())},{'bot':'../lead'},{'bot':1},
+                     {'bot':'a'*41},{'bot':'boss'}):
+            assert post(client,'instructions',token,body).status_code==403,body
+        assert post(client,'teams',token).status_code==404
+        assert post(client,'team',token).status_code==200
+        assert post(client,'instructions',token,{'bot':'reviewer'}).status_code==200
+        from tests.test_plane_owner_connected_http import post as connected
+        assert connected(client,'logout',token=token).status_code==200
+        assert post(client,'team',token).status_code==403
+    for operation in ('team','instructions'):
+        assert app.connected_setup.response_seconds({"setup_operation":operation})==15
+
+
+def test_team_reads_travel_the_ssh_route():
+    from claudlobby.commands.owner_api_stdio import operation_request
+    assert operation_request("setup-team", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/team", b"", b"{}")
+    method, path, _, body, _ = operation_request("setup-instructions", {"bot": "lead"}, "A" * 43, None)
+    assert (method, path, json.loads(body)) == ("POST", "/api/owner/connected/setup/instructions", {"bot": "lead"})
+    for operation, value, token in [("setup-team", {"bot": "lead"}, "A" * 43), ("setup-instructions", {}, "A" * 43),
+                                    ("setup-instructions", {"bot": "Lead"}, "A" * 43), ("setup-team", {}, None)]:
+        with pytest.raises(ValueError):
+            operation_request(operation, value, token, None)
