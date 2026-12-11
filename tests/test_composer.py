@@ -6418,6 +6418,8 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "--permission-mode default" not in conf
     assert "disableAutoMode" not in settings["permissions"]
     assert "defaultMode" not in settings["permissions"]
+    assert settings["skipAutoPermissionPrompt"] is True
+    assert settings["skillOverrides"]["auto-mode-setup"] == "off"
     assert "additionalDirectories" not in settings["permissions"]
     if bot_id == "engineer":
         assert "Edit(./mounts/project/**)" in allow
@@ -6431,6 +6433,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "Do not invent tasks" in instructions
     prose = " ".join(instructions.split())
     assert "The goal copied into your startup instructions defines scope" in prose
+    assert "an allowed call is not permission to exceed this role" in prose
     assert "access remote repositories or send external messages." in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
