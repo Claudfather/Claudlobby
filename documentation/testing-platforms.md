@@ -2,9 +2,10 @@
 
 The default suite runs on three GitHub-hosted platforms: Ubuntu with Python
 3.10 (the declared Python minimum) on every pull request and push to main, as
-`supported (ubuntu-latest, py3.10)`; macOS with Python 3.11 on every push to
-main, on ready PRs with changes outside the docs-only paths, and on PRs
-with the `macos-on-draft` label, as `supported (macos-latest, py3.11)`
+`supported (ubuntu-latest, py3.10)`; macOS with Python 3.11 on ready PRs with
+changes outside the docs-only paths, on PRs with the `macos-on-draft` label,
+nightly on main, and on a push to main whose PR has no passing macOS result,
+as `supported (macos-latest, py3.11)`
 ([PR rules](test-suite.md)); and Ubuntu with
 Python 3.11 as `pytest`, on push to main only (#1945). Each supported
 platform's suite runs in four shards,

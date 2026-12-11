@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.ingest_listener import short_socket_dir
 from tests.plane_setup import initialize_plane
 
 from claudlobby.plane.contracts import ContractViolation, validate_request
@@ -104,10 +105,7 @@ def test_f15_arbitrary_listener_is_not_a_daemon(tmp_path):
 
     from claudlobby.plane.daemon import probe_daemon
 
-    sockdir = Path("/tmp/claude")
-    sockdir.mkdir(exist_ok=True)
-    import tempfile
-    d = Path(tempfile.mkdtemp(prefix="f15", dir=sockdir))
+    d = short_socket_dir("f15")
     path = d / "s"
     srv = s.socket(s.AF_UNIX, s.SOCK_STREAM)
     srv.bind(str(path))
@@ -138,9 +136,8 @@ def test_f5_wedged_listener_bounds_the_shim(tmp_path):
     """A live listener that never replies must not hold a door past the
     total deadline (2s default) — the client exits 5 and the shim falls back."""
     import socket as s
-    import tempfile
 
-    d = Path(tempfile.mkdtemp(prefix="f5", dir="/tmp/claude"))
+    d = short_socket_dir("f5")
     path = d / "s"
     srv = s.socket(s.AF_UNIX, s.SOCK_STREAM)
     srv.bind(str(path))

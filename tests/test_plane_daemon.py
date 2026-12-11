@@ -16,7 +16,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import sqlite3
 import threading
 import time
@@ -41,18 +40,13 @@ from claudlobby.plane.daemon import (
 from claudlobby.plane.db import connect, db_file, db_path
 from claudlobby.plane.ids import ensure_host_uid, mint_event_id
 from claudlobby.plane.schema_state import PendingMigrationError
+from tests.ingest_listener import short_socket_dir
 from tests.plane_setup import initialize_plane
 from claudlobby.plane.spool import spool_dir, spool_write
 
 
 def _short_sock_dir() -> Path:
-    for base in ("/tmp/claude", "/tmp"):
-        try:
-            Path(base).mkdir(exist_ok=True)
-            return Path(tempfile.mkdtemp(prefix="pd", dir=base))
-        except OSError:
-            continue
-    return Path(tempfile.mkdtemp(prefix="pd"))
+    return short_socket_dir("pd")
 
 
 def _comm(suffix="2", body="over the wire") -> dict:
@@ -294,10 +288,11 @@ def test_deep_root_whose_public_path_fits_still_binds(tmp_path: Path):
     that FITS sun_path over the limit — macOS TMPDIR roots did exactly
     that (public 94 bytes, verbose tmp suffix ~120)."""
     initialize_plane(tmp_path)
-    deep = Path("/tmp/claude") / ("d" * (86 - len("/tmp/claude/") - len("/s")))
-    deep.mkdir(parents=True, exist_ok=True)
+    base = _short_sock_dir()
+    deep = base / ("d" * (86 - len(f"{base}/") - len("/s")))
+    deep.mkdir()
     sock = deep / "s"
-    assert len(str(sock).encode()) <= MAX_SOCKET_PATH_BYTES
+    assert len(str(sock).encode()) == 86 <= MAX_SOCKET_PATH_BYTES
     daemon = PlaneDaemon(tmp_path, socket_override=sock, drain_interval=9999)
     t = threading.Thread(
         target=lambda: daemon.serve(install_signals=False), daemon=True
@@ -311,7 +306,7 @@ def test_deep_root_whose_public_path_fits_still_binds(tmp_path: Path):
     finally:
         daemon.stop()
         t.join(timeout=10)
-        shutil.rmtree(deep, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def test_drain_on_start_ingests_preexisting_spool(tmp_path: Path, *, scratch_plane_env):

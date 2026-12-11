@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.ingest_listener import short_socket_dir
 from tests.plane_setup import initialize_plane
 
 from claudlobby.plane import contracts, emit_api, ingest, migrations, queries
@@ -314,9 +315,7 @@ def test_recv_line_normal_request_unaffected():
 def _client_against(tmp_path, reply_fn) -> subprocess.CompletedProcess:
     # Short socket dir — pytest tmp_path overruns the 104-byte sun_path cap
     # (the same reason the daemon binds .s<8hex> names).
-    import tempfile
-    sock_dir = Path(tempfile.mkdtemp(prefix="pg-", dir="/tmp/claude"
-                    if Path("/tmp/claude").is_dir() else None))
+    sock_dir = short_socket_dir("pg-")
     sock_path = sock_dir / "s.sock"
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(sock_path))
