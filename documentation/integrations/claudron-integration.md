@@ -2,7 +2,7 @@
 
 How claudlobby connects to [Claudron](https://github.com/Claudfather/Claudron) — the ecosystem's knowledge hub. Claudron owns the long-lived knowledge corpus in a **tenant-owned vault** (a private git repo of plain markdown); claudlobby consumes it. Claudlobby never stores the corpus, never forks Claudron's `SCHEMA.md` (the tri-repo schema SSOT), and never writes `runtime/`, `.env`, or operator PII into a vault.
 
-The original receiving-side plan (EPIC #509) was closed 2026-07-24 as superseded by the cross-repo boundary-separation program. Its plan document is in git history for its reasoning trail; it is not a live plan. **This page is the current record of what's actually shipped.** Open follow-through work is tracked at #1248 ("the five orphans of the closed #509 epic"). Claudron's side is Claudfather/Claudron#14.
+The original receiving-side plan (EPIC #509) was closed 2026-07-24 as superseded by the cross-repo boundary-separation program. Its plan document is in git history for its reasoning trail; it is not a live plan. **This page is the current record of what's actually shipped.** Open follow-through work is tracked at #745; the rest of #1248 ("the five orphans of the closed #509 epic") closed on 2026-12-10. Claudron's side is Claudfather/Claudron#14.
 
 ## What works today (at v0.9.0)
 
@@ -97,6 +97,6 @@ Tracked, not built. Nothing here is a defect in a fleet that lacks it:
 ## References
 
 - Original plan (superseded, historical): EPIC #509 (children #510–#514, all closed); the plan document is in git history
-- Current follow-through: #745 (open: a rule for what a bot may write into a vault note). The other residuals under #1248 closed on 2026-12-10: #560 and #562 are done, and #564 and #746 wait until setup wires a vault for new teams.
+- Current follow-through: #745 (open: a rule for what a bot may write into a vault note). The other residuals under #1248 closed on 2026-12-10: #560 and #562 are done, and #564 and #746 were closed until setup wires a vault for new teams, and can be reopened then.
 - Claudron roadmap: Claudfather/Claudron#14 · MCP contract: Claudfather/Claudron#17
 - Schema SSOT: `SCHEMA.md` at the Claudron repo root (their E1)
