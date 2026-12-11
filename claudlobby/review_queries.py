@@ -88,7 +88,7 @@ def pr_patterns(repo: str, number: int) -> tuple[re.Pattern, re.Pattern]:
     n = re.escape(str(number))
     r = re.escape(repo)
     return (
-        re.compile(rf"(?<!\w){r}/pull/{n}(?!\d)"),
+        re.compile(rf"(?<!\w)(?ai:{r})/pull/{n}(?!\d)"),
         re.compile(rf"(?<!\d)pull/{n}(?!\d)"),
     )
 
