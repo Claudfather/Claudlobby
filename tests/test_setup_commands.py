@@ -975,7 +975,7 @@ def test_locked_dependency_verification_refuses_missing_report_contract(tmp_path
     assert len(calls) == 1 and '--find-links' not in calls[0]
 
 
-def test_local_template_is_repo_free_scoped_and_idle(tmp_path, monkeypatch):
+def test_local_template_is_repo_free_scoped_and_operational(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     from claudlobby.config import load_fleet_snapshot
     project = tmp_path / "project"
@@ -998,9 +998,17 @@ def test_local_template_is_repo_free_scoped_and_idle(tmp_path, monkeypatch):
         assert not bot.remote_control and not bot.dangerously_skip_permissions
         assert "Wait" in bot.startup_prompt
         assert "Read(./mounts/project/**)" in bot.tool_permissions.allow
-        assert bot.expertise == ["local-project"]
-    for name in ("manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"):
-        assert defaults["jobs"][name]["enroll"] is False
+        assert "local-project" in bot.expertise
+        assert not {"Agent", "WebFetch", "WebSearch"} & set(bot.tool_permissions.deny)
+    assert fleet.system_defaults.enabled and fleet.plugins.startup_policy == "verify-existing"
+    assert {"Edit", "Write", "NotebookEdit"} <= set(fleet.bots["reviewer"].tool_permissions.deny)
+    # The jobs a normal team runs. reload-fleet only refreshes plugins this team does not
+    # manage; weekly-worker-restart is off by default for every fleet.
+    enrolled = {name: job.get("enroll", True) for name, job in defaults["jobs"].items()}
+    for name in ("manager-checkin", "task-recheck", "data-sweep", "creds-check", "session-export"):
+        assert enrolled[name] is True, name
+    for name in ("reload-fleet", "weekly-worker-restart"):
+        assert enrolled[name] is False, name
     assert b"github" not in content.lower()
 
 

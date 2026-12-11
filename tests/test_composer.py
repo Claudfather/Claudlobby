@@ -6381,7 +6381,7 @@ def test_no_retired_hook_is_composed(tmp_path):
     ("project", "project"),
     ("Project: local (2024)", "project-local-2024"),
 ])
-def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
+def test_local_project_effective_composition_is_operational_and_folder_scoped(
     tmp_path, bot_id, project_name, project_key, monkeypatch,
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -6397,12 +6397,29 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     settings = json.loads(files[".claude/settings.local.json"].content)
     mcp = json.loads(files[".mcp.json"].content)
     assert not mcp.get("mcpServers")
-    assert not fleet.plugins.required and bot.expertise == ["local-project"]
+    # Setup installs no plugins into the selected profile, so none are required.
+    assert not fleet.plugins.required
+    # The normal role expertise, plus the folder rules the website flow needs.
+    # The engineer has no software-engineering: its allow_all composes blanket grants.
+    assert bot.expertise == {
+        "lead": ["orchestration", "local-project"],
+        "engineer": ["local-project"],
+        "reviewer": ["code-review", "local-project"],
+    }[bot_id]
+    # System defaults are on, as on any operational team.
+    assert fleet.system_defaults.enabled
+    assert {"task-scoped-effects", "no-push-main", "no-destructive-git", "pii-protection",
+            "no-fabrication", "confirm-before-send", "claudlobby-dev-in-projects"} <= set(bot.guardrails)
+    assert {"report-back", "worker-lifecycle", "context-management"} <= set(bot.protocols)
     allow = settings["permissions"]["allow"]
+    deny = settings["permissions"]["deny"]
     assert "Bash" not in allow and "Bash(*)" not in allow
     assert "Bash(claudlobby assignment --help)" in allow
     assert "Bash(claudlobby assignment *)" not in allow
-    assert not any("gh " in rule or "github" in rule.lower() for rule in allow)
+    # No deny shuts out subagents or the web any more; auto mode judges them.
+    assert not {"Agent", "WebFetch", "WebSearch"} & set(deny)
+    assert not any(rule.startswith(("Bash(git push", "Bash(npm", "Bash(pip")) for rule in deny)
+    assert not any(rule.startswith("mcp__") and "github" in rule.lower() for rule in allow)
     assert "Read(./mounts/project/**)" in allow
     project_rule = f"/{project}/**"
     assert f"Read({project_rule})" in allow
@@ -6423,18 +6440,30 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "additionalDirectories" not in settings["permissions"]
     if bot_id == "engineer":
         assert "Edit(./mounts/project/**)" in allow
-        assert "Obtain any required approval before running test commands" in bot.mission
+        assert "install the dependencies it declares and run its tests" in bot.mission
+        assert "task permission request/check flow" in bot.mission
+        assert "approval before running test commands" not in bot.mission
     if bot_id == "reviewer":
-        assert {"Edit", "Write", "NotebookEdit"} <= set(settings["permissions"]["deny"])
+        # Independent review stays read-only for the native file tools.
+        assert {"Edit", "Write", "NotebookEdit"} <= set(deny)
     instructions = files["CLAUDE.md"].content
     assert "Do not seek or invent work" in instructions
     assert "explicitly assigned task" in instructions
-    assert "All work lands via PR" not in instructions and "gh pr create" not in instructions
     assert "Do not invent tasks" in instructions
+    assert "### Never push to main/master" in instructions
     prose = " ".join(instructions.split())
     assert "The goal copied into your startup instructions defines scope" in prose
     assert "an allowed call is not permission to exceed this role" in prose
-    assert "access remote repositories or send external messages." in prose
+    assert "this file decides for this project" in prose
+    assert "workers do not complete their own assignments here" in prose
+    # The first-run bans are gone; outward steps wait on a connection and the owner.
+    for retired in ("access remote repositories", "install packages", "spawn additional agents",
+                    "grants no shell, network or repository permissions"):
+        assert retired not in prose
+    assert ("only where the project already has that connection configured, "
+            "and never set one up unasked") in prose
+    assert "Ask the human owner first before an irreversible or outward step" in prose
+    assert "the lead shows it to the owner in the original request thread" in prose
     assert "If a human request already references a task, reuse that task" in prose
     assert "retain the original task and request UUID" in prose
     assert "Only the lead completes the task after accepting independent review" in prose
@@ -6450,6 +6479,10 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
     assert "As the assigned engineer or reviewer, record a blocker on your current assignment" in prose
     if bot_id == "lead":
         assert "explicit delivered human request" in bot.mission
+        assert "Admit new work only from an explicit delivered human request, never from the startup goal" in bot.mission
+        assert "reviewer approval alone never authorizes a merge" in bot.mission
+        # The check-in beat is enrolled; the lead is equipped for it.
+        assert "Skill(checkin)" in allow and "### Check-in" in instructions
         assert "The ack precedes the substance" in instructions
         assert (
             "Use `message reply` on the original message to record your acknowledgement "
@@ -6475,5 +6508,7 @@ def test_local_project_effective_composition_has_no_remote_or_blanket_grants(
         assert "inspect the same authorized file with `Read` before making another change" in prose
         assert "a required read is inconclusive, a user or tool denies the operation" in prose
         assert "before proceeding" in prose and "claudlobby --json assignment block ASSIGNMENT_ID" in prose
-    assert all(not defaults["jobs"][job]["enroll"] for job in (
-        "manager-checkin", "task-recheck", "reload-fleet", "weekly-worker-restart", "data-sweep", "creds-check", "session-export"))
+    enrolled = {name: job.get("enroll", True) for name, job in defaults["jobs"].items()}
+    assert all(enrolled[job] for job in (
+        "manager-checkin", "task-recheck", "data-sweep", "creds-check", "session-export"))
+    assert not enrolled["reload-fleet"] and not enrolled["weekly-worker-restart"]
