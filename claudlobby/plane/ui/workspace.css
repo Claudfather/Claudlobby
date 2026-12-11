@@ -620,6 +620,9 @@ button:focus-visible,textarea:focus-visible,select:focus-visible { outline:3px s
 .connection-actions a,.connection-approval > a { color:var(--accent); font-size:12px; margin-right:8px; }
 .connection-detail { margin:12px 0 0; color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
 .connection-detail:empty { display:none; }
+/* After a failed renewal the line asks for Keep connected: an alert row, in words as well as colour. */
+.connection-detail[data-tone="attention"] { padding:10px 12px; border:1px solid var(--status-warn-edge); border-radius:8px;
+  background:var(--status-warn-bg); color:var(--status-warn-ink); }
 .connection-approval { margin-top:12px; color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
 .connection-approval summary { cursor:pointer; }
 .connection-approval [role="group"] { display:grid; gap:10px; padding-top:10px; }
@@ -972,7 +975,8 @@ body.plane-workspace { padding:0 24px 24px; }
 .setup-goal:empty { display:none; }
 .setup-progress { margin:8px 0 0; color:var(--dim); font-size:12px; font-style:italic; }
 /* A line that waits on the computer turns a small ring beside its text (still under reduced motion: see the global rule). */
-:is(.setup-panel [data-tone="working"], .setup-only-status[data-tone="working"])::before { content:""; display:inline-block; box-sizing:border-box;
+:is(.setup-panel [data-tone="working"], .setup-only-status[data-tone="working"], .connection-name[data-tone="working"],
+  .connection-card > [role="status"][data-tone="working"])::before { content:""; display:inline-block; box-sizing:border-box;
   width:12px; height:12px; margin-right:8px; vertical-align:-2px; border:2px solid var(--edge); border-top-color:var(--accent); border-radius:50%;
   animation:setup-spin .8s linear infinite; }
 @keyframes setup-spin { to { transform:rotate(360deg); } }

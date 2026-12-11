@@ -1468,14 +1468,40 @@ Stable routing identities and endpoint errors never trigger that refresh.
 
 ### Connected session continuity
 
-Host session expiry remains fixed at 15 minutes. The connected client renews an
-unexpired session through the existing endpoint in its final two minutes only
-while the view is visible and trusted user input occurred within five minutes.
-Keyboard, pointer, input and user wheel/touch movement count; polling, stream
-traffic and programmatic events do not. Returning to the view or providing input
-inside the warning window rechecks eligibility. Manual **Keep connected** remains
-available. An uncertain renewal requires an explicit connection check; it is not
-automatically replayed, and an expired/revoked session requires **Connect**.
+Host session expiry remains fixed at 15 minutes (120 seconds for a read-only
+workspace entry). The connected client renews an unexpired session in its final
+two minutes (final 20 seconds for an entry) while a person can see the view, with
+no input needed: ready, read-only and first-team setup sessions alike. Owner
+sessions rotate host-locally through the existing endpoint; entry sessions are
+replaced with a fresh website statement, as before. Two bounds stop renewal when
+nobody is there: a hidden view keeps renewing for 30 minutes after it was last
+visible (best effort, since some browsers suspend hidden pages), and a visible
+view with no trusted input (keyboard, pointer, input, user wheel or touch
+movement; a tab switched back to also counts) for 24 hours stops renewing until
+its next input. Polling, stream traffic and programmatic events never count.
+Renewal never runs while a Claude sign-in holds the session, during an action, or
+after Disconnect. **Keep connected** stays under Connection options; it is asked
+for only after a renewal failed.
+
+The client keeps a wall-clock end beside its monotonic one, both counted from the
+request start, and uses the earlier: a laptop woken from sleep, where some
+browsers pause the monotonic clock, knows its session ended. A wall clock moved
+back extends nothing.
+
+A visible view whose connection lapsed reconnects by itself when it is seen
+again: the tab shown, the window focused, the page restored, the network back, or
+the first click or key after the 24-hour stop. The lapse itself, seen as it
+happens in a visible view, reconnects at once unless the view was idle that long.
+Every trigger feeds one reconnect per computer, two tries per lapse: the second,
+10 seconds later, only when the first could not reach the computer (Tailscale
+still waking). Each try is a fresh challenge and website statement, never a
+replay. The row shows a ring and "Reconnecting…" while it works, keeps the chat on
+screen and does not move focus; after two failed tries it offers **Reconnect**. A
+hidden view, a refusal at challenge or issue, an ended page, Disconnect and a held
+Claude sign-in never reconnect by itself. A renewal whose answer was lost first
+gets one read-only status check: if the computer refuses the old token (it may
+already have rotated it away), that counts as needing a fresh Connect, not as a
+refusal.
 
 Renewal waits for an in-flight action to finish, fences replies using the old
 bearer and never resends an action. Explicit disconnect during rotation signs out

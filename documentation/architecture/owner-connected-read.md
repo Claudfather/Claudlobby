@@ -110,9 +110,13 @@ binding. It is not a recurring website lease. Fresh issuance always needs fresh
 account evidence; a retained enrollment JWT or claimed identity cannot recover
 an expired session. Source preflight refusal retains the old renewal token;
 loss after rotation is unknown. Lost issue/renew/logout replies are not no-effect
-proof, must not be retried automatically and offer no plaintext-token recovery.
-Explicit fresh sign-in can recover; abandoned sessions expire within their
-bounded lifetime. Logout affects only its connected session, not pairing,
+proof and offer no plaintext-token recovery. A lost issue, renew or logout reply
+is never replayed. A visible view may start one fresh sign-in by itself (a new
+challenge and statement), at most two per lapse; after a lost renew, a refusal
+of the old token is treated as needing that fresh sign-in (likewise after a
+read-only refresh whose replacing issue got no answer). Refusals at challenge or
+issue end the view. Abandoned sessions expire within their bounded lifetime.
+Logout affects only its connected session, not pairing,
 binding, direct sessions or grants.
 
 Remote account/membership/reference removal is not instantly known to an offline

@@ -22,7 +22,13 @@ const positive = v => Number.isSafeInteger(v) && v > 0;
 // owner transport, never by a native HTTPS fetch.
 const referenceShape = v => keys(v, ['reference_id', 'endpoint_origin', 'revision'])
   || keys(v, ['reference_id', 'endpoint_origin', 'revision', 'transport']) && v.transport === 'mac_openssh';
-const RENEW_WINDOW = 120000, ACTIVITY_WINDOW = 300000;
+const RENEW_WINDOW = 120000;
+// Renewal needs no input while a person can see the view. Two bounds stop it when no one is there, both easy to change:
+// a hidden view keeps renewing for HIDDEN_GRACE after it was last visible (best effort: some browsers suspend hidden
+// pages, and a view seen again reconnects by itself), and a visible view with no input for IDLE_CAP stops renewing
+// until its next input.
+export const HIDDEN_GRACE = 1800000, IDLE_CAP = 86400000;
+const ENDED_NOTE = 'Your connection to this computer ended.'; // the view adds "Reconnecting…" or a Reconnect button
 const WEBSITE_REFRESH_WINDOW = 20000, MIN_AUTO_REFRESH_LIFETIME = 40000;
 const WEBSITE_READ_ONLY = 'website-read-only';
 // The session that begins a sign-in must outlive its conversation, so renew first unless it covers
@@ -76,7 +82,7 @@ function finiteReadGate() {
 export function createConnectedReadClient({ reference, documentContext, currentContext,
   obtainSessionAssertion, fetch = globalThis.fetch.bind(globalThis),
   documentOrigin = globalThis.location?.origin, requireReadOnly = false,
-  monotonicNow = () => globalThis.performance.now(),
+  monotonicNow = () => globalThis.performance.now(), wallNow = () => Date.now(),
   onContinuityChange = () => {},
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout } = {}) {
   const browserTransport = fetch.browserOwnerTransport === true;
@@ -93,10 +99,15 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   let token = null, pending = null, binding = null, hostUID = null, expires = 0;
   let epoch = 0, disposed = false, ended = false, busy = false, lastNow = null, expiryTimer = null;
   let changed = false; // ended because the account, workspace, saved computer or its binding changed
-  let continuityTimer = null, visible = false, lastActivity = null, autoAttempted = false;
+  let continuityTimer = null, visible = false, hiddenSince = null, lastInput = null, autoAttempted = false;
+  { const created = monotonicNow(); if (Number.isFinite(created) && created >= 0) lastInput = created; } // never touched: renews up to IDLE_CAP
   let renewalUnknown = false, continuityPaused = false, actionRequests = 0;
   let renewing = false, disconnectRequested = false, reconnectRequired = false;
-  let accessRejected = false, connectIncomplete = false;
+  // renewUnconfirmed: a renewal got no answer, so the computer may already have rotated this token away (the old row is
+  // deleted before its reply is sent). A refusal of that token then means a fresh Connect, not a refusal of access.
+  let accessRejected = false, connectIncomplete = false, renewUnconfirmed = false, connectFailedAt = null;
+  // The session's end by the wall clock, beside the monotonic `expires`: the earlier of the two counts (see left()).
+  let wallExpires = Infinity;
   let sessionMode = null, refreshFailure = null, autoRefreshEligible = false;
   const readOnly = () => requireReadOnly || sessionMode === WEBSITE_READ_ONLY;
   // While a sign-in conversation is admitted or live, no renewal may rotate the begin-time
@@ -129,7 +140,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     return value;
   }
   function wipe() {
-    token = null; pending = null; expires = 0; renewalUnknown = false; setupOnly = false; setupSignedOut = false;
+    token = null; pending = null; expires = 0; wallExpires = Infinity; renewalUnknown = false; setupOnly = false; setupSignedOut = false;
     signinLive = false; signinHold = signinLost = null; // expiry, disconnect, loss and disposal end the hold; the host attempt is retained
     clearTimeout(expiryTimer); expiryTimer = null;
     clearTimeout(continuityTimer); continuityTimer = null;
@@ -153,6 +164,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       && matches[0].endpoint_origin === ref.endpoint_origin && matches[0].revision === ref.revision
       && matches[0].transport === ref.transport;
   }
+  const wallTime = () => { const value = wallNow(); return Number.isFinite(value) ? value : null; };
+  // Time left on the session: the earlier of its monotonic and wall-clock ends, so a laptop woken from sleep (where some
+  // browsers pause the monotonic clock) knows its session ended. The wall clock can only shorten it: moved back, it changes nothing.
+  function left(time = now()) {
+    const wall = wallTime();
+    return Math.min(expires - time, wall === null ? Infinity : wallExpires - wall);
+  }
   function valid(requireToken = false) {
     if (disposed || ended) return false;
     const matches = contextMatches();
@@ -166,9 +184,9 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     }
     let time;
     try { time = now(); } catch { return false; }
-    if (requireToken && (!token || time >= expires)) {
-      reconnectRequired ||= !!token && time >= expires;
-      stop('The connected session expired. Choose Connect again.');
+    if (requireToken && (!token || left(time) <= 0)) {
+      reconnectRequired ||= !!token && left(time) <= 0;
+      stop(ENDED_NOTE);
       return false;
     }
     return true;
@@ -179,13 +197,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     expiryTimer = setTimeout(() => {
       if (!disposed && gen === epoch) {
         reconnectRequired = true;
-        stop('The connected session expired. Choose Connect again.');
+        stop(ENDED_NOTE);
       }
-    }, Math.max(0, expires - now()));
+    }, Math.max(0, left()));
   }
   const renewWindow = () => readOnly() ? WEBSITE_REFRESH_WINDOW : RENEW_WINDOW;
   function continuity() {
-    const remaining = token ? Math.max(0, expires - now()) : 0;
+    const remaining = token ? Math.max(0, left()) : 0;
     return Object.freeze({ warning: !!token && remaining <= renewWindow(),
       ...(readOnly() ? {refreshFailure} : {}),
       // An incomplete Connect needs a new explicit handshake, not a status probe.
@@ -193,7 +211,12 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       connectRequired: connectIncomplete && !token && !ended && !accessRejected && handle.snapshot().state === 'unavailable',
       renewalUnknown, reconnectRequired, remainingSeconds: Math.ceil(remaining / 1000),
       // A renewal under way, before its outcome is recorded; and an end no Connect or check in this page can undo.
-      renewing, ended, changed });
+      renewing, ended, changed,
+      // For a view's own reconnect: the computer refused this session (only an explicit Connect may try again), a Claude
+      // sign-in holds the session, and where the last Connect stopped ('challenge': the computer was not reached).
+      refused: accessRejected, held: signinHeld(), connectFailedAt,
+      // No input for IDLE_CAP: renewal stopped, and only the next input or a tab shown again reconnects it.
+      idle: lastNow !== null && idle(lastNow) }); // the last good clock reading: presentation never stops the session
   }
   function continuityChanged() {
     try { onContinuityChange(); } catch { /* presentation cannot change admission */ }
@@ -202,32 +225,45 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     clearTimeout(continuityTimer); continuityTimer = null;
     if (disposed || ended || !token || continuityPaused || renewalUnknown) return;
     if (signinHeld()) { continuityChanged(); return; } // released sign-in calls scheduleContinuity again
-    const remaining = expires - now(), gen = epoch;
+    const remaining = left(), gen = epoch;
     const lead = renewWindow();
     if (remaining <= 0) return; // The existing expiry gate owns termination.
     if (readOnly() && !autoRefreshEligible) { continuityChanged(); return; }
+    // Renews with no input while someone can see the view: ready (read-only too) and first-team setup sessions alike.
+    const eligible = () => present() && !autoAttempted && !busy && !actionRequests
+      && ['ready','setup_only'].includes(snapshot().state);
     if (remaining <= lead) {
       continuityChanged();
-      if (!visible || lastActivity === null || now() - lastActivity > ACTIVITY_WINDOW
-          || autoAttempted || busy || actionRequests || handle.snapshot().state !== 'ready') return;
+      if (!eligible()) return;
     }
     continuityTimer = setTimeout(() => {
       continuityTimer = null;
       if (disposed || gen !== epoch || !valid(true)) return;
-      if (expires - now() > lead) { scheduleContinuity(); return; }
+      if (left() > lead) { scheduleContinuity(); return; }
       continuityChanged();
       if (signinHeld()) return; // never consumes the one automatic attempt
-      if (visible && lastActivity !== null && now() - lastActivity <= ACTIVITY_WINDOW
-          && !autoAttempted && !busy && !actionRequests && handle.snapshot().state === 'ready') {
+      if (eligible()) {
         autoAttempted = true;
         void renew();
       }
     }, Math.max(0, remaining - lead));
   }
+  const idle = (time = now()) => lastInput !== null && time - lastInput > IDLE_CAP;
+  // Visible now, or hidden for less than HIDDEN_GRACE; and some input within IDLE_CAP.
+  function present() {
+    const time = now();
+    return !idle(time) && (visible || hiddenSince !== null && time - hiddenSince <= HIDDEN_GRACE);
+  }
   function activity({ visible: isVisible, userInput = false }) {
     if (disposed || ended) return;
+    let time;
+    try { time = now(); } catch { return; }
+    const shown = isVisible === true && hiddenSince !== null; // a tab switched back to: someone is here
     visible = isVisible === true;
-    if (visible && userInput) lastActivity = now();
+    if (visible) hiddenSince = null; else hiddenSince ??= time;
+    if (visible && (userInput || shown)) lastInput = time;
+    // Timers may have slept with the laptop: a session past its end ends now, so the view can reconnect.
+    if (token && left(time) <= 0) { valid(true); return; }
     scheduleContinuity();
   }
   function readRoute(url, streaming = false) {
@@ -265,7 +301,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   }
   async function http(path, { method = 'GET', body, signal, timeout = 15000, bearer = token,
     limit = 16384 } = {}) {
-    const start = now();
+    const start = now(), wallStart = wallTime();
     const controller = new AbortController(), relay = () => controller.abort(signal?.reason);
     if (signal?.aborted) controller.abort();
     signal?.addEventListener('abort', relay, { once: true });
@@ -282,8 +318,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         catch { if (response.status === 403) data = { state: 'denied' }; else throw new Error(); }
       }
       if (controller.signal.aborted || disposed || gen !== epoch || (bearer && bearer !== token) || !valid()) throw new Error();
-      if ([401,403].includes(response.status) && /\/connected\/(challenge|issue|status|renew)$/.test(path)) accessRejected = true;
-      return { status: response.status, data, start };
+      if ([401,403].includes(response.status) && /\/connected\/(challenge|issue|status|renew)$/.test(path)) {
+        // A session past its end, or our own renewal whose answer was lost (the computer may have rotated this token
+        // away), needs a fresh Connect. Refusals at challenge or issue, and any other refusal, stay final.
+        if (/\/(status|renew)$/.test(path) && (renewUnconfirmed || !!bearer && left() <= 0)) reconnectRequired = true;
+        else accessRejected = true;
+      }
+      return { status: response.status, data, start, wallStart };
     } catch (error) {
       if (controller.signal.reason?.name === 'TimeoutError') {
         const failure = new Error('Read request timed out.'); failure.readTimedOut = true; throw failure;
@@ -295,7 +336,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       requests.delete(controller);
     }
   }
-  function admission(data, start, needsToken) {
+  function admission(data, start, needsToken, wallStart = null) {
     const setup = data?.state === 'setup_only';
     const mode = data?.session_mode;
     const connector = mode === WEBSITE_READ_ONLY;
@@ -320,13 +361,16 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       throw new Error();
     }
     // The single canonical owner checker still validates and pins read_profile.
+    // Both ends count from the request's start, so a slow answer never lengthens the session.
     pending = { data, token: needsToken ? data.token : token, expires: start + data.expires_in * 1000,
-      setup, mode: mode ?? 'native' };
+      wallExpires: wallStart === null ? Infinity : wallStart + data.expires_in * 1000, setup, mode: mode ?? 'native' };
     return data;
   }
   function commitSetup() {
     if (!pending?.setup || !valid()) throw new Error();
-    sessionMode = pending.mode; token = pending.token; expires = pending.expires; pending = null; setupOnly = true; armExpiry(); notify();
+    if (token !== pending.token) autoAttempted = false; // one automatic attempt per token, as onReadAdmitted
+    sessionMode = pending.mode; token = pending.token; expires = pending.expires; wallExpires = pending.wallExpires;
+    pending = null; setupOnly = true; renewUnconfirmed = false; armExpiry(); notify(); scheduleContinuity();
   }
   async function carrier(url, options) {
     // A read-only probe cannot expire/abort an explicit sign-in before issue.
@@ -342,7 +386,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       if (action === 'renew' && (readOnly() || signinHeld() && !renewalPermit)) throw new Error(); // last line of defence
       const result = await http(ref.endpoint_origin + '/api/owner/connected/' + action,
         { method: action === 'status' ? 'GET' : 'POST', ...(action !== 'status' ? { body: {} } : {}), signal: options.signal });
-      if (result.status === 200 && action !== 'logout') admission(result.data, result.start, action === 'renew');
+      if (result.status === 200 && action !== 'logout') admission(result.data, result.start, action === 'renew', result.wallStart);
       if (result.status === 200 && action === 'logout'
           && (!keys(result.data, ['version', 'state']) || result.data.version !== 1 || result.data.state !== 'signed_out')) throw new Error();
       return { status: result.status, json: async () => result.data };
@@ -498,7 +542,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
         autoRefreshEligible = pending.data.expires_in * 1000 >= MIN_AUTO_REFRESH_LIFETIME;
       }
       sessionMode = pending.mode;
-      token = pending.token; expires = pending.expires; pending = null; connectIncomplete = false; armExpiry();
+      token = pending.token; expires = pending.expires; wallExpires = pending.wallExpires; pending = null;
+      connectIncomplete = false; renewUnconfirmed = false; armExpiry();
       // A rotating token is retained only long enough to sign it out. Do not
       // publish a ready session after an explicit disconnect during renewal.
       if (disconnectRequested) throw new Error('Disconnect requested.');
@@ -548,12 +593,12 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       body: { nonce: c.nonce, assertion: evidence.assertion, ...(refresh ? {replace_token:token} : {}) },
       bearer: null, timeout: 35000 });
     if (issued.status !== 200 || disposed || gen !== epoch || refresh && !valid(true)) throw new Error();
-    admission(issued.data, issued.start, true);
+    admission(issued.data, issued.start, true, issued.wallStart);
   }
   async function connect() {
     if (disposed || ended || busy || !valid()) return false;
     busy = true; disconnectRequested = false; continuityPaused = false; renewalUnknown = false; autoAttempted = false; reconnectRequired = false;
-    accessRejected = false; connectIncomplete = false; refreshFailure = null;
+    accessRejected = false; connectIncomplete = false; refreshFailure = null; renewUnconfirmed = false; connectFailedAt = null;
     stop('Signing in to the selected computer…');
     const gen = epoch;
     let stage = 'challenge';
@@ -565,6 +610,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     } catch {
       if (!disposed && gen === epoch) {
         connectIncomplete = !ended && !accessRejected;
+        connectFailedAt = connectIncomplete ? stage : null;
         if (stage === 'challenge') {
           const next = browserTransport
             ? 'Check the browser connection in setup, then choose Connect to try again.'
@@ -596,15 +642,18 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     if (handle.snapshot().state !== 'ready' || !valid(true)) return false;
     busy = true; renewing = true; autoAttempted = true;
     const gen = epoch;
+    let stage = 'challenge';
     try {
-      await issueSession(gen, () => {}, true);
+      await issueSession(gen, phase => { stage = phase; }, true);
       if (!owner.sessionControls.refresh(pending.data)) throw new Error();
       return true;
     } catch {
       if (!disposed && gen === epoch) {
         pending = null;
+        // Once the replacing issue was sent, the computer may already have deleted the token this view holds.
+        if (stage === 'issue' && !accessRejected) renewUnconfirmed = true;
         if (accessRejected) stop('This computer refused the website access check. Choose Connect to check again.');
-        else refreshFailure = 'Could not confirm continued website access. Choose Check connection to verify the session.';
+        else refreshFailure = 'Couldn’t extend this connection. Choose Keep connected.';
       }
       return false;
     } finally { await settleRenewal(); }
@@ -618,6 +667,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       // Unknown only when no answer settled it: a refusal the computer confirmed (denied) is a known outcome.
       const state = handle.snapshot().state;
       renewalUnknown = state === 'unavailable';
+      if (renewalUnknown && !accessRejected) renewUnconfirmed = true;
       return state === 'ready';
     } finally { await settleRenewal(); }
   }
@@ -632,7 +682,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
   }
   async function logout() {
     if (setupOnly) return lifecycle('logout');
-    disconnectRequested = true; continuityPaused = true;
+    disconnectRequested = true; continuityPaused = true; renewUnconfirmed = false;
     clearTimeout(continuityTimer); continuityTimer = null;
     if (renewing) return; // The renewal completion signs out its rotated token.
     if (busy) { stop('Disconnected. Choose Connect again to return.'); return; }
@@ -654,18 +704,24 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       if (!setupOnly) return await (action === 'renew' ? owner.sessionControls.renew() : owner.sessionControls.logout());
       const result = await http(ref.endpoint_origin + '/api/owner/connected/' + action,
         {method:action === 'status' ? 'GET' : 'POST',...(action === 'status' ? {} : {body:{}})});
-      if (result.status !== 200) { stop('Connection could not be confirmed. Check again explicitly.'); return false; }
+      if (result.status !== 200) { lifecycleEnded(action, 'Connection could not be confirmed. Check again explicitly.'); return false; }
       if (action === 'logout') {
         if (!keys(result.data,['version','state']) || result.data.version !== 1 || result.data.state !== 'signed_out') throw new Error();
         stop('Disconnected. Connect again explicitly.');
         setupSignedOut = true; notify(); return true;
       }
-      admission(result.data,result.start,action === 'renew');
+      admission(result.data,result.start,action === 'renew',result.wallStart);
       if (pending.setup) commitSetup();
       else { setupOnly = false; await handle.start(); notify(); }
       return ['ready','setup_only'].includes(snapshot().state);
-    } catch { stop('Connection outcome unknown. Check again explicitly.'); return false; }
+    } catch { lifecycleEnded(action, 'Connection outcome unknown. Check again explicitly.'); return false; }
     finally { busy = false; }
+  }
+  // A first-team session keeps no token through a failed renewal, so only a fresh Connect can continue it: a renewal
+  // that got no answer, or one answered without a refusal, ends the connection; a refusal stays a refusal.
+  function lifecycleEnded(action, note) {
+    if (action === 'renew' && !ended && !accessRejected) { reconnectRequired = true; stop(ENDED_NOTE); }
+    else stop(note);
   }
   // A begin refused before it was sent (at most a check of the held attempt went first): the caller may keep
   // following the attempt it had.
@@ -693,13 +749,13 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       }
       if (renewalRun) await renewalRun.catch(() => {});
       if (!valid(true)) throw notStarted('Sign-in was not started. Connect again first.');
-      if (expires - now() < SIGNIN_LIFETIME) {
+      if (left() < SIGNIN_LIFETIME) {
         // Not enough session left for the whole attempt: renew once, now, before begin.
         renewalPermit = true; signinRenewing = true;
         let renewed = false;
         try { renewed = (await renew(true)) === true; }
         catch { renewed = false; } finally { renewalPermit = false; signinRenewing = false; }
-        if (!renewed || !valid(true) || expires - now() < SIGNIN_LIFETIME)
+        if (!renewed || !valid(true) || left() < SIGNIN_LIFETIME)
           throw notStarted('Sign-in was not started. The session could not be renewed first.');
       }
       signinLive = true; // live from the moment begin is sent; an unknown outcome keeps it held
@@ -800,6 +856,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       const state = snapshot().state;
       if (state === 'ready') return 'ready';
       if (accessRejected) return 'denied';
+      if (reconnectRequired && state === 'denied') return 'unavailable'; // our own lost renewal, not a refusal
       if (state === 'signed_out') return 'disconnected';
       return state === 'denied' && !binding ? 'not_connected' : state;
     },
