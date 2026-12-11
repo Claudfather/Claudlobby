@@ -829,6 +829,9 @@ class SetupEngine:
         a failed Launch), or the update record cannot be read; and when the team setup's tables hold a Launch
         reservation or a prepared request (``context``'s ``launch_reserved`` and ``request``), or cannot be
         read. ``approved`` alone, the normal guided state before Preview, still shows it.
+
+        Anything it cannot read hides the team on purpose (fails closed): a starter team drawn over a Launch
+        this cannot see would describe a team that may not be the one running.
         """
         from ..active_config import _snapshot_path, read_current_config
         from ..config_plan import PlanError

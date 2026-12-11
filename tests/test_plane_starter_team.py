@@ -164,8 +164,18 @@ def test_instructions_are_the_composed_text_with_the_goal_marked(world, bot):
     assert first.startswith(f"# {bot} —")
     assert f"Approved goal: {starter.GOAL_PLACEHOLDER}." in answer["text"] and "{{" not in answer["text"]
     # Composed where Launch would put the team: the fixed profile's project folder under this home (the
-    # lead's projects table names it).
-    assert (str(Path.home() / "claudfather-projects/first-team") in answer["text"]) == (bot == "lead")
+    # lead's projects table names it), written from ~ so the page never shows the account name.
+    assert ("~/claudfather-projects/first-team" in answer["text"]) == (bot == "lead")
+    assert str(Path.home()) not in answer["text"]
+
+
+def test_only_the_home_folder_itself_becomes_a_tilde(monkeypatch, tmp_path):
+    home = tmp_path / "chris"
+    monkeypatch.setenv("HOME", str(home))
+    text = f"{home}/a\n{home}\n({home}) {home}2/b {home}.old {home}-x"
+    assert starter._plain_home(text) == f"~/a\n~\n(~) {home}2/b {home}.old {home}-x"
+    monkeypatch.setenv("HOME", "/")
+    assert starter._plain_home("/a/b") == "/a/b"
 
 
 def test_the_lead_fits_with_room_to_spare(world):

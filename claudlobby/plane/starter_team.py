@@ -25,7 +25,7 @@ INSTRUCTIONS_MAX = 262144
 #: The most parts one bot's card shows; the rest are its routines.
 MAX_SHOWN = 8
 BOT = re.compile(r"[a-z][a-z0-9-]{0,39}")
-# One compose at a time, so repeated reads cannot pile up work on the computer.
+# One compose at a time, for both reads, so repeated reads cannot pile up work on the computer.
 _COMPOSE = threading.Lock()
 
 
@@ -133,6 +133,11 @@ def _shown(parts):
 
 def starter_team(root, package):
     """The answer's ``team``: who the starter team is and what each bot is for. Reads only."""
+    with _COMPOSE:
+        return _team(root, package)
+
+
+def _team(root, package):
     fleet, paths, revision = _load(root, package)
     check, managers = _checker(fleet, paths), fleet.manager_bots()
     manager = next((bot for bot in fleet.bots if bot in managers), None)
@@ -151,6 +156,14 @@ def starter_team(root, package):
             "members": members}
 
 
+def _plain_home(text):
+    """The owner's home folder written as ``~``: plainer to read, and it keeps the account name off the page."""
+    home = Path.home()
+    if len(home.parts) < 2:
+        return text
+    return re.sub(re.escape(str(home)) + r"(?=/|$|[^\w.-])", "~", text, flags=re.M)
+
+
 def starter_instructions(root, package, bot):
     """One starter bot's composed instructions, as this computer would compose them today. Reads only."""
     from ..composer import compose_claude_md
@@ -161,7 +174,7 @@ def starter_instructions(root, package, bot):
         fleet, paths, revision = _load(root, package)
         if bot not in fleet.bots:
             raise StarterRefused("starter_bot_unknown")
-        answer = {"version": 1, "bot": bot, "revision": revision, "text": compose_claude_md(fleet.bots[bot], fleet, paths)}
+        answer = {"version": 1, "bot": bot, "revision": revision, "text": _plain_home(compose_claude_md(fleet.bots[bot], fleet, paths))}
     if len(body_bytes(answer)) > INSTRUCTIONS_MAX:
         return {"version": 1, "bot": bot, "revision": revision, "too_long": True}
     return answer

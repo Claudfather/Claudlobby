@@ -16,7 +16,7 @@ export const TEAM_TEXT = Object.freeze({
   canSummary:'What your team can do', can:'What your team can do:',   // S3
   asks:'It’s told to ask you before:',                                // S4
   equipped:'Equipped with',
-  read:'Read its full instructions (long)', back:'Back to your team', show:'Show', tryAgain:'Try again',
+  read:'Read its full instructions', back:'Back to your team', show:'Show', tryAgain:'Try again',
   lapsed:'Not connected. Connect again to refresh your team.',        // S13
   ended:'Your connection to this computer ended. Connect again to see these instructions.', // S10a
   tooLong:'These instructions are too long to show here.',            // S10b

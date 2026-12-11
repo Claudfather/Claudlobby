@@ -6388,7 +6388,7 @@ test('Meet your team sits directly above Sign in to Claude once the approval is 
   for(const title of ['You','Lead','Engineer','Reviewer'])assert.ok(seen.includes(title),title);
   // Compact: on a phone, Sign in to Claude and its button stay within about a screen below the top of this step.
   assert.ok(seen.length<=18,String(seen.length));
-  for(const hidden of ['Change files in your project folder.','Runs on Claude Opus','Works on its own branch.','Read its full instructions (long)'])
+  for(const hidden of ['Change files in your project folder.','Runs on Claude Opus','Works on its own branch.','Read its full instructions'])
     assert.equal(seen.includes(hidden),false,hidden);
   const signin=descendants(t.panel).find(n=>n.tagName==='LI'&&n.dataset.step==='signin');
   assert.equal(t.step().parentNode.children[t.step().parentNode.children.indexOf(t.step())+1],signin);

@@ -589,10 +589,11 @@ client refuses them and so does the browser carrier's read-only list.
   the id matching `^[a-z][a-z0-9-]{0,39}$` (`setup-instructions`). It answers
   `{"version":1,"bot":…,"revision":…,"text":…}`, the bot's composed `CLAUDE.md`
   as this computer would compose it today, with the goal written as "the first
-  goal you give your team". It is refused (403) where the team read says `null`
-  or the bot is not a starter member. An answer whose serialized body would pass
-  256 KiB says `"too_long":true` instead of carrying the text. Composing is
-  serialised, one at a time. Every hop admits this one answer up to 512 KiB with
+  goal you give your team" and the owner's home folder written as `~`, so the
+  page never shows the account name. It is refused (403) where the team read says
+  `null` or the bot is not a starter member. An answer whose serialized body would
+  pass 256 KiB says `"too_long":true` instead of carrying the text. Composing is
+  serialised, one at a time, for both reads. Every hop admits this one answer up to 512 KiB with
   a 45 s wait (the view client, the iframe transport, the website's parent port
   and its carrier); every other setup answer keeps 128 KiB.
 

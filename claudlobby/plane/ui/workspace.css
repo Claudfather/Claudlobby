@@ -1122,7 +1122,8 @@ textarea.setup-input { min-height:96px; resize:vertical; }
    borders. Nothing here looks running: no presence dots and no status colours, and every card says "Not started" in
    words. Existing colour names only, so a later skin restyles it with the rest. */
 .team-chart { display:grid; gap:10px; min-width:0; color:var(--ink); font-size:13px; line-height:1.5; }
-.team-chart[hidden], .team-chart [hidden] { display:none !important; }
+/* Two selectors' worth of weight, after every chart rule: enough to beat each one's display without !important. */
+.team-chart[hidden], .team-chart [hidden] { display:none; }
 .team-chart p { margin:0; }
 .team-chart-banner { display:grid; gap:2px; }
 .team-chart-banner-line { color:var(--dim); }
