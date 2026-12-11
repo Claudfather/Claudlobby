@@ -2,7 +2,8 @@
 # Fleet-level log rotation — discovers and rotates all bot logs.
 #
 # Walks runtime/bots/<bot>/ for each fleet and rotates the *.log and *.jsonl
-# files at each bot's root and in its logs/, plus the host's state/logs/.
+# files at each bot's root and in its logs/, plus the host's state/logs/ and
+# the check-in beat's logs/manager-checkin.log.
 #
 # Usage:
 #   log-rotate-fleet.sh [--keep N] [--fleet <name>] [<name>]
@@ -46,7 +47,10 @@ fi
 LOGS=()
 
 # Host operation logs live in the data plane, never in immutable package code.
-for f in "$CLAUDLOBBY_ROOT"/state/logs/*.log "$CLAUDLOBBY_ROOT"/state/logs/*.jsonl; do
+# The check-in beat writes one line a tick to logs/manager-checkin.log at the
+# root, which is rotated with them.
+for f in "$CLAUDLOBBY_ROOT"/state/logs/*.log "$CLAUDLOBBY_ROOT"/state/logs/*.jsonl \
+         "$CLAUDLOBBY_ROOT"/logs/manager-checkin.log; do
     [ -f "$f" ] && LOGS+=("$f")
 done
 

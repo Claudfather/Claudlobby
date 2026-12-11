@@ -2,13 +2,14 @@
 # manager-checkin.sh -- the check-in beat. The composed `<prefix>.manager-checkin`
 # FLEET timer execs this; the fleet arrives as $1 from the generated unit.
 #
-# Usage: manager-checkin.sh <fleet> [--min-gap-s N]
+# Usage: manager-checkin.sh <fleet> [--min-gap-s N] [--max-quiet-s N]
 #   rc 0 always, on every operating path (spec section 14) -- a manager it chose
 #   not to wake is not a failure. rc 2 is the ONE refusal: a malformed call.
 #
 # ARMING is enrollment, not a flag: `defaults.jobs.manager-checkin.enroll: true`
 # in fleet.yaml, then host update apply FULL_COMMIT_SHA. The PER-BOT gate is the
-# composed `checkin` skill symlink -- that excludes a worker and an
+# composed `checkin` skill (a copy, its SKILL.md translated for the bot's
+# agent CLI, #3312) -- that excludes a worker and an
 # opted-out manager outright (bot_is_manager is false for the worker; the
 # opted-out manager was never equipped). A coordinator is excluded only by
 # NOT being equipped by default -- one that hand-declares checkin is
@@ -18,6 +19,15 @@
 # report addressed to the manager that it has not acknowledged, recorded after
 # its newest check-in, whose one notice has no receipt, brings the beat early.
 # See ck_early.
+#
+# A QUIET FLEET COSTS NO MODEL CALL: once the gap has passed, the beat asks the
+# Plane whether anything the check-in reads has changed since the manager's
+# last beat, and skips without sending /checkin when nothing has. A full
+# check-in still runs once the newest beat is --max-quiet-s old
+# (CHECKIN_MAX_QUIET_S, default 21600 = 6 h), because the GitHub backlog and
+# Claudron are read only by the check-in itself. A read that cannot answer
+# fires. An early beat (above) never asks: its unseen report is the change.
+# 0 turns the skip off. See ck_unchanged.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,6 +38,7 @@ install_error_trap ""
 FLEET="${1:-${CLAUDLOBBY_FLEET:-}}"
 [ $# -gt 0 ] && shift
 MIN_GAP_S="${CHECKIN_MIN_GAP_S:-2700}"
+MAX_QUIET_S="${CHECKIN_MAX_QUIET_S:-21600}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --min-gap-s)
@@ -35,11 +46,16 @@ while [ $# -gt 0 ]; do
                 printf 'manager-checkin: --min-gap-s needs a value\n' >&2; exit 2
             fi
             MIN_GAP_S="$2"; shift 2 ;;
+        --max-quiet-s)
+            if [ -z "${2:-}" ]; then
+                printf 'manager-checkin: --max-quiet-s needs a value\n' >&2; exit 2
+            fi
+            MAX_QUIET_S="$2"; shift 2 ;;
         *) printf 'manager-checkin: unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
 done
 if [ -z "$FLEET" ]; then
-    printf 'manager-checkin: no fleet named (usage: manager-checkin.sh <fleet> [--min-gap-s N])\n' >&2
+    printf 'manager-checkin: no fleet named (usage: manager-checkin.sh <fleet> [--min-gap-s N] [--max-quiet-s N])\n' >&2
     exit 2
 fi
 # Anchor every plane emission on THIS run's fleet, never a bot session's
@@ -50,6 +66,9 @@ fi
 export FLEET_NAME="$FLEET" CLAUDLOBBY_FLEET="$FLEET"
 case "$MIN_GAP_S" in ''|*[!0-9]*)
     printf 'manager-checkin: --min-gap-s takes whole seconds, got: %s\n' "$MIN_GAP_S" >&2; exit 2 ;;
+esac
+case "$MAX_QUIET_S" in ''|*[!0-9]*)
+    printf 'manager-checkin: --max-quiet-s takes whole seconds, got: %s\n' "$MAX_QUIET_S" >&2; exit 2 ;;
 esac
 
 ROOT="${CLAUDLOBBY_ROOT:-$(cd "$LIB_DIR/.." && pwd)}"
@@ -151,7 +170,66 @@ ck_early() {
     return 1
 }
 
+# ck_unchanged <bot_id> -- rc 0 when nothing this manager's check-in reads has
+# changed since its last beat, so this beat may skip the model call.
+# plane-lookup.py --checkin-quiet answers `unchanged <trigger_at> <checkin_id>`
+# only when the newest checkin_triggered is younger than MAX_QUIET_S, the
+# manager recorded a checkin_decision after it, and no task, assignment, task
+# or workstream event, critical alert, or message the manager did not send
+# was ingested after that beat. Every other answer fires, and so does a read
+# that cannot answer: a skip on a guess could hide a change for hours, while
+# a fire costs only the call this gate saves. CK_QUIET_AT and CK_QUIET_CK name
+# the beat and the decision a skip rests on; CK_GATE_NOTE says why a beat fires.
+ck_unchanged() {
+    local verdict="" f2="" f3="" rc
+    CK_QUIET_AT="" CK_QUIET_CK="" CK_GATE_NOTE=""
+    if python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --checkin-quiet \
+            --fleet "$FLEET" --bot "$1" --max-quiet-s "$MAX_QUIET_S" > "$QUIET" 2>> "$LOG"; then
+        IFS="$(printf '\t')" read -r verdict f2 f3 < "$QUIET" || true
+        case "$verdict" in
+            unchanged)
+                if [ -n "$f2" ]; then
+                    CK_QUIET_AT="$f2" CK_QUIET_CK="${f3:--}"
+                    return 0
+                fi
+                CK_GATE_NOTE="the read for changes named no beat to rest on, so the beat fires" ;;
+            changed)
+                case "$f2" in
+                    no_trigger) CK_GATE_NOTE="no earlier beat is recorded" ;;
+                    ceiling) CK_GATE_NOTE="the last beat is ${f3:-?} old, at or past the ${MAX_QUIET_S}s ceiling" ;;
+                    unrecorded) CK_GATE_NOTE="the last beat has no check-in decision recorded after it" ;;
+                    *) CK_GATE_NOTE="changed since the last beat: ${f2:-?} (${f3:-?})" ;;
+                esac ;;
+            *) CK_GATE_NOTE="the read for changes gave no verdict, so the beat fires" ;;
+        esac
+        return 1
+    else
+        rc=$?
+    fi
+    CK_GATE_NOTE="the read for changes could not answer (rc $rc), so the beat fires"
+    return 1
+}
+
+# ck_skip_unchanged <bot_dir> <bot_id> -- the log line every quiet beat writes,
+# and its checkin_skipped row at most once a gap: one row a window says the
+# beat is alive and why it is quiet, where a row every tick would say it 96
+# times a day. A window read that fails records the row.
+ck_skip_unchanged() {
+    echo "$TS SKIP $FLEET/$2 -- unchanged since the beat at $CK_QUIET_AT (check-in $CK_QUIET_CK): no new or changed tasks, assignments, reports, requests or messages; a full check-in still runs once that beat is ${MAX_QUIET_S}s old" >> "$LOG"
+    if python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
+            --fleet "$FLEET" --bot "$2" --type checkin_skipped \
+            --since "$SINCE" > "$QUIET" 2>> "$LOG" \
+            && grep -qF '"reason":"unchanged"' "$QUIET"; then
+        return 0
+    fi
+    emit_fleet_event checkin_skipped manager-checkin \
+        "$(printf '{"bot":"%s","reason":"unchanged","since":"%s","checkin_id":"%s","max_quiet_s":%s}' \
+            "$(json_escape "$2")" "$(json_escape "$CK_QUIET_AT")" "$(json_escape "$CK_QUIET_CK")" \
+            "$MAX_QUIET_S")" "$1" "$2"
+}
+
 ROSTER="$(safe_mktemp)"; BAD="$(safe_mktemp)"; HITS="$(safe_mktemp)"; EARLY="$(safe_mktemp)"
+QUIET="$(safe_mktemp)"
 # Form D, both calls: rc 1 here means SOME manifest was bad, and the good rows
 # still printed -- a disclosure, never a reason to stop. A substitution would
 # fire the ERR trap and record a critical row for a normal outcome.
@@ -219,6 +297,15 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
         echo "$unreachable_msg" >&2
         continue
     fi
+    # THE QUIET GATE: a beat outside the gap asks whether anything changed
+    # since the last one. An early beat never asks (its unseen report is the
+    # change), and MAX_QUIET_S 0 turns the gate off.
+    CK_GATE_NOTE=""
+    if [ -z "$CK_EARLY" ] && [ "$MAX_QUIET_S" -gt 0 ]; then
+        if ck_unchanged "$bot_id"; then
+            ck_skip_unchanged "$bot_dir" "$bot_id"; continue
+        fi
+    fi
     if bot_is_busy "$socket" "$bot" "$bot_dir"; then # re-check: the plane read sat between the gate and the send
         ck_skip "$bot_dir" "$bot_id" busy "mid-turn"; continue
     fi
@@ -226,6 +313,7 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
         if [ -n "$CK_EARLY" ]; then
             echo "$TS DISPATCH $FLEET/$bot_id -- /checkin sent early, inside the ${MIN_GAP_S}s gap: the notice of report $CK_EARLY has no receipt ($CK_EARLY_N unacknowledged report(s) since the last check-in)" >> "$LOG"
         else
+            [ -z "$CK_GATE_NOTE" ] || echo "$TS FIRE $FLEET/$bot_id -- $CK_GATE_NOTE" >> "$LOG"
             echo "$TS DISPATCH $FLEET/$bot_id -- /checkin sent" >> "$LOG"
         fi
         emit_fleet_event checkin_triggered manager-checkin \

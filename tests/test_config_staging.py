@@ -608,3 +608,41 @@ def test_a_team_plan_renders_the_same_with_the_computer_named(staging_case):
     other = replace(case.package, source_revision="b" * 40)
     with pytest.raises(PlanError):
         config_staging.render_git_configuration([case.paths], revision="b" * 40, root=case.root, package=other)
+
+
+@pytest.mark.parametrize("model,installed", [(None, "sonnet"), ("opus", "sonnet"), ("haiku", "haiku")])
+def test_the_staged_checkin_copy_is_translated_for_claude_and_never_forces_a_bot_up(
+        staging_case, model, installed):
+    """Managed Git delivery copies skills into each bot: the check-in copy turns
+    the library's `model_tier: light` and `context: fork` into the Claude Code
+    fields, on the bot's own model when that is cheaper. A skill without the
+    neutral keys keeps its bytes."""
+    from claudlobby.loader import parse_frontmatter
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    text = manifest.read_text().replace("skills: [stage-skill]", "skills: [stage-skill, checkin]")
+    if model:
+        text = text.replace("      skills: [stage-skill, checkin]\n",
+                            f"      skills: [stage-skill, checkin]\n      model: {model}\n")
+    manifest.write_text(text)
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    staged = _files(plan, _skills_copy(case, plan))
+    library = (case.package.library / "skills/checkin/SKILL.md").read_bytes()
+    fm, _body = parse_frontmatter(staged["checkin/SKILL.md"].decode())
+    assert (fm["model"], fm["context"], fm["background"]) == (installed, "fork", False)
+    assert "model_tier" not in fm
+    written = f"model: {installed}\ncontext: fork\nbackground: false\n".encode()
+    assert staged["checkin/SKILL.md"].replace(written, b"model_tier: light\ncontext: fork\n", 1) == library
+    assert staged["stage-skill/SKILL.md"] == (case.root / "library/skills/stage-skill/SKILL.md").read_bytes()
+    settings = json.loads(plan.content(_changes(plan)[case.paths.bot_runtime("primary-worker")
+                                                    / ".claude/settings.local.json"]))
+    # the grants still compose into the session's allow rules, which a fork inherits
+    assert "Bash(claudlobby --json --fleet * checkin record *)" in settings["permissions"]["allow"]
+
+
+def test_a_skill_tier_the_install_cannot_translate_refuses_the_plan(staging_case):
+    case = staging_case
+    _write(case.root / "library/skills/stage-skill/SKILL.md",
+           "---\nname: stage-skill\nmodel_tier: heavy\n---\n# Stage skill\n")
+    with pytest.raises(PlanError, match="skill 'stage-skill': model_tier 'heavy'"):
+        config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)

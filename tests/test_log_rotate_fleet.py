@@ -1,6 +1,6 @@
 """Regression coverage for claudlobby/_runtime_scripts/log-rotate-fleet.sh: it
 rotates the logs the framework's own jobs write (each bot's root and logs/,
-the host's state/logs/), and nothing under a bot's data/, which holds the
+the host's state/logs/, the check-in beat's log), and nothing under a bot's data/, which holds the
 bot's own files. The weekly data-sweep.sh purges no log there by name either,
 so a file under data/ is neither cut nor deleted by its name (#3165)."""
 
@@ -25,6 +25,8 @@ def _fleet_root(tmp_path):
     root = tmp_path / "root"
     (root / "state" / "logs").mkdir(parents=True)
     (root / "state" / "logs" / "bot-sweep-cron.log").write_text("line\n" * 600)
+    (root / "logs").mkdir()
+    (root / "logs" / "manager-checkin.log").write_text("line\n" * 600)
     bot = root / "local" / "f" / "runtime" / "bots" / "b1"
     (bot / "logs").mkdir(parents=True)
     (bot / "data").mkdir()
@@ -85,6 +87,7 @@ class TestLogRotateFleet:
         assert _lines(bot / "keepalive.log") == 100
         assert _lines(bot / "logs" / "session.log") == 100
         assert _lines(root / "state" / "logs" / "bot-sweep-cron.log") == 100
+        assert _lines(root / "logs" / "manager-checkin.log") == 100  # one line a beat
 
     @pytest.mark.parametrize("name", DROPPED_DATA_NAMES)
     def test_a_data_file_by_a_dropped_name_is_neither_rotated_nor_swept(self, tmp_path, name):

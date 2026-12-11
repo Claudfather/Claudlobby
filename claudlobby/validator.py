@@ -1067,6 +1067,16 @@ def _validate_bots(
                 report, bot_name, "skill", name, grants, allow_side=True
             )
             report.errors.extend(_inert_path_errors(bot_name, "skill", name, grants))
+        # A skill's neutral model_tier/context (#3312): a value the install
+        # could not translate for this bot stops validate before it stops the
+        # install.
+        from .composer import resolve_skill_sources, translated_skill_md
+
+        for leaf, source in resolve_skill_sources(paths, effective_skills, lambda _m: None).items():
+            try:
+                translated_skill_md(source, bot, leaf)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                report.errors.append(f"bot '{bot_name}': {exc}")
         # ask_grants and deny_grants (#2476). The reader refuses a list that would
         # not compose as written, naming its source, and compose_settings_local
         # above meets the same refusal, so each is reported once. A list that reads

@@ -755,10 +755,12 @@ def test_the_arm_records_the_skill_symlink_and_the_grant(leaf_manager_compose):
     the symlink and `SURFACES["permissions"].content_keys` records its
     `tool_grants` landing in `permissions.allow`."""
     baseline, leaf = leaf_manager_compose
+    # A copy since #3312 (its SKILL.md is translated for the agent CLI), which
+    # the artifact list records as a directory, not a symlink.
     leaf_skills = leaf.types["skills"].composed_artifacts
-    assert any(s.split(" -> ", 1)[0] == ".claude/skills/checkin" for s in leaf_skills)
+    assert ".claude/skills/checkin/" in leaf_skills, leaf_skills
     baseline_skills = baseline.types["skills"].composed_artifacts
-    assert not any(s.split(" -> ", 1)[0] == ".claude/skills/checkin" for s in baseline_skills)
+    assert not any(s.split(" -> ", 1)[0].rstrip("/") == ".claude/skills/checkin" for s in baseline_skills)
 
     leaf_grants = leaf.types["permissions"].composed_content or []
     assert any("checkin record" in g for g in leaf_grants)
@@ -778,7 +780,13 @@ def test_the_recorded_skill_symlink_target_is_scrubbed(leaf_manager_compose):
     and scrubbing it is exactly what `scrub(entry, root)` is for."""
     _, leaf = leaf_manager_compose
     leaf_skills = leaf.types["skills"].composed_artifacts
-    checkin_entry = next(s for s in leaf_skills if s.startswith(".claude/skills/checkin"))
-    assert checkin_entry == ".claude/skills/checkin -> $INSTALLATION/src/library/skills/checkin", (
-        f"symlink target was not scrubbed: {checkin_entry!r}"
-    )
+    # checkin is a translated copy since #3312; every skill still linked
+    # records its scrubbed target.
+    linked = [s for s in leaf_skills if " -> " in s]
+    assert linked, leaf_skills
+    for entry in linked:
+        name, target = entry.split(" -> ", 1)
+        assert (target.startswith("$INSTALLATION/src/library/skills/")
+                and target.endswith("/" + name.rsplit("/", 1)[-1])), (
+            f"symlink target was not scrubbed: {entry!r}"
+        )

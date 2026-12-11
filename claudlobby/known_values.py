@@ -90,6 +90,45 @@ KNOWN_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "ma
 # launching a codex bot is the execution-adapter companion's (#2149, F11).
 KNOWN_AGENT_CLIS: frozenset[str] = frozenset({"claude", "codex"})
 
+# ── Library model tiers (#3312) ──────────────────────────────────
+# A library skill says how heavy a step is, never which vendor model runs it:
+# `model_tier:` light | strong and `context:` inline | fork in its SKILL.md
+# frontmatter. composer.skill_text_for_bot translates both per bot `agent_cli`
+# into the bot's installed copy. This table is the ONE place a tier names a
+# model, so a model rename never touches library/; why it is shaped this way
+# (what each agent CLI can read) is in issue #3312.
+LIBRARY_MODEL_TIERS: tuple[str, ...] = ("light", "strong")
+LIBRARY_SKILL_CONTEXTS: tuple[str, ...] = ("inline", "fork")
+MODEL_TIER_TRANSLATIONS = MappingProxyType(
+    {
+        # Claude Code skill frontmatter: `model`, plus `context: fork` and
+        # `background: false` for a fork (code.claude.com/docs/en/skills, read
+        # 2026-12-11). `strong` writes no `model`: the bot's own model runs it.
+        # `families` ranks models cheapest first, for the ceiling: a tier never
+        # moves a bot to a costlier family than its own `model`.
+        "claude": MappingProxyType(
+            {
+                "active": True,
+                "models": MappingProxyType({"light": "sonnet", "strong": None}),
+                "families": ("haiku", "sonnet", "opus", "fable"),
+            }
+        ),
+        # Declared, inactive: core composes no Codex bot yet (#2149), so nothing
+        # reads this row. A Codex SKILL.md has no model or context field; per #3312
+        # the tier will reach Codex as a `.codex/agents/<skill>.toml` `model`, or as
+        # a separate `codex exec -m <id>` run for a step that must be pinned. The
+        # id is from learn.chatgpt.com/docs/models (read 2026-12-11; Codex ids
+        # change often, so check it when the adapter lands).
+        "codex": MappingProxyType(
+            {
+                "active": False,
+                "models": MappingProxyType({"light": "gpt-6.2-sol", "strong": None}),
+                "families": (),
+            }
+        ),
+    }
+)
+
 # ── Hook events ──────────────────────────────────────────────────
 # The full authoritative Claude Code hook-event set. Unknown event = silently
 # ignored hook, so this must stay COMPLETE — a missing name false-warns a valid
