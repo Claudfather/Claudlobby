@@ -1045,6 +1045,16 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
     assert acquired["reach"] == "open" and _record(rs)["reach"] == "open"
 
 
+def test_a_script_without_a_page_cannot_claim_a_host_allowance(rs):
+    marker = rs.tmp / "ran"
+    r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "https://assets.example",
+                 "--", "sh", "-c", 'touch "$1"', "sh", str(marker))
+    assert r.returncode == EX_REFUSED, r.stderr
+    assert not marker.exists()
+    assert _refused_at(rs) == ["page"] and not _of(rs, "heavy_slot_acquired")
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+
+
 def test_allow_host_is_for_a_render(rs):
     r = _wrapper(rs, "run", "--allow-host", "example.net", "--", "pytest", "-q")
     assert r.returncode == EX_REFUSED and "--allow-host is for a render" in r.stderr, r.stderr
