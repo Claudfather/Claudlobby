@@ -148,17 +148,61 @@ sync_one_vault() {
         detail="claudron sync produced no envelope (rc=$rc)"
     fi
 
+    # 3. What a successful sync said beyond ok. From Claudron 0.11.0 a sync that
+    #    succeeded can leave changes uncommitted (left_behind_count) or have a
+    #    commit that did not take (commit_error), both with ok true and exit 0,
+    #    because neither is in data.detail. That reads as a WARNING: neither OK
+    #    nor the failure path. ok and the alert are left unchanged, because
+    #    whether a warning pages is for #1741 and #2268. Only counts reach the
+    #    log, never a file name: left_behind lists files, and commit_error names
+    #    the files it could not commit, as git's message in it can (#3308).
+    local result=failed warning=""
+    if [ "$ok" = "1" ]; then
+        result=ok
+        local parts="" lb_count="" commit_err="" not_committed=""
+        lb_count="$(_envelope_field "$out" "data.left_behind_count" "")"
+        case "$lb_count" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$lb_count" -gt 0 ]; then
+                    parts="$lb_count file(s) left behind, not committed"
+                fi
+                ;;
+        esac
+        commit_err="$(_envelope_field "$out" "data.commit_error" "")"
+        if [ -n "$commit_err" ]; then
+            # None of its text is logged, only the count it states: the engine
+            # writes "; N staged file(s) ..." or "; N opted-in file(s) ...".
+            commit_err="${commit_err%%$'\n'*}"
+            not_committed="$(printf '%s\n' "$commit_err" \
+                | sed -nE 's/^.*; ([0-9]+) (staged|opted-in) file\(s\) .*$/\1/p')"
+            case "$not_committed" in
+                ''|*[!0-9]*) not_committed="" ;;
+            esac
+            parts="${parts:+$parts; }commit failed${not_committed:+, $not_committed file(s) not committed}"
+        fi
+        if [ -n "$parts" ]; then
+            warning="$parts; see 'claudron sync --check --vault $vault'"
+            result=warning
+        fi
+    fi
+
     samples="$(_sample "$alias" "vault.sync_ok" "$ok")"
+    samples="$samples,$(_sample "$alias" "vault.sync_result" "\"$result\"")"
     samples="$samples,$(_sample "$alias" "vault.state" "\"$(json_escape "$state")\"")"
+    # The counts come from the --check output (taken before the sync)
+    # because the run result never carries them (#3308).
     local f
-    for f in ahead behind uncommitted; do
-        local v; v="$(_envelope_field "${out:-{\}}" "data.$f" "")"
-        case "$v" in ''|*[!0-9]*) ;; *) samples="$samples,$(_sample "$alias" "vault.$f" "$v")" ;; esac
-    done
+    if [ "$chk_rc" -eq 0 ] && [ -n "$chk_out" ]; then
+        for f in ahead behind uncommitted; do
+            local v; v="$(_envelope_field "$chk_out" "data.$f" "")"
+            case "$v" in ''|*[!0-9]*) ;; *) samples="$samples,$(_sample "$alias" "vault.$f" "$v")" ;; esac
+        done
+    fi
     printf '{"events":[%s]}' "$samples" | plane_emit_events vault-sync \
         || _log "$alias: samples NOT recorded (the sync itself is unaffected)"
 
-    _log "$alias: ok=$ok state=$state ${detail:+detail=$detail}"
+    _log "$alias: ok=$ok result=$result state=$state ${warning:+warning=$warning }${detail:+detail=$detail}"
     _alert_on_state_change "$vault" "$alias" "$ok" "$state" "$detail"
 }
 
