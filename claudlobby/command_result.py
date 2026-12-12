@@ -23,6 +23,7 @@ _EXITS = {"internal_error": 1, "selection_defect": 1, "invalid_argument": 2, "no
           "receipt_unobservable": 9, "receipt_mismatch": 10, "recording_degraded": 11}
 _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", "status"): "host.status",
            ("host", "list"): "host.list", ("host", "spec"): "host.spec",
+           ("host", "add"): "host.add", ("host", "operator-stdio"): "host.operator-stdio",
            ("library", "list"): "library.list", ("library", "create"): "library.create",
            ("host", "env", "tiers"): "host.env.tiers", ("host", "cache", "warm"): "host.cache.warm",
            ("host", "job", "list"): "host.job.list", ("host", "job", "show"): "host.job.show",
@@ -210,10 +211,10 @@ def _command_from_argv(tokens: list[str]) -> str | None:
     index = 0
     while index < len(tokens):
         token = tokens[index]
-        if token in ("--root", "--fleet"):
+        if token in ("--root", "--fleet", "--host"):
             index += 2
             continue
-        if token.startswith(("--root=", "--fleet=")) or token in (
+        if token.startswith(("--root=", "--fleet=", "--host=")) or token in (
                 "--seed", "-v", "--verbose", "--json"):
             index += 1
             continue
@@ -227,6 +228,15 @@ def _command_from_argv(tokens: list[str]) -> str | None:
 
 _PUBLIC.update({("host", "owner", action): "host.owner." + action
                 for action in ("allow-setup", "setup-status", "revoke-setup")})
+
+class SingleSelector(argparse.Action):
+    """An explicit destination must be unambiguous, even with equals syntax."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None or not values.strip():
+            parser.error("specify each destination selector once")
+        setattr(namespace, self.dest, values)
+
 
 class ResultArgumentParser(argparse.ArgumentParser):
     """Structured syntax errors for migrated routes, argparse behavior elsewhere."""

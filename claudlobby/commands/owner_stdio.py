@@ -17,6 +17,8 @@ import signal
 from contextlib import contextmanager
 from uuid import uuid4
 
+from ..stdio_json import unique_object, wire
+
 FRAME_BYTES = 16384
 OUTPUT_BYTES = 32768
 MAX_FRAMES = 128
@@ -65,20 +67,6 @@ def _deferred_stops(stopped):
             signal.signal(sig, handler)
 
 
-def _wire(value):
-    return (json.dumps(value, sort_keys=True, separators=(",", ":"),
-                       ensure_ascii=True, allow_nan=False) + "\n").encode("ascii")
-
-
-def _unique(pairs):
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise ValueError
-        value[key] = item
-    return value
-
-
 class OwnerStdio:
     """One process-local session, one outstanding immutable proposal at a time."""
     def __init__(self, incoming, outgoing):
@@ -100,7 +88,7 @@ class OwnerStdio:
         if kind not in {"hello", "proposal", "state", "result", "error"}:
             raise ValueError("unknown owner frame")
         self._output_seq += 1
-        raw = _wire({**body, "version": 1, "type": kind, "seq": self._output_seq,
+        raw = wire({**body, "version": 1, "type": kind, "seq": self._output_seq,
                      "session_id": self.session_id})
         self._output_bytes += len(raw)
         if (len(raw) > OUTPUT_BYTES or self._output_bytes > TOTAL_BYTES
@@ -149,7 +137,7 @@ class OwnerStdio:
             if (len(raw) + 1 > FRAME_BYTES or self._input_bytes > TOTAL_BYTES
                     or any(c < 32 or c > 126 for c in raw)):
                 raise StdioRefused()
-            value = json.loads(raw, object_pairs_hook=_unique,
+            value = json.loads(raw, object_pairs_hook=unique_object,
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             kind = value.get("type") if isinstance(value, dict) else None
             fields = _BASE | _FIELDS.get(kind, set()) | self._extra.get(kind, set())
@@ -163,7 +151,7 @@ class OwnerStdio:
                 fields |= {"actor_alias"}
             if kind == "start" and "update_record" in self._extra.get("start", ()) and "link_claude" in value:
                 fields |= {"link_claude"}  # The computer run's link intent: sent only when true.
-            if (kind not in _FIELDS or set(value) != fields or _wire(value) != raw + b"\n"
+            if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
                     or value["seq"] > MAX_FRAMES or value["session_id"] != self.session_id):
@@ -275,7 +263,7 @@ class OwnerStdio:
         if expiry <= time.time():
             raise StdioRefused("expired")
         proposal = {"action": action, "scope": scope, "expires_at": expiry}
-        digest = hashlib.sha256(_wire(proposal).rstrip(b"\n")).hexdigest()
+        digest = hashlib.sha256(wire(proposal).rstrip(b"\n")).hexdigest()
         identifier = uuid4().hex
         self._pending = action
         # The team card with the messages mark: its answer carries the name the team will see.

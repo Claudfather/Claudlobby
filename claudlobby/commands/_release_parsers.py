@@ -3,7 +3,7 @@
 from importlib import import_module
 
 from . import lazy
-from ..command_result import execute
+from ..command_result import SingleSelector, execute
 
 
 def _dispatch(args):
@@ -143,6 +143,13 @@ def register_release_subparsers(sub):
     register_host_repos(hosts)
     from ._host_owner_parsers import register_host_owner
     register_host_owner(hosts)
+    add = _route(hosts, "add", "host.add", "Review an SSH account and bind its installation to one host label")
+    add.add_argument("label", metavar="HOST")
+    add.add_argument("--ssh", action=SingleSelector, metavar="ALIAS", help="SSH alias or DNS name (default: host label)")
+    add.add_argument("--cli", action=SingleSelector, metavar="PATH", help="Absolute path to the stable launcher on the destination")
+    add.set_defaults(func=lazy("..remote_operator"))
+    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
+    adapter.set_defaults(func=lazy(".operator_stdio"))
     spec = _route(hosts, "spec", "host.spec",
                   "Read this host's facts, each with its source, and what its OS can enforce; changes nothing")
     spec.set_defaults(func=_dispatch_host_spec)

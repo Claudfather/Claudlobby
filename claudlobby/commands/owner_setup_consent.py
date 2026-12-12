@@ -16,7 +16,8 @@ import sys
 
 from ..bootstrap import trusted_system_python
 from ..plane.owner_consent import TrustedWorkspacePresenter
-from .owner_stdio import StdioRefused, _unique
+from ..stdio_json import unique_object
+from .owner_stdio import StdioRefused
 
 #: The typed guide's folders under the team account's home: its own family (installation, data, Claude
 #: profile). The first team's project folder is ``first_team_source()``'s (plane/starter_team.py), whose
@@ -119,7 +120,7 @@ class FixedOwnerProfile:
                         or self.runtime.account != self.account_name or self.runtime.home != self.home
                         or Path(sys.executable).resolve() != self.runtime.python):
                     raise StdioRefused("installation_changed")
-            receipt = json.loads(_private_file(self.install / "preparation.json", read=True), object_pairs_hook=_unique)
+            receipt = json.loads(_private_file(self.install / "preparation.json", read=True), object_pairs_hook=unique_object)
             fields = {"schema", "purpose", "installation", "data_root", "remote", "ref", "interpreter", "interpreter_sha256"}
             if (set(receipt) != fields | {"revision", "lock_sha256", "environment_owned", "complete"}
                     or type(receipt["schema"]) is not int or receipt["schema"] != 1
