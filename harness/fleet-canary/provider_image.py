@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
 
+from backend import stream_digest
+
 
 def darwin_image(pid):
-    # proc_pidpath identifies the main executable. Its pathname can have been
-    # replaced since launch, so also require its device and inode in the
-    # process's mapped text files before trusting bytes read through that name.
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
     path = ctypes.create_string_buffer(4096)
     if libproc.proc_pidpath(pid, path, len(path)) <= 0:
@@ -23,15 +21,13 @@ def darwin_image(pid):
 
 
 def mapped_on_darwin(pid, info):
-    fields = subprocess.check_output(
+    # The fields requested here contain only numeric IDs and the descriptor name.
+    owner, *files = subprocess.check_output(
         ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "txt", "-FpfiD"],
         text=True, stderr=subprocess.DEVNULL, timeout=10,
-    ).splitlines()
-    if not fields or fields[0] != f"p{pid}":
-        return False
-    # These fields contain only numeric IDs and the descriptor name.
-    entries = "\n".join(fields[1:]).split("ftxt\n")[1:]
-    return any({f"D{info.st_dev:#x}", f"i{info.st_ino}"} <= set(entry.splitlines()) for entry in entries)
+    ).split("ftxt\n")
+    expected = {f"D{info.st_dev:#x}", f"i{info.st_ino}"}
+    return owner == f"p{pid}\n" and any(expected <= set(entry.splitlines()) for entry in files)
 
 
 def provider_sha256(pid):
@@ -45,15 +41,16 @@ def provider_sha256(pid):
         before = os.fstat(executable.fileno())
         if not stat.S_ISREG(before.st_mode):
             raise ValueError("expected a regular provider executable")
-        digest = hashlib.sha256()
-        for block in iter(lambda: executable.read(1024 * 1024), b""):
-            digest.update(block)
+        digest = stream_digest(executable)
         after = os.fstat(executable.fileno())
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                 after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             raise ValueError("provider executable changed during measurement")
+        # proc_pidpath identifies the main executable. Its pathname can have been
+        # replaced since launch, so also require its device and inode in the
+        # process's mapped text files before trusting bytes read through that name.
         if sys.platform == "darwin" and (darwin_image(pid) != image or not mapped_on_darwin(pid, after)):
             raise ValueError("provider executable differs from its mapped file")
         if not os.path.samestat(after, image.stat()):
             raise ValueError("provider executable changed during measurement")
-    return digest.hexdigest()
+    return digest
