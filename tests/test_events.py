@@ -294,22 +294,28 @@ def test_event_list_pages_stable_ids_and_rejects_changed_filter_cursor(scene):
     assert "ORDER BY e.occurred_at DESC, e.ingest_seq DESC LIMIT 2" in query
 
 
-def test_generated_fleet_event_scope_matches_explicit_with_root_manifest(scene, monkeypatch, capsys):
+@pytest.mark.parametrize("revision", ["b" * 40, None])
+def test_generated_fleet_event_scope_matches_explicit_with_root_manifest(scene, monkeypatch, capsys, revision):
+    from dataclasses import replace
     from claudlobby import context
     from claudlobby.__main__ import main
 
     root, _paths = scene
     (root / "fleet.yaml").write_text("fleet:\n  name: rootfleet\n  bots: {}\n")
-    monkeypatch.setattr(context, "get_resources", source_package)
+    package = replace(source_package(), source_revision=revision)
+    monkeypatch.setattr(context, "get_resources", lambda: package)
     monkeypatch.setenv("FLEET_NAME", F)
 
     def call(*selector):
         assert main(["--root", str(root), *selector, "--json", "event", "list", "--limit", "2"]) == 0
-        return json.loads(capsys.readouterr().out)["data"]
+        result = json.loads(capsys.readouterr().out)
+        assert result["schema_version"] == 1 and result["command"] == "event.list" and result["ok"]
+        return result["data"]
 
     session = call()
     explicit = call("--fleet", F)
     assert session == explicit
+    assert session["source_revision"] == revision
     assert session["items"] and all(row["fleet"] == F for row in session["items"])
 
 
