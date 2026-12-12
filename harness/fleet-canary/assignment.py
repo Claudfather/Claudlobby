@@ -21,7 +21,7 @@ import uuid
 
 from backend import observer_binding
 from installed import FIXTURE, inventory, read_expected, require
-from staged_inputs import authored_profile
+from staged_inputs import authored_profile, identity_from_rows
 from witness import service_health, session_binding, worker_evidence
 
 
@@ -50,10 +50,43 @@ def command(cli, root, *args, fleet=True, absent=False):
     return reply["data"]
 
 
-def published_profile(installation, revision, fingerprint):
+def profile_rows(name, node):
+    """Project a configuration input node into the portable stage format."""
+    if node["kind"] == "file":
+        yield [name, "file", node["mode"], node["sha256"]]
+    elif node["kind"] == "directory":
+        yield [name, "dir", node["mode"]]
+        for child, entry in node["entries"].items():
+            yield from profile_rows(f"{name}/{child}", entry)
+    else:
+        raise ValueError("unsupported node in the published canary profile")
+
+
+def check_rendered_profile(profile, render, profile_sha256):
+    from claudlobby.config_plan import path_state
+
+    # The compositor records the manifest and library; the on-disk backend client
+    # is staged alongside them. Hash those exact nodes with the frozen stage format.
+    backend = path_state(profile / "backend.py")["node"]
+    require(backend["kind"] == "file", "expected regular canary backend client")
+    rows = list(profile_rows("backend.py", backend))
+    for name in ("fleet.yaml", "library", "projects.yaml", "templates", "voices"):
+        path = profile / name
+        retained = render.inputs.get(str(path))
+        require(retained == {"follow_links": True, "state": path_state(path, source=True)},
+                "authored profile differs from the retained render: " + name)
+        node = retained["state"]["node"]
+        if name in ("fleet.yaml", "library"):
+            rows.extend(profile_rows(name, node))
+        else:
+            require(node["kind"] == "absent", "unexpected authored input in the retained render: " + name)
+    require(identity_from_rows(rows)["sha256"] == profile_sha256, "retained inputs differ from the staged profile")
+
+
+def published_profile(installation, revision, fingerprint, profile_sha256):
     """Read the installed package's retained update and match its committed outputs and inputs."""
     from claudlobby.active_config import read_current_config, snapshot_from_plan
-    from claudlobby.config_plan import path_state, read_rendered
+    from claudlobby.config_plan import read_rendered
     from claudlobby.git_update import healthy_done, read_update
 
     root = installation.data_root
@@ -65,10 +98,7 @@ def published_profile(installation, revision, fingerprint):
             and snapshot == snapshot_from_plan(
         render, installation, revision, identities=snapshot["identities"], supervision=snapshot.get("supervision")
     ), "retained render differs from the committed configuration")
-    for name in ("fleet.yaml", "library", "projects.yaml", "templates", "voices"):
-        path = root / "local/canary" / name
-        require(render.inputs.get(str(path)) == {"follow_links": True, "state": path_state(path, source=True)},
-                "authored profile differs from the retained render: " + name)
+    check_rendered_profile(root / "local/canary", render, profile_sha256)
     return {"request_id": operation["request_id"], "render_fingerprint": render.fingerprint}
 
 
@@ -95,7 +125,7 @@ if package.installation.data_root != root or package.source_revision != revision
     raise ValueError("different installation")
 require_operator_context(root)
 try:
-    publication = published_profile(package.installation, revision, sys.argv[5])
+    publication = published_profile(package.installation, revision, sys.argv[5], sys.argv[6])
 except (OSError, ValueError, RuntimeError, KeyError, TypeError):
     sys.exit(4)
 adapter = Adapter(package)
@@ -113,12 +143,12 @@ print(json.dumps({"sessions": live, "publication": publication}))
 """
 
 
-def operator_processes(install, root, revision, fingerprint):
+def operator_processes(install, root, revision, fingerprint, profile_sha256):
     carriers = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT",
                 "CLAUDLOBBY_NATIVE_ADMITTED")
     require(all(key not in os.environ for key in carriers), "operator shell required outside generated context")
     run = subprocess.run([str(install / "env/bin/python"), "-I", "-B", "-c", _OPERATOR_PROBE,
-                          str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint],
+                          str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint, profile_sha256],
                          capture_output=True, timeout=90,
                          env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
     require(run.returncode != 4, "cannot match the profile to a healthy completed update and its retained render")
@@ -182,7 +212,7 @@ def current(install, root, revision, fingerprint, expected, profile_sha256):
     require(fleet["manifest"] == str(root / "local/canary/fleet.yaml")
             and fleet["fleet"] == (FIXTURE / "fleet.yaml.example").read_text(),
             "committed fleet differs from the isolated fixture")
-    observed = operator_processes(install, root, revision, fingerprint)
+    observed = operator_processes(install, root, revision, fingerprint, profile_sha256)
     live = observed["sessions"]
     cli = install / "bin/claudlobby"
     data = command(cli, root, "config", "diff", fleet=False)

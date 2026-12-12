@@ -64,6 +64,11 @@ def staged_identity(directory, *, profile_members=None):
             rows.append([relative, "file", stat.S_IMODE(mode), sha.hexdigest()])
         else:
             raise ValueError("special file in staged inputs")
+    return identity_from_rows(rows)
+
+
+def identity_from_rows(rows):
+    """Hash the same relative descriptors for a staged tree or a retained render."""
     if not any(row[1] == "file" for row in rows):
         raise ValueError("empty staged inputs")
     # Match the original Path ordering (component by component).

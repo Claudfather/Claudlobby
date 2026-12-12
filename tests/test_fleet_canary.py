@@ -316,8 +316,9 @@ def test_assignment_checks_the_independently_staged_profile(tmp_path):
         authored_profile(deployed, stage=False)
 
 
-def test_staged_authored_library_must_have_produced_the_current_render(managed_canary, monkeypatch):
+def test_staged_authored_library_must_have_produced_the_current_render(managed_canary, monkeypatch, tmp_path):
     from assignment import published_profile
+    from staged_inputs import authored_profile
     from claudlobby import git_update
     from claudlobby.active_config import publish_current_config, snapshot_from_plan
     from claudlobby.config_plan import _digest, _json, read_rendered
@@ -334,20 +335,34 @@ def test_staged_authored_library_must_have_produced_the_current_render(managed_c
                  "config_committed": True, "config_fingerprint": render.fingerprint,
                  "candidate_config": snapshot, "request_id": "retained-request"}
     monkeypatch.setattr(git_update, "read_update", lambda selected: operation)
-    assert published_profile(installation, render.revision, snapshot["fingerprint"]) == {
+    profile = root / "local/canary"
+    shutil.copy2(HARNESS / "backend.py", profile / "backend.py")
+    frozen = tmp_path / "stage"
+    frozen.mkdir()
+    for name in ("backend.py", "fleet.yaml"):
+        shutil.copy2(profile / name, frozen / name)
+    shutil.copytree(profile / "library", frozen / "library")
+    approved = authored_profile(frozen, stage=True)["sha256"]
+    assert published_profile(installation, render.revision, snapshot["fingerprint"], approved) == {
         "render_fingerprint": render.fingerprint, "request_id": operation["request_id"]}
+    # A different stage cannot qualify a matching live tree and retained render.
+    different = frozen / "library/expertise/canary.md"
+    different.write_bytes(different.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="retained inputs differ from the staged profile"):
+        published_profile(installation, render.revision, snapshot["fingerprint"],
+                          authored_profile(frozen, stage=True)["sha256"])
     with monkeypatch.context() as change:
         change.setitem(operation, "stage_error", {"stage": "prepare"})
         with pytest.raises(ValueError, match="no healthy completed update"):
-            published_profile(installation, render.revision, snapshot["fingerprint"])
+            published_profile(installation, render.revision, snapshot["fingerprint"], approved)
     with monkeypatch.context() as change:
         change.setitem(operation, "candidate_config", {})
         with pytest.raises(ValueError, match="differs from the committed configuration"):
-            published_profile(installation, render.revision, snapshot["fingerprint"])
+            published_profile(installation, render.revision, snapshot["fingerprint"], approved)
     snippet = root / "local/canary/library/expertise/canary.md"
     snippet.write_bytes(snippet.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="differs from the retained render: library"):
-        published_profile(installation, render.revision, snapshot["fingerprint"])
+        published_profile(installation, render.revision, snapshot["fingerprint"], approved)
 
 
 def test_handoff_freezes_effects_without_exporting_credentials(tmp_path):
