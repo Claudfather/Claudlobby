@@ -505,9 +505,11 @@ def task_report_pr_urls(conn: sqlite3.Connection, task_id: str, fleet_uid: str) 
     return [url for (url,) in rows if isinstance(url, str) and url]
 
 
-# Read only the PR itself, including when the report linked a review or its files tab.
+# Accept the PR and its tabs. A path like pull/1/../2 names a different PR.
 _PR_LINK = re.compile(
-    r"(https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*)(?:[/?#].*)?", re.ASCII | re.IGNORECASE)
+    r"(https://github\.com/[\w-]+/(?!\.{1,2}/)[\w.-]+/pull/[1-9][0-9]*)"
+    r"(?:/(?:files|changes|commits|checks)(?:/[0-9a-f]{40})?)?/?(?:[?#].*)?",
+    re.ASCII | re.IGNORECASE)
 
 
 def _pr_outcome(url: str, timeout: float) -> str:

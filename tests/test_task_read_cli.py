@@ -440,9 +440,9 @@ def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeyp
 
     base = "https://github.com/example/repo/pull/"
     urls = [base + str(n) for n in range(1, 7)]
-    unsupported = "https://example.invalid/repo/pull/1"
-    duplicate = "https://github.com/Example/Repo/pull/1#discussion"
-    reports = [(task_id, assignment_id, url) for url in [*urls, duplicate, unsupported]]
+    unsupported = ["https://example.invalid/repo/pull/1", base + "1/../2", base + "1/%2e%2e/2"]
+    duplicate = "https://github.com/Example/Repo/pull/1/files#discussion"
+    reports = [(task_id, assignment_id, url) for url in [*urls, duplicate, *unsupported]]
     reports.append((other_id, other_assignment, base + "7"))
     for i, (tid, aid, url) in enumerate(reports, start=1):
         facts = encode_report_facts(
@@ -452,11 +452,14 @@ def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeyp
             occurred_at="2000-01-01T12:00:00Z", link=ReportLink(tid, aid, "progress"))
         emit_batch(root, facts, require_commit=True)
 
-    answers = [
-        {"state": "MERGED", "mergedAt": "2000-01-01T12:00:00Z"},
-        {"state": "CLOSED", "mergedAt": None}, {"state": "OPEN", "mergedAt": None},
-        OSError("offline"), {"state": "CLOSED"}, {"state": "OPEN", "mergedAt": "inconsistent"},
-    ]
+    answers = {
+        urls[0]: {"state": "MERGED", "mergedAt": "2000-01-01T12:00:00Z"},
+        urls[1]: {"state": "CLOSED", "mergedAt": None},
+        urls[2]: {"state": "OPEN", "mergedAt": None},
+        urls[3]: OSError("offline"),
+        urls[4]: {"state": "CLOSED"},
+        urls[5]: {"state": "OPEN", "mergedAt": "inconsistent"},
+    }
     reads = []
 
     def github(args, *, timeout):
@@ -464,7 +467,7 @@ def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeyp
         assert (verb, view, flag, fields) == ("pr", "view", "--json", "state,mergedAt")
         assert timeout > 0
         reads.append(url)
-        answer = answers[urls.index(url)]
+        answer = answers[url]
         if isinstance(answer, OSError):
             raise answer
         return answer
@@ -475,8 +478,9 @@ def test_task_show_reads_each_reported_pr_and_preserves_the_task(active, monkeyp
     assert reads == urls
     assert result["data"]["task"]["state"] == "active"
     outcomes = result["data"]["pull_requests"]
-    assert [item["url"] for item in outcomes] == [*urls, unsupported]
-    assert [item["state"] for item in outcomes] == ["merged", "closed_unmerged", "open"] + ["unknown"] * 4
+    assert [item["url"] for item in outcomes] == [*urls, *unsupported]
+    assert [item["state"] for item in outcomes[:3]] == ["merged", "closed_unmerged", "open"]
+    assert all(item["state"] == "unknown" for item in outcomes[3:])
     assert main(["--root", str(root), "task", "show", task_id]) == 0
     plain = capsys.readouterr().out
     assert f"{urls[0]}\tmerged" in plain and f"{urls[1]}\tclosed without merging" in plain
