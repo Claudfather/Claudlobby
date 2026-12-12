@@ -21,6 +21,7 @@ import uuid
 
 from backend import observer_binding
 from installed import FIXTURE, inventory, read_expected, require
+from provider_image import provider_sha256
 from staged_inputs import authored_profile, identity_from_rows
 from witness import service_health, session_binding, worker_evidence
 
@@ -102,6 +103,39 @@ def published_profile(installation, revision, fingerprint, profile_sha256):
     return {"request_id": operation["request_id"], "render_fingerprint": render.fingerprint}
 
 
+class ProviderImageError(ValueError):
+    """A supervised provider could not be matched to the approved executable."""
+
+
+def supervised_providers(package, root, approved_digest):
+    from claudlobby.native_session import observe, read
+    from claudlobby.supervision_inventory import Adapter
+
+    adapter = Adapter(package)
+    live = {}
+    for name in ("manager", "worker"):
+        directory = root / "local/canary/runtime/bots" / name
+        label = "org.example.claudlobby-canary." + name
+        receipt = read(directory)
+        before = observe(adapter, directory, label, receipt["tmpdir"], process_start=True)
+        if receipt["pending"] or receipt["process"] != before["process"] or (
+                "provider_start" in receipt and receipt["provider_start"] != before["process_start"]):
+            raise ValueError("native process changed")
+        pid = int(before["process"].split(":")[1])
+        try:
+            digest = provider_sha256(pid)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ProviderImageError("cannot measure the running provider") from exc
+        if digest != approved_digest:
+            raise ProviderImageError(name + " provider differs from the staged binary")
+        after = observe(adapter, directory, label, receipt["tmpdir"], process_start=True)
+        identity = {key: before[key] for key in ("process", "process_start")}
+        require(all(after[key] == value for key, value in identity.items()),
+                "provider generation changed during measurement")
+        live[name] = {**identity, "provider_sha256": digest}
+    return live
+
+
 # Use the selected installation's interpreter and package for read-only observations
 # which the public CLI does not expose: the operator ancestry gate and the exact
 # generation behind each bot's native receipt.
@@ -112,15 +146,12 @@ import sys
 source, root, revision = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, str(source))
 sys.path.insert(1, sys.argv[4])
-from assignment import published_profile
-from provider_image import provider_sha256
+from assignment import ProviderImageError, published_profile, supervised_providers
 import claudlobby
 if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":
     raise ValueError("unexpected installation package")
 from claudlobby.commands.operator_context import require_operator_context
-from claudlobby.native_session import observe, read
 from claudlobby.resources import get_resources
-from claudlobby.supervision_inventory import Adapter
 package = get_resources()
 if package.installation.data_root != root or package.source_revision != revision:
     raise ValueError("different installation")
@@ -129,35 +160,24 @@ try:
     publication = published_profile(package.installation, revision, sys.argv[5], sys.argv[6])
 except (OSError, ValueError, RuntimeError, KeyError, TypeError):
     sys.exit(4)
-adapter = Adapter(package)
-live = {}
-for name in ("manager", "worker"):
-    directory = root / "local/canary/runtime/bots" / name
-    receipt = read(directory)
-    evidence = observe(adapter, directory, "org.example.claudlobby-canary." + name,
-                       receipt["tmpdir"], process_start=True)
-    if receipt["pending"] or receipt["process"] != evidence["process"] or (
-            "provider_start" in receipt and receipt["provider_start"] != evidence["process_start"]):
-        raise ValueError("native process changed")
-    identity = {key: evidence[key] for key in ("process", "process_start")}
-    digest = provider_sha256(int(evidence["process"].split(":")[1]))
-    after = observe(adapter, directory, "org.example.claudlobby-canary." + name, receipt["tmpdir"], process_start=True)
-    if any(after[k] != value for k, value in identity.items()):
-        raise ValueError("provider generation changed during measurement")
-    live[name] = {**identity, "provider_sha256": digest}
+try:
+    live = supervised_providers(package, root, sys.argv[7])
+except ProviderImageError:
+    sys.exit(5)
 print(json.dumps({"sessions": live, "publication": publication}))
 """
 
 
-def operator_processes(install, root, revision, fingerprint, profile_sha256):
+def operator_processes(install, root, revision, fingerprint, profile_sha256, provider_digest):
     carriers = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT",
                 "CLAUDLOBBY_NATIVE_ADMITTED")
     require(all(key not in os.environ for key in carriers), "operator shell required outside generated context")
     run = subprocess.run([str(install / "env/bin/python"), "-I", "-B", "-c", _OPERATOR_PROBE,
-                          str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint, profile_sha256],
+                          str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint, profile_sha256, provider_digest],
                          capture_output=True, timeout=90,
                          env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
     require(run.returncode != 4, "cannot match the profile to a healthy completed update and its retained render")
+    require(run.returncode != 5, "cannot match both running providers to the staged binary")
     require(run.returncode == 0, "operator ancestry or current native session identity could not be verified")
     return json.loads(run.stdout)
 
@@ -200,7 +220,7 @@ def check_dedicated_account(bot, account, settings):
                 "provider account settings differ from the canary profile")
 
 
-def current(install, root, revision, fingerprint, expected, profile_sha256, provider_sha256):
+def current(install, root, revision, fingerprint, expected, profile_sha256, provider_digest):
     require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision) and re.fullmatch("[0-9a-f]{64}", fingerprint),
             "full Git revision and committed fingerprint required")
     for path in (install, root):
@@ -218,7 +238,7 @@ def current(install, root, revision, fingerprint, expected, profile_sha256, prov
     require(fleet["manifest"] == str(root / "local/canary/fleet.yaml")
             and fleet["fleet"] == (FIXTURE / "fleet.yaml.example").read_text(),
             "committed fleet differs from the isolated fixture")
-    observed = operator_processes(install, root, revision, fingerprint, profile_sha256)
+    observed = operator_processes(install, root, revision, fingerprint, profile_sha256, provider_digest)
     live = observed["sessions"]
     cli = install / "bin/claudlobby"
     data = command(cli, root, "config", "diff", fleet=False)
@@ -238,8 +258,7 @@ def current(install, root, revision, fingerprint, expected, profile_sha256, prov
         receipt = session_binding(bots / name)
         check_dedicated_account(bots / name, Path(receipt["account"]), expected["account_settings"])
         require(receipt["process"] == live[name]["process"], name + " native process changed during observation")
-        require(live[name]["provider_sha256"] == provider_sha256, name + " provider differs from the staged binary")
-        sessions[name] = dict(receipt, process_start=live[name]["process_start"], provider_sha256=provider_sha256)
+        sessions[name] = dict(receipt, process_start=live[name]["process_start"], provider_sha256=live[name]["provider_sha256"])
     checked = inventory(bots, expected, install)
     require(not checked["mismatches"], "installed canary inventory differs")
     return cli, bots, sessions, observed["publication"]
