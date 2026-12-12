@@ -137,9 +137,10 @@ install they end as `installed_workspace_binding_required` and
 A started computer's parts view draws one Claude part in its provider row. It
 reads only the setup state's `provider` object (`link`, `signin`); a value it
 does not know makes the whole answer unusable. It never starts a run itself.
-Two messages cross between the view and the setup page that embeds it, each
-with exactly its keys, a closed set of values, and only between the view's
-parent window and the shell origin:
+Two messages cross between the view and the setup page or workspace page that
+embeds it (the `owner_transport=browser-v1` frame, alone or with
+`workspace_page=1`; never the saved entry), each with exactly its keys, a closed
+set of values, and only between the view's parent window and the shell origin:
 
 - View to page, `{type: "claudfather.workspace.request-run", version: 1, run}`,
   with `run` `link` or `update`, sent only from a click on the part's button.
@@ -156,7 +157,10 @@ parent window and the shell origin:
 
 Any other shape is ignored. On `approved` the view reads the parts once and
 begins the sign-in by itself when a sign-in is offered; on any other outcome it
-reads once and returns the part to its button. That read is a fresh one: a
+reads once and returns the part to its button. On the workspace page, a `link`
+answered `refused` with `other` while the view waits on it means the page cannot
+run it there: the view hides Link Claude with no line or error and reads
+nothing, until a new connection. That read is a fresh one: a
 read already in flight was sent before the answer, so one new read follows it.
 Only a refused begin (core refuses with 403), or a begin that never reached the
 computer, ends at "could not start yet"; a begin whose answer is lost or fails
