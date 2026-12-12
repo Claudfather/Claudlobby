@@ -271,7 +271,11 @@ linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the private con
 
 @pytest.mark.parametrize(("stderr", "status", "refused"), [
     ("bwrap: setting up uid map: Permission denied", 1, True),
-    ("bwrap: No permissions to create new namespace, likely because the kernel does not allow", 1, True),
+    ("bwrap: No permissions to creating new namespace, likely because the kernel does not allow "
+     "non-privileged user namespaces.", 1, True),
+    ("bwrap: No permissions to create a new namespace, likely because the kernel does not allow "
+     "unprivileged user namespaces.", 1, True),
+    ("bwrap: Creating new namespace failed: Operation not permitted", 1, True),
     ("bwrap: something else went wrong", 1, False),
     ("bwrap: setting up uid map: Permission denied", 0, False),
 ])
@@ -284,8 +288,9 @@ def test_bubblewrap_refusal_is_read_from_its_own_failure_output(monkeypatch, tmp
 @linux_only
 @pytest.mark.parametrize("stderr", [
     "bwrap: setting up uid map: Permission denied",
-    "bwrap: No permissions to create new namespace, likely because the kernel does not allow "
+    "bwrap: No permissions to creating new namespace, likely because the kernel does not allow "
     "non-privileged user namespaces.",
+    "bwrap: Creating new namespace failed: Operation not permitted",
 ])
 def test_installed_bubblewrap_refused_its_namespace_says_an_administrator_must_allow_it(
         monkeypatch, tmp_path, stderr):

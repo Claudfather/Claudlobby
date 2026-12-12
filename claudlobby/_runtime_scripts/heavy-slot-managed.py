@@ -23,8 +23,8 @@ import re
 import shutil
 import socket
 import stat
-import sys
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -49,9 +49,11 @@ BWRAP_MISSING = ("managed script renders require bubblewrap (bwrap), which is no
 BWRAP_REFUSED = ("bubblewrap is installed, but the system blocks the private user namespace it needs; "
                  "an administrator must allow it for bwrap (see \"Managed script renders\" in "
                  "documentation/fleet-yaml-schema.md)")
-# bubblewrap's own words when the kernel or the system policy refuses its user namespace.
-BWRAP_REFUSAL_OUTPUT = ("setting up uid map", "No permissions to create new namespace",
-                        "creating new namespace failed")
+# bubblewrap's own strings when the system refuses its user namespace. The second is
+# truncated because releases up to 0.11.0 print "No permissions to creating new
+# namespace" and only newer source says "create a new namespace".
+BWRAP_REFUSAL_OUTPUT = ("setting up uid map", "No permissions to creat",
+                        "Creating new namespace failed")
 
 
 class ManagedRenderError(Exception):
@@ -212,7 +214,7 @@ async def _run_managed(browser, script, page, host, port, report_started):
                 await asyncio.wait({accepted, exited}, timeout=SETUP_SECONDS,
                                    return_when=asyncio.FIRST_COMPLETED)
                 if not accepted.done():
-                    if exited.done() and _bwrap_refusal(argv[0]):
+                    if exited.done() and await loop.run_in_executor(None, _bwrap_refusal, argv[0]):
                         raise ManagedRenderError(BWRAP_REFUSED)
                     raise ManagedRenderError("bubblewrap did not start a private script namespace")
                 control, _ = accepted.result()
