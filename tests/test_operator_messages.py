@@ -177,6 +177,7 @@ def test_confirmation_reads_only_a_controlling_terminal(answer, approved, monkey
     import os
     import pty
     import select
+    from time import monotonic
 
     master, slave = pty.openpty()
     real_file = io.FileIO
@@ -191,8 +192,15 @@ def test_confirmation_reads_only_a_controlling_terminal(answer, approved, monkey
         os.write(master, answer)
         assert select.select([slave], [], [], 2)[0]
         assert remote_operator.confirm("Review fixture") is approved
-        assert select.select([master], [], [], 2)[0]
-        assert b"Review fixture" in os.read(master, 1000)
+        # A PTY can deliver the echoed answer before the prompt, in separate reads.
+        deadline = monotonic() + 2
+        output = bytearray()
+        while b"Review fixture" not in output:
+            remaining = deadline - monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], output
+            chunk = os.read(master, 8)  # Exercise a split prompt on every platform.
+            assert chunk
+            output.extend(chunk)
     finally:
         os.close(slave)
         os.close(master)
