@@ -204,6 +204,26 @@ def test_task_reviews_reads_host_evidence_without_writing_and_refuses_plane_outa
     assert not db_file(root).exists()
 
 
+def test_task_reviews_matches_recorded_verdict_url_with_mixed_case_repo(active, monkeypatch, capsys):
+    from claudlobby import review_queries
+    from tests.test_who_reviewed import LPR, _gh_review, _payload, _review_url, _reviewed, _verdict
+
+    root, _ = active
+    ts = "2000-01-01T12:00:00Z"
+    url = _review_url(1)
+    _reviewed(root, "worker", ts, url, fleet="example")
+    payload = _payload(reviews=[_gh_review(ts, _verdict("worker"), "review-node")])
+    monkeypatch.setattr(review_queries, "_gh", lambda args: payload)
+    monkeypatch.setattr(review_queries, "fetch_review_urls", lambda repo, number: {"review-node": url})
+
+    data = _call(capsys, root, "task", "reviews", "OrG/RePo", "--pr", str(LPR))["data"]
+    attribution, = data["attribution_events"]
+    event, = attribution["events"]
+    assert attribution["review_urls"]["state"] == "read"
+    assert (event["verdict"], event["method"], event["actor"]) == ("MATCH", "url", "bot:example/worker")
+    assert data["prs"][0]["blocking"] == []
+
+
 def test_help_and_syntax_remain_dependency_light(monkeypatch, capsys):
     original = builtins.__import__
 
