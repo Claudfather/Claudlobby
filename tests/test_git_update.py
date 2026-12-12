@@ -1025,8 +1025,9 @@ def test_a_holders_arguments_and_environment_reach_no_text_or_record(update, hol
     installation, _, _, commit = update
     _, target = _runner_source(installation, commit)
     token = "ghp_" + "A1b2C3d4" * 4
-    monkeypatch.setattr(updater, "_RUNTIME_TELL", 0.05)
-    monkeypatch.setattr(updater, "_RUNTIME_STOP", 0.3)
+    # Exercise both messages even when the first holder scan is slow.
+    monkeypatch.setattr(updater, "_RUNTIME_TELL", 0)
+    polls.at[1] = lambda: monkeypatch.setattr(updater, "_RUNTIME_STOP", 0)
     with UpdateStore(installation) as store:
         _, lock = _quiesced(installation, store, target)
         reader = holders(lock, token, env={"EXAMPLE_API_TOKEN": token})
