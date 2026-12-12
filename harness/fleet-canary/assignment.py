@@ -172,10 +172,13 @@ def operator_processes(install, root, revision, fingerprint, profile_sha256, pro
     carriers = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT",
                 "CLAUDLOBBY_NATIVE_ADMITTED")
     require(all(key not in os.environ for key in carriers), "operator shell required outside generated context")
-    run = subprocess.run([str(install / "env/bin/python"), "-I", "-B", "-c", _OPERATOR_PROBE,
-                          str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint, profile_sha256, provider_digest],
-                         capture_output=True, timeout=90,
-                         env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
+    argv = [str(install / "env/bin/python"), "-I", "-B", "-c", _OPERATOR_PROBE,
+            str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint, profile_sha256, provider_digest]
+    try:
+        run = subprocess.run(argv, capture_output=True, timeout=90,
+                             env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
+    except subprocess.TimeoutExpired:
+        raise ValueError("timed out verifying the canary publication and native sessions") from None
     require(run.returncode != 4, "cannot match the profile to a healthy completed update and its retained render")
     require(run.returncode != 5, "cannot match both running providers to the staged binary")
     require(run.returncode == 0, "operator ancestry or current native session identity could not be verified")
@@ -258,7 +261,7 @@ def current(install, root, revision, fingerprint, expected, profile_sha256, prov
         receipt = session_binding(bots / name)
         check_dedicated_account(bots / name, Path(receipt["account"]), expected["account_settings"])
         require(receipt["process"] == live[name]["process"], name + " native process changed during observation")
-        sessions[name] = dict(receipt, process_start=live[name]["process_start"], provider_sha256=live[name]["provider_sha256"])
+        sessions[name] = receipt | live[name]
     checked = inventory(bots, expected, install)
     require(not checked["mismatches"], "installed canary inventory differs")
     return cli, bots, sessions, observed["publication"]

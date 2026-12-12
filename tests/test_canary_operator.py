@@ -28,13 +28,15 @@ def test_operator_refuses_generated_roles(instrument, monkeypatch, tmp_path, car
         instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64, "c" * 64, "d" * 64)
 
 
-@pytest.mark.parametrize(("code", "reason"), [(1, "operator ancestry"), (5, "both running providers")])
+@pytest.mark.parametrize(("code", "reason"), [(1, "operator ancestry"), (5, "both running providers"), (None, "timed out verifying")])
 def test_operator_reports_native_probe_refusal(instrument, monkeypatch, tmp_path, code, reason):
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT",
                  "CLAUDLOBBY_TIMER_CONTEXT", "CLAUDLOBBY_NATIVE_ADMITTED"):
         monkeypatch.delenv(name, raising=False)
     def refused(argv, **kwargs):
         assert argv[-1] == "d" * 64
+        if code is None:
+            raise instrument.subprocess.TimeoutExpired(argv, timeout=90)
         return SimpleNamespace(returncode=code)
 
     monkeypatch.setattr(instrument.subprocess, "run", refused)
@@ -149,7 +151,7 @@ def test_legacy_account_registry_requires_exact_spelling(instrument, tmp_path):
         instrument.check_dedicated_account(bot, account, {})
 
 
-@pytest.mark.parametrize("changed", ["manager", "worker", "generation", "unreadable", None])
+@pytest.mark.parametrize("changed", ["manager", "worker", "generation", "unreadable", "pending", "old-receipt", "old-start", None])
 def test_supervised_provider_identity(instrument, monkeypatch, tmp_path, changed):
     from claudlobby import native_session, supervision_inventory
 
@@ -157,13 +159,14 @@ def test_supervised_provider_identity(instrument, monkeypatch, tmp_path, changed
     readings = []
 
     def receipt(directory):
-        return {"pending": False, "process": f"1:{pids[directory.name]}", "tmpdir": str(tmp_path)}
+        return {"pending": changed == "pending", "process": "0:21" if changed == "old-receipt" else f"1:{pids[directory.name]}",
+                "provider_start": "Linux:0" if changed == "old-start" else "Linux:1", "tmpdir": str(tmp_path)}
 
     def observe(adapter, directory, label, tmpdir, *, process_start):
         name = directory.name
         assert process_start and label == "org.example.claudlobby-canary." + name
         start = "Linux:2" if changed == "generation" and name == "worker" and pids[name] in readings else "Linux:1"
-        return {"process": receipt(directory)["process"], "process_start": start}
+        return {"process": f"1:{pids[name]}", "process_start": start}
 
     def image(pid):
         readings.append(pid)
@@ -182,6 +185,11 @@ def test_supervised_provider_identity(instrument, monkeypatch, tmp_path, changed
     elif changed == "generation":
         with pytest.raises(ValueError, match="generation changed"):
             instrument.supervised_providers(None, tmp_path, "a" * 64)
+    elif changed in ("pending", "old-receipt", "old-start"):
+        with pytest.raises(ValueError, match="native process changed"):
+            instrument.supervised_providers(None, tmp_path, "a" * 64)
+        assert not readings
     else:
-        with pytest.raises(instrument.ProviderImageError, match="cannot measure|differs from the staged binary"):
+        reason = "cannot measure" if changed == "unreadable" else changed + " provider differs"
+        with pytest.raises(instrument.ProviderImageError, match=reason):
             instrument.supervised_providers(None, tmp_path, "a" * 64)

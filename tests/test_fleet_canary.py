@@ -402,7 +402,8 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     args = SimpleNamespace(installation=tmp_path / "install", root=tmp_path / "data", revision="a" * 40,
                            fingerprint="b" * 64, challenge="c" * 32, backend_state=tmp_path / "observer",
                            assignment="asg_" + "d" * 32, trial=trial, approved_trial_sha256="incorrect")
-    sessions = {"manager": {"process": "1:42"}, "worker": {"process": "2:56"}}
+    sessions = {name: {"process": proc, "provider_sha256": "9" * 64}
+                for name, proc in (("manager", "1:42"), ("worker", "2:56"))}
     observer = {"owner": 42, "endpoint": "test-endpoint"}
     args.inventory_sha256 = "f" * 64
     args.profile_sha256 = "e" * 64
@@ -417,8 +418,9 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     with pytest.raises(ValueError, match="changed candidate"):
         assignment.observe(None, None, sessions, args)
     args.profile_sha256 = "e" * 64
-    with pytest.raises(ValueError, match="changed candidate"):
-        assignment.observe(None, None, sessions | {"worker": {"process": "3:56"}}, args)
+    for change in ({"process": "3:56"}, {"provider_sha256": "8" * 64}):
+        with pytest.raises(ValueError, match="changed candidate"):
+            assignment.observe(None, None, sessions | {"worker": sessions["worker"] | change}, args)
     monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: {"owner": 44, "endpoint": "other"})
     with pytest.raises(ValueError, match="changed candidate"):
         assignment.observe(None, None, sessions, args)
@@ -831,43 +833,60 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
         proof["sessions"][bot]["session_id"] = bot + "-session"
 
 
-def test_provider_image_reads_bytes_of_the_running_process(tmp_path):
-    import hashlib
+def test_provider_image_reads_bytes_of_the_running_process(tmp_path, monkeypatch):
     import os
     import subprocess
     import sys
 
-    from provider_image import provider_sha256
+    from installed import digest
+    import provider_image
 
-    # A private executable with an open text mapping; changing the launcher must
-    # never make the original process witness the replacement.
-    original = tmp_path / "original"
-    replacement = tmp_path / "replacement"
-    shutil.copy("/bin/sleep", original)
-    shutil.copy("/bin/echo", replacement)
-    before = hashlib.sha256(original.read_bytes()).hexdigest()
-    other = hashlib.sha256(replacement.read_bytes()).hexdigest()
-    assert before != other
+    original, replacement = Path("/bin/sleep"), Path("/bin/echo")
+    if sys.platform == "linux":
+        # Use private copies for the Linux unlink check. On macOS, launch
+        # the system executable in place to preserve its platform signature.
+        original = Path(shutil.copy(original, tmp_path / "original"))
+        replacement = Path(shutil.copy(replacement, tmp_path / "replacement"))
+    before = digest(original)
+    assert digest(replacement) != before
     link = tmp_path / "selected"
     link.symlink_to(original)
     with subprocess.Popen([str(link), "60"]) as child:
         try:
-            assert provider_sha256(child.pid) == before
+            assert provider_image.provider_sha256(child.pid) == before
+            # Changing the launcher must never make the original process
+            # witness the replacement.
             swapped = tmp_path / "next"
             swapped.symlink_to(replacement)
             os.replace(swapped, link)
-            assert provider_sha256(child.pid) == before
-            os.replace(replacement, original)
+            assert provider_image.provider_sha256(child.pid) == before
             if sys.platform == "linux":
-                assert provider_sha256(child.pid) == before
+                os.replace(replacement, original)
+                assert provider_image.provider_sha256(child.pid) == before
             else:
-                # macOS can lose the pathname to the unlinked image. A closed
-                # observation is valid in that case, but the new bytes are not.
-                try:
-                    measured = provider_sha256(child.pid)
-                except (OSError, ValueError):
-                    pass
-                else:
-                    assert measured == before
+                # Stand in for a replaced file: the pathname resolves to bytes
+                # which the live process does not map.
+                monkeypatch.setattr(provider_image, "darwin_image", lambda pid: replacement)
+                with pytest.raises(ValueError, match="differs from its mapped file"):
+                    provider_image.provider_sha256(child.pid)
+                # Even when the text-file observation agrees with that path,
+                # the kernel still identifies the running program as sleep.
+                info = replacement.stat()
+                record = f"p{child.pid}\0\nftxt\0D{info.st_dev:#x}\0i{info.st_ino}\0n{replacement}\0\n".encode()
+                monkeypatch.setattr(subprocess, "check_output", lambda *args, **kw: record)
+                with pytest.raises(ValueError, match="differs from its mapped file"):
+                    provider_image.provider_sha256(child.pid)
         finally:
             child.terminate()
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_secondary_text_mapping_cannot_identify_main_executable(monkeypatch, duplicate):
+    from types import SimpleNamespace
+
+    import provider_image
+
+    records = [b"p42", b"ftxt\0D0x1\0i20\0n/main",
+               b"ftxt\0D0x1\0i30\0n" + (b"/main" if duplicate else b"/secondary"), b""]
+    monkeypatch.setattr(provider_image.subprocess, "check_output", lambda *args, **kw: b"\0\n".join(records))
+    assert not provider_image.mapped_on_darwin(42, Path("/main"), SimpleNamespace(st_dev=1, st_ino=30))
