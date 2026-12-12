@@ -40,9 +40,12 @@ asks only the offline worker to exit. Confirm loss with the private CLI's
 one-shot through the managed launcher. The existing watchdog requests the
 restart from the native supervisor. Check the worker's `keepalive_restart`
 event and the manager's `fleet uptime` samples. The fixture never enrolls a
-recurring job. Leave one minute between sweeps when checking the normal cadence.
+recurring job. On Linux the private HOME contains registration links to
+the two exact runtime units for the shipped watchdog. Teardown removes the
+links along with the fixture. Leave one minute between sweeps when checking the normal cadence.
 
-With `canary crash ID --repeat`, each replacement worker exits after 15 seconds.
+With `canary crash ID --repeat`, the current worker exits on request. Each
+replacement exits 15 seconds after launch.
 `canary clear ID` disarms the fault and reports how many replacements exited.
 Run the next sweep and confirm the worker stays ready beyond that interval.
 The test measures recovery under the current watchdog. Supervisor retry

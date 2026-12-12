@@ -69,3 +69,61 @@ def test_sweep_rejects_a_foreign_launcher_before_execution(fixture, monkeypatch)
                               argv=[str(Path(sys.executable))]))
     with fixture.locked() as lock, pytest.raises(canary.CanaryError, match="unbound"):
         canary._sweep(fixture, row, lock)
+
+
+def test_sweep_timeout_drains_the_group_and_releases_the_lease(fixture, monkeypatch):
+    import time
+
+    # A descendant inherits both the fixture lease and the output stream.
+    # A timeout must end the entire group, even if that child outlives its parent.
+    fixture.install.cli.parent.mkdir(parents=True)
+    fixture.install.data_root.mkdir()
+    fixture.install.cli.write_text("#!/bin/sh\nsleep 10 &\nwait\n")
+    fixture.install.cli.chmod(0o700)
+    row = dict(fleet="canary", phase="producers", enroll=True,
+               working_directory=str(fixture.install.data_root), environment={"PATH": os.defpath},
+               admission=dict(mode="oneshot", unit=fixture.prefix + ".keepalive",
+                              argv=[str(fixture.install.cli)]))
+    monkeypatch.setattr(canary, "SWEEP_TIMEOUT", 0.25)
+    started = time.monotonic()
+    with fixture.locked() as lock, pytest.raises(canary.CanaryError, match="timed out"):
+        canary._sweep(fixture, row, lock)
+    with fixture.locked():
+        assert time.monotonic() - started < 10
+
+
+def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch):
+    monkeypatch.setenv("HOME", str(fixture.base / "home"))
+    native = canary.Native("Linux", "", fixture.base, (fixture.base,))
+    files = list(native.files(fixture))
+    directory = Path.home() / ".config/systemd/user"
+    canary._register_linux_bots(files)
+    canary._register_linux_bots(files)
+    assert {entry.readlink() for entry in directory.iterdir()} == {path for bot, path, _, _ in files if bot}
+    wrong = directory / files[0][1].name
+    wrong.unlink()
+    wrong.write_text("unowned")
+    with pytest.raises(canary.CanaryError, match="unexpected bot registration"):
+        canary._register_linux_bots(files)
+    assert wrong.read_text() == "unowned"
+
+
+def test_sweep_runs_with_the_frozen_unit_and_private_login_defaults(fixture, monkeypatch):
+    monkeypatch.setenv("UNRELATED_SETTING", "outside")
+    fixture.install.cli.parent.mkdir(parents=True)
+    fixture.install.data_root.mkdir()
+    fixture.install.cli.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$PWD" "$HOME" "$TMPDIR" "$PATH" "$UNIT_SETTING" "${UNRELATED_SETTING-unset}" > observed\n'
+        'sleep 1\n')
+    fixture.install.cli.chmod(0o700)
+    row = dict(fleet="canary", phase="producers", enroll=True,
+               working_directory=str(fixture.install.data_root),
+               environment={"PATH": os.defpath, "UNIT_SETTING": "from-unit"},
+               admission=dict(mode="oneshot", unit=fixture.prefix + ".keepalive",
+                              argv=[str(fixture.install.cli)]))
+    with fixture.locked() as lock:
+        canary._sweep(fixture, row, lock)
+    observed = (fixture.install.data_root / "observed").read_text().splitlines()
+    assert observed == [str(fixture.install.data_root), str(fixture.base / "home"),
+                        str(fixture.base / "tmp"), os.defpath, "from-unit", "unset"]

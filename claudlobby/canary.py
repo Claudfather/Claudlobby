@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -306,7 +307,7 @@ def _published(canary, adapter, publication):
     if watchdog:
         if len(watchdog) != 1 or watchdog[0].get("scope") != "fleet":
             raise CanaryError("unexpected canary watchdog")
-        units.remove(watchdog[0])
+        units = [row for row in units if row is not watchdog[0]]
     hashes = {Path(row["source"]).name: row["sha256"] for row in units}
     if hashes.keys() != expected or len(units) != len(expected):
         raise CanaryError("unexpected canary unit roster")
@@ -418,6 +419,10 @@ def _crash_worker(canary):
         os.close(fd)
 
 
+# Leave time in the two-minute recovery scenario for observing readiness.
+SWEEP_TIMEOUT = 90
+
+
 def _sweep(canary, row, lock):
     """Run exactly the composed one-shot through its own stable CLI admission.
 
@@ -425,7 +430,7 @@ def _sweep(canary, row, lock):
     whose child lifetime prevents scoped stop. Keep the fixture lock open in
     the sweep and its background emitters even if the caller is interrupted.
     """
-    from .job_operations import _await_group_quiet
+    from .job_operations import _await_group_quiet, _capture_group
 
     admission = row["admission"]
     if (row["fleet"] != FLEET or row["phase"] != "producers" or not row["enroll"]
@@ -433,24 +438,64 @@ def _sweep(canary, row, lock):
             or admission["argv"][0] != str(canary.install.cli)
             or canary.install.cli.resolve() != canary.install.cli):
         raise CanaryError("unbound watchdog unit")
-    env = {**row["environment"], **canary.environment()}
-    env["PATH"] = row["environment"]["PATH"]
+    cwd = Path(row["working_directory"])
+    if cwd != canary.install.data_root or cwd.resolve() != cwd:
+        raise CanaryError("unbound watchdog working directory")
+    # Supply the private login defaults only where the native unit does not.
+    env = {**canary.environment(), **row["environment"]}
+    if env["HOME"] != str(canary.base / "home") or env["TMPDIR"] != str(canary.base / "tmp"):
+        raise CanaryError("unbound watchdog environment")
     # A directory fd can be low enough to collide with a shell redirection.
-    lease = fcntl.fcntl(lock, fcntl.F_DUPFD, 32)
-    try:
-        process = subprocess.Popen(admission["argv"], env=env, cwd=canary.install.data_root,
-                                   pass_fds=(lease,), start_new_session=True,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
-    finally:
-        os.close(lease)
-    try:
-        stdout, stderr = process.communicate(timeout=180)
-    finally:
-        _await_group_quiet((process.pid, {}))
-    if process.returncode or "skipped " in stdout:
-        raise CanaryError(f"watchdog sweep did not complete (exit {process.returncode}): "
-                          f"{(stderr or stdout)[-300:]}")
+    # Background emitters can hold a pipe open after the launcher has exited.
+    with tempfile.TemporaryFile(dir=canary.base) as output:
+        lease = fcntl.fcntl(lock, fcntl.F_DUPFD, 32)
+        try:
+            process = subprocess.Popen(admission["argv"], env=env, cwd=cwd,
+                                       pass_fds=(lease,), start_new_session=True,
+                                       stdin=subprocess.DEVNULL, stdout=output,
+                                       stderr=subprocess.STDOUT)
+        finally:
+            os.close(lease)
+        witness = None
+        try:
+            witness = _capture_group(process.pid)
+            process.wait(timeout=SWEEP_TIMEOUT)
+        except BaseException as exc:
+            # Signal only our unreaped session leader's group. The supervisor
+            # owns the bot services independently of this one-shot.
+            if process.returncode is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+            _await_group_quiet(witness)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise CanaryError("watchdog sweep timed out") from exc
+            raise
+        _await_group_quiet(witness)
+        output.seek(max(0, output.tell() - 2048))
+        tail = output.read().decode(errors="replace")
+    if process.returncode or f"claudlobby: skipped {admission['unit']}:" in tail:
+        raise CanaryError(f"watchdog sweep did not complete (exit {process.returncode}): {tail[-300:]}")
+
+
+def _register_linux_bots(files):
+    # The shipped sweep tests registration in the user's config dir.
+    # Its private HOME sees only links to the two exact runtime units.
+    directory = Path.home() / ".config/systemd/user"
+    if directory.resolve() != directory:
+        raise CanaryError("redirected registration directory")
+    directory.mkdir(parents=True, exist_ok=True)
+    for bot, path, _, _ in files:
+        if bot:
+            link = directory / path.name
+            if not link.is_symlink() and not link.exists():
+                link.symlink_to(path)
+            if not link.is_symlink() or link.readlink() != path:
+                raise CanaryError("unexpected bot registration")
+    if set(directory.iterdir()) != {directory / path.name for bot, path, _, _ in files if bot}:
+        raise CanaryError("foreign bot registration")
 
 
 def exercise(identifier, action, *, repeat=False):
@@ -484,20 +529,6 @@ def exercise(identifier, action, *, repeat=False):
         if action != "tick":
             raise CanaryError("unknown exercise")
         if native.manager == "Linux":
-            # The shipped sweep tests registration in the user's config dir.
-            # Its private HOME sees only links to the two exact runtime units.
-            directory = Path.home() / ".config/systemd/user"
-            if directory.resolve() != directory:
-                raise CanaryError("redirected registration directory")
-            directory.mkdir(parents=True, exist_ok=True)
-            for bot, path, _, _ in files:
-                if bot:
-                    link = directory / path.name
-                    if not link.is_symlink():
-                        link.symlink_to(path)
-                    if link.readlink() != path:
-                        raise CanaryError("unexpected bot registration")
-            if set(directory.iterdir()) != {directory / path.name for bot, path, _, _ in files if bot}:
-                raise CanaryError("foreign bot registration")
+            _register_linux_bots(files)
         _sweep(canary, watchdog, lock)
         return {"id": identifier, "outcome": "watchdog completed"}

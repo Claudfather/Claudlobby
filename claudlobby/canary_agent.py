@@ -11,10 +11,14 @@ import os
 from pathlib import Path
 import re
 import select
+import stat
 import subprocess
 import sys
 import time
 import tty
+
+
+FAULT_EXIT_SECONDS = 15
 
 
 def _start():
@@ -60,7 +64,7 @@ def main():
         # Fail after launch, rather than failing the launch script. The
         # watchdog must see a dead session in an otherwise enrolled service.
         if (base / "repeat-exit").exists():
-            crash_at = time.monotonic() + 15
+            crash_at = time.monotonic() + FAULT_EXIT_SECONDS
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
@@ -80,10 +84,17 @@ def main():
             except FileNotFoundError:
                 crash_at = None
             else:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    raise SystemExit("invalid recurring fault record")
                 os.write(fd, b"x")
                 os._exit(42)
-        if len(inputs) == 2 and inputs[1] in ready and os.read(inputs[1], 1) == b"x":
-            os._exit(42)
+        if len(inputs) == 2 and inputs[1] in ready:
+            try:
+                if os.read(inputs[1], 1) == b"x":
+                    os._exit(42)
+            except BlockingIOError:
+                pass
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)
