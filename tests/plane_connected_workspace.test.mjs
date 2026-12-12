@@ -5162,7 +5162,7 @@ const signinAnswerFor=holder=>init=>{const body=JSON.parse(init.body);
   holder.answer=linkAnswer({},signinPartOf({phase:'waiting',attempt_id:body.attempt_id,state:'waiting'}));
   return reply(200,{generation:body.generation,attempt_id:body.attempt_id,state:'waiting',reason:null,url:authorizeURL});};
 const claudeSentences={elsewhere:'Link Claude from the page where you added this computer.',
-  update:'Update this computer to link Claude.',waiting:'Linking Claude continues above.',saved:'A Claude sign-in is saved on this computer.'};
+  update:'Update this computer to link Claude.',waiting:'Linking Claude…',saved:'A Claude sign-in is saved on this computer.'};
 const {STOP_AFTER_MS}=await import(partsURL);
 const focusPage=async l=>{l.frame.view.listeners.get('focus')();await flush();};
 const lostNote=/^Could not check sign-in on this computer\. Choose Check sign-in progress/;

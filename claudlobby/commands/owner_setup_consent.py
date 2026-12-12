@@ -3,7 +3,6 @@
 The caller admits the local operator before constructing this adapter. Storage
 policy and canonical transactions remain in the existing owner modules.
 """
-from dataclasses import asdict
 from contextlib import contextmanager
 import asyncio
 import hashlib
@@ -336,6 +335,27 @@ class FixedOwnerProfile:
         return "https://" + dns[:-1]
 
 
+def workspace_card_scope(proposal):
+    """The card's detail rows for a workspace link: flat, plain values only.
+
+    The page draws one row per key and shows a nested value as raw JSON, so
+    nothing nested is sent. Times are epoch seconds; the page shows them in the
+    person's own time zone.
+    """
+    a = proposal.attestation
+    scope = {
+        "workspace_id": a.workspace_id,
+        "app_user_id": a.subject,
+        "issuer": a.issuer,
+        "operational_origin": a.operational_origin,
+        "expires_at": proposal.expires_at,
+        "previous_state": proposal.previous_state,
+    }
+    if proposal.previous_binding is not None:
+        scope["previous_workspace_id"] = proposal.previous_binding.workspace_id
+    return scope
+
+
 class StdioGuideConsent(TrustedWorkspacePresenter):
     def __init__(self, channel):
         self.channel = channel
@@ -344,7 +364,7 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
         return self.channel.approve(action, scope, original=original, expires_at=expires_at)
 
     def approve_workspace(self, proposal):
-        return self.approve("bind_workspace", asdict(proposal),
+        return self.approve("bind_workspace", workspace_card_scope(proposal),
                             original=proposal, expires_at=proposal.expires_at)
 
     def code(self, kind):
