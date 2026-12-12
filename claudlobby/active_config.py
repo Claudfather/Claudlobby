@@ -31,8 +31,8 @@ def _snapshot_path(root: Path) -> Path:
     return path
 
 
-def _snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
-                      package: PackageResources) -> Context:
+def snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
+                     package: PackageResources) -> Context:
     from .config import load_fleet_snapshot
     from yaml import YAMLError
     if (not isinstance(item, dict) or set(item) != {"manifest", "fleet", "projects"}
@@ -101,7 +101,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     for name, item in snapshot["fleets"].items():
         if not isinstance(name, str) or not name:
             raise PlanError("effective configuration has an invalid fleet name")
-        contexts.append(_snapshot_context(installation.data_root, name, item, bot=None, package=package))
+        contexts.append(snapshot_context(installation.data_root, name, item, bot=None, package=package))
     outputs = snapshot["owned_outputs"]
     if not isinstance(outputs, list):
         raise PlanError("effective configuration ownership is invalid")
@@ -324,6 +324,12 @@ class RuntimeReadStamp:
     source_revision: str | None = None
     config_fingerprint: str | None = None
 
+    @classmethod
+    def from_snapshot(cls, snapshot: dict):
+        """Stamp the generation already validated by read_current_config."""
+        return cls("git", source_revision=snapshot["revision"],
+                   config_fingerprint=snapshot["fingerprint"])
+
     @property
     def release_id(self):
         return self.selection["release_id"] if self.selection is not None else None
@@ -358,8 +364,7 @@ def runtime_read_stamp(root: Path, *, package: PackageResources | None = None) -
         if not package.source_revision:
             raise PlanError("current Git runtime revision is unavailable")
         snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision)
-        return RuntimeReadStamp("git", source_revision=snapshot["revision"],
-                                config_fingerprint=snapshot["fingerprint"])
+        return RuntimeReadStamp.from_snapshot(snapshot)
     raise PlanError("operational reads require a managed Git installation")
 
 
@@ -411,7 +416,7 @@ def load_active_context(root: Path, fleet: str | None, *, bot: str | None = None
         fleet = next(iter(snapshot["fleets"]))
     if fleet not in snapshot["fleets"]:
         raise PlanError("effective configuration has no selected frozen fleet")
-    return _snapshot_context(root, fleet, snapshot["fleets"][fleet], bot=bot, package=package)
+    return snapshot_context(root, fleet, snapshot["fleets"][fleet], bot=bot, package=package)
 
 
 def resolve_active_context(*, root: Path | None = None, fleet: str | None = None,
