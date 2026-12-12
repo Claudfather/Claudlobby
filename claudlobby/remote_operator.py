@@ -219,8 +219,9 @@ def _pump(process, payload, deadline):
                     if len(reply) > OUTPUT_LIMIT:
                         raise CommandFailure("unavailable", "remote result exceeds the reply limit")
     status = process.wait(timeout=max(0, deadline - time.monotonic()))
-    if status == 255 and any(marker in diagnostics.lower() for marker in
-                             (b"timed out", b"timeout", b"operation time out")):
+    if status == 255 and re.search(
+            rb"(?:connection timed out|operation timed out|connection timeout|timed out during banner exchange)\s*$",
+            diagnostics, re.IGNORECASE | re.MULTILINE):
         raise TimeoutError
     return status, bytes(reply)
 

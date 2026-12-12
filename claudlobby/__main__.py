@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import sys
 
@@ -76,13 +77,22 @@ class _CliParser(ResultArgumentParser):
                 pass  # The refusal's lines are lost, and its status is kept.
 
 
+class _RootSelector(argparse.Action):
+    """Keep local precedence but remember ambiguous remote selectors."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if namespace.root is not None:
+            namespace.repeated_root = True
+        namespace.root = values
+
+
 def _run(argv: list[str] | None) -> int:
     parser = _CliParser(
         prog="claudlobby",
         description="Compositor for Claude Code agent fleets.",
     )
     parser.add_argument(
-        "--root", help="Mutable host data root (or CLAUDLOBBY_ROOT); package resources come from this CLI's installation"
+        "--root", action=_RootSelector, help="Mutable host data root (or CLAUDLOBBY_ROOT); package resources come from this CLI's installation"
     )
     parser.add_argument(
         "--host", dest="operator_host", action=SingleSelector, metavar="HOST",

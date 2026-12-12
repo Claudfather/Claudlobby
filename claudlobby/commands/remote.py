@@ -9,6 +9,8 @@ def dispatch(args):
         raise CommandFailure("invalid_argument", "this command or seed cannot use a remote host")
     from ..operator_protocol import require_operator
     require_operator()
+    if getattr(args, "repeated_root", False):
+        raise CommandFailure("invalid_argument", "specify --root once for a remote operation")
     if args.root is not None:
         from ..context import resolve_paths
         try:
