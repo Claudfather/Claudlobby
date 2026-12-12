@@ -443,7 +443,7 @@ class TestSweepSelector:
     an idle session. No live GitHub or real bot — so it runs in CI offline.
     """
 
-    def _run(self, tmp_path: Path, *, scratch_plane_env):
+    def _run(self, tmp_path: Path, *, scratch_plane_env, gh_missing=False):
         repo_root = Path(__file__).resolve().parents[1]
         selector = repo_root / "claudlobby/_runtime_scripts" / "code-audit-sweep.sh"
 
@@ -464,6 +464,8 @@ class TestSweepSelector:
         bindir.mkdir()
         gh = bindir / "gh"
         gh.write_text(
+            # gh_missing: as a shell answers a command it cannot find, whatever gh the host has
+            "#!/usr/bin/env bash\necho 'gh: command not found' >&2\nexit 127\n" if gh_missing else
             dedent("""\
             #!/usr/bin/env bash
             repo=""
@@ -524,3 +526,12 @@ class TestSweepSelector:
         assert int(m.group(1)) > 0, f"expected positive staleness, got {m.group(1)}"
         # tmux shim is idle (not busy) -> dispatch fires
         assert '"type":"audit_dispatched"' in log
+
+    def test_without_gh_the_sweep_stops_and_says_why(self, tmp_path, *, scratch_plane_env):
+        """gh is optional on Linux: System tools installs it only when the owner asks.
+        Without it the sweep reads each repo as unreachable, stops and says why."""
+        proc, log = self._run(tmp_path, scratch_plane_env=scratch_plane_env, gh_missing=True)
+        assert proc.returncode == 1
+        assert "unreachable via gh" in proc.stderr
+        assert log is not None and '"type":"sweep_repo_unreachable"' in log
+        assert '"type":"audit_selected"' not in log and '"type":"audit_dispatched"' not in log

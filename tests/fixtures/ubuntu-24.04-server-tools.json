@@ -1,0 +1,24 @@
+{
+  "about": "Executables Claudlobby runs on Linux that the computer has before System tools: packages of a default Ubuntu 24.04 LTS server install (amd64 and arm64), and Tailscale, which the owner installs before setup. Each package lists only the executables core uses. tests/test_linux_root_contract.py holds every tool classed base to one of these.",
+  "ubuntu-24.04-server": {
+    "bash": ["bash"],
+    "coreutils": ["base64", "basename", "cat", "chmod", "cksum", "comm", "cp", "cut", "date", "df", "dirname", "du",
+                  "head", "id", "ln", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "readlink", "rm", "rmdir", "seq",
+                  "sha256sum", "sleep", "sort", "stat", "tail", "tee", "touch", "tr", "uname", "uniq", "wc"],
+    "curl": ["curl"],
+    "diffutils": ["cmp"],
+    "findutils": ["find"],
+    "grep": ["grep"],
+    "hostname": ["hostname"],
+    "libc-bin": ["locale"],
+    "mawk": ["awk"],
+    "openssl": ["openssl"],
+    "procps": ["pgrep", "ps", "sysctl", "uptime"],
+    "python3-minimal": ["python3"],
+    "sed": ["sed"],
+    "systemd": ["busctl", "journalctl", "systemctl", "systemd-run"]
+  },
+  "owner-installed": {
+    "tailscale": ["tailscale"]
+  }
+}
