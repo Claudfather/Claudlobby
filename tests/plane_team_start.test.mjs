@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
-const {createTeamStart, teamGoal, oneParagraph, stateKind, TEAM_START_TEXT, TEAM_STATE_TEXT, TEAM_STATUS, TEAM_REASON_TEXT,
+const {createTeamStart, teamGoal, oneParagraph, withoutUncarried, stateKind, TEAM_START_TEXT, TEAM_STATE_TEXT, TEAM_STATUS, TEAM_REASON_TEXT,
   TEAM_OUTCOME_TEXT, SEND_OUTCOME_TEXT, PROJECT_EXISTS_HELP, TEAM_RUN_REASONS, GOAL_MAX, COUNT_FROM, SLOW_AFTER}
   = await import(new URL('../claudlobby/plane/ui/team-start.js', import.meta.url));
 const css = await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8');
@@ -61,14 +61,22 @@ function harness({storage = memory(), input = {}, answer = true, clock = {t:1_00
 
 test('the goal follows core\'s rule: one paragraph of 1 to 2000 characters, trimmed, with no control characters', () => {
   assert.deepEqual(teamGoal('  Improve checkout tests  '), {goal:'Improve checkout tests', length:22, problem:null});
-  for (const empty of ['', '   ', '\n', undefined, 7]) assert.equal(teamGoal(empty).problem, 'empty', JSON.stringify(empty));
+  for (const empty of ['', ' \u00a0 ', '\n', undefined, 7]) assert.equal(teamGoal(empty).problem, 'empty', JSON.stringify(empty));
   assert.equal(teamGoal('a'.repeat(GOAL_MAX)).problem, null);
   assert.equal(teamGoal('a'.repeat(GOAL_MAX + 1)).problem, 'long');
   assert.equal(teamGoal('\u{1F600}'.repeat(GOAL_MAX)).problem, null, 'counted in characters (code points), as core counts');
   for (const brk of ['\n', '\r', '\t', '\v', '\f', '\u0085', '\u2028', '\u2029'])
     assert.equal(teamGoal('one' + brk + 'two').problem, 'paragraph', JSON.stringify(brk));
-  for (const bad of ['\u0000', '\u0001', '\u001f', '\u007f', '\u0080', '\u009f', '\ud800', '\udc00'])
+  // Controls, format characters (bidi controls, a soft hyphen, a byte order mark), private use, unassigned code points
+  // and lone surrogates, as the team run refuses them.
+  for (const bad of ['\u0000', '\u0001', '\u001f', '\u007f', '\u0080', '\u009f', '\ud800', '\udc00', '\u202e', '\u200b',
+    '\u00ad', '\ufeff', '\ue000', '\u{F0000}', '\u0378'])
     assert.equal(teamGoal('one' + bad + 'two').problem, 'unsupported', JSON.stringify(bad));
+  assert.equal(teamGoal('one\u2028two').problem, 'paragraph', 'a line separator is a line break: Make one paragraph');
+  assert.equal(teamGoal('one\u2029two').problem, 'paragraph');
+  for (const kept of ['Family \u{1F468}\u200d\u{1F469}\u200d\u{1F467} trip', 'Caf\u00e9 \u4e2d\u6587 \u{1F680}', 'na\u0303o'])
+    assert.equal(teamGoal(kept).problem, null, JSON.stringify(kept) + ': the zero-width joiner keeps emoji whole');
+  assert.equal(withoutUncarried('Ship\u202e it\ue000 \u{1F468}\u200d\u{1F469}\u00ad'), 'Ship it \u{1F468}\u200d\u{1F469}');
   assert.equal(oneParagraph(' First line \n\n  second\tthird \u2028fourth '), 'First line second third fourth');
   assert.equal(teamGoal(oneParagraph('First\r\nsecond')).problem, null);
 });
@@ -154,7 +162,7 @@ test('a goal with line breaks gets a one-paragraph fix; a long goal says so; the
   assert.ok(leaves(h.root).includes('2,001 of 2,000 characters'));
   assert.equal(button(h.root, 'Start team').disabled, true);
   h.type('one\u0001two');
-  assert.ok(leaves(h.root).includes('Remove the unsupported characters from your goal.'));
+  assert.ok(leaves(h.root).includes('Remove hidden or unsupported characters.'));
 });
 
 test('each start state says where it stands and what comes next, with details in a drawer', () => {
@@ -293,7 +301,7 @@ test('without String.prototype.isWellFormed (Safari before 16.4) the goal check 
     assert.equal(teamGoal('Ship \u{1F680} today').problem, null, 'a pair is well formed');
     for (const bad of ['a\ud800b', 'a\udc00b', 'a\udc00\ud800b', '\u{1F680}\ud800x']) assert.equal(teamGoal(bad).problem, 'unsupported', JSON.stringify(bad));
     const h = harness(); h.type('a\ud800b');
-    assert.ok(leaves(h.root).includes('Remove the unsupported characters from your goal.'));
+    assert.ok(leaves(h.root).includes('Remove hidden or unsupported characters.'));
   } finally { Object.defineProperty(String.prototype, 'isWellFormed', descriptor); }
 });
 
@@ -322,4 +330,43 @@ test('the step\'s box takes no place in the layout: with no team start the start
   const h = harness({input:{start:null, step:true, offerLink:false, linked:false, canRun:false, chart:true}});
   assert.equal(h.root.hidden, false);
   assert.deepEqual(h.root.children.filter(n => !n.hidden), [h.chart], 'only the starter team shows');
+});
+
+test('hidden characters in the goal are named before any press, with one button that removes them', () => {
+  const h = harness();
+  h.type('Ship the \u202echeckout\ue000 \u{1F468}\u200d\u{1F469}');
+  assert.ok(leaves(h.root).includes('Remove hidden or unsupported characters.'));
+  assert.equal(button(h.root, 'Start team').disabled, true);
+  assert.equal(button(h.root, 'Make one paragraph'), undefined);
+  button(h.root, 'Remove them').click();
+  assert.equal(h.field().value, 'Ship the checkout \u{1F468}\u200d\u{1F469}');
+  assert.equal(h.document.activeElement, h.field());
+  assert.equal(leaves(h.root).includes('Remove hidden or unsupported characters.'), false);
+  button(h.root, 'Start team').click();
+  assert.deepEqual(h.requests, ['Ship the checkout \u{1F468}\u200d\u{1F469}']);
+  // Line breaks first, then what is left: each fix in its turn.
+  h.ts.runEnded({run:'team', outcome:'declined', reason:null});
+  h.type('one\ntwo\u200b');
+  button(h.root, 'Make one paragraph').click();
+  assert.ok(leaves(h.root).includes('Remove hidden or unsupported characters.'));
+  button(h.root, 'Remove them').click();
+  assert.equal(h.field().value, 'one two');
+});
+
+test('busy and team_exists before any card: once the read says the team is launching or running, the read speaks', () => {
+  for (const [reason, start, teams, line] of [
+    ['busy', {state:'launching', request_id:RID}, 0, TEAM_STATE_TEXT.launching],
+    ['team_exists', {state:'goal_unsent', request_id:RID}, 1, TEAM_STATE_TEXT.goal_unsent],
+    ['team_exists', {state:'running', request_id:RID, goal:{state:'pending', reason:null}}, 1, TEAM_STATE_TEXT.runningOnly]]) {
+    const h = harness(); h.type('Improve checkout tests'); button(h.root, 'Start team').click();
+    h.ts.runEnded({run:'team', outcome:'refused', reason});
+    assert.ok(leaves(h.root).includes(TEAM_REASON_TEXT[reason]), reason + ': said at once');
+    h.set({start, teams, step:false}); // the one fresh read after the answer
+    assert.equal(leaves(h.root).includes(TEAM_REASON_TEXT[reason]), false, reason);
+    assert.equal(leaves(h.root)[0], line, reason);
+  }
+  // An update that is not this team's start: the read still says none, so the line stays, and it fits.
+  const h = harness(); h.type('Improve checkout tests'); button(h.root, 'Start team').click();
+  h.ts.runEnded({run:'team', outcome:'refused', reason:'busy'}); h.set({});
+  assert.ok(leaves(h.root).includes('Your computer is finishing an update. Try again in a few minutes.'));
 });

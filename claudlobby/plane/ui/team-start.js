@@ -13,8 +13,8 @@ export const TEAM_START_TEXT = Object.freeze({
   waiting:'Waiting for your OK on this page…',
   stop:'Stop waiting',
   paragraph:'Keep it to one paragraph.', repair:'Make one paragraph',
+  unsupported:'Remove hidden or unsupported characters.', strip:'Remove them',
   long:'That’s longer than 2000 characters.',
-  unsupported:'Remove the unsupported characters from your goal.',
   send:'Send the goal',
   details:'Details', copy:'Copy details', copied:'Copied.', notCopied:'Couldn’t copy. Select the details to copy them.'});
 // What each team.start state says (core's names); the Bots row's short status beside it.
@@ -63,21 +63,26 @@ export const TEAM_RUN_REASONS = Object.freeze([...Object.keys(TEAM_REASON_TEXT),
 const GOAL_WORDS = Object.freeze({sent:'Goal: sent to your team.', pending:'Goal: waiting to be sent.',
   not_sent:'Goal: not sent.', unknown:'Goal: not confirmed.'});
 
-// Core's rule for the goal a team file carries: one paragraph of 1 to 2000 code points, well formed, with no control
-// character (C0, DEL or C1) and no white space at either end. The view trims the ends itself.
+// Core's rule for the goal a team run carries (team_start.py _one_paragraph): one paragraph of 1 to 2000 code points,
+// with no white space at either end and no character of these kinds: controls (C0, DEL, C1), line and paragraph
+// separators, format characters (bidi controls included) except U+200D, the zero-width joiner that keeps emoji
+// sequences whole, private use, unassigned code points and surrogates, so a lone surrogate too. The view trims the
+// ends itself. Property escapes are already needed by the trim, as in guided-setup.js.
 export const GOAL_MAX = 2000;
 export const COUNT_FROM = 1800; // the counter shows from here
 const BREAKS = /[\t\n\v\f\r\u0085\u2028\u2029]/;
 const trimGoal = value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
-// String.prototype.isWellFormed where the browser has it (Safari before 16.4 does not): no lone surrogate.
-const wellFormed = value => typeof value.isWellFormed === 'function' ? value.isWellFormed()
-  : !/[\ud800-\udfff]/.test(value.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ''));
+// In Unicode mode a lone surrogate is a code point of its own (Cs), so no isWellFormed is needed.
+const UNCARRIED = /(?!\u200d)[\p{Cc}\p{Zl}\p{Zp}\p{Cf}\p{Co}\p{Cn}\p{Cs}]/gu;
 export function teamGoal(value) {
   const goal = trimGoal(typeof value === 'string' ? value : ''), length = [...goal].length;
+  UNCARRIED.lastIndex = 0;
   const problem = !goal ? 'empty' : length > GOAL_MAX ? 'long' : BREAKS.test(goal) ? 'paragraph'
-    : !wellFormed(goal) || /[\u0000-\u001f\u007f-\u009f]/.test(goal) ? 'unsupported' : null;
+    : UNCARRIED.test(goal) ? 'unsupported' : null;
   return {goal:problem ? null : goal, length, problem};
 }
+export const withoutUncarried = value => value.replace(UNCARRIED, '');
+const REPAIRS = Object.freeze({paragraph:value => oneParagraph(value), unsupported:value => withoutUncarried(value)});
 export const oneParagraph = value => value.split(/[\t\n\v\f\r\u0085\u2028\u2029]+/).map(trimGoal).filter(Boolean).join(' ');
 
 // A start the computer reports as handed over: the draft has done its job.
@@ -175,9 +180,11 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
     const start = button(TEAM_START_TEXT.start, 'pill setup-primary part-team-button', () => press('start')), stop = stopButton();
     const hint = make('p', 'setup-hint part-team-hint'); hint.id = 'part-team-hint-' + ++fields; hint.setAttribute('role', 'status');
     area.setAttribute('aria-describedby', hint.id);
+    // One fix for the problem shown: line breaks to one paragraph, or hidden characters removed.
     const repair = button(TEAM_START_TEXT.repair, 'pill ghost part-team-button', () => {
-      if (area.disabled || check().problem !== 'paragraph') return;
-      draft = oneParagraph(draft); area.value = draft; save(); onChange(); area.focus?.(); });
+      const {problem} = check();
+      if (area.disabled || !REPAIRS[problem]) return;
+      draft = REPAIRS[problem](draft); area.value = draft; save(); onChange(); area.focus?.(); });
     const counter = make('p', 'part-team-counter'), later = make('p', 'part-team-later', TEAM_START_TEXT.later);
     goal.append(field, row(start, stop), hint, repair, counter, later);
     form.append(linkRow, goal);
@@ -245,7 +252,9 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
       const hint = value.problem && value.problem !== 'empty' ? TEAM_START_TEXT[value.problem] : '';
       set(m.hint, hint);
       m.area.setAttribute('aria-invalid', String(!!hint));
-      m.repair.hidden = value.problem !== 'paragraph';
+      m.repair.hidden = !REPAIRS[value.problem];
+      const fix = value.problem === 'unsupported' ? TEAM_START_TEXT.strip : TEAM_START_TEXT.repair;
+      if (m.repair.textContent !== fix) m.repair.textContent = fix;
       set(m.counter, value.length >= COUNT_FROM ? `${value.length.toLocaleString('en-US')} of ${GOAL_MAX.toLocaleString('en-US')} characters` : '');
     }
     // The waiting line, or the page's answer while the read still says what it said when the answer came.
