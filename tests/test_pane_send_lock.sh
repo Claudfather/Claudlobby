@@ -100,8 +100,7 @@ bot_tmux() {
     local sock="$1"; shift
     case "${1:-}" in
         # #3301: the copy-mode look (pane_in_mode, session_attached): in no mode.
-        # PANE_LOOK_ANSWER overrides the combined look's answer (default: in no mode).
-        display-message) case "${*: -1}" in '#{pane_in_mode}') echo 0 ;; *) echo "${PANE_LOOK_ANSWER:-0 0}" ;; esac ;;
+        display-message) case "${*: -1}" in '#{pane_in_mode}') echo 0 ;; *) echo "0 0" ;; esac ;;
         send-keys)
             # send-keys -t <target> -l -- <chunk>   or   send-keys -t <target> Enter
             local target="${3:-}"
@@ -468,10 +467,8 @@ SHIM="$TMPD/shim"
 mkdir -p "$SHIM"
 cat > "$SHIM/python3" <<SHIMEOF
 #!/bin/bash
-# Test shim: the plane lookup answers "no receipt" (rc 1); the lock helper
-# fails when LOCK_PY_FAIL is set; everything else is the real python3.
+# Fail only the lock helper when LOCK_PY_FAIL is set.
 case "\$*" in
-    *plane-lookup.py*) exit 1 ;;
     *pane-send-lock*) [ -z "\${LOCK_PY_FAIL:-}" ] || exit 1 ;;
 esac
 exec "$REAL_PY" "\$@"
@@ -484,42 +481,6 @@ r=$(submitted sockX botP)
 assert_eq "a lock helper that fails: the send still goes out" "sent anyway" "$r"
 cap_refresh; r=$(grep -cE '"send_unlocked"' "$CAPTURE" || true)
 assert_eq "...and records a send_unlocked" "1" "$r"
-
-echo "=== the receipt's repair Enter goes under the same lock ==="
-
-# pane_await_receipt presses ONE more Enter when no receipt comes. It is the
-# one runtime-script keystroke outside pane_send_verified, and an Enter landing inside
-# another sender's chunks submits that sender's payload half-typed.
-MSG="msg_0123456789abcdef0123456789abcdef"
-: > "$PANE_LOG"; cap_reset
-PATH="$SHIM:$PATH" PANE_RECEIPT_WAIT_S=0.2 pane_await_receipt sockX botQ "$MSG" >/dev/null 2>&1 || true
-r=$(grep -c '^sockX|botQ|key|Enter$' "$PANE_LOG" || true)
-assert_eq "a free pane: the repair Enter is pressed once" "1" "$r"
-
-lf=$(lock_file_for sockX botQ)
-HOLDER_PID=""
-[ -z "$lf" ] || hold_lock "$lf" 30
-: > "$PANE_LOG"; cap_reset
-PATH="$SHIM:$PATH" PANE_RECEIPT_WAIT_S=0.2 pane_await_receipt sockX botQ "$MSG" >/dev/null 2>"$TMPD/receipt.err" || true
-r=$(grep -c '^sockX|botQ|key|Enter$' "$PANE_LOG" || true)
-assert_eq "a pane another send holds: the repair Enter is NOT pressed into it" "0" "$r"
-cap_refresh; r=$(grep -cE '"reason": ?"recipient-lock-timeout"' "$CAPTURE" || true)
-assert_eq "...and the skipped Enter is recorded (recipient-lock-timeout)" "1" "$r"
-[ -z "$HOLDER_PID" ] || kill "$HOLDER_PID" 2>/dev/null || true
-
-# #3301: the pane is in tmux copy mode with a client attached, so an Enter would go
-# to the mode's key table and be lost. The repair Enter is not pressed and no
-# send_retry is recorded, and the wait still ends in its own send_miss, rc 1.
-: > "$PANE_LOG"; cap_reset
-rc=0
-PATH="$SHIM:$PATH" PANE_LOOK_ANSWER="1 1" PANE_RECEIPT_WAIT_S=0.2 pane_await_receipt sockX botQ "$MSG" >/dev/null 2>"$TMPD/receipt-mode.err" || rc=$?
-r=$(grep -c '^sockX|botQ|key|Enter$' "$PANE_LOG" || true)
-assert_eq "a pane in copy mode with a client attached: no repair Enter is pressed" "0" "$r"
-cap_refresh; r=$(grep -cE '"send_retry"' "$CAPTURE" || true)
-assert_eq "...and no send_retry is recorded" "0" "$r"
-r=$(grep -cE '"send_miss"' "$CAPTURE" || true)
-assert_eq "...and the wait still ends in its send_miss" "1" "$r"
-assert_eq "...and in rc 1" "1" "$rc"
 
 echo "=== a pane has one lock, however a sender spells it ==="
 

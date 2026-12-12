@@ -820,7 +820,7 @@ def unacked_rows(rows: list, acked_seq: Optional[int], terminal=TERMINAL_STATUSE
 # The delivery verdict (#1876): did this bot receive exactly the bytes the sender
 # recorded? delivered / truncated / altered / unconfirmed, or NULL with no
 # submission. BYTE-IDENTICAL to queries.DELIVERY_STATUS_SQL, pinned by test (the
-# OPEN_SQL rule), so plane-lookup.py --received --verdict and the plane view
+# OPEN_SQL rule), so the manager check-in and the plane view
 # cannot disagree about a send. Format with ph = the msg_id placeholders.
 # The receiver's fleet is proved by the event envelope plus the identity
 # registry. Historical bare names are usable only within that fleet; a marker
