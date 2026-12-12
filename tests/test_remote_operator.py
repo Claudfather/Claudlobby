@@ -170,13 +170,13 @@ def test_interrupted_and_incompatible_replies_are_not_empty_directories(monkeypa
     assert refused.value.error.code == code
 
 
-@pytest.mark.parametrize(("script", "expected"), [
-    ("import time; time.sleep(60)", "timeout"),
-    ("import sys; sys.stderr.write('Connection timed out\\n' + 'x' * 200000); sys.exit(255)", "timeout"),
-    ("import sys; sys.stdin.buffer.read(); print('x'*2048)", "unavailable"),
-    ("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())", None),
+@pytest.mark.parametrize(("script", "expected", "budget"), [
+    ("import time; time.sleep(60)", "timeout", 0.2),
+    ("import sys; sys.stderr.write('Connection timed out\\n' + 'x' * 200000); sys.exit(255)", "timeout", 5),
+    ("import sys; sys.stdin.buffer.read(); print('x'*2048)", "unavailable", 5),
+    ("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())", None, 5),
 ])
-def test_bounded_ssh_uses_one_fixed_destination(monkeypatch, script, expected):
+def test_bounded_ssh_uses_one_fixed_destination(monkeypatch, script, expected, budget):
     real = subprocess.Popen
     seen = []
 
@@ -187,7 +187,7 @@ def test_bounded_ssh_uses_one_fixed_destination(monkeypatch, script, expected):
 
     monkeypatch.setattr(subprocess, "Popen", fake)
     monkeypatch.setattr(remote, "OUTPUT_LIMIT", 1024)
-    monkeypatch.setattr(remote, "REPLY_SECONDS", 0.2 if expected == "timeout" else 5)
+    monkeypatch.setattr(remote, "REPLY_SECONDS", budget)
     target = HostTarget("team-mini", IDENTITY["launcher"])
     if expected:
         with pytest.raises(CommandFailure) as refused:
