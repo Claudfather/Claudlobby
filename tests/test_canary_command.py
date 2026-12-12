@@ -64,6 +64,17 @@ def test_reject_unowned_fixture_before_any_effect(private, monkeypatch, damage):
     assert other.is_dir() and private.base.is_dir()
 
 
+def test_published_fixture_cannot_be_discarded_as_unprepared(private):
+    private.mark()
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    config = state / "config.json"
+    config.write_text("{}")
+    with pytest.raises(canary.CanaryError, match="fingerprint"):
+        canary.down(private.id)
+    assert config.read_text() == "{}" and private.marker.exists()
+
+
 def test_wrong_roster_retains_root_and_stops_nothing(private, monkeypatch):
     from claudlobby import active_config
 

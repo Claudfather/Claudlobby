@@ -209,9 +209,11 @@ def _start(canary, adapter, native):
 
 
 def _teardown(canary, adapter):
-    from .active_config import read_current_config
+    from .active_config import _snapshot_path, read_current_config
 
     publication = canary.check()
+    if publication is None and _snapshot_path(canary.install.data_root).exists():
+        raise CanaryError("published fixture has no matching canary fingerprint")
     if publication is not None:
         native = Native.observe(adapter)
         current = read_current_config(canary.install.data_root, installation=canary.install)

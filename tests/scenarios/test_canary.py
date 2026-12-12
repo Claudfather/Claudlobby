@@ -76,7 +76,12 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     assert fleet("bot", "stop", "worker")["state"] == "stopped"
     for sweep in range(2):
         if sweep:
-            assert fleet("fleet", "pulse")["tick"] == "completed"
+            pulse = fleet("fleet", "pulse")
+            assert pulse["tick"] == "completed"
+            assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
+                       for line in pulse["summary"].splitlines())
+            for event in ("unit_missing", "service_down", "session_missing", "crash_loop"):
+                assert not fleet("event", "list", "--bot", "worker", "--type", event)["items"]
         bots = roster(fleet)
         assert bots["worker"]["state"] == "stopped"
         assert not bots["worker"]["enrolled"] and bots["worker"]["session"] == "absent"
