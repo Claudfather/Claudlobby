@@ -394,6 +394,48 @@ def test_ingress_existing_exact_route_is_observed_without_another_post(tmp_path,
     assert result["state"] == "completed" and result["effect"] == "none_existing_exact_route"
 
 
+def gh_fixture(module, monkeypatch, sources_have_gh):
+    installed = {name: {"version": "1", "architecture": "amd64"} for name in ("git", "python3-venv", "ca-certificates", "tmux", "jq")}
+    monkeypatch.setattr(module, "package_health", lambda: installed)
+    asked = []
+    def native(argv, effect=False):
+        assert not effect
+        if argv == ["/usr/bin/apt-get", "--version"]: return "apt 2.8.3\n"
+        if argv == ["/usr/bin/dpkg", "--print-architecture"]: return "amd64\n"
+        if argv == ["/usr/bin/dpkg", "--print-foreign-architectures"]: return ""
+        if argv == ["/usr/bin/apt-config", "dump"]: return 'APT::Architecture "amd64";\n'
+        if argv == ["/usr/bin/apt-mark", "showhold"]: return ""
+        asked.append(argv[argv.index("--") + 1:])
+        if not sources_have_gh: raise module.Refusal("native_inspection_failed")
+        return "Inst gh (2.45.0-1ubuntu0.3 Ubuntu:24.04/noble [amd64])\n"
+    monkeypatch.setattr(module, "native", native)
+    return asked
+
+
+def test_gh_is_a_system_tools_seed_from_ubuntus_own_sources(monkeypatch):
+    module = payload(); asked = gh_fixture(module, monkeypatch, True)
+    result = module.package_plan()
+    assert asked == [["gh"]] and result["seeds"] == ["gh"] and module.DROPPED == []
+    assert [row["package"] for row in result["actions"]] == ["gh"]
+
+
+def test_a_computer_whose_sources_lack_gh_sets_up_without_it_and_the_card_says_so(monkeypatch):
+    module = payload(); asked = gh_fixture(module, monkeypatch, False)
+    result = module.package_plan()
+    # Nothing else was missing, so there is nothing left to install and no refusal.
+    assert asked == [["gh"]] and result["seeds"] == [] and result["actions"] == [] and module.DROPPED == ["gh"]
+    assert set(result) == {"seeds", "actions", "architecture", "config_digest", "hooks"}
+    assert module.GH_LINE in module.DISCLOSURE and module.GH_DROPPED_LINE not in module.DISCLOSURE
+
+
+def test_a_missing_required_package_still_refuses_the_whole_step(monkeypatch):
+    module = payload(); gh_fixture(module, monkeypatch, False)
+    monkeypatch.setattr(module, "package_health", lambda: {})
+    with pytest.raises(module.Refusal) as refused:
+        module.package_plan()
+    assert refused.value.code == "native_inspection_failed"
+
+
 def test_index_refresh_proposal_binds_and_discloses_configured_update_hooks(tmp_path, monkeypatch):
     module = payload(); source, value, _plan = root_fixture(module, tmp_path, monkeypatch, "index-refresh")
     # Exercise production inspection, replacing only native root facts/calls.
@@ -416,7 +458,7 @@ def test_missing_seed_plan_uses_only_fixed_missing_seeds_without_index_refresh(m
     module = payload(); calls = []
     monkeypatch.setattr(module, "package_health", lambda: {"git": {"version": "2", "architecture": "amd64"},
         "python3-venv": {"version": "3", "architecture": "amd64"}, "ca-certificates": {"version": "1", "architecture": "all"},
-        "tmux": {"version": "3", "architecture": "amd64"}})
+        "tmux": {"version": "3", "architecture": "amd64"}, "gh": {"version": "2", "architecture": "amd64"}})
     def native(argv, effect=False):
         assert not effect; calls.append(argv)
         if argv == ["/usr/bin/apt-get", "--version"]: return "apt 2.8.3\n"
@@ -1035,7 +1077,7 @@ NATIVE = {
     ("/usr/bin/apt-mark", "showhold"): "",
 }
 INSTALLED = ("ii  git 1:2.43.0-1ubuntu7 amd64\nii  python3-venv 3.12.3-0ubuntu1 amd64\n"
-             "ii  ca-certificates 20240203 all\nii  tmux 3.4-1build1 amd64\n")
+             "ii  ca-certificates 20240203 all\nii  tmux 3.4-1build1 amd64\nii  gh 2.45.0-1ubuntu0.3 amd64\n")
 SIMULATED = ("Inst libjq1 (1.7.1-3build1 Ubuntu:24.04/noble [amd64])\n"
              "Inst jq (1.7.1-3build1 Ubuntu:24.04/noble [amd64])\n")
 
