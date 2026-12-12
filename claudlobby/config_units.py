@@ -305,7 +305,7 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
     return result
 
 
-def inspect_git_declarations(snapshot: dict, platform: str):
+def inspect_git_declarations(snapshot: dict, platform: str, *, allow_unreadable=False):
     """Keep drift separate for observational reads. Mutations require the complete set."""
     from .installation import Installation
     if platform not in {"Linux", "Darwin"}:
@@ -317,7 +317,12 @@ def inspect_git_declarations(snapshot: dict, platform: str):
         if item["platform"] != platform:
             continue
         source = Path(item["source"])
-        state = _unit_drift(source, item)
+        try:
+            state = _unit_drift(source, item)
+        except (OSError, RuntimeError):
+            if not allow_unreadable:
+                raise
+            state = "unreadable"
         if state is not None:
             drifted.append({"path": str(source), "state": state})
             continue

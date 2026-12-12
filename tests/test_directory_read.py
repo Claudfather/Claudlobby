@@ -66,6 +66,8 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
         ("manager", "manager", "ready", "unknown"), ("worker", "worker", "absent", "down")]
     assert all(row["last_heartbeat"] is None for row in result["items"])
     assert not db_file(root).exists()
+    # One shared catalog, followed by an independent recheck for each unit.
+    assert sum(f == "svc_inventory_catalog" for f, _ in native.calls) == 3
     selected.check.assert_called_once_with()
 
 
@@ -90,6 +92,39 @@ def test_changed_generated_unit_and_signal_failures_stay_local(published):
     result = directory.observe_bots(selected)
     assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
     assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+
+
+def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
+    from claudlobby.config_units import current_git_declarations
+    root, selected, native = published
+    denied = root / "runtime/bots/worker/com.example.worker.service"
+    read_bytes = Path.read_bytes
+
+    def read(path):
+        if path == denied:
+            raise PermissionError
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    with pytest.raises(PermissionError):
+        current_git_declarations(selected.snapshot, "Linux")
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+
+
+def test_hung_catalog_keeps_recorded_activity(published, monkeypatch):
+    root, selected, _ = published
+    _land_heartbeats(root, "example", "manager", ["IDLE"])
+
+    def slow(command, **kwargs):
+        assert command[5] == "svc_inventory_catalog"
+        return _run_child(["/bin/sleep", "30"], **kwargs)
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(slow))
+    result = directory.observe_bots(selected, monotonic() + 0.5)
+    assert result["coverage"]["unknown"] == 2
+    assert result["items"][0]["activity"] == "idle"
 
 
 def test_hung_adapter_is_reaped_and_other_evidence_survives(published):

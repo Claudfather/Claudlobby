@@ -39,6 +39,26 @@ def _adapter(package, deadline):
     return Adapter(package, runner=run)
 
 
+class _InventoryStart:
+    """Reuse a catalog only at the start of one target's ownership check.
+
+    Each inventory still re-reads the native manager at the end. This wrapper
+    never crosses bootstrap domains and is private to this read-only probe.
+    """
+
+    def __init__(self, adapter, initial):
+        self.package = adapter.package
+        self.call = adapter.call
+        self._read = adapter.read
+        self._initial = initial
+
+    def read(self, function, *args):
+        if function == "svc_inventory_catalog" and self._initial is not None:
+            initial, self._initial = self._initial, None
+            return initial
+        return self._read(function, *args)
+
+
 def _sessions(directory, targets, deadline, pool):
     if not targets or monotonic() >= deadline:
         return {}
@@ -49,12 +69,14 @@ def _sessions(directory, targets, deadline, pool):
         return {}
     try:
         adapter = _adapter(package, deadline)
-        catalog = _catalog(adapter.read("svc_inventory_catalog"))
+        initial = adapter.read("svc_inventory_catalog")
+        catalog = _catalog(initial)
         # A drifted unit is omitted from the verified declarations. Binding
         # that target will refuse it without excluding the other sessions.
         selected = {context.fleet.name for context in directory.contexts}
         units = [u for u in snapshot["units"] if u["scope"] == "bot" and u["fleet"] in selected]
-        bots, _ = inspect_git_declarations({**snapshot, "units": units}, catalog[0])
+        bots, _ = inspect_git_declarations({**snapshot, "units": units}, catalog[0],
+                                           allow_unreadable=True)
     except _UNAVAILABLE:
         return {}
 
@@ -67,8 +89,10 @@ def _sessions(directory, targets, deadline, pool):
             binding.verify_configuration()
             # Share the host catalog and declarations, but require independent
             # installed/effective ownership so one bad unit cannot veto a peer.
+            native = (_InventoryStart(adapter, initial)
+                      if binding.adapter is adapter else binding.adapter)
             inventory = collect_enrollment(
-                context.paths.root, bots, adapter=binding.adapter,
+                context.paths.root, bots, adapter=native,
                 only_names=frozenset({binding.declaration.source.name}),
                 stop_recorded=_stop_recorded).require_complete()
             unit, session = observe_bound_session(binding, inventory, context.fleet.name, bot)
@@ -102,9 +126,13 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
     targets = [(ctx, bot) for ctx in directory.contexts for bot in sorted(ctx.fleet.bots)]
     # Read telemetry while the native probes run. A hung unit should not
     # lose activity for the entire host. Join every worker before returning.
+    def read_activity():
+        return {ctx.fleet.name: _heartbeats(ctx, deadline) for ctx in directory.contexts}
+
     with ThreadPoolExecutor(max_workers=MAX_PROBES) as pool:
+        telemetry = pool.submit(read_activity)
         probes = _sessions(directory, targets, deadline, pool)
-        recorded = {ctx.fleet.name: _heartbeats(ctx, deadline) for ctx in directory.contexts}
+    recorded = telemetry.result()
     sessions = {key: job.result() for key, job in probes.items()}
     now = datetime.now(timezone.utc)
     observed = now.isoformat()
