@@ -25,7 +25,7 @@ def instrument(monkeypatch):
 def test_operator_refuses_generated_roles(instrument, monkeypatch, tmp_path, carrier, value):
     monkeypatch.setenv(carrier, value)
     with pytest.raises(ValueError, match="operator shell required"):
-        instrument.operator_processes(tmp_path, tmp_path, "a" * 40)
+        instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64)
 
 
 def test_operator_refuses_unavailable_native_ancestry(instrument, monkeypatch, tmp_path):
@@ -34,7 +34,7 @@ def test_operator_refuses_unavailable_native_ancestry(instrument, monkeypatch, t
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(instrument.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=1))
     with pytest.raises(ValueError, match="operator ancestry"):
-        instrument.operator_processes(tmp_path, tmp_path, "a" * 40)
+        instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64)
 
 
 def test_manager_commands_read_back_from_real_plane(instrument, current_runtime, monkeypatch, capsys):  # noqa: F811

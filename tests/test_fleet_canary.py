@@ -273,23 +273,33 @@ def test_stage_refuses_unresolved_or_external_link(tmp_path):
 
 def test_assignment_checks_the_independently_staged_profile(tmp_path):
     from assignment import current
+    from claudlobby.commands.setup import _copy_config
     from installed import FIXTURE
-    from staged_inputs import authored_profile
+    from staged_inputs import authored_profile, compare
 
     stage = tmp_path / "stage"
     stage.mkdir()
     shutil.copy2(FIXTURE / "fleet.yaml.example", stage / "fleet.yaml")
+    (stage / "fleet.yaml").chmod(0o600)
     shutil.copy2(HARNESS / "backend.py", stage / "backend.py")
     shutil.copytree(FIXTURE / "library", stage / "library")
     approved = authored_profile(stage, stage=True)
+    assert compare(stage, approved["sha256"])["sha256"] == approved["sha256"]
     root, install = tmp_path / "data", tmp_path / "installation"
     install.mkdir()
     deployed = root / "local/canary"
     shutil.copytree(stage, deployed)
+    (deployed / "fleet.yaml").unlink()
+    _copy_config((stage / "fleet.yaml").read_bytes(), deployed / "fleet.yaml", replace=False)
     (deployed / ".env").symlink_to(tmp_path / "private")
     assert authored_profile(deployed, stage=False) == approved
     with pytest.raises(ValueError, match="exactly"):
         authored_profile(deployed, stage=True)
+    for name in ("projects.yaml", "templates", "voices"):
+        (deployed / name).touch()
+        with pytest.raises(ValueError, match="unexpected authored input"):
+            authored_profile(deployed, stage=False)
+        (deployed / name).unlink()
 
     # The installed overlay can change without changing a marker or a request ID.
     snippet = deployed / "library/expertise/canary.md"
@@ -304,6 +314,31 @@ def test_assignment_checks_the_independently_staged_profile(tmp_path):
     tool.symlink_to(stage / "backend.py")
     with pytest.raises(ValueError, match="regular"):
         authored_profile(deployed, stage=False)
+
+
+def test_staged_authored_library_must_have_produced_the_current_render(managed_canary, monkeypatch):
+    from assignment import published_profile
+    from claudlobby import git_update
+    from claudlobby.active_config import publish_current_config, snapshot_from_plan
+    from claudlobby.config_plan import _digest, _json, read_rendered
+    from claudlobby.installation import Installation
+
+    bots, _, install = managed_canary
+    root = bots.parents[3]
+    installation = Installation(install, root)
+    payload = json.loads((root / "state/update-work/render/render.json").read_bytes())
+    render = read_rendered(root, _digest(_json(payload)))
+    snapshot = snapshot_from_plan(render, installation, render.revision)
+    publish_current_config(snapshot, installation=installation, expected_previous=None)
+    operation = {"phase": "done", "target": render.revision, "config_fingerprint": render.fingerprint,
+                 "request_id": "retained-request"}
+    monkeypatch.setattr(git_update, "read_update", lambda selected: operation)
+    assert published_profile(installation, render.revision, snapshot["fingerprint"]) == {
+        "render_fingerprint": render.fingerprint, "request_id": operation["request_id"]}
+    snippet = root / "local/canary/library/expertise/canary.md"
+    snippet.write_bytes(snippet.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="differs from the retained render: library"):
+        published_profile(installation, render.revision, snapshot["fingerprint"])
 
 
 def test_handoff_freezes_effects_without_exporting_credentials(tmp_path):
@@ -347,6 +382,7 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     observer = {"owner": 42, "endpoint": "test-endpoint"}
     args.inventory_sha256 = "f" * 64
     args.profile_sha256 = "e" * 64
+    args.publication = {"request_id": "original", "render_fingerprint": "1" * 64}
     trial.write_text(json.dumps(assignment.binding(sessions, args, observer)))
     with pytest.raises(ValueError, match="retained trial differs"):
         assignment.observe(None, None, sessions, args)
@@ -361,6 +397,14 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: {"owner": 44, "endpoint": "other"})
     with pytest.raises(ValueError, match="changed candidate"):
         assignment.observe(None, None, sessions, args)
+    monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: observer)
+    monkeypatch.setattr(assignment, "read_assignment", lambda *a: ("summary", {}))
+    monkeypatch.setattr(assignment, "worker_evidence", lambda *a: {})
+    args.expected = {"bots": {}}
+    replacement = dict(args.publication, request_id="newer")
+    monkeypatch.setattr(assignment, "current", lambda *a: (None, tmp_path, sessions, replacement))
+    with pytest.raises(ValueError, match="update request or render changed"):
+        assignment.observe(None, tmp_path, sessions, args)
 
 
 def test_worker_wire_uses_the_receiver_form():
@@ -379,7 +423,8 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
     import assignment
     import sys
 
-    monkeypatch.setattr(assignment, "current", lambda *args: (None, None, {}))
+    publication = {"request_id": "original", "render_fingerprint": "1" * 64}
+    monkeypatch.setattr(assignment, "current", lambda *args: (None, None, {}, publication))
     monkeypatch.setattr(assignment, "observe", lambda *args: {
         "scope": "partial-assignment-and-equipment", "unverified": ["worker/mcp__canary-stdio__restricted"],
         "task_id": "wi_canary", "backend_effects": 5})

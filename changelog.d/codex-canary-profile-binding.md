@@ -1,3 +1,3 @@
 ### Changed — bind a canary assignment to its staged fleet profile
 
-The Claude control rechecks the staged manifest, overlay library and backend before the manager starts and delivers the assignment, and when the operator observes its result.
+The Claude control now requires `--profile-sha256`. Start a fresh trial to bind its staged manifest and library to the completed update and check the declared backend file. The result records the profile and render digests.

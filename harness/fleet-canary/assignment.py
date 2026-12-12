@@ -50,6 +50,28 @@ def command(cli, root, *args, fleet=True, absent=False):
     return reply["data"]
 
 
+def published_profile(installation, revision, fingerprint):
+    """Read the installed package's retained update and match its committed outputs and inputs."""
+    from claudlobby.active_config import read_current_config, snapshot_from_plan
+    from claudlobby.config_plan import path_state, read_rendered
+    from claudlobby.git_update import read_update
+
+    root = installation.data_root
+    operation = read_update(installation)
+    require(operation and operation["phase"] == "done" and not operation.get("health_errors")
+            and operation["target"] == revision, "no completed update for this candidate")
+    render = read_rendered(root, operation["config_fingerprint"])
+    snapshot = read_current_config(root, installation=installation, revision=revision)
+    require(snapshot["fingerprint"] == fingerprint and snapshot == snapshot_from_plan(
+        render, installation, revision, identities=snapshot["identities"], supervision=snapshot.get("supervision")
+    ), "retained render differs from the committed configuration")
+    for name in ("fleet.yaml", "library", "projects.yaml", "templates", "voices"):
+        path = root / "local/canary" / name
+        require(render.inputs.get(str(path)) == {"follow_links": True, "state": path_state(path, source=True)},
+                "authored profile differs from the retained render: " + name)
+    return {"request_id": operation["request_id"], "render_fingerprint": render.fingerprint}
+
+
 # Use the selected installation's interpreter and package for read-only observations
 # which the public CLI does not expose: the operator ancestry gate and the exact
 # generation behind each bot's native receipt.
@@ -59,6 +81,8 @@ from pathlib import Path
 import sys
 source, root, revision = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, str(source))
+sys.path.insert(1, sys.argv[4])
+from assignment import published_profile
 import claudlobby
 if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":
     raise ValueError("unexpected installation package")
@@ -70,6 +94,7 @@ package = get_resources()
 if package.installation.data_root != root or package.source_revision != revision:
     raise ValueError("different installation")
 require_operator_context(root)
+publication = published_profile(package.installation, revision, sys.argv[5])
 adapter = Adapter(package)
 live = {}
 for name in ("manager", "worker"):
@@ -81,18 +106,19 @@ for name in ("manager", "worker"):
             "provider_start" in receipt and receipt["provider_start"] != evidence["process_start"]):
         raise ValueError("native process changed")
     live[name] = {key: evidence[key] for key in ("process", "process_start")}
-print(json.dumps(live))
+print(json.dumps({"sessions": live, "publication": publication}))
 """
 
 
-def operator_processes(install, root, revision):
+def operator_processes(install, root, revision, fingerprint):
     carriers = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT",
                 "CLAUDLOBBY_NATIVE_ADMITTED")
     require(all(key not in os.environ for key in carriers), "operator shell required outside generated context")
     run = subprocess.run([str(install / "env/bin/python"), "-I", "-B", "-c", _OPERATOR_PROBE,
-                          str(install / "src"), str(root), revision], capture_output=True, timeout=90,
+                          str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint],
+                         capture_output=True, timeout=90,
                          env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
-    require(run.returncode == 0, "operator ancestry or current native session identity could not be verified")
+    require(run.returncode == 0, "operator ancestry, retained publication or current native session identity could not be verified")
     return json.loads(run.stdout)
 
 
@@ -152,7 +178,8 @@ def current(install, root, revision, fingerprint, expected, profile_sha256):
     require(fleet["manifest"] == str(root / "local/canary/fleet.yaml")
             and fleet["fleet"] == (FIXTURE / "fleet.yaml.example").read_text(),
             "committed fleet differs from the isolated fixture")
-    live = operator_processes(install, root, revision)
+    observed = operator_processes(install, root, revision, fingerprint)
+    live = observed["sessions"]
     cli = install / "bin/claudlobby"
     data = command(cli, root, "config", "diff", fleet=False)
     require(data["mode"] == "current" and data["source_revision"] == revision
@@ -174,7 +201,7 @@ def current(install, root, revision, fingerprint, expected, profile_sha256):
         sessions[name] = dict(receipt, process_start=live[name]["process_start"])
     checked = inventory(bots, expected, install)
     require(not checked["mismatches"], "installed canary inventory differs")
-    return cli, bots, sessions
+    return cli, bots, sessions, observed["publication"]
 
 
 def request_id(challenge, verb):
@@ -235,6 +262,7 @@ def binding(sessions, args, observer):
             "revision": args.revision, "committed_fingerprint": args.fingerprint,
             "challenge": args.challenge, "sessions": sessions, "observer": observer,
             "inventory_sha256": args.inventory_sha256, "authored_profile_sha256": args.profile_sha256,
+            "publication": args.publication,
             "manager_prompt": manager_prompt(args.challenge)}
 
 
@@ -353,8 +381,9 @@ def observe(cli, bots, sessions, args):
     bound = retained_trial(sessions, args, final=True)
     summary, proof = read_assignment(cli, args)
     result = worker_evidence(bots / "worker", args.backend_state, args.challenge, summary, bound | proof, args.expected["bots"])
-    _, _, final_sessions = current(args.installation, args.root, args.revision, args.fingerprint,
-                                   args.expected, args.profile_sha256)
+    _, _, final_sessions, final_publication = current(args.installation, args.root, args.revision, args.fingerprint,
+                                                      args.expected, args.profile_sha256)
+    require(final_publication == bound["publication"], "update request or render changed during observation")
     require(bound == retained_trial(final_sessions, args, final=True), "trial changed during observation")
     result.update({key: proof[key] for key in ("task_id", "assignment_id", "message_id", "report_message_id", "event_ids")})
     return result
@@ -376,9 +405,10 @@ def main():
     args = parser.parse_args()
     try:
         require(re.fullmatch("[a-f0-9]{32}", args.challenge), "invalid challenge")
+        require(re.fullmatch("[a-f0-9]{64}", args.profile_sha256), "full staged profile SHA-256 required")
         args.expected, args.inventory_sha256 = read_expected()
-        cli, bots, sessions = current(args.installation, args.root, args.revision, args.fingerprint,
-                                      args.expected, args.profile_sha256)
+        cli, bots, sessions, args.publication = current(args.installation, args.root, args.revision, args.fingerprint,
+                                                        args.expected, args.profile_sha256)
         if args.action == "begin":
             result = begin(cli, sessions, args)
         elif args.action == "delivery-prompt":
@@ -387,6 +417,8 @@ def main():
             result = observe(cli, bots, sessions, args)
             result.update(revision=args.revision, committed_fingerprint=args.fingerprint,
                           authored_profile_sha256=args.profile_sha256, inventory_sha256=args.inventory_sha256,
+                          render_fingerprint=args.publication["render_fingerprint"],
+                          update_request_sha256=hashlib.sha256(args.publication["request_id"].encode()).hexdigest(),
                           challenge_sha256=hashlib.sha256(args.challenge.encode()).hexdigest())
         print(json.dumps(result, sort_keys=True))
         return 1 if result.get("unverified") else 0
