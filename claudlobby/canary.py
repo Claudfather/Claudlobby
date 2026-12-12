@@ -230,6 +230,7 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
     """Finish a partial install only when the exact recorder is provably idle."""
     from .job_operations import _check_node, _owner_lock_node, _pin_node
     from .plane.daemon import lock_path
+    from .supervision_inventory import _properties
 
     source = canary.install.data_root / "runtime/_host/timers" / file.name
     with ExitStack() as pins:
@@ -242,7 +243,17 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
         except InventoryError:
             # Linux can have the committed file but still report not-found
             # after a crash between copy and daemon-reload. Refresh once.
-            if native.manager != "Linux" or adapter.read("svc_job_reload") != "reloaded\n":
+            if native.manager != "Linux":
+                raise
+            props = _properties(adapter.read("svc_inventory_properties", target))
+            if (props["Id"] != target or props["LoadState"] != "not-found"
+                    or props["ActiveState"] != "inactive" or props["NeedDaemonReload"] not in ("yes", "no")
+                    or any(props[k] for k in ("UnitFileState", "FragmentPath", "WorkingDirectory",
+                                              "Environment", "ExecStart", "DropInPaths", "Triggers", "TriggeredBy"))):
+                raise
+            _check_node(file, saved)
+            _check_node(source, original)
+            if adapter.read("svc_job_reload") != "reloaded\n":
                 raise
             _check_node(file, saved)
             _check_node(source, original)
