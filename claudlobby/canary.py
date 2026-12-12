@@ -523,12 +523,10 @@ def exercise(identifier, action, *, repeat=False):
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
         if action == "clear":
-            info = fault.lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_nlink != 1 or info.st_size > 4096):
-                raise CanaryError("unexpected worker fault record")
-            fault.unlink()
-            return {"id": identifier, "outcome": "fault cleared", "recurring_exits": info.st_size}
+            from .canary_agent import locked_fault
+            with locked_fault(fault) as (_, count):
+                fault.unlink()
+            return {"id": identifier, "outcome": "fault cleared", "recurring_exits": count}
         if action == "crash":
             if repeat:
                 fault.touch(mode=0o600, exist_ok=False)

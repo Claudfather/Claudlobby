@@ -6,6 +6,8 @@ This program never writes Claudlobby's receipt or a readiness marker.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,25 @@ import tty
 
 
 FAULT_EXIT_SECONDS = 15
+
+
+@contextmanager
+def locked_fault(path):
+    """Serialize a replacement exit and disarm on the same fault generation."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        info = os.fstat(fd)
+        # The controller may have cleared this fault after open, or even
+        # armed another one. Never count an exit on the old inode.
+        if not os.path.samestat(info, path.lstat()):
+            raise FileNotFoundError("fault superseded")
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_size > 4096):
+            raise ValueError("invalid recurring fault record")
+        yield fd, info.st_size
+    finally:
+        os.close(fd)
 
 
 def _start():
@@ -80,15 +101,11 @@ def main():
         ready, _, _ = select.select(inputs, [], [], remaining)
         if crash_at is not None and time.monotonic() >= crash_at:
             try:
-                fd = os.open(base / "repeat-exit", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with locked_fault(base / "repeat-exit") as (fd, _):
+                    os.write(fd, b"x")
+                    os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
                 crash_at = None
-            else:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-                    raise SystemExit("invalid recurring fault record")
-                os.write(fd, b"x")
-                os._exit(42)
         if len(inputs) == 2 and inputs[1] in ready:
             try:
                 if os.read(inputs[1], 1) == b"x":

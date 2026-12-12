@@ -143,3 +143,25 @@ def test_worker_loss_needs_positive_socket_evidence(fixture, scratch_plane_env):
     endpoint.unlink()
     endpoint.touch()
     assert canary._worker_endpoint(files) == "unconfirmed"
+
+
+@pytest.mark.parametrize("rearmed", [False, True])
+def test_clear_winning_after_open_cancels_the_pending_exit(fixture, monkeypatch, rearmed):
+    from claudlobby import canary_agent
+
+    fault = fixture.base / "repeat-exit"
+    fault.touch(mode=0o600)
+    lock = canary_agent.fcntl.flock
+
+    def clear_before_lock(fd, flags):
+        fault.unlink()
+        if rearmed:
+            fault.touch(mode=0o600)
+        lock(fd, flags)
+
+    monkeypatch.setattr(canary_agent.fcntl, "flock", clear_before_lock)
+    with pytest.raises(FileNotFoundError):
+        with canary_agent.locked_fault(fault):
+            pytest.fail("the old fault still authorized an exit")
+    if rearmed:
+        assert not fault.read_bytes()
