@@ -9,6 +9,8 @@ import sqlite3
 from ..command_result import CommandFailure, CommandOutput
 from ..reference_hints import note_prefix
 
+_PR_STATE_LABELS = {"closed_unmerged": "closed without merging"}
+
 
 def _own_fields(record, *nested) -> dict:
     """`asdict(record)` without the named nested fields, which are never copied."""
@@ -149,7 +151,7 @@ def _read(args) -> CommandOutput:
             # Release the local read snapshot before waiting for remote PRs.
             outcomes = fetch_pr_outcomes(pr_urls)
             data["pull_requests"] = outcomes
-            lines += tuple(f"{pr['url']}\t{pr['state'].replace('closed_unmerged', 'closed without merging')}"
+            lines += tuple(f"{pr['url']}\t{_PR_STATE_LABELS.get(pr['state'], pr['state'])}"
                            for pr in outcomes)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active task selection changed during read")

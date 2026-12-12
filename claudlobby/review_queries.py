@@ -510,6 +510,7 @@ _PR_LINK = re.compile(
     r"(https://github\.com/[\w-]+/(?!\.{1,2}/)[\w.-]+/pull/[1-9][0-9]*)"
     r"(?:/(?:files|changes|commits|checks)(?:/[0-9a-f]{40})?)?/?(?:[?#].*)?",
     re.ASCII | re.IGNORECASE)
+_PR_OUTCOME_BUDGET_S = 10
 
 
 def _pr_outcome(url: str, timeout: float) -> str:
@@ -532,7 +533,7 @@ def _pr_outcome(url: str, timeout: float) -> str:
 
 def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
     """Read each distinct PR once within one time budget for the whole task."""
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + _PR_OUTCOME_BUDGET_S
     outcomes = {}
     for url in urls:
         match = _PR_LINK.fullmatch(url)
