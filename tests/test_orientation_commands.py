@@ -464,3 +464,10 @@ def test_published_empty_host(no_team, monkeypatch, capsys):
     snapshot = active_config.snapshot_from_plan(plan, installation, package.source_revision)
     active_config.publish_current_config(snapshot, installation=installation, expected_previous=None)
     assert _call(capsys, root, "fleet", "list")["items"] == []
+
+
+@pytest.mark.parametrize("marker", ["BOT_SERVICE", "CLAUDLOBBY_TIMER_CONTEXT"])
+def test_incomplete_carrier_cannot_list_published_fleets(staging_case, monkeypatch, capsys, marker):
+    monkeypatch.setattr(context, "get_resources", lambda: staging_case.package)
+    monkeypatch.setenv(marker, "incomplete")
+    assert "items" not in _call(capsys, staging_case.root, "fleet", "list", expected=4)
