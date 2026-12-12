@@ -498,6 +498,19 @@ def _register_linux_bots(files):
         raise CanaryError("foreign bot registration")
 
 
+def _worker_endpoint(files):
+    """Report the pre-sweep socket separately from systemd's retained active state."""
+    from .supervision_runtime import RuntimeEvidenceError, assert_private_endpoint_quiet
+
+    _, _, target, socket = next(row for row in files if row[0] == "worker")
+    try:
+        return assert_private_endpoint_quiet(socket, target=target)
+    except RuntimeEvidenceError:
+        # A live socket is normal on an idle sweep. Never count an
+        # inconclusive observation as evidence of session loss.
+        return "unconfirmed"
+
+
 def exercise(identifier, action, *, repeat=False):
     canary = Canary(identifier)
     resources = get_resources()
@@ -530,5 +543,6 @@ def exercise(identifier, action, *, repeat=False):
             raise CanaryError("unknown exercise")
         if native.manager == "Linux":
             _register_linux_bots(files)
+        endpoint = _worker_endpoint(files)
         _sweep(canary, watchdog, lock)
-        return {"id": identifier, "outcome": "watchdog completed"}
+        return {"id": identifier, "outcome": "watchdog completed", "worker_socket_before": endpoint}

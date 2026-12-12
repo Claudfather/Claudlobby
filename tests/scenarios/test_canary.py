@@ -94,7 +94,16 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
 
 
 def assert_watchdog_samples(fleet, ticks, restarts):
-    bots = fleet("fleet", "uptime", "--window", "24h")["bots"]
+    # Presence and restart events commit independently. Repeat only the
+    # read, never the sweep, and require exact counts even after a delay.
+    deadline = time.monotonic() + 20
+    while True:
+        bots = fleet("fleet", "uptime", "--window", "24h")["bots"]
+        if ((bots["manager"]["24h"]["entries_in_window"] >= ticks
+             and bots["worker"]["24h"]["restart_events"] >= restarts)
+                or time.monotonic() >= deadline):
+            break
+        time.sleep(1)
     assert bots["manager"]["24h"]["entries_in_window"] == ticks
     assert bots["manager"]["24h"]["restart_events"] == 0
     assert bots["worker"]["24h"]["restart_events"] == restarts
@@ -117,19 +126,31 @@ def wait_for_session(fleet, state, deadline):
         assert time.monotonic() < deadline, worker
         if worker["session"] == state:
             return worker
+        # Linux keeps the oneshot active/exited after tmux dies. An
+        # indeterminate observation alone is never proof of loss. The
+        # upcoming tick must also attest to a closed socket before acting.
+        if (state == "lost" and (worker["session"] == "absent" or
+                (sys.platform == "linux" and worker["native_active"] == "active"
+                 and worker["session"] == "unknown" and worker["state"] == "indeterminate"))):
+            return worker
         time.sleep(1)
+
+
+def sweep_after_loss(fleet):
+    result = fleet.exercise("tick")
+    assert result["worker_socket_before"] in {"absent", "refused"}
 
 
 def test_killed_session_returns_on_watchdog_tick(fleet):
     assert roster(fleet)["worker"]["session"] == "ready"
     deadline = time.monotonic() + 120
     fleet.exercise("crash")
-    assert wait_for_session(fleet, "absent", deadline)["enrolled"]
-    fleet.exercise("tick")
+    assert wait_for_session(fleet, "lost", deadline)["enrolled"]
+    sweep_after_loss(fleet)
     assert wait_for_session(fleet, "ready", deadline)["state"] == "healthy"
+    assert_watchdog_samples(fleet, 1, 1)
     events = fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]
     assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
-    assert_watchdog_samples(fleet, 1, 1)
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):
@@ -145,17 +166,17 @@ def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
     """Today's control is one real supervisor kick per due watchdog sweep."""
     fleet.exercise("crash", "--repeat")
     for attempt in (1, 2):
-        assert wait_for_session(fleet, "absent", time.monotonic() + 45)["enrolled"]
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
         started = time.monotonic()
-        fleet.exercise("tick")
+        sweep_after_loss(fleet)
         time.sleep(max(0, 60 - (time.monotonic() - started)))
         events = fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]
         assert len(events) == attempt
         assert_watchdog_samples(fleet, attempt, attempt)
-    assert wait_for_session(fleet, "absent", time.monotonic() + 45)["enrolled"]
+    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
     assert fleet.exercise("clear")["recurring_exits"] == 2
     deadline = time.monotonic() + 120
-    fleet.exercise("tick")
+    sweep_after_loss(fleet)
     assert wait_for_session(fleet, "ready", deadline)["state"] == "healthy"
     # Stay up past the prior failure interval.
     time.sleep(FAULT_EXIT_SECONDS + 1)

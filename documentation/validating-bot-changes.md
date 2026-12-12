@@ -37,7 +37,10 @@ jobs. A warning about the absent escalation destination is expected.
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated
-one-shot through the managed launcher. The existing watchdog requests the
+one-shot through the managed launcher. On Linux an exited oneshot can remain
+active and reconciliation can return `indeterminate`. Require the tick's
+`worker_socket_before` to read `refused` or `absent` to confirm a quiet socket.
+The existing watchdog requests the
 restart from the native supervisor. Check the worker's `keepalive_restart`
 event and the manager's `fleet uptime` samples. The fixture never enrolls a
 recurring job. On Linux the private HOME contains registration links to

@@ -127,3 +127,19 @@ def test_sweep_runs_with_the_frozen_unit_and_private_login_defaults(fixture, mon
     observed = (fixture.install.data_root / "observed").read_text().splitlines()
     assert observed == [str(fixture.install.data_root), str(fixture.base / "home"),
                         str(fixture.base / "tmp"), os.defpath, "from-unit", "unset"]
+
+
+def test_worker_loss_needs_positive_socket_evidence(fixture, scratch_plane_env):
+    import socket
+
+    endpoint = scratch_plane_env.socket_dir() / "worker.sock"
+    files = [("worker", None, fixture.prefix + ".worker", endpoint)]
+    assert canary._worker_endpoint(files) == "absent"
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(endpoint))
+        listener.listen()
+        assert canary._worker_endpoint(files) == "unconfirmed"
+    assert canary._worker_endpoint(files) == "refused"
+    endpoint.unlink()
+    endpoint.touch()
+    assert canary._worker_endpoint(files) == "unconfirmed"
