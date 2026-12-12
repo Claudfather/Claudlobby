@@ -1,0 +1,3 @@
+### Fixed — Link Claude's waiting line and the workspace-link card's details
+
+While Link Claude runs, the Claude box now says "Linking Claude…". The old line, "Linking Claude continues above.", was written when the permission card sat above the view; the card now opens in a dialog over it. This replaces the wording `claude-claude-part.md` called final (the owner's words, 2026-11-26). The "Link your workspace to this computer" card no longer sends nested objects as detail values, so its Technical details list plain rows (workspace, app user, issuer, origin, expiry, previous state) instead of a raw JSON block.

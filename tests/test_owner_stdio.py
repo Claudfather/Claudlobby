@@ -233,7 +233,12 @@ def test_typed_workspace_presenter_keeps_exact_signed_proposal(tmp_path):
             return original
     result = apply_workspace_binding(access, proposal, presenter=StdioGuideConsent(Channel()))
     assert seen[0][0] == "bind_workspace" and seen[0][2] is proposal
-    assert seen[0][1]["attestation"]["workspace_id"] == proposal.attestation.workspace_id
+    scope = seen[0][1]
+    assert scope["workspace_id"] == proposal.attestation.workspace_id
+    # The card draws a nested value as raw JSON, so every detail is a plain value.
+    assert all(not isinstance(v, (dict, list)) for v in scope.values())
+    assert scope["expires_at"] == proposal.expires_at
+    assert not {"attestation", "owner", "nonce", "jti"} & set(scope)
     assert seen[0][3] == proposal.expires_at and result.workspace_id == proposal.attestation.workspace_id
 
 

@@ -23,7 +23,7 @@ export const CLAUDE_TEXT = Object.freeze({
   link:'Link Claude',                     // B10
   elsewhere:'Link Claude from the page where you added this computer.', // B10
   update:'Update this computer to link Claude.', goUpdate:'Go to the update', // N12
-  waiting:'Linking Claude continues above.', // N4
+  waiting:'Linking Claude…', // N4
   stop:'Stop waiting',                    // B11
   saved:'A Claude sign-in is saved on this computer.'}); // B15
 // Stop waiting (B11) is offered only once a wait has lasted this long. The setup page answers every request, so it is
