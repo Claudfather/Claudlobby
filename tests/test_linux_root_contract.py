@@ -869,7 +869,9 @@ UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
     "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
-    "claudlobby/bootstrap.py": 1, "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
+    "claudlobby/bootstrap.py": 1,
+    "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
+    "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
     "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
