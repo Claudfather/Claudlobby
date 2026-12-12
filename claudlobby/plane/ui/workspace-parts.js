@@ -278,7 +278,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       if (message.outcome !== 'refused') return false;
       noOffer = true; onChange(); return true;
     }
-    // The workspace page cannot run it (plan 17's condition on that page): nothing ran, so nothing is read again.
+    // The workspace page answers a Link Claude it cannot run there (refused, other) at once: nothing ran, so nothing is
+    // read again, and Link Claude stays hidden until a new connection.
     if (workspacePage && waiting && message.outcome === 'refused' && message.reason === 'other') {
       wait(false); linkNotHere = true; onChange(); return true;
     }

@@ -6537,12 +6537,19 @@ test('on the workspace page a started computer with no team offers Link Claude, 
   const {l}=await claudePage(t,linkAnswer(),{mode:'workspace'});
   assert.equal(setupMarker(l),'setup');assert.equal(partsOf(l.host).hidden,false);assert.equal(l.panel(),undefined);
   assert.deepEqual(claudeButtons(l),['Link Claude']);assert.equal(claudeLine(l).hidden,true,'not "Link Claude from the page where you added this computer."');
+  // Unlike the setup frame, the card offers no first-time setup: this page has no guided setup.
+  assert.equal(disclosure(l).summary,'Connection options');assert.equal(disclosure(l).steps.hidden,true);
   claudeButton(l,'Link Claude').click();await flush();
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'link'},SHELL]]);
   assert.equal(claudeLine(l).textContent,claudeSentences.waiting);
 });
-test('on the workspace page a started computer with a team opens the working form',async t=>{
-  const w=await workingPage(t,{mode:'workspace'}),{l}=w;
+test('on the workspace page a started computer with a team opens the working form, never the guided setup',async t=>{
+  let answer;const held=new Promise(resolve=>{answer=resolve;});
+  const w=await workingPage(t,{mode:'workspace',answer:()=>held}),{l}=w;
+  // While the parts read is out, the panel is the neutral one: the computer's name, no first-team steps.
+  assert.equal(l.panel().children.find(n=>n.tagName==='H2').textContent,'a.example.test');
+  assert.deepEqual(stepsOf(l.panel()),[]);
+  answer(reply(200,partsAnswer({teams:1})));await flush();
   assert.equal(setupMarker(l),undefined);assert.equal(l.rail.dataset.setupFocus,'shared');
   assert.equal(w.parts().hidden,false);assert.equal(l.panel(),undefined);
 });
