@@ -8,7 +8,6 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
-import sys
 import venv
 
 from .installation import Installation, install_launcher, write_installation
@@ -49,7 +48,9 @@ def install_fixture(installation: Installation, resources, package: Path, lock: 
         else:
             shutil.copytree(module.parent, sites / name, ignore=shutil.ignore_patterns("__pycache__"))
     write_installation(installation)
-    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    # Resolve the new venv's host interpreter even if the caller's venv
+    # used a local copy of Python inside the disposable export.
+    install_launcher(installation, interpreter=(installation.environment / "bin/python").resolve())
 
 
 def commit_fixture(installation):

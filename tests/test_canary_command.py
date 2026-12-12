@@ -361,11 +361,37 @@ def test_fixture_dependencies_survive_export_removal(scratch_plane_env):
     resources = canary.get_resources()
     package = Path(canary.__file__).parent
     install_fixture(install, resources, package, package.parent / "requirements-runtime.lock")
-    # No module needed to tear down the recorder may come from the
-    # disposable export that ran canary up.
+    # Check the allowlist against every installed core requirement,
+    # including applicable transitive dependencies but no optional extras.
+    from importlib.metadata import distribution
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    sites, = install.environment.glob("lib/python*/site-packages")
+    assert not list(sites.glob("*.pth"))
+    pending = ["claudlobby"]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        dist = distribution(name)
+        if name != "claudlobby":
+            assert any(f.suffix == ".py" and ".." not in f.parts and not f.is_absolute()
+                       and (sites / f).is_file() for f in dist.files), name
+        for spec in dist.requires or ():
+            dep = Requirement(spec)
+            if not dep.marker or dep.marker.evaluate({"extra": ""}):
+                pending.append(canonicalize_name(dep.name))
+
+    # Import the actual teardown owner using only this private environment.
     subprocess.run([install.environment / "bin/python", "-I", "-c", """
 from pathlib import Path
 import jinja2, pydantic, sys, yaml
+sys.path.insert(0, sys.argv[1])
+from claudlobby.job_operations import stop_job
+from pydantic import BaseModel
 for module in (yaml, jinja2, pydantic):
     assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
-"""], check=True, env=constructed_env(), cwd=base)
+""", install.source], check=True, env=constructed_env(), cwd=base)
