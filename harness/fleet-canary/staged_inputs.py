@@ -17,6 +17,26 @@ import stat
 import sys
 
 
+def resolve_staged_link(directory, link, active):
+    """Resolve each component within the stage, including intermediate links."""
+    if link in active:
+        raise ValueError("cyclic link in staged inputs")
+    target = Path(os.readlink(link))
+    current = link.parent
+    if target.is_absolute():
+        raise ValueError("staged links must resolve inside the staged inputs")
+    for part in target.parts:
+        if part == "..":
+            if current == directory:
+                raise ValueError("staged links must resolve inside the staged inputs")
+            current = current.parent
+        else:
+            current = current / part
+            if stat.S_ISLNK(current.lstat().st_mode):
+                current = resolve_staged_link(directory, current, active | {link})
+    return current
+
+
 def staged_identity(directory):
     directory = directory.resolve(strict=True)
     if not directory.is_dir():
@@ -31,10 +51,9 @@ def staged_identity(directory):
         relative = path.relative_to(directory).as_posix()
         mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):
-            target = os.readlink(path)
-            if os.path.isabs(target) or not path.resolve(strict=True).is_relative_to(directory):
-                raise ValueError("staged links must resolve inside the staged inputs")
-            rows.append([relative, "link", target])
+            resolve_staged_link(directory, path, set())
+            path.stat()  # Native lookup must also succeed (e.g. a trailing slash on a file).
+            rows.append([relative, "link", os.readlink(path)])
         elif stat.S_ISDIR(mode):
             rows.append([relative, "dir", stat.S_IMODE(mode)])
         elif stat.S_ISREG(mode):

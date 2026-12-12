@@ -9,21 +9,53 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shlex
 from pathlib import Path
+import shlex
 import stat
 import sys
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixture"
+EXPECTED = FIXTURE / "expected.json"
+DISPOSITIONS = ("allow", "deny", "ask")
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def children(directory):
-    return {entry.name for entry in directory.iterdir()} if directory.is_dir() else set()
+def load_expected():
+    return json.loads(EXPECTED.read_bytes())
+
+
+def object_value(value, field):
+    require(isinstance(value, dict), f"{field} must be an object")
+    return value
+
+
+def unique_strings(value, field):
+    require(isinstance(value, list) and all(isinstance(item, str) and item for item in value),
+            f"{field} must be a list of names or rules")
+    require(len(set(value)) == len(value), f"{field} contains duplicate entries")
+    return set(value)
+
+
+def nodes(directory, *, recursive=False):
+    """Record every child with lstat. Only descend into actual directories."""
+    found = {}
+    pending = [directory]
+    while pending:
+        for child in pending.pop().iterdir():
+            mode = child.lstat().st_mode
+            found[child.relative_to(directory).as_posix()] = mode
+            if recursive and stat.S_ISDIR(mode):
+                pending.append(child)
+    return found
 
 
 def inventory(runtime, expected, install):
@@ -37,65 +69,115 @@ def inventory(runtime, expected, install):
             row["matched"] += 1
         else:
             failures.append(f"{bot}/{category}/{item}")
+        return good
 
-    def names(bot, category, actual, wanted):
+    def names(bot, category, actual, wanted, prefix=""):
         for name in sorted(actual | wanted):
-            check(bot, category, name, name in actual and name in wanted)
+            check(bot, category, prefix + name, name in actual and name in wanted)
 
-    if expected["schema"] != 1 or set(expected["bots"]) != {"manager", "worker"}:
-        raise ValueError("expected both fixture identities")
-    names("fleet", "roster", children(runtime), set(expected["bots"]))
+    require(expected["schema"] == 1 and set(expected["bots"]) == {"manager", "worker"},
+            "expected both fixture identities")
+    require(stat.S_ISDIR(runtime.lstat().st_mode), "expected a physical bots directory")
+    roster = nodes(runtime)
+    names("fleet", "roster", set(roster), set(expected["bots"]))
     for bot, profile in expected["bots"].items():
         directory = runtime / bot
-        instructions = (directory / "CLAUDE.md").read_text()
-        prior = -1
-        for row in profile["snippets"]:
-            marker = row["marker"]
-            pos = instructions.find(marker)
-            check(bot, "snippets", row["source"], pos > prior and instructions.count(marker) == 1)
-            prior = max(prior, pos)
-        skill_dir = directory / ".claude/skills"
-        shared = expected["shared_skill_resources"]
-        entries = children(skill_dir)
-        bundles = {name for name in entries if (skill_dir / name).is_dir()}
-        names(bot, "skills", bundles, set(profile["skills"]))
-        names(bot, "shared-resource-files", entries - bundles, set(shared))
-        for name, row in shared.items():
-            path = skill_dir / name
-            regular = not path.is_symlink() and path.is_file()
-            check(bot, "shared-resource-digests", name, regular and digest(path) == row["sha256"])
-            check(bot, "shared-resource-modes", name, regular and stat.S_IMODE(path.stat().st_mode) == int(row["mode"], 8))
-        for name, row in profile["skills"].items():
-            skill = skill_dir / name
-            resource = skill / row["resource"]
-            actual = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
-            names(bot, "skill-files", actual, set(row["files"]))
-            for member, sha in row["files"].items():
-                path = skill / member
-                check(bot, "skill-digests", name + "/" + member, path.is_file() and digest(path) == sha)
-            if "marker" in row:
-                check(bot, "resources", name, resource.is_file() and resource.read_text().strip() == row["marker"])
+        if not check(bot, "directories", ".", stat.S_ISDIR(roster.get(bot, 0))):
+            continue
+        top = nodes(directory)
+        if check(bot, "files", "CLAUDE.md", stat.S_ISREG(top.get("CLAUDE.md", 0))):
+            instructions = (directory / "CLAUDE.md").read_text()
+            prior = -1
+            for row in profile["snippets"]:
+                marker = row["marker"]
+                pos = instructions.find(marker)
+                check(bot, "snippets", row["source"], pos > prior and instructions.count(marker) == 1)
+                prior = max(prior, pos)
+
         tool_dir = directory / "tools"
-        names(bot, "tools", children(tool_dir), set(profile["tools"]))
-        for name, row in profile["tools"].items():
-            script = tool_dir / name
-            check(bot, "executables", name, script.is_file()
-                  and stat.S_IMODE(script.stat().st_mode) == int(row["mode"], 8)
-                  and row["marker"] in script.read_text())
-        servers = json.loads((directory / ".mcp.json").read_bytes())["mcpServers"]
-        names(bot, "servers", set(servers), set(profile["servers"]))
-        for name, row in profile["servers"].items():
-            check(bot, "server-config", name, servers.get(name) == row["native"])
-        for name in profile["absent"]:
-            check(bot, "absences", name, name not in servers)
-        settings = json.loads((directory / ".claude/settings.local.json").read_bytes())
+        if check(bot, "directories", "tools", stat.S_ISDIR(top.get("tools", 0))):
+            tools = nodes(tool_dir)
+            names(bot, "tools", set(tools), set(profile["tools"]))
+            for name, row in profile["tools"].items():
+                mode = tools.get(name, 0)
+                check(bot, "executables", name, stat.S_ISREG(mode)
+                      and stat.S_IMODE(mode) == int(row["mode"], 8)
+                      and row["marker"] in (tool_dir / name).read_text())
+
+        if check(bot, "files", ".mcp.json", stat.S_ISREG(top.get(".mcp.json", 0))):
+            mcp = object_value(json.loads((directory / ".mcp.json").read_bytes()), ".mcp.json")
+            servers = object_value(mcp.get("mcpServers"), "mcpServers")
+            names(bot, "servers", set(servers), set(profile["servers"]))
+            for name, row in profile["servers"].items():
+                check(bot, "server-config", name, servers.get(name) == row["native"])
+            for name in profile["absent"]:
+                check(bot, "absences", name, name not in servers)
+
+        if not check(bot, "directories", ".claude", stat.S_ISDIR(top.get(".claude", 0))):
+            continue
+        claude = nodes(directory / ".claude")
+        skill_dir = directory / ".claude/skills"
+        if check(bot, "directories", ".claude/skills", stat.S_ISDIR(claude.get("skills", 0))):
+            shared = expected["shared_skill_resources"]
+            entries = nodes(skill_dir)
+            bundles = {name for name, mode in entries.items() if stat.S_ISDIR(mode)}
+            names(bot, "skills", bundles, set(profile["skills"]))
+            names(bot, "shared-resource-files", set(entries) - bundles, set(shared))
+            for name, row in shared.items():
+                mode = entries.get(name, 0)
+                regular = stat.S_ISREG(mode)
+                check(bot, "shared-resource-digests", name, regular and digest(skill_dir / name) == row["sha256"])
+                check(bot, "shared-resource-modes", name, regular and stat.S_IMODE(mode) == int(row["mode"], 8))
+            for name, row in profile["skills"].items():
+                if name not in bundles:
+                    continue
+                skill = skill_dir / name
+                members = nodes(skill, recursive=True)
+                directories = {member for member, mode in members.items() if stat.S_ISDIR(mode)}
+                files = set(row["files"])
+                parents = {str(parent) for member in files for parent in Path(member).parents if parent != Path(".")}
+                names(bot, "skill-directories", directories, parents, prefix=name + "/")
+                names(bot, "skill-files", set(members) - directories, files, prefix=name + "/")
+                for member, sha in row["files"].items():
+                    regular = stat.S_ISREG(members.get(member, 0))
+                    check(bot, "skill-digests", f"{name}/{member}", regular and digest(skill / member) == sha)
+                if "marker" in row:
+                    member = row["resource"]
+                    check(bot, "resources", name, stat.S_ISREG(members.get(member, 0))
+                          and (skill / member).read_text().strip() == row["marker"])
+
+        if not check(bot, "files", ".claude/settings.local.json", stat.S_ISREG(claude.get("settings.local.json", 0))):
+            continue
+        settings = object_value(json.loads((directory / ".claude/settings.local.json").read_bytes()), "settings")
+        trusted = unique_strings(settings.get("enabledMcpjsonServers"), "enabledMcpjsonServers")
+        names(bot, "trusted-servers", trusted, set(profile["servers"]))
+        check(bot, "trust", "enableAllProjectMcpServers", settings.get("enableAllProjectMcpServers", False) is False)
+        disabled = unique_strings(settings.get("disabledMcpjsonServers", []), "disabledMcpjsonServers")
+        names(bot, "disabled-servers", disabled, set())
+
+        permissions = object_value(settings.get("permissions"), "settings.permissions")
+        oracle = object_value(profile.get("permissions"), "expected permissions")
+        require(set(oracle) == set(DISPOSITIONS), "expected permissions must specify allow, deny and ask")
+        for extra in sorted(set(permissions) - set(DISPOSITIONS)):
+            check(bot, "permissions", extra, False)
         sibling = runtime / ("manager" if bot == "worker" else "worker")
-        for disposition, rules in profile["permissions"].items():
+        for disposition in DISPOSITIONS:
+            rules = unique_strings(oracle[disposition], "expected permissions." + disposition)
             wanted = {rule.replace("{sibling_dir}", str(sibling)) for rule in rules}
-            names(bot, disposition, set(settings.get("permissions", {}).get(disposition, [])), wanted)
-        hooks = [(event, group.get("matcher", ""), hook)
-                 for event, groups in settings.get("hooks", {}).items()
-                 for group in groups for hook in group["hooks"]]
+            if disposition == "ask" and not wanted and disposition not in permissions:
+                actual = set()
+            else:
+                actual = unique_strings(permissions.get(disposition), "permissions." + disposition)
+            names(bot, disposition, actual, wanted)
+
+        hooks = []
+        for event, groups in object_value(settings.get("hooks"), "settings.hooks").items():
+            require(isinstance(groups, list) and groups, "expected a nonempty list of hook groups")
+            for group in groups:
+                registered = object_value(group, "hook group").get("hooks")
+                require(isinstance(registered, list) and registered, "expected a nonempty list of hooks")
+                for hook in registered:
+                    hooks.append((event, group.get("matcher", ""), object_value(hook, "hook")))
         substitutions = {"{cli}": str(install / "bin/claudlobby"), "{bot_dir}": str(directory),
                          "{data_root}": str(runtime.parents[3])}
         for row in profile["hooks"]:
@@ -116,12 +198,12 @@ def main():
     parser.add_argument("--installation", required=True, type=Path)
     args = parser.parse_args()
     try:
-        path = FIXTURE / "expected.json"
-        result = inventory(args.bots.resolve(strict=True), json.loads(path.read_bytes()), args.installation.resolve(strict=True))
-        result["expectation_sha256"] = digest(path)
+        bots = args.bots.parent.resolve(strict=True) / args.bots.name
+        result = inventory(bots, load_expected(), args.installation.resolve(strict=True))
+        result["expectation_sha256"] = digest(EXPECTED)
         print(json.dumps(result, sort_keys=True))
         return int(bool(result["mismatches"]))
-    except (OSError, KeyError, ValueError, TypeError) as exc:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, RuntimeError) as exc:
         print(f"Installed inventory unavailable: {exc}", file=sys.stderr)
         return 2
 

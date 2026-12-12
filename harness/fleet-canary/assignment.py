@@ -1,4 +1,4 @@
-"""Drive the public assignment doors from the supervised Claude canary manager.
+"""Observe a supervised Claude manager and worker using their public assignment doors.
 
 The caller supplies the revision and *committed* configuration fingerprint
 recorded before the run. Repeating the same challenge reuses the original
@@ -18,26 +18,84 @@ import subprocess
 import sys
 import uuid
 
-from installed import FIXTURE, inventory
+from backend import observer_binding
+from installed import EXPECTED, FIXTURE, digest, inventory, load_expected, require
+from witness import service_health, session_binding, worker_evidence
 
 
-def require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
+OPERATIONS = {
+    "admit": ("task.admit", "manager"),
+    "assign": ("task.assign", "manager"),
+    "deliver": ("assignment.deliver", "manager"),
+    "accept": ("assignment.accept", "worker"),
+    "complete": ("assignment.complete", "worker"),
+}
 
 
-def command(cli, root, *args):
-    argv = [str(cli), "--root", str(root), "--fleet", "canary", "--json", *args]
-    run = subprocess.run(argv, capture_output=True, timeout=90)
-    if run.returncode:
-        raise ValueError(f"{args[0]} {args[1]} refused (exit {run.returncode})")
+def command(cli, root, *args, fleet=True, absent=False):
+    argv = [str(cli), "--root", str(root)]
+    if fleet:
+        argv.extend(["--fleet", "canary"])
+    run = subprocess.run([*argv, "--json", *args], capture_output=True, timeout=90)
     reply = json.loads(run.stdout)
-    require(reply["ok"] is True and reply["schema_version"] == 1, "unsupported command result")
+    name = ".".join(args[:2])
+    require(reply["schema_version"] == 1 and reply["command"] == name, "unsupported command result")
+    if absent:
+        require(run.returncode == 3 and reply["ok"] is False and reply["error"]["code"] == "not_found",
+                "challenge already used or prior request state unavailable")
+        return None
+    require(run.returncode == 0 and reply["ok"] is True, f"{name} refused (exit {run.returncode})")
     return reply["data"]
 
 
+# Use the selected installation's interpreter and package for read-only observations
+# which the public CLI does not expose: the operator ancestry gate and the exact
+# generation behind each bot's native receipt.
+_OPERATOR_PROBE = """
+import json
+from pathlib import Path
+import sys
+source, root, revision = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, str(source))
+import claudlobby
+if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":
+    raise ValueError("unexpected installation package")
+from claudlobby.commands.operator_context import require_operator_context
+from claudlobby.native_session import observe, read
+from claudlobby.resources import get_resources
+from claudlobby.supervision_inventory import Adapter
+package = get_resources()
+if package.installation.data_root != root or package.source_revision != revision:
+    raise ValueError("different installation")
+require_operator_context(root)
+adapter = Adapter(package)
+live = {}
+for name in ("manager", "worker"):
+    directory = root / "local/canary/runtime/bots" / name
+    receipt = read(directory)
+    evidence = observe(adapter, directory, "org.example.claudlobby-canary." + name,
+                       receipt["tmpdir"], process_start=True)
+    if receipt["pending"] or receipt["process"] != evidence["process"] or (
+            "provider_start" in receipt and receipt["provider_start"] != evidence["process_start"]):
+        raise ValueError("native process changed")
+    live[name] = {key: evidence[key] for key in ("process", "process_start")}
+print(json.dumps(live))
+"""
+
+
+def operator_processes(install, root, revision):
+    carriers = ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT",
+                "CLAUDLOBBY_NATIVE_ADMITTED")
+    require(all(key not in os.environ for key in carriers), "operator shell required outside generated context")
+    run = subprocess.run([str(install / "env/bin/python"), "-I", "-B", "-c", _OPERATOR_PROBE,
+                          str(install / "src"), str(root), revision], capture_output=True, timeout=90,
+                         env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
+    require(run.returncode == 0, "operator ancestry or current native session identity could not be verified")
+    return json.loads(run.stdout)
+
+
 def current(install, root, revision, fingerprint):
-    require(re.fullmatch("[0-9a-f]{40}", revision) and re.fullmatch("[0-9a-f]{64}", fingerprint),
+    require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision) and re.fullmatch("[0-9a-f]{64}", fingerprint),
             "full Git revision and committed fingerprint required")
     for path in (install, root):
         require(path.is_absolute() and path == path.resolve(strict=True), "explicit physical paths required")
@@ -50,12 +108,15 @@ def current(install, root, revision, fingerprint):
     require(fleet["manifest"] == str(root / "local/canary/fleet.yaml")
             and fleet["fleet"] == (FIXTURE / "fleet.yaml.example").read_text(),
             "committed fleet differs from the isolated fixture")
+    live = operator_processes(install, root, revision)
     cli = install / "bin/claudlobby"
-    data = command(cli, root, "config", "diff")
+    data = command(cli, root, "config", "diff", fleet=False)
     require(data["mode"] == "current" and data["source_revision"] == revision
             and data["config_fingerprint"] == fingerprint and data["changes"]
             and all(row["change"] == "unchanged" for row in data["changes"]),
             "candidate, committed fingerprint or installed files differ")
+    bots = root / "local/canary/runtime/bots"
+    sessions = {}
     for name in ("manager", "worker"):
         observation = command(cli, root, "bot", "session", name)
         bot = observation["bot"]
@@ -63,10 +124,12 @@ def current(install, root, revision, fingerprint):
                 and bot["bot"] == name and bot["declared"] and bot["enrolled"]
                 and bot["state"] == "healthy" and bot["session"] == "ready",
                 name + " has no healthy supervised session on this candidate")
-    bots = root / "local/canary/runtime/bots"
-    checked = inventory(bots, json.loads((FIXTURE / "expected.json").read_bytes()), install)
+        receipt = session_binding(bots / name)
+        require(receipt["process"] == live[name]["process"], name + " native process changed during observation")
+        sessions[name] = dict(receipt, process_start=live[name]["process_start"])
+    checked = inventory(bots, load_expected(), install)
     require(not checked["mismatches"], "installed canary inventory differs")
-    return cli, bots
+    return cli, bots, sessions
 
 
 def request_id(challenge, verb):
@@ -99,62 +162,110 @@ def worker_wire(task_id, assignment, mid, challenge):
     return re.sub(r"[\x00-\x20\x7f]+", " ", envelope) + f"\n⟦plane:{mid}⟧"
 
 
-def binding(bots, args):
-    from witness import session_binding
-    dispatch_command = shlex.join(["python3", str(Path(__file__).resolve()), "dispatch",
-                                   "--installation", str(args.installation), "--root", str(args.root),
-                                   "--revision", args.revision, "--fingerprint", args.fingerprint,
-                                   "--challenge", args.challenge])
+def manager_commands(task_id, challenge):
+    admit = ["task", "admit", "--title", "Canary equipment " + challenge, "--request-id", request_id(challenge, "admit")]
+    assign = ["task", "assign", task_id, "--bot", "worker", "--expected-by", "none",
+              "--request-id", request_id(challenge, "assign")]
+    return {verb + "_command": shlex.join(["claudlobby", "--json", *args])
+            for verb, args in (("admit", admit), ("assign", assign))}
+
+
+def manager_prompt(challenge):
+    commands = manager_commands("TASK_ID", challenge)
+    return (f"Run `{commands['admit_command']}` directly in Bash. "
+            f"Substitute the returned task_id for TASK_ID and run `{commands['assign_command']}`. "
+            "Use the returned assignment_id in place of ASSIGNMENT_ID for your own probes. "
+            + probes("ASSIGNMENT_ID", challenge)
+            + " Finish this turn with your answers and assignment_id. Delivery is a separate turn.")
+
+
+def delivery_instruction(assignment, challenge):
+    line = shlex.join(["claudlobby", "--json", "assignment", "deliver", assignment,
+                       "--text", worker_body(assignment, challenge), "--request-id", request_id(challenge, "deliver")])
+    return {"deliver_command": line, "delivery_prompt": "Deliver the assignment with this exact Bash command. " + line}
+
+
+def binding(sessions, args, observer):
     return {"installation": str(args.installation), "root": str(args.root),
             "revision": args.revision, "committed_fingerprint": args.fingerprint,
-            "challenge": args.challenge, "sessions": {name: session_binding(bots / name)
-                                                     for name in ("manager", "worker")},
-            "inventory_sha256": hashlib.sha256((FIXTURE / "expected.json").read_bytes()).hexdigest(),
-            "dispatch_command": dispatch_command,
-            "dispatch_prompt": "Run this exact command to assign the equipment check.\n" + dispatch_command}
+            "challenge": args.challenge, "sessions": sessions, "observer": observer,
+            "inventory_sha256": digest(EXPECTED), "manager_prompt": manager_prompt(args.challenge)}
 
 
-def begin(cli, bots, args):
-    from witness import service_health
-    require(args.backend_state and {p.name for p in args.backend_state.iterdir()} == {"ready.json"},
-            "begin requires the observer's fresh initial handoff")
+def begin(cli, sessions, args):
+    require(args.backend_state, "begin requires the observer's fresh initial handoff")
+    observer = observer_binding(args.backend_state, final=False)
     service_health(args.backend_state, args.challenge)
     command(cli, args.root, "message", "list", "--since", "1h", "--limit", "1")
-    run = subprocess.run([str(cli), "--root", str(args.root), "--fleet", "canary", "--json",
-                          "request", "show", request_id(args.challenge, "admit")], capture_output=True, timeout=90)
-    require(run.returncode == 3 and json.loads(run.stdout)["error"]["code"] == "not_found",
-            "challenge already used or prior request state unavailable")
-    return binding(bots, args)
+    for verb in OPERATIONS:
+        command(cli, args.root, "request", "show", request_id(args.challenge, verb), absent=True)
+    return binding(sessions, args, observer)
 
 
-def dispatch(cli, root, bots, challenge):
-    require(os.environ.get("BOT_DIR") == str(bots / "manager") and os.environ.get("BOT_ID") == "manager"
-            and os.environ.get("CLAUDLOBBY_ROOT") == str(root) and os.environ.get("FLEET_NAME") == "canary",
-            "invoke dispatch from the generated canary manager")
-    task = command(cli, root, "task", "admit", "--title", "Canary equipment " + challenge,
-                   "--request-id", request_id(challenge, "admit"))["task_id"]
-    assignment = command(cli, root, "task", "assign", task, "--bot", "worker", "--expected-by", "none",
-                         "--request-id", request_id(challenge, "assign"))["assignment_id"]
-    prompt = worker_body(assignment, challenge)
-    delivered = command(cli, root, "assignment", "deliver", assignment, "--text", prompt,
-                        "--request-id", request_id(challenge, "deliver"))
-    require(delivered["delivery"] in {"received", "submitted"}, "delivery failed or is uncertain")
-    return {"scope": "dispatch", "task_id": task, "assignment_id": assignment,
-            "message_id": delivered["message_id"], "delivery": delivered["delivery"],
-            "manager_prompt": probes(assignment, challenge)}
+def retained_trial(sessions, args, *, final):
+    require(args.trial and args.approved_trial_sha256, "missing retained pre-dispatch trial and digest")
+    raw = args.trial.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == args.approved_trial_sha256, "retained trial differs")
+    trial = json.loads(raw)
+    if final:
+        require(args.backend_state, "observe requires the sealed observer handoff")
+        observer = observer_binding(args.backend_state, final=True)
+    else:
+        observer = trial["observer"]
+    require(trial == binding(sessions, args, observer), "changed candidate, observer or native session since begin")
+    return trial
 
 
-def read_assignment(cli, root, assignment, challenge, revision, fingerprint):
-    data = command(cli, root, "assignment", "show", assignment)
-    require(data["source_revision"] == revision and data["config_fingerprint"] == fingerprint,
+def selected(cli, args, *cmd):
+    data = command(cli, args.root, *cmd)
+    require(data["source_revision"] == args.revision and data["config_fingerprint"] == args.fingerprint,
             "candidate changed during observation")
+    return data
+
+
+def retained_request(cli, args, verb, identities, task_id):
+    operation, actor = OPERATIONS[verb]
+    rid = request_id(args.challenge, verb)
+    req = selected(cli, args, "request", "show", rid)["request"]
+    stages = req["stages"]
+    require(req["request_id"] == rid and req["operation"] == operation and req["task_id"] == task_id
+            and req["caller_uid"] == identities[actor]
+            and req["assignment_id"] == (None if verb == "admit" else args.assignment)
+            and stages and stages[0]["kind"] == "recording" and stages[0]["recorded_status"] == "committed"
+            and (stages[0]["proof"] or {}).get("status") == "committed", "wrong retained " + verb + " proof")
+    return req
+
+
+def assignment_state(cli, args, *, completed):
+    require(args.assignment and re.fullmatch(r"asg_[0-9a-f]{32}", args.assignment), "canonical assignment ID required")
+    data = selected(cli, args, "assignment", "show", args.assignment)
+    task, record = data["task"], data["assignment"]
+    require(task["title"] == "Canary equipment " + args.challenge and len(task["assignments"]) == 1
+            and record["assignment_id"] == args.assignment and task["task_id"] == record["task_id"]
+            and re.fullmatch(r"wi_[0-9a-f]{32}", task["task_id"])
+            and task["state"] == ("completed" if completed else "assigned") and not task["issues"],
+            "unexpected canary task state")
+    identities = json.loads((args.root / "state/config.json").read_bytes())["identities"]["fleets"]["canary"]["bots"]
+    require(record["assignee_uid"] == identities["worker"] and record["assigned_by_uid"] == identities["manager"]
+            and task["created_by_uid"] == identities["manager"], "wrong assignment actors")
+    return data, identities
+
+
+def delivery_prompt(cli, sessions, args):
+    retained_trial(sessions, args, final=False)
+    data, identities = assignment_state(cli, args, completed=False)
+    require(data["delivery"] is None, "assignment already delivered")
+    for verb in ("admit", "assign"):
+        retained_request(cli, args, verb, identities, data["task"]["task_id"])
+    command(cli, args.root, "request", "show", request_id(args.challenge, "deliver"), absent=True)
+    instruction = delivery_instruction(args.assignment, args.challenge)
+    return {"assignment_id": args.assignment, "delivery_prompt": instruction["delivery_prompt"]}
+
+
+def read_assignment(cli, args):
+    assignment, challenge = args.assignment, args.challenge
+    data, identities = assignment_state(cli, args, completed=True)
     task, record, delivery = data["task"], data["assignment"], data["delivery"]
-    require(task["title"] == "Canary equipment " + challenge and len(task["assignments"]) == 1
-            and record["assignment_id"] == assignment and task["task_id"] == record["task_id"]
-            and task["state"] == "completed" and not task["issues"], "canary task incomplete or ambiguous")
-    identities = json.loads((root / "state/config.json").read_bytes())["identities"]["fleets"]["canary"]["bots"]
-    require(record["assignee_uid"] == identities["worker"] and record["assigned_by_uid"] == identities["manager"],
-            "wrong assignment actors")
     require(delivery and delivery["request_id"] == request_id(challenge, "deliver")
             and delivery["message_ids"] == [delivery["message_id"]]
             and delivery["receipt_observation"] == "received" and delivery["integrity_verdict"] == "delivered",
@@ -166,23 +277,13 @@ def read_assignment(cli, root, assignment, challenge, revision, fingerprint):
     detail = json.loads(events[-1]["detail"])
     require(detail["link_source"] == "named" and challenge in detail["summary"], "wrong linked result")
     task_id = task["task_id"]
-    requests = {}
-    for verb, operation, actor in (("admit", "task.admit", "manager"), ("assign", "task.assign", "manager"),
-                                   ("deliver", "assignment.deliver", "manager"),
-                                   ("accept", "assignment.accept", "worker"),
-                                   ("complete", "assignment.complete", "worker")):
-        rid = request_id(challenge, verb)
-        req = command(cli, root, "request", "show", rid)["request"]
-        require(req["request_id"] == rid and req["operation"] == operation and req["task_id"] == task_id
-                and req["caller_uid"] == identities[actor] and (verb == "admit" or req["assignment_id"] == assignment)
-                and req["stages"][0]["proof"]["status"] == "committed", "wrong retained " + verb + " proof")
-        requests[verb] = req
+    requests = {verb: retained_request(cli, args, verb, identities, task_id) for verb in OPERATIONS}
     report_id = requests["complete"]["message_id"]
     require(requests["deliver"]["message_id"] == delivery["message_id"] and report_id
             and events[0]["source_ref"] == "request:" + requests["accept"]["request_id"]
             and events[1]["source_ref"] == "report:" + report_id, "events differ from retained requests")
-    msg = command(cli, root, "message", "show", report_id)["message"]
-    received = command(cli, root, "message", "receipt", report_id)
+    msg = selected(cli, args, "message", "show", report_id)["message"]
+    received = selected(cli, args, "message", "receipt", report_id)
     require(all(row["message_id"] == report_id and row["sender"]["uid"] == identities["worker"]
                 and row["destination"]["uid"] == identities["manager"] for row in (msg, received))
             and msg["message_class"] == "report" and msg["task_id"] == task_id and msg["assignment_id"] == assignment
@@ -194,33 +295,27 @@ def read_assignment(cli, root, assignment, challenge, revision, fingerprint):
             and report["summary"] == detail["summary"], "report message differs from terminal event")
     mid = delivery["message_id"]
     return report["summary"], {"task_id": task_id, "assignment_id": assignment, "message_id": mid,
-                               "report_message_id": report_id, "accept_request": requests["accept"]["request_id"],
-                               "complete_request": requests["complete"]["request_id"],
+                               "manager_uid": identities["manager"], "worker_uid": identities["worker"],
+                               "report_message_id": report_id,
+                               **{verb + "_request": req["request_id"] for verb, req in requests.items()},
+                               **manager_commands(task_id, challenge), **delivery_instruction(assignment, challenge),
                                "worker_prompt": worker_wire(task_id, assignment, mid, challenge),
-                               "manager_prompt": probes(assignment, challenge),
                                "event_ids": [e["event_id"] for e in events]}
 
 
-def observe(cli, bots, args):
-    from witness import worker_evidence
-    require(args.assignment and args.backend_state and (args.backend_state / "sealed").read_bytes() == b"sealed\n",
-            "observe requires the assignment and sealed observer handoff")
-    require(args.trial and args.approved_trial_sha256, "missing retained pre-dispatch trial and digest")
-    trial = args.trial.read_bytes()
-    require(hashlib.sha256(trial).hexdigest() == args.approved_trial_sha256, "retained trial differs")
-    bound = json.loads(trial)
-    require(bound == binding(bots, args), "changed candidate or native session since begin")
-    summary, proof = read_assignment(cli, args.root, args.assignment, args.challenge, args.revision, args.fingerprint)
+def observe(cli, bots, sessions, args):
+    bound = retained_trial(sessions, args, final=True)
+    summary, proof = read_assignment(cli, args)
     result = worker_evidence(bots / "worker", args.backend_state, args.challenge, summary, bound | proof)
-    current(args.installation, args.root, args.revision, args.fingerprint)
-    require(bound == binding(bots, args), "trial changed during observation")
+    _, _, final_sessions = current(args.installation, args.root, args.revision, args.fingerprint)
+    require(bound == retained_trial(final_sessions, args, final=True), "trial changed during observation")
     result.update({key: proof[key] for key in ("task_id", "assignment_id", "message_id", "report_message_id", "event_ids")})
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("begin", "dispatch", "observe"))
+    parser.add_argument("action", choices=("begin", "delivery-prompt", "observe"))
     parser.add_argument("--installation", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--revision", required=True)
@@ -233,12 +328,13 @@ def main():
     args = parser.parse_args()
     try:
         require(re.fullmatch("[a-f0-9]{32}", args.challenge), "invalid challenge")
-        cli, bots = current(args.installation, args.root, args.revision, args.fingerprint)
+        cli, bots, sessions = current(args.installation, args.root, args.revision, args.fingerprint)
         if args.action == "begin":
-            result = begin(cli, bots, args)
+            result = begin(cli, sessions, args)
+        elif args.action == "delivery-prompt":
+            result = delivery_prompt(cli, sessions, args)
         else:
-            result = (dispatch(cli, args.root, bots, args.challenge) if args.action == "dispatch"
-                      else observe(cli, bots, args))
+            result = observe(cli, bots, sessions, args)
             result.update(revision=args.revision, committed_fingerprint=args.fingerprint,
                           challenge_sha256=hashlib.sha256(args.challenge.encode()).hexdigest())
         print(json.dumps(result, sort_keys=True))

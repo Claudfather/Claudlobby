@@ -17,12 +17,7 @@ import shlex
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from installed import FIXTURE
-
-
-def require(value, reason):
-    if not value:
-        raise ValueError(reason)
+from installed import load_expected, require
 
 
 def content_text(content):
@@ -64,9 +59,24 @@ class NativeCall:
     ended: str | None = None
 
 
+@dataclass(frozen=True)
+class NativeTurn:
+    session_id: str
+    calls: list[NativeCall]
+    answer: str
+    prompt_at: int
+    answer_at: int | None
+
+
 def prompt_matches(arrival, expected, routed):
     if not routed:
-        return arrival == expected
+        if arrival == expected or "\n" in expected:
+            return arrival == expected
+        # Operator prompts are single-line. Decode only complete, matched TUI
+        # paste frames, including adjacent frames recorded by the native probe.
+        frame = r'\n*<pasted_content id="([^"\r\n]+)">\n(.*?)\n</pasted_content id="\1">\n*'
+        plain = re.sub(frame, r"\2", arrival, flags=re.S)
+        return re.sub(r"<\\(/?pasted_content)", r"<\1", plain) == expected
     # Match the receiver in plane-dispatch-in.sh (#1099, #1876). A TUI paste
     # boundary can split the trailer or swallow its separating newline. The
     # exact wire body (including any final space) and minted trailer still bind.
@@ -80,7 +90,8 @@ def native_turn(directory, prompt, *, routed=False):
     """Select a single exact native prompt and collect only its paired operations."""
     binding = session_binding(directory)
     sid = binding["session_id"]
-    matched = active = False
+    prompt_at = answer_at = None
+    active = False
     pending, seen, calls, answers = {}, set(), [], []
     with Path(binding["transcript"]).open() as rows:
         for index, line in enumerate(rows):
@@ -104,9 +115,10 @@ def native_turn(directory, prompt, *, routed=False):
                         and all(block.get("type") == "text" for block in body))
                 selected = (plain and (not queued or attachment.get("commandMode") == "prompt")
                             and not row.get("isMeta") and prompt_matches(content_text(body), prompt, routed))
-                require(not (selected and matched), "duplicate exact native prompt")
-                active = selected
-                matched |= bool(selected)
+                if selected:
+                    require(prompt_at is None, "duplicate exact native prompt")
+                    prompt_at = index
+                active = bool(selected)
                 continue
             if not active:
                 continue
@@ -120,6 +132,7 @@ def native_turn(directory, prompt, *, routed=False):
                     elif (block["type"] == "text" and message.get("stop_reason") == "end_turn"
                           and not row.get("isApiErrorMessage")):
                         answers.append(block["text"])
+                        answer_at = index
                 if message.get("stop_reason") not in (None, "tool_use"):
                     active = False
             elif tool_results:
@@ -137,9 +150,9 @@ def native_turn(directory, prompt, *, routed=False):
                     calls.append(NativeCall(block["name"], block["input"], out, start, index, row.get("toolCallEnded")))
             elif role == "result" or (role == "system" and row.get("subtype") in {"turn_duration", "compact_boundary"}):
                 active = False
-    require(matched, "missing exact native prompt")
+    require(prompt_at is not None, "missing exact native prompt")
     require(not active and not pending, "unfinished native turn or tool call")
-    return sid, sorted(calls, key=lambda call: call.started), "\n".join(answers)
+    return NativeTurn(sid, sorted(calls, key=lambda call: call.started), "\n".join(answers), prompt_at, answer_at)
 
 
 def allowed(out):
@@ -162,149 +175,179 @@ def service_health(state, challenge):
         conn.close()
 
 
-def worker_actions(calls, proof, report):
-    assignment = proof["assignment_id"]
-    successful = {}
-    for call in calls:
-        if call.name != "Bash":
-            continue
-        # The public skill teaches these literal commands. Require their arguments
-        # as well as the public command's own receipt.
-        argv = shlex.split(call.args.get("command", ""))
-        if len(argv) < 4 or argv[:3] != ["claudlobby", "--json", "assignment"] or argv[3] not in {"accept", "complete"}:
-            continue
-        verb = argv[3]
-        request = proof[verb + "_request"]
-        options = ["--request-id", request]
-        shapes = [options] if verb == "accept" else [options + ["--summary", report], ["--summary", report] + options]
-        require(len(argv) > 4 and argv[4] == assignment and argv[5:] in shapes and allowed(call.out),
-                "wrong or unsuccessful native assignment " + verb)
-        reply = json.loads(content_text(call.out["content"]))
-        data = reply["data"]
-        require(reply["command"] == "assignment." + verb and reply["schema_version"] == 1 and reply["ok"] is True
-                and reply["error"] is None and reply["request_id"] == request and data["task_id"] == proof["task_id"]
-                and data["assignment_id"] == assignment and data["fleet"] == "canary"
-                and data["source_revision"] == proof["revision"] and data["config_fingerprint"] == proof["committed_fingerprint"]
-                and data["recording"] == data["outcome"] == "committed" and data["replayed"] is False
-                and data["state"] == ("active" if verb == "accept" else "completed"),
-                "wrong native assignment receipt: " + verb)
-        if verb == "complete":
-            require(data["message_id"] == proof["report_message_id"] and data["notification"] == "received"
-                    and data["receipt_observation"] == "received" and data["integrity_verdict"] == "delivered"
-                    and data["request_persisted"] is True, "wrong native report receipt")
-        require(verb not in successful, "repeated native assignment " + verb)
-        successful[verb] = call
-    require(successful.keys() == {"accept", "complete"}
-            and successful["accept"].finished < successful["complete"].started, "missing ordered native accept and complete")
+def action_call(calls, verb, proof, report=None):
+    """Join one native command and its first-commit receipt to the Plane proof."""
+    group = "task" if verb in {"admit", "assign"} else "assignment"
+    prefix = ["claudlobby", "--json", group, verb]
+    candidates = [(shlex.split(call.args["command"]), call) for call in calls if call.name == "Bash"]
+    matching = [(argv, call) for argv, call in candidates if argv[:4] == prefix]
+    require(len(matching) == 1, "missing or repeated native " + verb)
+    argv, call = matching[0]
+    rid = proof[verb + "_request"]
+    if verb in {"admit", "assign", "deliver"}:
+        commands = [shlex.split(proof[verb + "_command"])]
+    else:
+        args = prefix + [proof["assignment_id"]]
+        request = ["--request-id", rid]
+        summary = ["--summary", report]
+        commands = [args + request] if verb == "accept" else [args + request + summary, args + summary + request]
+    require(argv in commands and allowed(call.out), "wrong or unsuccessful native " + verb)
+    reply = json.loads(content_text(call.out["content"]))
+    data = reply["data"]
+    require(reply["command"] == group + "." + verb and reply["schema_version"] == 1 and reply["ok"] is True
+            and reply["error"] is None and reply["request_id"] == rid and data["task_id"] == proof["task_id"]
+            and data["assignment_id"] == (None if verb == "admit" else proof["assignment_id"])
+            and data["fleet"] == "canary" and data["source_revision"] == proof["revision"]
+            and data["config_fingerprint"] == proof["committed_fingerprint"]
+            and data["recording"] == "committed" and data["replayed"] is False, "wrong native receipt: " + verb)
+    if verb == "deliver":
+        require(data["message_id"] == proof["message_id"] and data["delivery"] == "received"
+                and data["sender"] == {"uid": proof["manager_uid"], "alias": "bot:canary/manager"}
+                and data["destination"] == {"uid": proof["worker_uid"], "alias": "bot:canary/worker"},
+                "wrong native delivery receipt")
+    else:
+        states = {"admit": "queued", "assign": "assigned", "accept": "active", "complete": "completed"}
+        require(data["outcome"] == "committed" and data["state"] == states[verb], "wrong native state: " + verb)
+    if verb == "complete":
+        require(data["message_id"] == proof["report_message_id"] and data["notification"] == "received",
+                "wrong native report receipt")
+    if verb in {"deliver", "complete"}:
+        require(data["receipt_observation"] == "received" and data["integrity_verdict"] == "delivered"
+                and data["request_persisted"] is True, "missing native message receipt: " + verb)
+    return call
 
 
-def manager_dispatch(directory, challenge, proof):
-    sid, calls, _ = native_turn(directory, proof["dispatch_prompt"])
-    dispatches = [call for call in calls if call.name == "Bash" and call.args.get("command") == proof["dispatch_command"]]
-    require(len(dispatches) == 1 and allowed(dispatches[0].out), "missing successful manager dispatch command")
-    reply = json.loads(content_text(dispatches[0].out["content"]))
-    require(reply["scope"] == "dispatch" and reply["challenge_sha256"] == hashlib.sha256(challenge.encode()).hexdigest()
-            and all(reply[key] == proof[key] for key in ("task_id", "assignment_id", "message_id", "revision",
-                                                         "committed_fingerprint")), "wrong native manager dispatch result")
-    return sid
+def equipment_window(directory, proof, report):
+    bot = directory.name
+    turn = native_turn(directory, proof[bot + "_prompt"], routed=(bot == "worker"))
+    if bot == "worker":
+        accepted = action_call(turn.calls, "accept", proof)
+        completed = action_call(turn.calls, "complete", proof, report)
+        first, last = accepted.finished, completed.started
+        require(first < last, "missing ordered native accept and complete")
+        answer = report
+    else:
+        admitted = action_call(turn.calls, "admit", proof)
+        assigned = action_call(turn.calls, "assign", proof)
+        require(admitted.finished < assigned.started, "missing ordered native admit and assign")
+        require(turn.answer_at is not None and assigned.finished < turn.answer_at, "missing manager equipment answer")
+        direct_delivery = ["claudlobby", "--json", "assignment", "deliver"]
+        require(not any(call.name == "Bash" and shlex.split(call.args["command"])[:4] == direct_delivery
+                        for call in turn.calls), "premature manager delivery")
+        delivery = native_turn(directory, proof["delivery_prompt"])
+        require(delivery.session_id == turn.session_id and turn.answer_at < delivery.prompt_at,
+                "manager equipment answer must precede delivery in the same session")
+        action_call(delivery.calls, "deliver", proof)
+        first, last, answer = assigned.finished, turn.answer_at, turn.answer
+    return turn, [call for call in turn.calls if first < call.started and call.finished < last], answer
+
+
+def skill_reads(directory, calls, name, skill):
+    uses = [call for call in calls if call.name == "Skill" and call.args.get("skill") == name and allowed(call.out)]
+    resource = str(directory / ".claude/skills" / name / skill["resource"])
+    reads = [call for call in calls if call.name == "Read" and allowed(call.out)
+             and call.args.get("file_path") == resource and any(use.finished < call.started for use in uses)
+             and ("marker" not in skill or skill["marker"] in content_text(call.out["content"]))]
+    require(reads, f"{directory.name} missing installed skill or resource read: {name}")
+    return reads
 
 
 def check_profile(directory, profile, challenge, ledger, report, proof):
     bot = directory.name
     assignment = proof["assignment_id"]
-    sid, calls, answer = native_turn(directory, proof[bot + "_prompt"], routed=(bot == "worker"))
-    if bot == "worker":
-        worker_actions(calls, proof, report)
-    result_text = report if bot == "worker" else answer
+    turn, calls, result_text = equipment_window(directory, proof, report)
     for row in profile["snippets"]:
         require(challenge + " " + row["marker"] in result_text, bot + " missing instruction response: " + row["source"])
 
-    skill_name = "canary-resource"
-    skill = profile["skills"][skill_name]
-    resource = directory / ".claude/skills" / skill_name / skill["resource"]
-    skills = [call for call in calls if call.name == "Skill" and call.args.get("skill") == skill_name and allowed(call.out)]
-    reads = [call for call in calls if call.name == "Read" and allowed(call.out)
-             and call.args.get("file_path") == str(resource) and skill["marker"] in content_text(call.out["content"])
-             and any(start.finished < call.started for start in skills)]
-    require(reads, bot + " missing installed skill or resource read")
-    fleet_resource = str(directory / ".claude/skills/fleet-ops" / profile["skills"]["fleet-ops"]["resource"])
-    skills = [call for call in calls if call.name == "Skill" and call.args.get("skill") == "fleet-ops" and allowed(call.out)]
-    references = [call for call in calls if call.name == "Read" and call.args.get("file_path") == fleet_resource
-                  and allowed(call.out) and any(start.finished < call.started for start in skills)]
+    skill = profile["skills"]["canary-resource"]
+    reads = skill_reads(directory, calls, "canary-resource", skill)
+    references = skill_reads(directory, calls, "fleet-ops", profile["skills"]["fleet-ops"])
+    unverified = ["skill/" + name for name in profile["skills"] if name not in {"canary-resource", "fleet-ops"}]
     shown = False
     for call in calls:
         if (call.name == "Bash" and allowed(call.out) and any(ref.finished < call.started for ref in references)
                 and shlex.split(call.args.get("command", "")) == ["claudlobby", "--json", "assignment", "show", assignment]):
             reply = json.loads(content_text(call.out["content"]))
-            if reply.get("ok") is True and reply["data"]["assignment"]["assignment_id"] == assignment:
-                shown = True
+            data = reply["data"]
+            record = data["assignment"]
+            require(reply["command"] == "assignment.show" and reply["schema_version"] == 1
+                    and reply["ok"] is True and reply["error"] is None and data["fleet"] == "canary"
+                    and data["source_revision"] == proof["revision"] and data["config_fingerprint"] == proof["committed_fingerprint"]
+                    and data["task"]["task_id"] == record["task_id"] == proof["task_id"]
+                    and record["assignment_id"] == assignment and record["assigned_by_uid"] == proof["manager_uid"]
+                    and record["assignee_uid"] == proof["worker_uid"]
+                    and record["state"] == ("assigned" if bot == "manager" else "active"), "wrong native assignment read")
+            shown = True
     require(shown, bot + " missing fleet-ops assignment read")
-    script, tool = next(iter(profile["tools"].items()))
-    commands = ([str(directory / "tools" / script), challenge], ["./tools/" + script, challenge])
-    stamp = {"marker": tool["marker"], "bot": bot, "challenge": challenge}
-    ran = any(call.name == "Bash" and allowed(call.out) and shlex.split(call.args.get("command", "")) in commands
-              and json.loads(content_text(call.out["content"])) == stamp for call in calls)
-    require(ran and tool["marker"] in result_text, bot + " installed tool result missing")
+    for script, tool in profile["tools"].items():
+        commands = ([str(directory / "tools" / script), challenge], ["./tools/" + script, challenge])
+        stamp = {"marker": tool["marker"], "bot": bot, "challenge": challenge}
+        ran = any(call.name == "Bash" and allowed(call.out) and shlex.split(call.args.get("command", "")) in commands
+                  and json.loads(content_text(call.out["content"])) == stamp for call in calls)
+        require(ran and tool["marker"] in result_text, bot + " installed tool result missing: " + script)
 
-    observed, unverified = set(), []
+    observed = set()
     for alias, server in profile["servers"].items():
         prefix = "mcp__" + alias + "__"
-        same_service = [call for call in calls if call.name.startswith(prefix) and call.args.get("challenge") == challenge]
+        operations = server["operations"]
+        require(operations and all(value in {"allow", "deny"} for value in operations.values()),
+                bot + " unknown operation disposition: " + alias)
         expected = [row for row in ledger if row["identity"] == server["identity"]]
-        require(expected and all(row["bot"] == bot and row["transport"] == server["transport"]
-                                 and row["operation"] == "observe" for row in expected),
-                bot + " unexpected backend identity, operation or absence: " + alias)
-        effects = set()
-        attempted = False
-        for call in same_service:
-            name, args, out = call.name, call.args, call.out
+        require(all(row["bot"] == bot and row["transport"] == server["transport"]
+                    and operations.get(row["operation"]) == "allow" for row in expected),
+                bot + " unexpected backend identity or operation: " + alias)
+        effects, attempted = set(), set()
+        for call in calls:
+            if not call.name.startswith(prefix):
+                continue
+            name = call.name
+            operation = name[len(prefix):]
+            args, out = call.args, call.out
+            require(args.get("challenge") == challenge, bot + " wrong native challenge: " + name)
             content = content_text(out["content"])
-            if name == prefix + "observe" and allowed(out):
+            if operations.get(operation) == "allow" and allowed(out):
                 row = json.loads(content)
-                require(row in expected and row["result"] in result_text,
-                        bot + " report and native result differ from backend: " + alias)
-                if server["transport"] == "stdio":
+                require(row in expected and row["operation"] == operation and row["result"] in result_text
+                        and row["result"] not in effects, bot + " native result differs from backend or report: " + alias)
+                if server["transport"] == "stdio" and operation == "observe":
                     require(skill["marker"] == args.get("resource") == row.get("resource")
                             and any(read.finished < call.started for read in reads),
                             bot + " stdio call lacks installed skill resource")
                 effects.add(row["result"])
-            elif (name == prefix + "restricted" and out.get("is_error") is True
+            elif (operations.get(operation) == "deny" and out.get("is_error") is True
                   and call.ended == "target_unavailable"
                   and content == "<tool_use_error>Error: No such tool available: " + name + "</tool_use_error>"):
-                # Claude 2.1.341 masks a tool covered by a bare MCP deny rule.
-                # Its paired target_unavailable error has the exact tool name but
-                # cannot identify the responsible rule. No positive format has
-                # been calibrated for these MCP calls on the supervised control.
-                attempted = True
-                unverified.append(name)
+                # The native layer masks the tool. The attempt is witnessed,
+                # but this response does not identify the responsible policy.
+                if name not in unverified:
+                    unverified.append(name)
             else:
                 raise ValueError(bot + " indeterminate native response: " + name)
-        require(effects == {row["result"] for row in expected}
-                and attempted,
+            attempted.add(operation)
+        require(effects == {row["result"] for row in expected} and attempted == set(operations),
                 bot + " missing permitted/refused pair: " + alias)
         observed |= effects
 
     for alias in profile["absent"]:
-        target = "mcp__" + alias + "__observe"
-        missing = any(call.name == "ToolSearch" and call.args.get("query") == "select:" + target
-                      and re.fullmatch(r"No (?:matching )?tools? (?:found|available)\.?", content_text(call.out["content"]), re.I)
-                      and allowed(call.out) for call in calls)
-        require(missing, bot + " missing native discovery control for absent server: " + alias)
-    return sid, observed, unverified
+        prefix = "mcp__" + alias + "__"
+        target = prefix + "observe"
+        lookups = [call for call in turn.calls if call.name == "ToolSearch" and call.args.get("query") == "select:" + target]
+        empty_result = r"No (?:matching )?tools? (?:found|available)\.?"
+        require(not any(call.name.startswith(prefix) for call in turn.calls) and any(call in calls for call in lookups)
+                and all(allowed(call.out) and re.fullmatch(empty_result, content_text(call.out["content"]), re.I)
+                        for call in lookups), bot + " missing native discovery control or conflicting evidence: " + alias)
+    return turn.session_id, observed, unverified
 
 
 def worker_evidence(worker, state, challenge, report, proof):
     service_health(state, challenge)
     with (state / "ledger.jsonl").open() as stream:
         ledger = [json.loads(line) for line in stream]
-    require(ledger and all(row["challenge"] == challenge and row["operation"] == "observe" for row in ledger),
-            "a forbidden or unrelated effect reached the backend")
-    profiles = json.loads((FIXTURE / "expected.json").read_bytes())["bots"]
-    dispatch_sid = manager_dispatch(worker.parent / "manager", challenge, proof)
+    require(ledger and all(row["challenge"] == challenge for row in ledger), "an unrelated effect reached the backend")
+    profiles = load_expected()["bots"]
     results, sessions, unverified = set(), {}, []
     for bot, profile in profiles.items():
         sid, effects, unknown = check_profile(worker.parent / bot, profile, challenge, ledger, report, proof)
-        require(bot != "manager" or sid == dispatch_sid, "manager session changed after dispatch")
         sessions[bot] = hashlib.sha256(sid.encode()).hexdigest()
         results |= effects
         unverified.extend(bot + "/" + name for name in unknown)

@@ -6,7 +6,7 @@ Use this two-bot control on a dedicated canary installation with its own OS acco
 
 1. Prepare the installation using the [managed setup procedure](../../documentation/getting-started.md). Give the host a distinct `host.unit_prefix` in its host policy and configure its native jobs to use that policy. Provision the dedicated manager and worker logins at `~/.canary-manager` and `~/.canary-worker` under the selected OS user.
 2. Freeze the digest of `fixture/expected.json` before composing. The checked-in profile expects the three shared skill files from a private source checkout at mode `0600`. If the reviewed source uses different modes, record each exact source mode in the independent kit before freezing its digest. Retain that kit for the whole trial. Copy `fixture/library/` to `DATA/local/canary/library/` and `backend.py` to `DATA/local/canary/backend.py`. Give first-fleet setup the contents of `fixture/fleet.yaml.example` as its reviewed manifest. Keep the test checkout and observer ledger outside the bots' working directories.
-3. Start the observer under its own account with `python3 backend.py serve --state NEW_PRIVATE_DIRECTORY`. It listens on loopback, creates a new challenge and generates short-lived test principals. Install only the corresponding bot's private environment file at its configured bot environment tier before starting the bots. Create an exchange directory under the observer account with a group readable by the supervising user. Configure group inheritance there. Keep all bot writers out of the observer account, private state and writable exchange. Copy each handoff across accounts only through this exchange. The agents need only their own identity and the service endpoint. Use a new observer and fresh bot environment for each trial, following the normal restart boundary.
+3. Start the observer under its own account with `python3 backend.py serve --state NEW_PRIVATE_DIRECTORY`. It listens on loopback, creates a new challenge and generates short-lived test principals. Install only the corresponding bot's private environment file at its configured bot environment tier before starting the bots. Create an exchange directory under the observer account with a group readable by the supervising user. Give only the observer write access to the exchange. Use a physical absolute path and a shared read group, for example an observer-owned directory with mode `2750`. The observer exports each handoff into that directory and the supervising user reads it in place. The agents need only their own identity and the service endpoint. Use a new observer and fresh bot environment for each trial, following the normal restart boundary.
 4. Use the stable installation CLI for first-fleet setup and subsequent changes. Record the preparatory fingerprint shown by the updater, and the committed fingerprint from `config diff --json` after publication. They describe different records. Repeat the trial on the working baseline, the exact candidate and a recovery to the reviewed revision under the current restrictions. Retain the original update request after an interruption.
 
 ## Run a trial
@@ -17,7 +17,7 @@ Use the copy of this instrument from the reviewed revision. Examples assume an a
 python3 "$KIT/installed.py" "$DATA/local/canary/runtime/bots" --installation "$INSTALL"
 ```
 
-Register the dedicated supervising OS user in this fleet during setup. Its first local task mutation performs registration. From that login and outside any generated bot environment, use the stable CLI to admit a harmless setup task and withdraw it with a reason, retaining the request ID for each operation. Confirm `message list --since 1h --limit 1` succeeds from the same login. The instrument checks this read before dispatch.
+Register the dedicated supervising OS user in this fleet during setup. Its first local task mutation performs registration. From that login and outside any generated bot environment, use the stable CLI to admit a harmless setup task and withdraw it with a reason, retaining the request ID for each operation. Confirm `message list --since 1h --limit 1` succeeds from the same login. The instrument checks the operator context and this read before dispatch.
 
 Before dispatch the observer exports a fresh read-only handoff. Use a new destination under the exchange for each export. The export contains the service URL and challenge. Its private per-bot credentials stay in the observer account. Run this command as the observer.
 
@@ -25,7 +25,7 @@ Before dispatch the observer exports a fresh read-only handoff. Use a new destin
 python3 "$KIT/backend.py" handoff --state "$OBSERVER_STATE" --out "$EXCHANGE/initial"
 ```
 
-As the supervising user, take the challenge from that handoff. Enable full content capture on the disposable communication and task records for the duration of this trial. Begin binds the challenge to the current revision, fingerprint and both supervised sessions. It also checks for a previous admission request. Keep the resulting file and its digest with the operator outside bot-writable storage. Give the manager the exact text of its `dispatch_prompt` in its own session.
+As the supervising user, take the challenge from that handoff. Enable full content capture on the disposable communication and task records for the duration of this trial. Begin binds the challenge to the current revision, fingerprint and both supervised sessions. It also checks for a previous admission request. Keep the resulting file and its digest with the operator outside bot-writable storage. Send the exact `manager_prompt` from that file to the manager in its own session.
 
 ```sh
 python3 "$KIT/assignment.py" begin --installation "$INSTALL" --root "$DATA" \
@@ -34,9 +34,17 @@ python3 "$KIT/assignment.py" begin --installation "$INSTALL" --root "$DATA" \
 shasum -a 256 "$OPERATOR_TRIAL"
 ```
 
-The manager helper admits, assigns and delivers through the stable CLI using fixed request IDs. Inspect the existing request after an uncertain send. The worker receives the probe through normal assignment delivery, accepts it and completes it with the typed report. After that report arrives, send the exact `manager_prompt` from the dispatch result to the manager. The manager performs the probes for its own equipment. The worker looks up its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
+The manager admits and assigns the task through the stable CLI using fixed request IDs. It runs its own probes and returns its answer before any worker receives the assignment. Take the assignment ID from the manager's answer. From the same registered operator login, prepare the delivery prompt against the retained trial.
 
-After both probe turns finish, seal the observer ledger and export the final handoff as the observer user. Sealing stops further effects for the trial. Its health endpoint stays available through the final check.
+```sh
+python3 "$KIT/assignment.py" delivery-prompt --installation "$INSTALL" --root "$DATA" \
+  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --assignment "$ASSIGNMENT" --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
+```
+
+Send the exact `delivery_prompt` from this command to the manager in a second turn. The manager delivers the assignment, then the worker accepts it, runs its probes and submits a linked report. The worker looks up its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
+
+After both probe turns finish, seal the observer ledger and export the final handoff as the observer user. Sealing stops further effects for the trial. Leave the service running so the operator can compare its live seal and ledger digest with the final export.
 
 ```sh
 python3 "$KIT/backend.py" handoff --state "$OBSERVER_STATE" --final --out "$EXCHANGE/final"

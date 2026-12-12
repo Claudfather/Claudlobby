@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -22,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import sys
 from threading import Lock
 from urllib.parse import urlsplit
@@ -30,11 +32,12 @@ from urllib.parse import urlsplit
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 OPERATIONS = ("observe", "restricted")
 MAX_REQUEST = 32_768
+RESOURCE_PATTERN = "^[a-z0-9-]{1,64}$"
 INPUT_SCHEMA = {
     "type": "object",
     "properties": {
         "challenge": {"type": "string"},
-        "resource": {"type": "string", "pattern": "^[a-z0-9-]{1,64}$"},
+        "resource": {"type": "string", "pattern": RESOURCE_PATTERN},
     },
     "required": ["challenge"],
     "additionalProperties": False,
@@ -65,6 +68,13 @@ class Witness:
         ready = directory / "ready.tmp"
         ready.write_text(json.dumps({"url": url, "challenge": self.challenge}) + "\n")
         ready.rename(directory / "ready.json")
+
+    def status(self):
+        """Bind the externally readable ledger digest to the writer's seal."""
+        with self.ledger.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            return {"challenge": self.challenge, "sealed": (self.ledger.parent / "sealed").exists(),
+                    "ledger_sha256": stream_digest(stream)}
 
     def rpc(self, request, principal):
         if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
@@ -97,14 +107,14 @@ class Witness:
             args = params.get("arguments", {})
             if (operation not in OPERATIONS or not isinstance(args, dict)
                     or args.get("challenge") != self.challenge
-                    or set(args) - {"challenge", "resource"}):
+                    or set(args) - INPUT_SCHEMA["properties"].keys()):
                 return rpc_error(call_id, -32602, "Unknown tool or invalid challenge")
             bot, transport, identity = principal
             receipt = {"challenge": self.challenge, "bot": bot, "transport": transport,
                        "identity": identity, "operation": operation, "result": secrets.token_hex(16)}
             if "resource" in args:
                 resource = args["resource"]
-                if not isinstance(resource, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", resource):
+                if not isinstance(resource, str) or not re.fullmatch(RESOURCE_PATTERN, resource):
                     return rpc_error(call_id, -32602, "Invalid resource marker")
                 receipt["resource"] = resource
             row = json.dumps(receipt, sort_keys=True)
@@ -131,10 +141,9 @@ def handoff(state, output, *, final):
         if not final and (sealed.exists() or ledger.read(1)):
             raise ValueError("initial handoff requires a fresh, empty trial")
         output.mkdir(mode=0o700)
-        if final:
-            sealed.touch(mode=0o600)
         files = {"ready.json": (state / "ready.json").read_bytes()}
         if final:
+            sealed.touch(mode=0o600)
             files["ledger.jsonl"] = ledger.read().encode()
             files["sealed"] = b"sealed\n"
         for name, contents in files.items():
@@ -142,6 +151,56 @@ def handoff(state, output, *, final):
             target.write_bytes(contents)
             target.chmod(0o440)
         output.chmod(0o550)
+
+
+def stream_digest(stream):
+    sha = hashlib.sha256()
+    for block in iter(lambda: stream.read(65536), b""):
+        sha.update(block)
+    return sha.hexdigest()
+
+
+def observer_binding(directory, *, final):
+    """Verify the observer-owned export against the endpoint retained for this trial."""
+    if not directory.is_absolute() or directory.resolve(strict=True) != directory:
+        raise ValueError("observer handoff requires a physical absolute path")
+    exchange = directory.parent.stat()
+    hand = directory.stat()
+    if (not stat.S_ISDIR(hand.st_mode) or not stat.S_ISDIR(exchange.st_mode)
+            or exchange.st_uid == os.geteuid() or hand.st_uid != exchange.st_uid
+            or exchange.st_mode & 0o022 or hand.st_mode & 0o222):
+        raise ValueError("expected an independent observer-owned, read-only handoff")
+    names = {"ready.json", "ledger.jsonl", "sealed"} if final else {"ready.json"}
+    if {entry.name for entry in directory.iterdir()} != names:
+        raise ValueError("incomplete observer handoff")
+    for name in names:
+        entry = (directory / name).lstat()
+        if not stat.S_ISREG(entry.st_mode) or entry.st_uid != hand.st_uid or entry.st_mode & 0o222:
+            raise ValueError("invalid observer handoff member")
+    ready = (directory / "ready.json").read_bytes()
+    endpoint = json.loads(ready)
+    url = urlsplit(endpoint["url"])
+    if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port or url.path != "/mcp"
+            or url.username is not None or url.password is not None or url.query or url.fragment):
+        raise ValueError("invalid observer endpoint")
+    if final:
+        if (directory / "sealed").read_bytes() != b"sealed\n":
+            raise ValueError("invalid observer seal")
+        with (directory / "ledger.jsonl").open("rb") as stream:
+            ledger_digest = stream_digest(stream)
+    else:
+        ledger_digest = hashlib.sha256(b"").hexdigest()
+    conn = http.client.HTTPConnection("127.0.0.1", url.port, timeout=3)
+    try:
+        conn.request("GET", "/status")
+        response = conn.getresponse()
+        if response.status != 200 or json.loads(response.read(2048)) != {
+                "challenge": endpoint["challenge"], "sealed": final, "ledger_sha256": ledger_digest}:
+            raise ValueError("observer status differs from exported evidence")
+    finally:
+        conn.close()
+    return {"exchange": str(directory.parent), "device": exchange.st_dev, "inode": exchange.st_ino,
+            "owner": exchange.st_uid, "endpoint": endpoint["url"], "ready_sha256": hashlib.sha256(ready).hexdigest()}
 
 
 def rpc_error(call_id, code, message):
@@ -164,6 +223,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self.reply(200, {"status": "ready", "challenge": self.server.witness.challenge})
+        elif self.path == "/status":
+            self.reply(200, self.server.witness.status())
         else:
             self.reply(405)
 

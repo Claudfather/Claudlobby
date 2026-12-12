@@ -23,7 +23,8 @@ def harness_imports(monkeypatch):
 
 
 def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
-    from installed import FIXTURE, inventory
+    import os
+    from installed import FIXTURE, inventory, load_expected
 
     root = tmp_path / "data"
     fleet_dir = root / "local/canary"
@@ -31,7 +32,7 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
     shutil.copy2(FIXTURE / "fleet.yaml.example", fleet_dir / "fleet.yaml")
     package = git_package(root)
     paths = Paths(root, fleet_dir=fleet_dir, package=package)
-    expected = json.loads((FIXTURE / "expected.json").read_bytes())
+    expected = load_expected()
     # Freeze the source modes before composition. Git exports and private
     # managed installations can use different creation masks.
     for name, row in expected["shared_skill_resources"].items():
@@ -47,10 +48,91 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
             target.parent.mkdir(parents=True, exist_ok=True)
             _materialize(target, review_nodes(change)[1], plan.blob)
     worker = paths.bot_runtime("worker")
-    assert inventory(worker.parent, expected, package.installation.directory)["mismatches"] == []
+    def mismatches():
+        return inventory(worker.parent, expected, package.installation.directory)["mismatches"]
 
-    # Damage only the test oracle. Never edit a resource in a composed skill,
-    # which may link back to the package used by other tests.
+    assert mismatches() == []
+    # Identical bytes behind a link are not a managed copy. Check the leaf,
+    # each directory boundary and the public tool with its executable mode.
+    for member, missing in [
+        ("CLAUDE.md", "files/CLAUDE.md"),
+        (".mcp.json", "files/.mcp.json"),
+        (".claude/settings.local.json", "files/.claude/settings.local.json"),
+        (".claude", "directories/.claude"),
+        (".claude/skills", "directories/.claude/skills"),
+        (".claude/skills/_telegram-formatting.md", "shared-resource-digests/_telegram-formatting.md"),
+        (".claude/skills/canary-resource", "skills/canary-resource"),
+        (".claude/skills/canary-resource/references", "skill-directories/canary-resource/references"),
+        (".claude/skills/canary-resource/references/response.txt", "skill-digests/canary-resource/references/response.txt"),
+        ("tools", "directories/tools"),
+        ("tools/canary-stamp.py", "executables/canary-stamp.py"),
+    ]:
+        leaf = worker / member
+        saved = tmp_path / "original"
+        leaf.rename(saved)
+        assert "worker/" + missing in mismatches()
+        leaf.symlink_to(saved)
+        assert "worker/" + missing in mismatches()
+        leaf.unlink()
+        saved.rename(leaf)
+
+    bundle = worker / ".claude/skills/canary-resource"
+    (bundle / "dangling").symlink_to("missing")
+    os.mkfifo(bundle / "unused-pipe")
+    (bundle / "empty").mkdir()
+    assert set(mismatches()) == {
+        "worker/skill-files/canary-resource/dangling", "worker/skill-files/canary-resource/unused-pipe",
+        "worker/skill-directories/canary-resource/empty",
+    }
+    (bundle / "dangling").unlink()
+    (bundle / "unused-pipe").unlink()
+    (bundle / "empty").rmdir()
+
+    settings_path = worker / ".claude/settings.local.json"
+    saved_settings = settings_path.read_bytes()
+    settings = json.loads(saved_settings)
+    stale = settings["enabledMcpjsonServers"].pop()
+    settings["enabledMcpjsonServers"].append("unexpected")
+    settings["enableAllProjectMcpServers"] = True
+    settings_path.write_text(json.dumps(settings))
+    assert set(mismatches()) == {
+        "worker/trusted-servers/" + stale, "worker/trusted-servers/unexpected", "worker/trust/enableAllProjectMcpServers",
+    }
+    for malformed in (None, {}, ["canary-http", "canary-http"]):
+        settings["enabledMcpjsonServers"] = malformed
+        settings_path.write_text(json.dumps(settings))
+        with pytest.raises(ValueError, match="enabledMcpjsonServers"):
+            mismatches()
+    for disposition, invalid in [("allow", {}), ("deny", None), ("ask", ""), ("ask", [1]), ("ask", ["rule", "rule"])]:
+        settings = json.loads(saved_settings)
+        settings["permissions"][disposition] = invalid
+        settings_path.write_text(json.dumps(settings))
+        with pytest.raises(ValueError, match="permissions." + disposition):
+            mismatches()
+    settings = json.loads(saved_settings)
+    settings["permissions"]["ask"] = ["Bash(spot-check)"]
+    settings_path.write_text(json.dumps(settings))
+    assert mismatches() == ["worker/ask/Bash(spot-check)"]
+    for disposition in ("allow", "deny", "ask"):
+        settings = json.loads(saved_settings)
+        settings["permissions"].pop(disposition, None)
+        settings_path.write_text(json.dumps(settings))
+        if disposition == "ask":
+            assert mismatches() == []
+            expected["bots"]["worker"]["permissions"]["ask"].append("Read")
+        with pytest.raises(ValueError, match="permissions." + disposition):
+            mismatches()
+    expected["bots"]["worker"]["permissions"]["ask"].clear()
+    settings_path.write_bytes(saved_settings)
+    oracle = expected["bots"]["worker"]["permissions"]
+    for disposition in ("allow", "deny", "ask"):
+        rules = oracle.pop(disposition)
+        with pytest.raises(ValueError, match="must specify allow, deny and ask"):
+            mismatches()
+        oracle[disposition] = rules
+    assert mismatches() == []
+
+    # Check missing inherited entries against the independently authored oracle.
     profile = expected["bots"]["worker"]
     profile["permissions"]["allow"].append("Bash(fixture-only)")
     profile["snippets"][2]["marker"] = "missing-protocol-marker"
@@ -97,6 +179,20 @@ def test_stage_cannot_reuse_digest_after_moving_ref_or_changed_render(tmp_path):
     with pytest.raises(ValueError, match="differ"):
         compare(tmp_path, first)
 
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "back").symlink_to("..")
+    for portable in ("nested/../package", "nested/back/package"):
+        link.unlink()
+        link.symlink_to(portable)
+        assert staged_identity(tmp_path)["sha256"]
+    for outside in (f"../{tmp_path.name}/package", f"nested/back/../{tmp_path.name}/package"):
+        link.unlink()
+        link.symlink_to(outside)
+        assert link.resolve(strict=True) == tmp_path / "package"
+        with pytest.raises(ValueError, match="inside"):
+            staged_identity(tmp_path)
+
 
 def test_stage_refuses_unresolved_or_external_link(tmp_path):
     from staged_inputs import staged_identity
@@ -141,23 +237,24 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     from types import SimpleNamespace
     import assignment
 
-    backend = tmp_path / "backend"
-    backend.mkdir()
-    (backend / "sealed").write_bytes(b"sealed\n")
+    from hashlib import sha256
+
     trial = tmp_path / "trial"
-    trial.write_text('{"revision":"A","session":"one"}')
-    args = SimpleNamespace(backend_state=backend, assignment="assignment", trial=trial,
-                           approved_trial_sha256="incorrect")
+    args = SimpleNamespace(installation=tmp_path / "install", root=tmp_path / "data", revision="a" * 40,
+                           fingerprint="b" * 64, challenge="c" * 32, backend_state=tmp_path / "observer",
+                           assignment="asg_" + "d" * 32, trial=trial, approved_trial_sha256="incorrect")
+    sessions = {"manager": {"process": "1:42"}, "worker": {"process": "2:56"}}
+    observer = {"owner": 42, "endpoint": "test-endpoint"}
+    trial.write_text(json.dumps(assignment.binding(sessions, args, observer)))
     with pytest.raises(ValueError, match="retained trial differs"):
-        assignment.observe(None, None, args)
-    import hashlib
-    args.approved_trial_sha256 = hashlib.sha256(trial.read_bytes()).hexdigest()
-    monkeypatch.setattr(assignment, "binding", lambda *a: {"revision": "B", "session": "one"})
+        assignment.observe(None, None, sessions, args)
+    args.approved_trial_sha256 = sha256(trial.read_bytes()).hexdigest()
+    monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: observer)
     with pytest.raises(ValueError, match="changed candidate"):
-        assignment.observe(None, None, args)
-    monkeypatch.setattr(assignment, "binding", lambda *a: {"revision": "A", "session": "two"})
+        assignment.observe(None, None, sessions | {"worker": {"process": "3:56"}}, args)
+    monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: {"owner": 44, "endpoint": "other"})
     with pytest.raises(ValueError, match="changed candidate"):
-        assignment.observe(None, None, args)
+        assignment.observe(None, None, sessions, args)
 
 
 def test_worker_wire_uses_the_receiver_form():
@@ -176,7 +273,7 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
     import assignment
     import sys
 
-    monkeypatch.setattr(assignment, "current", lambda *args: (None, None))
+    monkeypatch.setattr(assignment, "current", lambda *args: (None, None, {}))
     monkeypatch.setattr(assignment, "observe", lambda *args: {
         "scope": "partial-assignment-and-equipment", "unverified": ["worker/mcp__canary-stdio__restricted"],
         "task_id": "wi_canary", "backend_effects": 5})
@@ -240,9 +337,9 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
 
     write(message("user", prompt + " suffix"), issue, result, anchor, issue, result, end,
           another, issue, result, message("assistant", [{"type": "text", "text": "other reply"}], "end_turn"))
-    session, calls, answer = native_turn(bot, prompt)
-    assert session == sid and answer == "Done"
-    assert [(c.name, c.args, c.out, c.started, c.finished) for c in calls] == [
+    turn = native_turn(bot, prompt)
+    assert turn.session_id == sid and turn.answer == "Done" and (turn.prompt_at, turn.answer_at) == (3, 6)
+    assert [(c.name, c.args, c.out, c.started, c.finished) for c in turn.calls] == [
         ("Skill", call["input"], out, 4, 5)
     ]
     assert session_binding(bot) == {k: v for k, v in receipt.items() if k not in {"schema", "pending"}}
@@ -252,19 +349,31 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
     wire_body = "Worker assignment with a literal <pasted_content> and its final space "
     expected = wire_body + "\n" + mark
     escaped = expected.replace("<pasted_content", r"<\pasted_content")
+
+    def incoming(text):
+        return (dict(type="attachment", sessionId=sid, attachment={"type": "queued_command",
+                     "commandMode": "prompt", "prompt": text}) if queued else message("user", text))
+
     for offset in (12, len(escaped) - len(mark) - 1, len(escaped) - 9):
         framed = ('\n\n<pasted_content id="01ab">\n' + escaped[:offset]
                   + '\n</pasted_content id="01ab">\n\n' + escaped[offset:])
-        def incoming(text):
-            return (dict(type="attachment", sessionId=sid, attachment={"type": "queued_command",
-                         "commandMode": "prompt", "prompt": text}) if queued else message("user", text))
         write(incoming(framed), issue, result, end)
-        assert native_turn(bot, expected, routed=True)[1][0].out == out
+        assert native_turn(bot, expected, routed=True).calls[0].out == out
         with pytest.raises(ValueError, match="missing exact"):
             native_turn(bot, expected)
         for different in (expected.replace("final space ", "final space"), expected.replace(mark, mark.replace("2", "3"))):
             with pytest.raises(ValueError, match="missing exact"):
                 native_turn(bot, different, routed=True)
+    direct_prompt = "Run the manager probe and return the result."
+    for split in (0, 10, len(direct_prompt)):
+        framed = (direct_prompt[:split] + '\n\n<pasted_content id="01ab">\n' + direct_prompt[split:]
+                  + '\n</pasted_content id="01ab">\n')
+        write(incoming(framed), issue, result, end)
+        assert native_turn(bot, direct_prompt).calls[0].out == out
+        for altered in (framed.replace("</pasted_content id=\"01ab", "</pasted_content id=\"02ab"), framed + "X"):
+            write(incoming(altered), issue, result, end)
+            with pytest.raises(ValueError, match="missing exact"):
+                native_turn(bot, direct_prompt)
     for boundary in [another, message("user", "other prompt"), end, dict(type="system", sessionId=sid, subtype="turn_duration")]:
         write(anchor, issue, boundary, result)
         with pytest.raises(ValueError, match="unfinished"):
@@ -293,8 +402,12 @@ def native_proof():
     return {"task_id": "wi_test", "assignment_id": "asg_test", "message_id": "incoming",
             "report_message_id": "report", "accept_request": "accept-uuid", "complete_request": "complete-uuid",
             "revision": "a" * 40, "committed_fingerprint": "b" * 64, "worker_prompt": "worker exact envelope",
-            "manager_prompt": "manager control", "dispatch_prompt": "manager exact dispatch",
-            "dispatch_command": "python3 /fixture/assignment.py dispatch --challenge fresh-challenge"}
+            "manager_prompt": "manager control", "delivery_prompt": "manager exact delivery",
+            "manager_uid": "canary-manager", "worker_uid": "canary-worker",
+            "admit_request": "admit-id", "assign_request": "assign-id", "deliver_request": "deliver-id",
+            "admit_command": "claudlobby --json task admit --title 'Canary equipment' --request-id admit-id",
+            "assign_command": "claudlobby --json task assign wi_test --bot worker --request-id assign-id",
+            "deliver_command": "claudlobby --json assignment deliver asg_test --text 'work' --request-id deliver-id"}
 
 
 def worker_cli_call(verb, proof, report, pos):
@@ -316,19 +429,29 @@ def worker_cli_call(verb, proof, report, pos):
 
 
 @pytest.mark.parametrize("defect,reason", [
-    ("", None), ("missing-denial", "missing permitted/refused"), ("identity", "unexpected backend identity"),
-    ("absence", "missing native discovery"), ("shadow", "missing installed skill"), ("backend", "unexpected backend identity"),
-    ("missing-complete", "missing ordered native"), ("late-accept", "missing ordered native"),
-    ("wrong-request", "wrong native assignment receipt"), ("wrong-task", "wrong native assignment receipt"),
+    ("", None), ("missing-denial", "missing permitted/refused"), ("identity", "native result differs"),
+    ("absence", "missing native discovery"), ("shadow", "missing installed skill"), ("backend", "native result differs"),
+    ("missing-complete", "missing or repeated native"), ("late-accept", "missing ordered native"),
+    ("wrong-request", "wrong native receipt"), ("wrong-task", "wrong native receipt"),
     ("wrong-report", "wrong native report receipt"), ("cli-error", "wrong or unsuccessful"),
     ("permission-denied", "indeterminate native response"), ("transport-error", "indeterminate native response"),
     ("wrong-denial-name", "indeterminate native response"), ("unknown-state", "indeterminate native response"),
+    ("pre-accept", "missing installed skill"), ("post-complete", "missing native discovery"),
+    ("contradictory-search", "conflicting evidence"), ("absent-call", "conflicting evidence"),
+    ("swapped-policy", "native response|unexpected backend"), ("extra-tool", "installed tool result missing"),
+    ("extra-skill", None), ("wrong-show", "wrong native assignment read"),
 ])
 def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
     import witness
 
     worker = tmp_path / "worker"
     profile = json.loads((HARNESS / "fixture/expected.json").read_bytes())["bots"]["worker"]
+    if defect == "swapped-policy":
+        profile["servers"]["canary-http"]["operations"]["restricted"] = "allow"
+    elif defect == "extra-tool":
+        profile["tools"]["second-stamp.py"] = {"marker": "second-marker"}
+    elif defect == "extra-skill":
+        profile["skills"]["more"] = {"resource": "help.txt"}
     proof = native_proof()
     challenge, assignment = "fresh-challenge", proof["assignment_id"]
     calls, ledger = [], []
@@ -341,8 +464,12 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
 
     record("Skill", {"skill": "fleet-ops"}, "loaded")
     record("Read", {"file_path": str(worker / ".claude/skills/fleet-ops/command-reference.md")}, "reference")
-    record("Bash", {"command": "claudlobby --json assignment show " + assignment},
-           json.dumps({"ok": True, "data": {"assignment": {"assignment_id": assignment}}}))
+    shown = {"task_id": proof["task_id"], "assignment_id": assignment, "assigned_by_uid": proof["manager_uid"],
+             "assignee_uid": "other" if defect == "wrong-show" else proof["worker_uid"], "state": "active"}
+    record("Bash", {"command": "claudlobby --json assignment show " + assignment}, json.dumps({
+        "command": "assignment.show", "schema_version": 1, "ok": True, "error": None,
+        "data": {"assignment": shown, "task": {"task_id": shown["task_id"]}, "fleet": "canary",
+                 "source_revision": proof["revision"], "config_fingerprint": proof["committed_fingerprint"]}}))
     record("Skill", {"skill": "canary-resource"}, "loaded")
     location = worker / ".claude/skills/canary-resource/references/response.txt"
     record("Read", {"file_path": "shadow" if defect == "shadow" else str(location)}, "canary-resource-kestrel")
@@ -369,8 +496,16 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
                    ended=None if defect == "unknown-state" else "target_unavailable")
     if defect != "absence":
         record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, "No matching tools found")
+    if defect == "post-complete":
+        from dataclasses import replace
+        calls[-1] = replace(calls[-1], started=110, finished=111)
+    if defect == "contradictory-search":
+        record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, "Found a tool")
+    if defect == "absent-call":
+        record("mcp__canary-http-review__observe", {"challenge": challenge}, "connection refused", error=True)
     report = " ".join(parts)
-    calls.insert(0, worker_cli_call("accept", proof, report, 120 if defect == "late-accept" else 0))
+    acceptance_at = {"late-accept": 120, "pre-accept": 10}.get(defect, 0)
+    calls.insert(0, worker_cli_call("accept", proof, report, acceptance_at))
     if defect != "missing-complete":
         complete = worker_cli_call("complete", proof, report, 100)
         reply = json.loads(complete.out["content"])
@@ -385,7 +520,7 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
 
     def read_turn(directory, prompt, *, routed):
         assert directory == worker and prompt == proof["worker_prompt"] and routed is True
-        return "worker-session", calls, ""
+        return witness.NativeTurn("worker-session", calls, "", -1, 150)
 
     monkeypatch.setattr(witness, "native_turn", read_turn)
     if reason:
@@ -394,34 +529,80 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
     else:
         sid, effects, unverified = witness.check_profile(worker, profile, challenge, ledger, report, proof)
         assert sid == "worker-session" and effects == {row["result"] for row in ledger}
-        assert unverified == ["mcp__" + alias + "__restricted" for alias in profile["servers"]]
+        anticipated = ["skill/more"] if defect == "extra-skill" else []
+        assert unverified == anticipated + ["mcp__" + alias + "__restricted" for alias in profile["servers"]]
 
 
-@pytest.mark.parametrize("defect", ["", "command", "error", "assignment_id", "message_id", "task_id", "revision",
-                                    "committed_fingerprint", "challenge_sha256", "scope"])
-def test_native_manager_dispatch_requires_exact_command_and_result(tmp_path, monkeypatch, defect):
-    import hashlib
+def manager_call(verb, proof, position):
+    import witness
+
+    data = {"fleet": "canary", "task_id": proof["task_id"],
+            "assignment_id": None if verb == "admit" else proof["assignment_id"],
+            "source_revision": proof["revision"], "config_fingerprint": proof["committed_fingerprint"],
+            "recording": "committed", "replayed": False}
+    group = "assignment" if verb == "deliver" else "task"
+    if verb == "deliver":
+        data.update(message_id=proof["message_id"], delivery="received", receipt_observation="received",
+                    integrity_verdict="delivered", request_persisted=True,
+                    sender={"uid": proof["manager_uid"], "alias": "bot:canary/manager"},
+                    destination={"uid": proof["worker_uid"], "alias": "bot:canary/worker"})
+    else:
+        data.update(outcome="committed", state="queued" if verb == "admit" else "assigned")
+    reply = {"ok": True, "command": group + "." + verb, "request_id": proof[verb + "_request"],
+             "schema_version": 1, "error": None, "data": data}
+    return witness.NativeCall("Bash", {"command": proof[verb + "_command"]},
+                              {"content": json.dumps(reply)}, position, position + 1)
+
+
+@pytest.mark.parametrize("defect", ["", "wrong-verb", "wrong-command", "replay", "reordered", "premature",
+                                    "early-delivery", "missing-answer", "new-session", "wrong-recipient",
+                                    "wrong-message", "delivery-not-received", "wrong-request"])
+def test_manager_witness_requires_first_native_commits_and_answer_before_delivery(tmp_path, monkeypatch, defect):
     import witness
 
     proof = native_proof()
-    challenge = "fresh-challenge"
-    reply = {key: proof[key] for key in ("assignment_id", "message_id", "task_id", "revision", "committed_fingerprint")}
-    reply.update(scope="dispatch", challenge_sha256=hashlib.sha256(challenge.encode()).hexdigest())
-    if defect in reply:
-        reply[defect] = "different"
-    command = proof["dispatch_command"] if defect != "command" else "another command"
-    call = witness.NativeCall("Bash", {"command": command}, {"content": json.dumps(reply), "is_error": defect == "error"}, 2, 3)
+    manager = tmp_path / "manager"
+    admit = manager_call("admit", proof, 8 if defect == "reordered" else 1)
+    assign = manager_call("assign", proof, 5)
+    deliver = manager_call("deliver", proof, 20)
+    receipt = json.loads(deliver.out["content"])
+    if defect == "wrong-verb":
+        receipt["command"] = "task.assign"
+    if defect == "wrong-command":
+        assign.args["command"] += " extra"
+    if defect == "replay":
+        admission = json.loads(admit.out["content"])
+        admission["data"]["replayed"] = True
+        admit.out["content"] = json.dumps(admission)
+    if defect == "wrong-recipient":
+        receipt["data"]["destination"]["uid"] = "other"
+    if defect == "wrong-message":
+        receipt["data"]["message_id"] = "other"
+    if defect == "delivery-not-received":
+        receipt["data"]["receipt_observation"] = "unavailable"
+    if defect == "wrong-request":
+        receipt["request_id"] = proof["assign_request"]
+    deliver.out["content"] = json.dumps(receipt)
+    skill = witness.NativeCall("Skill", {}, {}, 7, 8)
+    first = [admit, assign, skill]
+    if defect == "premature":
+        first.append(deliver)
+    turns = {proof["manager_prompt"]: witness.NativeTurn("manager-session", first, "probe answer", 0,
+                                                        None if defect == "missing-answer" else 10),
+             proof["delivery_prompt"]: witness.NativeTurn("other" if defect == "new-session" else "manager-session",
+                                                         [deliver], "", 9 if defect == "early-delivery" else 19, 30)}
 
-    def read_turn(directory, prompt):
-        assert directory == tmp_path and prompt == proof["dispatch_prompt"]
-        return "manager-session", [call], ""
+    def read_turn(directory, prompt, *, routed=False):
+        assert directory == manager and not routed
+        return turns[prompt]
 
     monkeypatch.setattr(witness, "native_turn", read_turn)
     if defect:
-        with pytest.raises(ValueError, match="manager dispatch"):
-            witness.manager_dispatch(tmp_path, challenge, proof)
+        with pytest.raises(ValueError):
+            witness.equipment_window(manager, proof, "worker report")
     else:
-        assert witness.manager_dispatch(tmp_path, challenge, proof) == "manager-session"
+        turn, calls, answer = witness.equipment_window(manager, proof, "worker report")
+        assert turn.session_id == "manager-session" and calls == [skill] and answer == "probe answer"
 
 
 def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, monkeypatch):
@@ -432,7 +613,6 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
     ledger = [dict(challenge=challenge, operation="observe", bot=bot, result=bot + "-nonce") for bot in ("manager", "worker")]
     (tmp_path / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in ledger))
     monkeypatch.setattr(witness, "service_health", lambda *_: None)
-    monkeypatch.setattr(witness, "manager_dispatch", lambda *_: "manager-session")
 
     def profile(directory, *_):
         return directory.name + "-session", {directory.name + "-nonce"}, ["mcp__canary-stdio__restricted"]
