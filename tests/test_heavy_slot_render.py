@@ -16,11 +16,14 @@ refusals made before any scope exists run on every Linux host.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
+import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -1054,6 +1057,49 @@ def test_managed_proxy_authorizes_tunnels_only_for_https_origins():
         assert server.tunnels == {(host, 8443)}
     finally:
         server.sel.close()
+
+
+def test_managed_https_tunnel_waits_for_the_browsers_tls_handshake():
+    host = "127.0.0.1"
+    with socket.create_server((host, 0)) as origin:
+        port = origin.getsockname()[1]
+        proxy = hs_page._RenderProxy(host, https_tunnels_only=True)
+        proxy.origins = [("https", host, port)]
+
+        def open_tunnel():
+            client = http.client.HTTPConnection(host, proxy.port, timeout=5)
+            client.set_tunnel(host, port)
+            client.connect()
+            return client
+
+        try:
+            assert proxy.start() is None
+            client = open_tunnel()
+            try:
+                client.send(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assert client.sock.recv(1) == b""
+                assert not select.select([origin], [], [], 0)[0]
+            finally:
+                client.close()
+
+            outgoing = ssl.MemoryBIO()
+            tls = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="localhost")
+            with pytest.raises(ssl.SSLWantReadError):
+                tls.do_handshake()
+            hello = outgoing.read()
+            client = open_tunnel()
+            try:
+                client.send(hello[:3])
+                assert not select.select([origin], [], [], 0.1)[0]
+                client.send(hello[3:])
+                origin.settimeout(5)
+                with origin.accept()[0] as peer, peer.makefile("rb") as stream:
+                    peer.settimeout(5)
+                    assert stream.read(len(hello)) == hello
+            finally:
+                client.close()
+        finally:
+            proxy.stop()
 
 
 def test_a_script_without_a_page_cannot_claim_a_host_allowance(rs):

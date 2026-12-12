@@ -3022,6 +3022,7 @@ class _Conn:
         self.down = 0  # bytes from its upstream
         self.key: Optional[str] = None
         self.tunnel = False
+        self.tls_target: Optional[Tuple[str, int]] = None
         self.body = 0  # absolute form: request body bytes still to pass on
         self.client_eof = self.up_eof = self.up_shut = False
         self.events: dict = {}  # socket: the events the selector holds for it
@@ -3034,6 +3035,7 @@ class _ProxyServer:
                  origins: List[Origin], idle_s: float, total_s: float, *, https_tunnels_only: bool = False):
         self.listener, self.report_fd, self.control_fd = listener, report_fd, control_fd
         self.origins = origins
+        self.https_tunnels_only = https_tunnels_only
         self.tunnels = {(h, p) for scheme, h, p in origins if scheme == "https" or not https_tunnels_only}
         self.plain = {(h, p) for scheme, h, p in origins if scheme == "http"}
         self.idle_s, self.total_s = idle_s, total_s
@@ -3203,11 +3205,16 @@ class _ProxyServer:
             return
         data = conn.client.recv(max(1, PROXY_BUFFER - len(conn.c2u)))
         if not data:
-            conn.client_eof = True
+            if conn.state == "tls-hello":
+                self.close(conn)
+            else:
+                conn.client_eof = True
             return
         conn.last = time.monotonic()
         if conn.tunnel:
             conn.c2u += data
+            if conn.state == "tls-hello":
+                self.start_tls_tunnel(conn)
             return
         body, more = data[:conn.body], data[conn.body:]
         conn.c2u += body
@@ -3257,6 +3264,14 @@ class _ProxyServer:
                 return self.answer(conn, 403)
             conn.tunnel = True
             conn.c2u += rest
+            if self.https_tunnels_only:
+                # Chromium waits for 200 before sending TLS or a plaintext WebSocket upgrade.
+                # The script cannot reach this listener. Inspect Chromium's protocol choice
+                # before opening a connection to the declared HTTPS origin.
+                conn.tls_target = got
+                conn.state = "tls-hello"
+                conn.u2c += _TUNNEL_OPEN
+                return self.start_tls_tunnel(conn)
             return self.connect(conn, got)
         found = _proxy_target(target)
         if found is None:
@@ -3282,6 +3297,23 @@ class _ProxyServer:
         if more:
             return self.second(conn, more)
         self.connect(conn, (host, port))
+
+    def start_tls_tunnel(self, conn: _Conn) -> None:
+        """Wait for the managed browser's TLS ClientHello before dialing its origin."""
+        prefix = conn.c2u
+        if len(prefix) < 9:
+            return
+        # TLSPlaintext header followed by the ClientHello handshake header, both
+        # unencrypted. TLS 1.3 also uses a legacy record version on this first flight.
+        version = prefix[1:3]
+        record_length = int.from_bytes(prefix[3:5], "big")
+        if (prefix[0] != 22 or version not in (b"\x03\x01", b"\x03\x02", b"\x03\x03")
+                or not 4 <= record_length <= 16384 or prefix[5] != 1
+                or int.from_bytes(prefix[6:9], "big") < 41):
+            self.refuse(conn.key)
+            self.close(conn)
+            return
+        self.connect(conn, conn.tls_target)
 
     def second(self, conn: _Conn, data: bytes) -> None:
         """Bytes past the one request an absolute-form connection carries: the
@@ -3319,6 +3351,9 @@ class _ProxyServer:
             self.malformed += 1
         elif code == 502:
             self.failed[conn.key] = self.failed.get(conn.key, 0) + 1
+            if conn.tls_target is not None:
+                self.close(conn)  # the browser already received the tunnel acknowledgement
+                return
         if conn.up is not None:
             self.drop_up(conn)
         conn.u2c = bytearray(_ANSWER[code])
@@ -3360,7 +3395,7 @@ class _ProxyServer:
         conn.last = conn.opened = time.monotonic()
         self.timed((conn.opened - conn.asked) * 1000)
         self.reached[conn.key] = self.reached.get(conn.key, 0) + 1
-        if conn.tunnel:
+        if conn.tunnel and conn.tls_target is None:
             conn.u2c += _TUNNEL_OPEN
 
     def arm(self, conn: _Conn) -> None:
