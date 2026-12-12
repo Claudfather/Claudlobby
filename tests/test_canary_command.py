@@ -263,7 +263,7 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 time.sleep(0.02)
             assert sock.is_socket()
             for unit, msgid in zip(bots, probes):
-                env = {**manager, **unit["environment"]}
+                env = constructed_env(**{**manager, **unit["environment"]})
                 assert env["PLANE_EMIT_DISABLED"] == "0"
                 assert env["PLANE_SOCKET"] == fixture.describe()["socket"]
                 assert Path(env["HOME"]) == base / "home"
@@ -349,3 +349,49 @@ esac
         canary._stop_recorder(private, adapter, native, file, target, endpoint)
     assert (private.base / "calls").read_text() == "reload\n"
     assert file.read_text() == "expected"
+
+
+def test_fixture_dependencies_survive_export_removal(scratch_plane_env):
+    from pathlib import Path
+    from claudlobby.canary_fixture import install_fixture
+    from claudlobby.installation import Installation
+
+    base = scratch_plane_env.socket_dir().resolve()
+    install = Installation(base / "install", base / "data")
+    resources = canary.get_resources()
+    package = Path(canary.__file__).parent
+    install_fixture(install, resources, package, package.parent / "requirements-runtime.lock")
+    # Check the allowlist against every installed core requirement,
+    # including applicable transitive dependencies but no optional extras.
+    from importlib.metadata import distribution
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    sites, = install.environment.glob("lib/python*/site-packages")
+    assert not list(sites.glob("*.pth"))
+    pending = ["claudlobby"]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        dist = distribution(name)
+        if name != "claudlobby":
+            assert any(f.suffix == ".py" and ".." not in f.parts and not f.is_absolute()
+                       and (sites / f).is_file() for f in dist.files), name
+        for spec in dist.requires or ():
+            dep = Requirement(spec)
+            if not dep.marker or dep.marker.evaluate({"extra": ""}):
+                pending.append(canonicalize_name(dep.name))
+
+    # Import the actual teardown owner using only this private environment.
+    subprocess.run([install.environment / "bin/python", "-I", "-c", """
+from pathlib import Path
+import jinja2, pydantic, sys, yaml
+sys.path.insert(0, sys.argv[1])
+from claudlobby.job_operations import stop_job
+from pydantic import BaseModel
+for module in (yaml, jinja2, pydantic):
+    assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+""", install.source], check=True, env=constructed_env(), cwd=base)

@@ -56,6 +56,9 @@ backoff and notification delivery have their own later acceptance tests.
 
 Always run `claudlobby canary down ID` with the original CLI, including after a
 failed test. `claudlobby canary list` recovers IDs after an interruption.
+If the export is gone, prepare a fresh export of the same revision and
+repeat `down` there with the same ID. The fixture retains its core Python
+dependencies and still requires the host Python installation.
 The directory marker, recorded configuration, labels and native placement
 must agree. A refusal leaves the remaining evidence in place for inspection.
 Do not repurpose the fixture or remove its files by hand.

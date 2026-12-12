@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
-import sys
 import venv
 
 from .installation import Installation, install_launcher, write_installation
@@ -33,10 +33,25 @@ def install_fixture(installation: Installation, resources, package: Path, lock: 
     subprocess.run(["git", "init", "--quiet", str(source)], check=True)
     venv.EnvBuilder(with_pip=False, symlinks=True).create(installation.environment)
     sites, = installation.environment.glob("lib/python*/site-packages")
-    (sites / "harness-dependencies.pth").write_text("\n".join(
-        path for path in sys.path if path.endswith(("site-packages", "dist-packages"))) + "\n")
+    # A failed teardown can outlive the export that created the fixture.
+    # Copy only the installed core dependencies, never a caller's .pth
+    # files, editable checkout, credentials or optional provider plugins.
+    for name in ("yaml", "jinja2", "markupsafe", "pydantic", "pydantic_core",
+                 "annotated_types", "typing_extensions", "typing_inspection"):
+        spec = find_spec(name)
+        if spec is None and name == "typing_inspection":
+            continue  # older supported Pydantic versions do not require it
+        if spec is None or not spec.origin:
+            raise ValueError(f"missing canary dependency: {name}")
+        module = Path(spec.origin)
+        if spec.submodule_search_locations is None:
+            shutil.copy2(module, sites / module.name)
+        else:
+            shutil.copytree(module.parent, sites / name, ignore=shutil.ignore_patterns("__pycache__"))
     write_installation(installation)
-    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    # Resolve the new venv's host interpreter even if the caller's venv
+    # used a local copy of Python inside the disposable export.
+    install_launcher(installation, interpreter=(installation.environment / "bin/python").resolve())
 
 
 def commit_fixture(installation):
