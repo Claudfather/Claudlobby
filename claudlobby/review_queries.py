@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sqlite3
+import time
 from urllib.parse import urlsplit
 
 from . import review_rules
@@ -487,11 +488,59 @@ def plane_epoch(conn: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 
-def _gh(args: list[str]) -> dict | list:
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+def _gh(args: list[str], *, timeout: float = 60) -> dict | list:
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
         raise RuntimeError(f"gh failed (rc={proc.returncode}): {proc.stderr.strip()}")
     return json.loads(proc.stdout)
+
+
+def task_report_pr_urls(conn: sqlite3.Connection, task_id: str, fleet_uid: str) -> list[str]:
+    """The task's explicit report links, including legacy report-back companions."""
+    rows = conn.execute(
+        "SELECT json_extract(detail, '$.pr_url') FROM events INDEXED BY idx_events_item"
+        " WHERE kind='task' AND work_item_id=? AND fleet_uid=? AND detail_truncated=0"
+        " AND (source_ref LIKE 'report:%' OR source_ref LIKE 'report-back:%')"
+        " AND json_valid(detail) ORDER BY ingest_seq", (task_id, fleet_uid))
+    return [url for (url,) in rows if isinstance(url, str) and url]
+
+
+# Read only the PR itself, including when the report linked a review or its files tab.
+_PR_LINK = re.compile(
+    r"(https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*)(?:[/?#].*)?", re.ASCII | re.IGNORECASE)
+
+
+def _pr_outcome(url: str, timeout: float) -> str:
+    try:
+        payload = _gh(["pr", "view", url, "--json", "state,mergedAt"], timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError):
+        return "unknown"
+    if not isinstance(payload, dict) or "mergedAt" not in payload:
+        return "unknown"
+    state, merged_at = payload.get("state"), payload["mergedAt"]
+    if state == "MERGED" and parse_ts(merged_at) is not None:
+        return "merged"
+    if merged_at is None:
+        if state == "CLOSED":
+            return "closed_unmerged"
+        if state == "OPEN":
+            return "open"
+    return "unknown"
+
+
+def fetch_pr_outcomes(urls: list[str]) -> list[dict]:
+    """Read each distinct PR once within one time budget for the whole task."""
+    deadline = time.monotonic() + 10
+    outcomes = {}
+    for url in urls:
+        match = _PR_LINK.fullmatch(url)
+        key = match[1].lower() if match else url
+        if key in outcomes:
+            continue
+        remaining = deadline - time.monotonic()
+        state = _pr_outcome(key, remaining) if match and remaining > 0 else "unknown"
+        outcomes[key] = {"url": url, "state": state}
+    return list(outcomes.values())
 
 
 def fetch_payloads(repo: str, *, pr: int | None, limit: int) -> list[dict]:

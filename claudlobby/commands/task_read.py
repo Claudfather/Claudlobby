@@ -125,7 +125,9 @@ def _read(args) -> CommandOutput:
                 if page.next_cursor:
                     lines += (f"next_cursor: {page.next_cursor}",)
             elif args.public_command == "task.show":
+                from ..review_queries import fetch_pr_outcomes, task_report_pr_urls
                 task = show_task(conn, args.task_id, fleet_uid=bindings["fleet_uid"], prefix=True)
+                pr_urls = task_report_pr_urls(conn, task.task_id, bindings["fleet_uid"])
                 data = {"fleet": destination.fleet.name, "manager": bindings["manager"],
                         "task": _task_record(task), "events": _event_ledger(task)}
                 lines = note_prefix(data, (f"{task.task_id}\t{task.state or 'unresolved'}\t{task.title}",),
@@ -143,6 +145,12 @@ def _read(args) -> CommandOutput:
                     lines += (f"delivery\t{delivery.message_id}\t{delivery.receipt_observation}\t"
                               f"{delivery.integrity_verdict}",)
                 lines = note_prefix(data, lines, args.assignment_id, view.assignment.assignment_id)
+        if args.public_command == "task.show":
+            # Release the local read snapshot before waiting for remote PRs.
+            outcomes = fetch_pr_outcomes(pr_urls)
+            data["pull_requests"] = outcomes
+            lines += tuple(f"{pr['url']}\t{pr['state'].replace('closed_unmerged', 'closed without merging')}"
+                           for pr in outcomes)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active task selection changed during read")
         data.update(selected.provenance)
