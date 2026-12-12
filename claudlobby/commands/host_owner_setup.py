@@ -446,7 +446,7 @@ def _finish_after_disconnect(paths, store, observed_approval):
         yield
     except (KeyboardInterrupt, StdioRefused) as exc:
         if isinstance(exc, StdioRefused) and exc.code not in {
-            "cancelled", "disconnected", "interrupted_unknown", "output_unavailable",
+            "cancelled", "continued_elsewhere", "disconnected", "interrupted_unknown", "output_unavailable",
         }:
             raise
         approved = observed_approval()
@@ -476,7 +476,7 @@ def _take_over_orphan(store, socket, consent, matches):
 
     Only a live guide holding the record (owner_server.guide_record) for the generation of an active, unlaunched
     approval that ``matches`` this run's is asked to stop, the store read again just before; it stops as a cancel does,
-    keeping the approval and its generation. The reopen waits up to ``_TAKEOVER_SECONDS`` (a cancel still ends it) for
+    keeping the approval and its generation, and tells its page ``continued_elsewhere``. The reopen waits up to ``_TAKEOVER_SECONDS`` (a cancel still ends it) for
     the record and the socket. Anything else is left alone, and serving refuses as before."""
     from ..plane.owner_server import (OwnerServerConfigurationError, check_listener_available, held_guide,
         request_guide_stop, withdraw_guide_stop)
@@ -509,8 +509,9 @@ def _take_over_orphan(store, socket, consent, matches):
 
 def _hold_guide_record(stack, socket, generation):
     """The typed browser guide's record while it serves Preview and Launch (_take_over_orphan). Returns the check its
-    loop makes between waits: a stop asked for this guide ends it as a cancel does. Best-effort: a guide that cannot
-    hold its record runs as before and is never taken over."""
+    loop makes between waits: a stop asked for this guide ends it as a cancel does, with ``continued_elsewhere`` so its
+    page (an orphan's, or one still open in another window) can say setup went on elsewhere. Best-effort: a guide that
+    cannot hold its record runs as before and is never taken over."""
     from ..plane.owner_server import OwnerServerConfigurationError, guide_record, guide_stop_requested
     from .owner_stdio import StdioRefused
     try:
@@ -519,7 +520,7 @@ def _hold_guide_record(stack, socket, generation):
         return lambda: None
     def check():
         if guide_stop_requested(socket, token):
-            raise StdioRefused("cancelled")
+            raise StdioRefused("continued_elsewhere")
     return check
 
 

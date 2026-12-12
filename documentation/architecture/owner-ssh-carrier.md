@@ -295,7 +295,11 @@ and of the generation the record names. If both hold, the new guide reads the
 store again, then writes `owner.sock.guide-stop` naming that guide's token. Between its waits the
 earlier guide checks for that request after its Launch hand-off check. It then
 stops as a cancel does: it drains its server and keeps the approval and its
-generation. A Launch retained first is handed off as before. The new guide waits
+generation, and its error frame says `continued_elsewhere`. That frame tells its
+page (an orphan's, or one still open in another window) that setup went on in
+another window. A page should say so plainly and must not reopen by itself, so
+two windows never keep stopping each other. A Launch retained first is handed
+off as before, and so is one retained while the server drains. The new guide waits
 up to 30 seconds for the record and the socket to be released (a cancel still
 ends the wait), withdraws its request, then serves. It never asks a guide of
 another generation, a guide past Launch, a guide with no record or any other

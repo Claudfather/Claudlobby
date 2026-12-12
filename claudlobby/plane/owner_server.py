@@ -18,6 +18,7 @@ import stat
 import signal
 import select
 import threading
+import time
 
 
 class OwnerServerConfigurationError(ValueError):
@@ -76,11 +77,14 @@ _RECORD_BYTES = 512  # every private record beside the socket is at most this lo
 def _private_file(path: Path, flags, refusal):
     """Open ``path`` (never through a link) as a private regular file of this user, or refuse with ``refusal``."""
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-    info = os.fstat(fd)
-    if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > _RECORD_BYTES):
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > _RECORD_BYTES):
+            raise OwnerServerConfigurationError(refusal)
+    except BaseException:
         os.close(fd)
-        raise OwnerServerConfigurationError(refusal)
+        raise
     return fd, info
 
 
@@ -161,9 +165,10 @@ def check_listener_available(path: Path):
 # The typed browser guide serving Preview and Launch holds <socket>.guide: its approval's generation and a random
 # token, under an exclusive lock that ends with the process. A guide started again for the same approval writes
 # <socket>.guide-stop naming that token (host_owner_setup._take_over_orphan); the holder then stops as a cancel does.
-# A record nobody holds names nobody, a request for an old token stops nobody, and a file that is not private is
-# ignored.
+# A record nobody holds names nobody, a request for an old token stops nobody, and a file that is not private, or one
+# outside an owner-only directory, is ignored.
 def _guide_file(path: Path, suffix, flags):
+    _private_directory(path.parent)
     return _private_file(path.with_name(path.name + suffix), flags,
                          "owner setup guide record is not a private regular file")[0]
 
@@ -181,13 +186,19 @@ def _stop_request(token):
 @contextmanager
 def guide_record(path: Path, generation: str):
     """Hold this guide's record while it serves Preview and Launch; yields the token a stop request names."""
-    _private_directory(path.parent)
     fd = _guide_file(path, ".guide", os.O_RDWR | os.O_CREAT)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise OwnerServerConfigurationError("owner setup guide record is held by another guide") from None
+        # A reopen's held_guide takes a shared lock for a moment; retry past it briefly, so this guide is not left
+        # without a record (and so never taken over) by a probe that happened to land on the same instant.
+        deadline = time.monotonic() + 0.2
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise OwnerServerConfigurationError("owner setup guide record is held by another guide") from None
+                time.sleep(0.01)
         token = secrets.token_hex(16)
         _replace_bytes(fd, json.dumps({"version": 1, "generation": generation, "token": token}).encode())
         yield token
@@ -198,7 +209,6 @@ def guide_record(path: Path, generation: str):
 def held_guide(path: Path):
     """``(generation, token)`` of the live guide holding the record, else None (none holds it, or it is not ours)."""
     try:
-        _private_directory(path.parent)
         fd = _guide_file(path, ".guide", os.O_RDONLY)
     except (OSError, OwnerServerConfigurationError):
         return None
@@ -232,8 +242,9 @@ def request_guide_stop(path: Path, token: str):
 
 def withdraw_guide_stop(path: Path):
     try:
+        _private_directory(path.parent)
         path.with_name(path.name + ".guide-stop").unlink()
-    except FileNotFoundError:
+    except (FileNotFoundError, OwnerServerConfigurationError):
         pass
 
 

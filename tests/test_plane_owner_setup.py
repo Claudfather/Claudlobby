@@ -1095,7 +1095,7 @@ def test_typed_guide_started_again_refuses_when_the_approval_lapses_before_it_is
 
 
 
-# 05.C0: a guarded reopen takes over its own orphan. The guide its page left serving Preview and Launch (the page
+# A guarded reopen takes over its own orphan. The guide its page left serving Preview and Launch (the page
 # closed without cancelling) still holds the owner socket; a reopen of the same approval asks it to stop the way a
 # cancel does, keeping the approval and its generation, waits for the socket, then serves.
 @contextmanager
@@ -1200,7 +1200,8 @@ def test_typed_reopen_keeps_the_refusal_when_its_orphan_does_not_stop(setup_auth
 
 
 def test_typed_guide_serving_preview_stops_as_a_cancel_when_its_own_approval_reopens(setup_authority, monkeypatch):
-    """The other half: the guide holds its record from preview_launch_ready and stops, as a cancel, only for its token."""
+    """The other half: the guide holds its record from preview_launch_ready and stops, as a cancel, only for its token.
+    It tells its page that setup continued elsewhere."""
     import subprocess
     from claudlobby.commands.owner_stdio import StdioRefused
     from claudlobby.plane.owner_server import held_guide, request_guide_stop
@@ -1211,18 +1212,62 @@ def test_typed_guide_serving_preview_stops_as_a_cancel_when_its_own_approval_reo
     socket.parent.chmod(0o700)
     before, tokens = store.retained_state(), []
     def wait(timeout):
+        assert len(tokens) < 5, "the guide ignored the stop asked for it"
         generation, token = held_guide(socket)
         assert generation == grant.generation
         request_guide_stop(socket, token if tokens else "another guide's token")
         tokens.append(token)
         raise subprocess.TimeoutExpired("owner", timeout)
     run, frames, served = _typed_reopen(setup_authority, monkeypatch, wait)
-    with pytest.raises(StdioRefused, match="cancelled"):
+    with pytest.raises(StdioRefused, match="continued_elsewhere"):
         run()
     assert len(tokens) == 2 and served == [True]
     assert frames == [("preview_launch_ready", {"origin": "https://host.example.test", "generation": grant.generation})]
     assert store.retained_state() == before and not setup_authority[-1].dispatches
     assert held_guide(socket) is None
+
+
+def test_typed_guide_past_launch_is_handed_off_never_stopped(setup_authority, monkeypatch):
+    """A Launch retained before the guide looks for a stop wins: the guide hands it off and is not stopped."""
+    import subprocess
+    from claudlobby.plane.owner_server import held_guide, request_guide_stop
+    store, access, grant, reader, *_ = setup_authority
+    engine, grant, reader = allow(setup_authority)
+    socket = access.root / "state/owner/owner.sock"
+    socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket.parent.chmod(0o700)
+    original = {}
+    def wait(timeout):
+        assert not original, "the guide waited again after its Launch"
+        original.update(binding(engine.preview(reader, grant.generation, "Review checkout")))
+        engine.launch(reader, **original)
+        request_guide_stop(socket, held_guide(socket)[1])  # the same poll: a Launch and a stop for this guide
+        raise subprocess.TimeoutExpired("owner", timeout)
+    run, frames, served = _typed_reopen(setup_authority, monkeypatch, wait)
+    result = run()
+    assert result.data == {"state": "launch_handoff", **original}
+    assert len(setup_authority[-1].dispatches) == 1 and held_guide(socket) is None
+
+
+@pytest.mark.parametrize("code", ["cancelled", "continued_elsewhere"])
+def test_a_guide_stopped_for_another_window_still_hands_off_a_launch_retained_as_it_drained(setup_authority, monkeypatch, code):
+    """Continued elsewhere ends the guide as a cancel does: a Launch retained while its server drained is still handed off."""
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.commands.owner_stdio import StdioRefused
+    from claudlobby.context import resolve_paths
+    store, access, grant, reader, *_ = setup_authority
+    grant = replace(grant, messages={"alias": ALIAS})
+    store.allow(grant)
+    engine = SetupEngine(access)
+    original = binding(engine.preview(reader, grant.generation, "Review checkout"))
+    engine.launch(reader, **original)
+    started = []
+    monkeypatch.setattr(guide, "computer_can_finish", lambda _root: True)
+    monkeypatch.setattr(guide, "_start_waiter", lambda _paths, data: started.append(data) or True)
+    with pytest.raises(StdioRefused, match=code):
+        with guide._finish_after_disconnect(resolve_paths(root=access.root), access, lambda: grant):
+            raise StdioRefused(code)
+    assert started == [{"state": "launch_handoff", **original}]
 
 def test_typed_completion_reopen_only_offers_optional_messages_for_original_done(setup_authority, monkeypatch):
     from claudlobby.commands import host_owner_setup as guide

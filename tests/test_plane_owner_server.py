@@ -663,7 +663,7 @@ owner_server.serve(root, origin="https://plane.example.test", tailscale_binary=P
     assert answers and answers[0] in (202, 503)
 
 
-# A guarded reopen's own orphan (05.C0): the typed browser guide serving Preview and Launch holds a private record,
+# A guarded reopen's own orphan: the typed browser guide serving Preview and Launch holds a private record,
 # and a reopen of the same approval asks it to stop by naming that record's token.
 def test_setup_guide_record_names_its_guide_only_while_held(socket_path):
     from claudlobby.plane.owner_server import guide_record, guide_stop_requested, held_guide, request_guide_stop
