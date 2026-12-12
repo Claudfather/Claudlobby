@@ -76,6 +76,20 @@ def test_interactive_confirmation_precedes_id_and_success_clears_reference(machi
     assert "Request " in capsys.readouterr().out and len(sent) == 2
 
 
+def test_remote_text_confirmation_gives_a_working_inspection_command(machines, capsys):
+    root, frames, sent = machines
+    request_id = str(uuid4())
+    assert main(_send(root, True, request_id)) == 0
+    lines = capsys.readouterr().out.splitlines()
+    command, = [line.removeprefix("Verify with ") for line in lines if line.startswith("Verify with ")]
+    assert shlex.split(command) == [
+        "claudlobby", "--host", "mini", "--fleet", "example", "request", "show", request_id]
+    inspected = _run(capsys, shlex.split(command)[1:])
+    assert inspected["data"]["message"]["confirmed"]
+    assert len(sent) == 1 and not pending_requests._all()
+    assert [frame["operation"] for frame in frames] == ["identity", "message.send", "request.show"]
+
+
 def test_lost_reply_recovers_by_fresh_command_without_retransmission(machines, capsys, monkeypatch, tmp_path):
     root, frames, sent = machines
     exchange = remote_operator._ssh

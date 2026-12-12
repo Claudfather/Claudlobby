@@ -8,16 +8,23 @@ _ack_dispatch = lazy(".report_write", request_id=True)
 
 
 def register_message_write_subparsers(children):
-    sending = children.add_parser("send", help="Send one ordinary message to a declared bot")
+    sending = children.add_parser(
+        "send", help="Send one ordinary message to a declared bot",
+        description="For remote sends, select both --host and --fleet before message send.",
+        epilog="Verify with claudlobby --host HOST --fleet FLEET request show UUID. "
+               "If the reply is lost, run claudlobby request pending before attempting another send.",
+    )
     sending.add_argument("--json", action="store_true", help="One schema-1 result object")
-    sending.add_argument("--to", action=SingleSelector, required=True, metavar="BOT_OR_FLEET/BOT")
+    sending.add_argument("--to", action=SingleSelector, required=True, metavar="BOT",
+                         help="Bot name in the selected fleet. Local sends also accept FLEET/BOT.")
     content = sending.add_mutually_exclusive_group(required=True)
     content.add_argument("--text", metavar="TEXT")
     content.add_argument("--file", metavar="FILE")
     sending.add_argument("--kind", choices=("question", "notice", "chat"), default="chat")
     sending.add_argument("--request-id", action=SingleSelector, metavar="UUID",
                          help="Stable request UUID. Required unless a direct operator confirms in a terminal.")
-    sending.add_argument("--retry-uncertain", action="store_true")
+    sending.add_argument("--retry-uncertain", action="store_true",
+                         help="Generated bots only. Operators inspect the original request instead.")
     sending.set_defaults(func=_dispatch, public_command="message.send")
 
     replying = children.add_parser("reply", help="Reply to a recorded message from a declared bot")

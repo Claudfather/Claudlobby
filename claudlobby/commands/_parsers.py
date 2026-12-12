@@ -19,7 +19,7 @@ def _command(module: str, name: str):
 def register_subparsers(sub) -> None:
     """Register all CLI subcommands on the given subparsers action."""
 
-    native_session = sub.add_parser("_native-session", help=argparse.SUPPRESS)
+    native_session = sub.add_parser("_native-session")
     native_session.add_argument("action", choices=("capture", "launch", "confirm"))
     native_session.add_argument("directory")
     native_session.add_argument("label")
@@ -30,7 +30,7 @@ def register_subparsers(sub) -> None:
     native_session.set_defaults(func=native_session_entry)
 
     # The runtime scripts' door to the handoff files a reader checks (#2924).
-    handoff_files = sub.add_parser("_handoff-files", help=argparse.SUPPRESS)
+    handoff_files = sub.add_parser("_handoff-files")
     handoff_files.add_argument("action", choices=("watch", "resume", "recent"))
     handoff_files.add_argument("directory")
     handoff_files.add_argument("session", nargs="?")
@@ -86,11 +86,11 @@ def register_subparsers(sub) -> None:
     from ._task_write_parsers import register_task_write_subparsers
     register_task_write_subparsers(t_sub, assignment_children)
 
-    tick = sub.add_parser("_task-recheck-tick", help=argparse.SUPPRESS)
+    tick = sub.add_parser("_task-recheck-tick")
     tick.add_argument("tick_fleet", metavar="FLEET")
     tick.set_defaults(func=_command("task_recheck", "tick"))
 
-    summary_tick = sub.add_parser("_session-export-tick", help=argparse.SUPPRESS)
+    summary_tick = sub.add_parser("_session-export-tick")
     summary_tick.add_argument("tick_fleet", metavar="FLEET")
     summary_tick.add_argument("--dry-run", action="store_true")
     summary_tick.add_argument("--json", action="store_true", help=argparse.SUPPRESS)

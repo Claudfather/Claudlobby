@@ -27,7 +27,7 @@ def _dispatch(args):
 
 def register_host_owner(hosts):
     owner = hosts.add_parser("owner", help="Locally approve or revoke Plane owner access")
-    actions = owner.add_subparsers(dest="owner_action", required=True)
+    actions = owner.add_subparsers(dest="owner_action", required=True, metavar="ACTION")
     for action, help_text in (
         ("status", "Inspect this host's owner pairing without changing it"),
         ("workspace-status", "Inspect retained local workspace binding metadata"),
@@ -115,7 +115,7 @@ def register_host_owner(hosts):
         guided.add_argument("--" + flag, type=Path)
     guided.add_argument("--json", action="store_true", help="Not supported for interactive setup")
     guided.set_defaults(func=_dispatch, public_command="host.owner.setup")
-    api = actions.add_parser("api", help=SUPPRESS)
+    api = actions.add_parser("api")
     api.add_argument("--stdio", action="store_true", required=True, help=SUPPRESS)
     api.set_defaults(func=_dispatch, public_command="host.owner.api", json=False)
     serve = actions.add_parser("serve", help="Serve owner Plane on a private Unix socket (foreground)")

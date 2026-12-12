@@ -97,6 +97,25 @@ def test_help_needs_only_stdlib(argv, expected, tmp_path):
     assert expected in result.stdout
 
 
+@pytest.mark.parametrize(("args", "examples"), [
+    ((), ("host list", "--host HOST bot list --running", "config bots", "message send --help")),
+    (("host", "owner"), ("status",)),
+    (("bot", "list"), ("config bots", "--running")),
+    (("message", "send"), ("--host and --fleet", "request show UUID", "request pending")),
+    (("message", "receipt"), ("local message ID", "request show UUID")),
+    (("request", "show"), ("Full request UUID for remote sends",)),
+])
+def test_operator_help_explains_the_remote_path_without_internal_commands(args, examples, tmp_path):
+    result = _run(PARSE, *args, "--help", tmp_path=tmp_path)
+    assert result.returncode == 0, result.stderr
+    help_text = " ".join(result.stdout.split())
+    for example in examples:
+        assert example in help_text
+    for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
+                    "_session-export-tick", "_task-recheck-tick"):
+        assert private not in help_text
+
+
 def test_invalid_arguments_refuse_before_loading_commands(tmp_path):
     result = _run(PARSE, "task", "recheck", "--max-age-h", "bad", tmp_path=tmp_path)
     assert result.returncode == 2, result.stderr
