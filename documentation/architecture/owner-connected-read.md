@@ -447,11 +447,13 @@ SSH route and in the browser carrier's closed list). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none"},"teams":<count>,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
-`computer` is `started` for a computer started with no team (`start_state`) or
-one whose committed configuration lists a team; `teams` counts those teams. It
-is a count, not a running state: it is also true mid-Launch, after a failed
+`revision` is the installed source revision, so a view can tell when the
+computer is behind the page. `computer` is `started` for a computer started with
+no team, or one a team start added its first team to (`start_state`'s `started`
+and `team_added`), or one whose committed configuration lists a team. `teams`
+counts those teams. It is a count, not a running state: it is also true mid-Launch, after a failed
 Launch and after a stop, so the pane says "1 team set up" for exactly one team,
 never "running", and no status sentence for more (no plural is approved).
 `provider` is `linked` exactly when a Claude sign-in line with a value is saved
@@ -464,7 +466,7 @@ before the sign-in line that the check cannot read; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
 `claude login` files, which are not this line. `provider.link` says whether
 this computer takes a link approval (below): `available` on a Linux computer
-that `start_state` reads as `started` and where no team approval or Launch is
+that `start_state` reads as `started` or `team_added` and where no team approval or Launch is
 retained, `not_here` on every other computer (one today's nine-card guide set
 up, one not started, a Mac, or one whose team tables cannot be read). It depends
 on no approval and no attempt, so it reads the same for a computer read after
@@ -495,7 +497,19 @@ A `teams` of 0 alone never says this, because an unreadable or absent
 configuration also reads 0; nor does a computer whose team tables cannot be
 read. Otherwise it is `none`: so a computer with no committed configuration yet
 reads `none` even with a valid approval, and so does an approval that is no
-longer valid. A view that never sees `approved` is talking to an older core. `helper` is
+longer valid. A view that never sees `approved` is talking to an older core.
+A team start's update is a team preparation too, so `team.state` reads
+`launch_unfinished` while one is unfinished after its dispatch, and the starter
+team read is null then. `team.start` says where a team start on this computer
+stands ([first-team setup](../first-team-setup.md#a-first-team-on-a-started-computer)):
+`none`; `planning` while a plan is being made; `planned` while an unexpired plan
+is kept and nothing started; `launching` from dispatch until the team runs and
+its finish settles; `goal_unsent` when the team runs and no finish is running or
+settled; `failed` with `request_id` and core's `line` (an update that stopped, a
+start that stopped after it was finalized, or a team file kept aside, whose line
+names where); and `running` once the finish settled, with its `goal`
+(`state` and `reason` only). A start cleared before dispatch reads as nothing
+started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
 or renamed.

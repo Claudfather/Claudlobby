@@ -1,0 +1,467 @@
+"""A first team added to a computer the newer setup started with no team: its plan, its start, its
+finish, and how the computer reads afterwards.
+
+The computer is tests/test_owner_computer_run.py's: started by the computer run through the
+updater's own stages, with only the native layer, the operator gate and job dispatch as stand-ins.
+The finish's reach (names, registration, the send) is tests/test_plane_owner_setup.py's FakeCard,
+and the computer's own waiter is recorded instead of started.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from claudlobby import git_update as updater
+from claudlobby.command_result import CommandFailure
+from claudlobby.commands import host_owner_setup as guide
+from claudlobby.git_update import read_update
+from claudlobby.plane import team_start
+from claudlobby.plane.owner_access import AccessDenied
+from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
+from claudlobby.plane.owner_source import start_state
+from claudlobby.plane.provider_signin import _names
+from claudlobby.plane.starter_team import first_team_source, starter_team
+from tests.test_owner_computer_run import HOST, Computer, lasting_service
+from tests.test_plane_owner_setup import ALIAS, FakeCard
+
+GOAL = 'Build a "small" page: it lists my reading, newest first, and nothing else'
+
+
+class Started:
+    """A computer the computer run started with no team, Claude linked, its owner and workspace active."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.computer = computer = Computer(tmp_path, monkeypatch)
+        computer.run()
+        computer.case.run_job()
+        self.case, self.access, self.root = computer.case, computer.access, computer.case.root
+        assert start_state(self.root, self.case.installation) == "started"
+        self.home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(self.home))
+        # Publication scans the new team's registry, as a first install's does.
+        monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
+        self.root.chmod(0o700)
+        env = self.root / ".env"
+        env.write_text("CLAUDE_CODE_OAUTH_TOKEN=synthetic\n")
+        env.chmod(0o600)
+        self.waiters = []
+        monkeypatch.setattr(guide, "computer_can_finish", lambda root: True)
+        monkeypatch.setattr(guide, "_start_waiter", lambda paths, data: self.waiters.append(data) or True)
+        self.card = FakeCard(self.access)
+        monkeypatch.setattr(guide, "_CardEffects", lambda *_: self.card)
+        self.project = self.home / first_team_source()["project"]
+
+    def plan(self, goal=GOAL):
+        return team_start.plan_team(self.access, goal)
+
+    def start(self, plan=None, goal=GOAL, name=ALIAS):
+        plan = plan or self.plan(goal)
+        return team_start.start_team(self.access, plan["plan_id"], plan["fingerprint"], goal, name)
+
+    def state(self):
+        return start_state(self.root, self.case.installation)
+
+    def team(self):
+        return team_start.team_state(self.access, self.case.installation)
+
+    def finish(self, ids, **kwargs):
+        """The finish as the computer's own waiter starts it, by the start's binding."""
+        binding = [ids["plan_id"], ids["request_id"], ids["config_fingerprint"], ids["target"]]
+        return guide.run(SimpleNamespace(finish_setup=binding, target_fleet=None), self.computer.paths(),
+                         self.access, None, **kwargs).data
+
+    def rows(self):
+        with sqlite3.connect(self.access.path) as conn:
+            if "team_starts" not in _names(conn):
+                return []
+            return [tuple(row) for row in conn.execute("SELECT request_id, state FROM team_starts ORDER BY created_at")]
+
+    def fleets(self):
+        from claudlobby.active_config import read_current_config
+        return set(read_current_config(self.root, installation=self.case.installation)["fleets"])
+
+
+def _ids(record, plan_id):
+    return {"plan_id": plan_id, "request_id": record["request_id"],
+            "config_fingerprint": record["config_fingerprint"], "target": record["target"]}
+
+
+def _sent_once(computer, goal=GOAL):
+    assert [text for _alias, _request, text in computer.card.sent] == [goal]
+
+
+def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
+    """Plan, card, start and the computer's own finish: the team runs and its lead gets the goal once."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    assert computer.team() == {"state": "none"}
+    with team_start._planning(computer.root):
+        assert computer.team() == {"state": "planning"}
+        with pytest.raises(AccessDenied, match="busy"):
+            computer.plan()
+    plan = computer.plan()
+    card = plan["card"]
+    # The card is composed from the plan's own bytes: the goal word for word, the source's team and folder.
+    assert card["goal"] == GOAL and card["fleet"] == first_team_source()["fleet"]
+    assert card["project"] == "~/" + first_team_source()["project"]
+    package = case.package(computer.computer.revision)
+    starter = starter_team(computer.root, package)
+    assert card["team"] == {key: starter[key] for key in ("owner", "can", "asks_first", "members")}
+    # A plan writes nothing under local/ and records no update.
+    assert not (computer.root / "local/web-app").exists() and read_update(case.installation)["phase"] == "done"
+    assert computer.team() == {"state": "planned"} and computer.state() == "started"
+    ids = computer.start(plan)
+    record = read_update(case.installation)
+    assert ids == _ids(record, plan["plan_id"]) and record["phase"] == "quiesce"
+    assert computer.rows() == [(ids["request_id"], "dispatched")]
+    assert computer.waiters == [{"state": "launch_handoff", "generation": plan["plan_id"],
+                                 "request_id": ids["request_id"], "config_fingerprint": ids["config_fingerprint"],
+                                 "source_revision": ids["target"]}]
+    assert computer.project.is_dir() and not any(computer.project.iterdir())
+    # From dispatch on the computer reads team_added, and a start is under way.
+    assert computer.state() == "team_added"
+    assert computer.team() == {"state": "launching", "request_id": ids["request_id"]}
+    assert SetupEngine(computer.access)._starter_shown(case.installation) is False
+    with pytest.raises(AccessDenied, match="team_exists"):
+        computer.plan()
+    done = case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {}
+    assert computer.fleets() == {"web-app"} and computer.state() == "team_added"
+    assert computer.team() == {"state": "goal_unsent", "request_id": ids["request_id"]}
+    result = computer.finish(ids, unattended=True)
+    assert result["state"] == "setup_complete" and result["request_id"] == ids["request_id"]
+    assert result["messages"]["state"] == "allowed" and result["messages"]["goal"] == {"state": "sent"}
+    assert computer.card.registered == [ALIAS]
+    _sent_once(computer)
+    assert computer.team() == {"state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}}
+    # The finish applies once: a second one finds the first send and sends nothing.
+    again = computer.finish(ids, unattended=True)
+    assert again["messages"] == result["messages"]
+    _sent_once(computer)
+    assert computer.card.registered == [ALIAS]
+
+
+def test_the_finish_applies_only_its_own_start(tmp_path, monkeypatch):
+    """An unattended finish whose binding names no team start, or another update, is refused and
+    applies nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    ids = computer.start(plan)
+    computer.case.run_job()
+    for changed in ({"plan_id": "00000000-0000-4000-8000-0000000000ff"},
+                    {"config_fingerprint": "0" * 64}, {"target": "0" * 40}):
+        with pytest.raises(CommandFailure):
+            computer.finish({**ids, **changed}, unattended=True)
+    assert computer.card.sent == [] and computer.card.registered == []
+
+
+@pytest.mark.parametrize("taken", ["at the plan", "after the plan", "after the render"])
+def test_a_project_folder_taken_refuses_project_exists(tmp_path, monkeypatch, taken):
+    """A project folder that holds anything is never used: the start refuses and leaves no addition."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+
+    def take():
+        computer.project.mkdir(parents=True, exist_ok=True)
+        (computer.project / "notes.txt").write_text("mine\n")
+    if taken == "at the plan":
+        take()
+        with pytest.raises(AccessDenied, match="project_exists"):
+            computer.plan()
+        return
+    plan = computer.plan()
+    if taken == "after the plan":
+        take()
+    else:
+        render = updater._check_addition
+
+        def taken_meanwhile(*args, **kwargs):
+            render(*args, **kwargs)
+            take()
+        monkeypatch.setattr(updater, "_check_addition", taken_meanwhile)
+    with pytest.raises(AccessDenied, match="project_exists"):
+        computer.start(plan)
+    record = read_update(case.installation)
+    if taken == "after the plan":  # refused before anything was written
+        assert record["phase"] == "done" and record.get("addition_scope") is None and computer.rows() == []
+    else:  # the cleared addition's record is gone, and its start's row reads cleared
+        assert record is None and [state for _rid, state in computer.rows()] == ["cleared"]
+    assert not (computer.root / "local/web-app/fleet.yaml").exists()
+    assert (computer.project / "notes.txt").read_text() == "mine\n"
+    # The plan is kept until a start consumes it.
+    assert computer.state() == "started"
+    assert computer.team() == {"state": "planned" if taken == "after the plan" else "none"}
+
+
+def test_a_plan_that_changed_refuses_preview_lapsed(tmp_path, monkeypatch):
+    """The start checks the kept plan and its inputs: another goal, fingerprint or settings file lapse it."""
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start(plan, goal=GOAL + "!")
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start({**plan, "fingerprint": "0" * 64})
+    settings = computer.case.settings
+    settings.write_text((settings.read_text() if settings.exists() else "") + "# changed\n")
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start(plan)
+    assert read_update(computer.case.installation)["phase"] == "done" and computer.rows() == []
+
+
+def _interrupt(*_args, **_kwargs):
+    raise KeyboardInterrupt  # what SIGHUP becomes in a run
+
+
+#: Where a start dies, as a closed tab ends it: (module, function, before it runs or after it).
+STOPS = {
+    "after its row": (updater, "_write_team_file", "before"),
+    "after the team file": (updater, "_write_team_file", "after"),
+    "after the render": (updater, "_check_addition", "after"),
+    "after the project folder": (team_start, "_make_project", "after"),
+    "after finalizing": (updater, "prepare_application_operation", "after"),
+    "after dispatch": (updater, "_run_dispatched", "after"),
+    "after its mark": (team_start, "_mark", "after"),
+}
+
+
+def _stopped(computer, monkeypatch, stop):
+    """A start that dies at `stop`: nothing it would have undone is undone. Returns its plan id."""
+    module, name, when = STOPS[stop]
+    plan = computer.plan()
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "_clear_quietly", lambda store: None)
+        patch.setattr(team_start, "_cleared", lambda *_args: None)
+        step = getattr(module, name)
+
+        def dying(*args, **kwargs):
+            if when == "after":
+                step(*args, **kwargs)
+            _interrupt()
+        patch.setattr(module, name, dying)
+        with pytest.raises(KeyboardInterrupt):
+            computer.start(plan)
+    return plan["plan_id"]
+
+
+@pytest.mark.parametrize("stop", list(STOPS)[:4])
+def test_a_start_stopped_before_finalizing_is_cleared_and_never_counts(tmp_path, monkeypatch, stop):
+    """Never handed to the updater: the computer reads started and no start, the next entry clears
+    it, "Update this computer" still renders, and a later start adds the team and sends the goal once."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    _stopped(computer, monkeypatch, stop)
+    record = read_update(case.installation)
+    assert updater.unfinalized_addition(record) and computer.rows() == [(record["request_id"], "prepared")]
+    assert computer.state() == "started" and computer.team() == {"state": "none"}
+    assert team_start.team_added(computer.root, case.installation, record) is False
+    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert not (computer.root / "local/web-app").exists()
+    # The project folder stays, empty, and is reused.
+    later = case.add_target()
+    done = case.update(later)
+    assert done["phase"] == "done" and done["health_errors"] == {} and computer.fleets() == set()
+    computer.computer.revision = later
+    ids = computer.start()
+    assert computer.rows()[0] == (record["request_id"], "cleared")
+    case.run_job()
+    assert computer.fleets() == {"web-app"} and computer.state() == "team_added"
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    _sent_once(computer)
+
+
+@pytest.mark.parametrize("stop", list(STOPS)[4:])
+def test_a_start_stopped_after_finalizing_goes_on_and_sends_its_goal_once(tmp_path, monkeypatch, stop):
+    """Finalized means approved: never cleared. Undispatched, it reads started and failed with core's
+    line until a plain continue dispatches it; dispatched, it reads team_added. Either way the team
+    runs, a later update renders, and the finish sends the goal once."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    plan_id = _stopped(computer, monkeypatch, stop)
+    record = read_update(case.installation)
+    assert record.get("finalized", True) and not updater.unfinalized_addition(record)
+    if stop == "after finalizing":
+        assert record.get("job_dispatch") is None and computer.state() == "started"
+        assert team_start.team_added(computer.root, case.installation, record) is False
+        assert computer.team()["state"] == "failed"
+        with pytest.raises(AccessDenied, match="busy"):
+            computer.plan()
+        updater.apply_or_continue(case.installation)
+    else:
+        assert computer.state() == "team_added"
+        assert computer.team() == {"state": "launching", "request_id": record["request_id"]}
+    done = case.run_job()
+    assert done["phase"] == "done" and computer.fleets() == {"web-app"}
+    assert computer.state() == "team_added"
+    assert computer.team() == {"state": "goal_unsent", "request_id": record["request_id"]}
+    ids = _ids(done, plan_id)
+    assert computer.finish(ids)["messages"]["state"] == "allowed"
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    _sent_once(computer)
+    assert computer.team()["state"] == "running"
+    # Once a later update's record replaces the addition's, the committed team still reads as added
+    # (read with such a record: the fixture's native layer cannot run an update over bot units).
+    later = {**{key: value for key, value in done.items() if key != "addition_scope"}, "request_id": str(uuid4())}
+    assert team_start.team_added(computer.root, case.installation, later) is True
+
+
+def test_today_s_guide_refuses_preview_and_launch_on_a_started_computer(tmp_path, monkeypatch):
+    """After the session check, before any lock or effect: use_team_run, on started and team_added."""
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine = SetupEngine(computer.access)
+    request = ("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "0" * 64, "0" * 40)
+    for state in ("started", "team_added"):
+        assert computer.state() == state
+        with pytest.raises(AccessDenied, match="use_team_run"):
+            engine.preview(object(), request[0], GOAL)
+        with pytest.raises(AccessDenied, match="use_team_run"):
+            engine.launch(object(), *request)
+        if state == "started":
+            computer.start()
+
+
+def test_the_parts_read_carries_the_start_and_the_revision(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine = SetupEngine(computer.access)
+    before = engine.state(object())
+    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}}
+    ids = computer.start()
+    computer.case.run_job()
+    after = engine.state(object())
+    assert after["computer"] == "started" and after["teams"] == 1 and after["provider"]["state"] == "linked"
+    assert after["team"] == {"state": "none", "start": {"state": "goal_unsent", "request_id": ids["request_id"]}}
+
+
+def test_the_computer_run_keeps_a_computer_whose_team_was_added(tmp_path, monkeypatch):
+    """With no intent the run answers computer_ready; its link intent still runs and finds Claude linked."""
+    from claudlobby.commands.owner_stdio import StdioRefused
+    from claudlobby.plane import owner_setup
+    computer = Started(tmp_path, monkeypatch)
+    computer.start()
+    computer.case.run_job()
+    assert computer.state() == "team_added"
+    with lasting_service(computer.computer):
+        assert computer.computer.run().data == {"state": "computer_ready", "origin": HOST}
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+    with pytest.raises(StdioRefused, match="already_linked"):
+        guide.run_computer(SimpleNamespace(update_record=None, link_claude=True), computer.computer.paths(),
+                           computer.access, consent=object(), profile=computer.computer.profile)
+
+
+def _edit_row(computer, request_id, **changes):
+    """Rewrite fields of the start's own row, as a changed row would read at the finish."""
+    with sqlite3.connect(computer.access.path) as conn:
+        payload = json.loads(conn.execute("SELECT payload FROM team_starts WHERE request_id=?", (request_id,)).fetchone()[0])
+        payload.update(changes)
+        conn.execute("UPDATE team_starts SET payload=? WHERE request_id=?", (json.dumps(payload), request_id))
+
+
+def _swept_under_the_lock(computer, monkeypatch):
+    """Record, for each statement that clears start rows, whether the update lock was held."""
+    from contextlib import contextmanager
+    seen, real = [], computer.access._connection
+
+    @contextmanager
+    def watched(**kwargs):
+        with real(**kwargs) as conn:
+            def trace(sql):
+                if sql.startswith("UPDATE team_starts SET state='cleared'"):
+                    try:
+                        with updater.UpdateStore(computer.case.installation):
+                            seen.append(False)
+                    except updater.UpdateBusyError:
+                        seen.append(True)
+            conn.set_trace_callback(trace)
+            yield conn
+    monkeypatch.setattr(computer.access, "_connection", watched)
+    return seen
+
+
+def test_a_second_entry_never_clears_a_start_in_flight(tmp_path, monkeypatch):
+    """Rows are swept to cleared under the update lock, and never the standing record's own: a second
+    device's entry leaves a finalized start alone, so it still reads team_added after its update."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    plan_id = _stopped(computer, monkeypatch, "after finalizing")
+    record = read_update(case.installation)
+    assert computer.rows() == [(record["request_id"], "prepared")]
+    seen = _swept_under_the_lock(computer, monkeypatch)
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.plan()
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.start()
+    assert seen and all(seen)
+    assert computer.rows() == [(record["request_id"], "prepared")]
+    updater.apply_or_continue(case.installation)
+    done = case.run_job()
+    assert computer.state() == "team_added"
+    later = {**{key: value for key, value in done.items() if key != "addition_scope"}, "request_id": str(uuid4())}
+    assert team_start.team_added(computer.root, case.installation, later) is True
+    assert computer.finish(_ids(done, plan_id))["messages"]["state"] == "allowed"
+
+
+def test_a_start_that_raises_a_plain_update_error_refuses_busy(tmp_path, monkeypatch):
+    """An UpdateError the addition raises that has no code of its own (here a team file already there)
+    refuses busy, and the addition is cleared."""
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    stray = computer.root / "local/web-app"
+    stray.mkdir(parents=True)
+    (stray / "fleet.yaml").write_text("stray\n")
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.start(plan)
+    assert read_update(computer.case.installation)["phase"] == "done"
+    assert [state for _rid, state in computer.rows()] in ([], ["cleared"])
+    assert (stray / "fleet.yaml").read_text() == "stray\n"
+
+
+def test_a_finish_will_not_send_a_goal_the_team_file_does_not_carry(tmp_path, monkeypatch):
+    """The row's goal must be the goal written in the frozen team file: a changed row sends nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    _edit_row(computer, ids["request_id"], goal=GOAL + " and more")
+    result = computer.finish(ids, unattended=True)
+    assert result["messages"]["goal"]["state"] == "not_sent"
+    assert computer.card.sent == []
+
+
+def test_a_finish_refuses_an_update_that_carries_another_team_file(tmp_path, monkeypatch):
+    """The update's scope must be exactly the row's team file and digest: a changed row applies nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    _edit_row(computer, ids["request_id"], sha256="0" * 64)
+    with pytest.raises(CommandFailure):
+        computer.finish(ids, unattended=True)
+    assert computer.card.registered == [] and computer.card.sent == []
+
+
+@pytest.mark.parametrize("changed", ["binding_snapshot", "owner_revision"])
+def test_a_finish_after_the_owner_or_workspace_changed_applies_nothing(tmp_path, monkeypatch, changed):
+    """The card was approved under one owner and one workspace binding: a finish that finds others
+    registers nothing and sends nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    with sqlite3.connect(computer.access.path) as conn:
+        value = json.loads(conn.execute("SELECT payload FROM team_starts").fetchone()[0])[changed]
+    _edit_row(computer, ids["request_id"], **{changed: (value + 1 if changed == "owner_revision" else "other")})
+    result = computer.finish(ids, unattended=True)
+    assert result["messages"]["state"] == "stale"
+    assert computer.card.registered == [] and computer.card.sent == []
+
+
+def test_today_s_guide_checks_the_session_before_naming_the_team_run(tmp_path, monkeypatch):
+    """A caller with no connected session is refused by the session check, not told use_team_run."""
+    computer = Started(tmp_path, monkeypatch)
+    engine = SetupEngine(computer.access)
+    with pytest.raises(Exception) as refused:
+        engine.preview(SimpleNamespace(token="x", principal="x"), "00000000-0000-4000-8000-000000000001", GOAL)
+    assert getattr(refused.value, "code", None) != "use_team_run"

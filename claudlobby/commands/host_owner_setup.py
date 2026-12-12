@@ -537,10 +537,11 @@ def interrupted():
             signal.signal(sig, handler)
 
 
-# The setup finish for a team card approved with the messages mark (``grant.messages``).
-# Its effect is fixed by the stored card, whoever starts it: messages on for that one team under
-# the card's name (numbered if taken), and the launched goal sent to that team's lead once.
-# Fixed: the goal's request id is derived from the Launch's, so a second finish finds the first send.
+# The setup finish for a team card approved with the messages mark: a Launch's (``grant.messages``,
+# through ``_SetupCard``) or a team start's (``plane/team_start.py``'s ``StartCard``, whose card always
+# carries it). Its effect is fixed by the stored card, whoever starts it: messages on for that one team
+# under the card's name (numbered if taken), and the card's goal sent to that team's lead once.
+# Fixed: the goal's request id is derived from the update's, so a second finish finds the first send.
 _GOAL_REQUEST_LABEL = "claudlobby:setup-goal:"
 
 
@@ -613,12 +614,12 @@ def _read_goal_request(root, fleet_uid, request_id):
 class _CardEffects:
     """The finish's reach beyond the authority database: names, registration, the lead, receipts, the send."""
 
-    def __init__(self, paths, store, grant):
-        self.paths, self.store, self.grant = paths, store, grant
+    def __init__(self, paths, store, card):
+        self.paths, self.store, self.card = paths, store, card
 
     def _selected(self):
         from ..operation_context import resolve_operation_scope
-        selected, origin = resolve_operation_scope(root=self.paths.root, fleet=self.grant.fleet,
+        selected, origin = resolve_operation_scope(root=self.paths.root, fleet=self.card.fleet,
                                                    package=self.paths.package)
         if origin is not None:
             raise CommandFailure("conflict", "the setup finish requires a local operator")
@@ -643,9 +644,9 @@ class _CardEffects:
         from .host_owner import _grant_preview, _register_actor
         from ..runtime_admission import RuntimeIdentity, mutation_admission
         with mutation_admission(self.paths.root, identity=RuntimeIdentity.current()) as release:
-            preview = _grant_preview(self.paths, self.store, self.grant.fleet, alias, release)
+            preview = _grant_preview(self.paths, self.store, self.card.fleet, alias, release)
         if preview["actor_uid"] is None:
-            preview = _register_actor(self.paths, self.store, self.grant.fleet, alias, preview, check)
+            preview = _register_actor(self.paths, self.store, self.card.fleet, alias, preview, check)
         lead = self._selected().fleet.manager
         return {"owner": preview["owner"], "fleet_uid": preview["bindings"]["fleet_uid"],
                 "actor_uid": preview["actor_uid"], "lead_uid": preview["bindings"]["bots"].get(lead)}
@@ -656,7 +657,7 @@ class _CardEffects:
 
     def send(self, alias, request_id, text, check):
         from .message_write import send_to_lead
-        send_to_lead(self.paths.root, package=self.paths.package, fleet=self.grant.fleet, alias=alias,
+        send_to_lead(self.paths.root, package=self.paths.package, fleet=self.card.fleet, alias=alias,
                      request_id=request_id, text=text, check=check)
 
 
@@ -667,14 +668,50 @@ def _preview_payload(conn, grant):
     return json.loads(row["payload"])
 
 
-def _keep(store, grant, value, *, key="messages"):
-    """Write the finish's record (or, as ``finish``, who will finish) into the approval's Preview row,
-    in its own transaction."""
-    with store._connection(write=True) as conn:
+class _SetupCard:
+    """A Launch's team card as the finish reads it: the retained approval, and its Preview row, where the
+    finish keeps its record (``messages``) and who finishes (``finish``) beside the launched ``goal``.
+    ``plane/team_start.py``'s ``StartCard`` answers the same for a team start."""
+
+    def __init__(self, store, grant):
+        self.store, self.grant, self.fleet = store, grant, grant.fleet
+
+    @property
+    def alias(self):
+        return self.grant.messages["alias"]
+
+    @staticmethod
+    def schema(conn):
         OwnerSetup._schema(conn)
-        payload = _preview_payload(conn, grant)
+
+    def payload(self, conn):
+        OwnerSetup._schema(conn)
+        return _preview_payload(conn, self.grant)
+
+    def save(self, conn, payload):
         conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
-                     (json.dumps({**payload, key: value}), grant.generation))
+                     (json.dumps(payload), self.grant.generation))
+
+    def stands(self, conn):
+        OwnerSetup._schema(conn)
+        return _approval_stands(self.store, conn, self.grant)
+
+    def check_frozen(self, record, text):
+        OwnerSetup(self.store).check_frozen(self.grant, record, text)
+
+
+def _card(store, grant):
+    """The finish's card: a Launch's approval wrapped, or a card as it is."""
+    from ..plane.owner_setup import SetupGrant
+    return _SetupCard(store, grant) if isinstance(grant, SetupGrant) else grant
+
+
+def _keep(store, card, value, *, key="messages"):
+    """Write the finish's record (or, as ``finish``, who will finish) into the card's row, in its own
+    transaction. ``card`` may be a Launch's approval."""
+    card = _card(store, card)
+    with store._connection(write=True) as conn:
+        card.save(conn, {**card.payload(conn), key: value})
     return value
 
 
@@ -694,21 +731,20 @@ def _approval_stands(store, conn, grant):
     return "stale" if owner is None or not owner.active else None
 
 
-def _still_stands(store, grant):
-    """A check that raises ``_Halt`` unless the approval still stands (read-only)."""
+def _still_stands(store, card):
+    """A check that raises ``_Halt`` unless the card's approval still stands (read-only)."""
     def check():
         with store._connection() as conn:
-            OwnerSetup._schema(conn)
-            reason = _approval_stands(store, conn, grant)
+            reason = card.stands(conn)
         if reason is not None:
             raise _Halt(reason)
     return check
 
 
-def _stands(store, conn, grant, value):
+def _stands(store, conn, card, value):
     """None while the approval stands, the owner is the one the finish bound, and (once granted) the
     grant row holds the recorded actor and name; else the reason: ``revoked`` or ``stale``."""
-    reason = _approval_stands(store, conn, grant)
+    reason = card.stands(conn)
     if reason is not None:
         return reason
     if store._grant(conn).revision != value["owner_revision"]:
@@ -730,15 +766,14 @@ def _grant_holds(store, conn, value):
     return held is not None and (held["actor_uid"], held["actor_alias"]) == (value["actor_uid"], value["alias"])
 
 
-def _admit(store, grant, ids, value):
+def _admit(store, card, ids, value):
     """Re-check and write in one immediate transaction: the grant and the record, or neither."""
     from ..plane.owner_access import OwnerAccess
     value = {**value, "fleet_uid": ids["fleet_uid"], "actor_uid": ids["actor_uid"],
              "lead_uid": ids["lead_uid"], "owner_revision": ids["owner"].revision}
     with store._connection(write=True) as conn:
-        OwnerSetup._schema(conn)
-        payload = _preview_payload(conn, grant)
-        reason = _stands(store, conn, grant, value)
+        payload = card.payload(conn)
+        reason = _stands(store, conn, card, value)
         if reason is None and store._grant(conn) != ids["owner"]:
             reason = "stale"
         held = (conn.execute("SELECT actor_uid, actor_alias FROM message_grants WHERE owner_revision=? AND fleet_uid=?",
@@ -753,8 +788,7 @@ def _admit(store, grant, ids, value):
             store._allow_action_in(conn, "message", ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
             value.update(state="allowed", goal={"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
-        conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
-                     (json.dumps({**payload, "messages": value}), grant.generation))
+        card.save(conn, {**payload, "messages": value})
     return value
 
 
@@ -772,13 +806,12 @@ def _sent(view, value, text):
     return {"state": "unknown", "reason": "send_uncertain"}
 
 
-def _goal(paths, store, grant, record, value, effects):
-    """Send the launched goal once: look its id up first (never resend), then check and send."""
+def _goal(paths, store, card, record, value, effects):
+    """Send the card's goal once: look its id up first (never resend), then check and send."""
     goal = value["goal"]
     request_id = goal["request_id"]
     with store._connection() as conn:
-        OwnerSetup._schema(conn)
-        text = _preview_payload(conn, grant)["goal"]
+        text = card.payload(conn)["goal"]
     try:
         view = effects.receipt(value["fleet_uid"], request_id)
     except Exception:
@@ -795,20 +828,19 @@ def _goal(paths, store, grant, record, value, effects):
         from ..plane.owner_setup import managed_setup
         if (ctx.caller.uid, ctx.caller.alias, route.peer.uid) != (value["actor_uid"], value["alias"], value["lead_uid"]):
             raise _Halt("stale")
-        # The Launch is still the computer's current healthy update: no later update finished since.
+        # The Launch or team start is still the computer's current healthy update: none finished since.
         package = managed_setup(paths.root)
         current = read_update(package.installation)
         if current != record or not healthy_done(current) or package.source_revision != record["target"]:
             raise _Halt("stale")
         with store._connection() as conn:
-            OwnerSetup._schema(conn)
-            reason = _stands(store, conn, grant, value)
+            reason = _stands(store, conn, card, value)
             if reason is not None:
                 raise _Halt(reason)
-            if _preview_payload(conn, grant)["goal"] != text:
+            if card.payload(conn)["goal"] != text:
                 raise _Halt("goal_changed")
         try:
-            OwnerSetup(store).check_frozen(grant, record, text)
+            card.check_frozen(record, text)
         except (AccessDenied, AccessUnavailable, OSError, ValueError, KeyError):
             raise _Halt("goal_changed") from None
 
@@ -828,13 +860,14 @@ def _goal(paths, store, grant, record, value, effects):
 
 
 def card_answer(store, grant, value):
-    """The finish's answer from its record; ``allowed`` only while the grant row still holds."""
+    """The finish's answer from its record; ``allowed`` only while the grant row still holds. ``grant``
+    is the card, or a Launch's approval."""
     answer = {key: value[key] for key in ("state", "reason", "by", "alias", "renamed") if key in value}
     if "goal" in value:
         answer["goal"] = {key: value["goal"][key] for key in ("state", "reason") if key in value["goal"]}
     if value.get("state") == "allowed":
         with store._connection() as conn:
-            OwnerSetup._schema(conn)
+            _card(store, grant).schema(conn)
             if not _grant_holds(store, conn, value):
                 answer.update(state="revoked", reason="messages_revoked")
     return answer
@@ -1097,7 +1130,6 @@ def start_computer_finish(paths, store, data):
     one, and a signal during the start or the record must not turn a good Launch into an error frame.
     A start that did not complete records ``waiter_unavailable``, even if a waiter was already started:
     the page then finishes as well, and the finish's lock and once-only record keep that to one finish."""
-    grant = value = None
     try:
         if not isinstance(data, dict) or data.get("state") != "launch_handoff":
             return None
@@ -1106,16 +1138,26 @@ def start_computer_finish(paths, store, data):
         if (grant is None or grant.messages is None or retained.launch_id != data.get("request_id")
                 or grant.generation != data.get("generation")):
             return None
-        value = {"starter": "page", "reason": "waiter_unavailable"}  # Until the start completes.
+    except BaseException:
+        return None
+    return start_finish(paths, store, _SetupCard(store, grant), data)
+
+
+def start_finish(paths, store, card, data):
+    """Start the computer's own finish for ``card`` (``_start_waiter``) once, and record who will finish
+    as the card row's ``finish``: ``start_computer_finish``'s records, for a Launch or a team start
+    (``data`` names its update as the waiter binds it, the team start's plan id as the generation).
+    Never raises and never waits; returns the record."""
+    value = {"starter": "page", "reason": "waiter_unavailable"}  # Until the start completes.
+    try:
         if not computer_can_finish(paths.root):
             value = {"starter": "page", "reason": "not_supported"}
         elif _start_waiter(paths, data):
             value = {"starter": "computer"}
     except BaseException:
-        if value is None:
-            return None
+        pass
     try:
-        _keep(store, grant, value, key="finish")
+        _keep(store, card, value, key="finish")
     except BaseException:
         pass  # The status then shows no ``finish``; the page reads that as its own finish.
     return value
@@ -1125,27 +1167,31 @@ def computer_finish_failed(store, binding):
     """The computer's own finish (``_unattended_finish``) ended with an error or an interrupt: record that the page
     finishes, as ``payload["finish"] = {"starter": "page", "reason": "computer_failed"}``.
 
-    Only over this Launch's own ``{"starter": "computer"}`` (the binding the waiter carried names the
-    retained marked approval's generation and Launch), and only while no finish has settled a record
-    (none yet, or one a later finish carries on). A display hint like the others: it grants, sends and
-    decides nothing, and the page's finish takes the same lock and once-only record. Never raises."""
+    Only over this Launch's or team start's own ``{"starter": "computer"}`` (the binding the waiter carried
+    names the retained marked approval's generation and Launch, or a team start's plan and update), and
+    only while no finish has settled a record (none yet, or one a later finish carries on). A display hint
+    like the others: it grants, sends and decides nothing, and the page's finish takes the same lock and
+    once-only record. Never raises."""
     try:
         from ..installation import _setup_binding
+        from ..plane.team_start import named_start
         generation, request_id = _setup_binding(binding)[:2]
+        card = named_start(store, binding)
         with store._connection(write=True) as conn:
-            OwnerSetup._schema(conn)
-            retained = OwnerSetup(store)._retained_state(conn)
-            grant = retained.grant
-            if (grant is None or grant.messages is None or grant.generation != generation
-                    or retained.launch_id != request_id):
-                return None
-            payload = _preview_payload(conn, grant)
+            if card is None:
+                OwnerSetup._schema(conn)
+                retained = OwnerSetup(store)._retained_state(conn)
+                grant = retained.grant
+                if (grant is None or grant.messages is None or grant.generation != generation
+                        or retained.launch_id != request_id):
+                    return None
+                card = _SetupCard(store, grant)
+            payload = card.payload(conn)
             value = payload.get("messages")
             if payload.get("finish") != {"starter": "computer"} or value is not None and not _unsettled(value):
                 return None
             failed = dict(COMPUTER_FAILED)
-            conn.execute("UPDATE setup_previews SET payload=? WHERE generation=?",
-                         (json.dumps({**payload, "finish": failed}), grant.generation))
+            card.save(conn, {**payload, "finish": failed})
         return failed
     except Exception:
         return None
@@ -1177,45 +1223,47 @@ def finish_running(root, request_id, suffix="lock"):
 
 
 def _card_messages(paths, store, grant, record, *, by, effects=None):
-    """The finish for a marked approval, after a healthy Launch: lock, record, label, registration,
-    one checked transaction, then the goal's checked send and receipt match. Safe to run again."""
-    effects = effects or _CardEffects(paths, store, grant)
+    """The finish for a marked card, after a healthy Launch or team start (``grant``: the Launch's
+    approval, or the team start's ``StartCard``): lock, record, label, registration, one checked
+    transaction, then the goal's checked send and receipt match. Safe to run again."""
+    card = _card(store, grant)
+    effects = effects or _CardEffects(paths, store, card)
     with _finish_lock(paths.root, record["request_id"]) as held:
         if not held:
             return {"state": "in_progress", "by": by}
         with store._connection() as conn:
-            OwnerSetup._schema(conn)
-            value = _preview_payload(conn, grant).get("messages")
+            value = card.payload(conn).get("messages")
         if value is None or value.get("state") == "in_progress":
-            stands = _still_stands(store, grant)
+            stands = _still_stands(store, card)
             try:
                 # Before any name is read, and again inside the registration's admission just before
                 # the name is written: a withdrawn or re-paired approval registers nothing.
                 stands()
                 if value is None:
-                    base = grant.messages["alias"].removeprefix("human:")
+                    base = card.alias.removeprefix("human:")
                     name = numbered_name(base, effects.taken())
                     if name is None:
-                        return card_answer(store, grant, _keep(store, grant, {
-                            "state": "name_taken", "by": by, "alias": grant.messages["alias"], "renamed": False,
+                        return card_answer(store, card, _keep(store, card, {
+                            "state": "name_taken", "by": by, "alias": card.alias, "renamed": False,
                             "goal": {"state": "not_sent", "reason": "name_taken"}}))
                     # Written before anything is registered: a finish that dies resumes with this label.
-                    value = _keep(store, grant, {"state": "in_progress", "by": by, "alias": "human:" + name,
+                    value = _keep(store, card, {"state": "in_progress", "by": by, "alias": "human:" + name,
                         "renamed": name != base, "goal": {"request_id": goal_request_id(record["request_id"])}})
                 ids = effects.register(value["alias"], stands)
             except _Halt as halt:
-                start = value or {"by": by, "alias": grant.messages["alias"], "renamed": False}
-                return card_answer(store, grant, _keep(store, grant, {**start, "state": halt.reason,
+                start = value or {"by": by, "alias": card.alias, "renamed": False}
+                return card_answer(store, card, _keep(store, card, {**start, "state": halt.reason,
                     "reason": _REASONS[halt.reason], "goal": {"state": "not_sent", "reason": halt.reason}}))
-            value = _admit(store, grant, ids, value)
+            value = _admit(store, card, ids, value)
         if value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
-            value = _keep(store, grant, {**value, "goal": _goal(paths, store, grant, record, value, effects)})
-        return card_answer(store, grant, value)
+            value = _keep(store, card, {**value, "goal": _goal(paths, store, card, record, value, effects)})
+        return card_answer(store, card, value)
 
 
 def _completed(args, paths, store, terminal, retained, record, package, *, consent=None, unattended=False):
     """``unattended``: started with no terminal (``_unattended_finish``). Only a card-approved Launch may
-    finish so; anything else is refused here, before any output or write."""
+    finish so here (a team start finishes in ``_team_finished``); anything else is refused here, before
+    any output or write."""
     from ..plane.owner_setup import OwnerSetup
     from ..git_update import healthy_done
     from ..installation import _setup_binding
@@ -1244,6 +1292,26 @@ def _completed(args, paths, store, terminal, retained, record, package, *, conse
         **({"consent": consent} if consent is not None else {}))
     return CommandOutput({"state": "setup_complete", "request_id": record["request_id"], "messages": messages},
         lines=("Original setup finished; no Launch or message was sent again.",))
+
+
+def _team_finished(args, paths, store, card, record, package, *, by):
+    """The finish of a team start (``plane/team_start.py``'s ``StartCard``, whose card always carries the
+    messages mark), by the binding the finish was started with: that start's plan and update, its
+    addition healthy DONE at the installed revision, carrying exactly the card's team file. It applies
+    only what the card showed (``_card_messages``), and an unattended one is refused anything else."""
+    from ..git_update import healthy_done
+    from ..installation import _setup_binding
+    scope = record.get("addition_scope")
+    if (_setup_binding(args.finish_setup) != (card.plan_id, record["request_id"], record["config_fingerprint"],
+                                              record["target"])
+            or not healthy_done(record) or package.source_revision != record["target"]
+            or scope != {"manifests": {card.start["path"]: card.start["sha256"]}}):
+        raise CommandFailure("conflict", "the team start is not current healthy DONE; inspect its update")
+    messages = _card_messages(paths, store, card, record, by=by)
+    # Unattended, the line goes to the finish's log: never the name (nor, as ever, the goal).
+    shown = {key: value for key, value in messages.items() if key != "alias"} if by == "computer" else messages
+    return CommandOutput({"state": "setup_complete", "request_id": record["request_id"], "messages": messages},
+                         lines=(card_line(shown),))
 
 
 def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, unattended=False):
@@ -1275,6 +1343,12 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     reopened = (record is not None and consent is not None and ssh is None
                 and getattr(args, "finish_setup", None) is None
                 and OwnerSetup(store).kept_preview(retained, record))
+    if record is not None and not reopened and (not retained or retained.grant is None):
+        from ..plane.team_start import named_start
+        card = named_start(store, getattr(args, "finish_setup", None) or ())
+        if card is not None:
+            return _team_finished(args, paths, store, card, record, package,
+                                  by="computer" if unattended else "page" if consent is not None else "terminal")
     if record is not None and not reopened:
         if (not retained or retained.grant is None or record.get("request_id") != retained.launch_id
                 or record.get("config_fingerprint") != retained.launch_plan or record.get("phase") != "done"):
@@ -1315,7 +1389,9 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
             args.tailscale, args.tailscale_socket = LINUX_TAILSCALE, ""
         args.workspace_issuer, args.workspace_origin = _WORKSPACE_ORIGINS
         args.socket = paths.root / "state/owner/owner.sock"
-        args.template, args.target_fleet, args.repository = "local-project", "web-app", None
+        from ..plane.starter_team import first_team_source
+        source = first_team_source()
+        args.template, args.target_fleet, args.repository = source["template"], source["fleet"], None
         args.project_directory, args.account_directory = str(profile.project), str(profile.account)
         args.install_directory, args.provider_signin, args.managed_owner = profile.units, profile.provider, ssh is None
     config, approval = _configuration(args, paths, terminal, cli)
@@ -1496,13 +1572,14 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
     from ..installation import InstallationError, _check_maintenance
     from ..plane.owner_access import AccessDenied
     from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
     from ..plane.provider_signin import (LINK_SECONDS, LINK_UNUSED_SECONDS, LinkStore, ProviderSignin,
         SigninRefused, _names, approved_scope, check_scope, environment_linked, environment_ready,
         _TERMINAL, held_refusal, signin_running)
     root = paths.root
     if ssh is not None or not _linux():
         raise StdioRefused("not_here")
-    if state != "started":
+    if state not in STARTED:
         raise StdioRefused("not_started")
     try:
         linked = environment_linked(root)
@@ -1582,7 +1659,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
 
     By phase 1's ``start_state``: ``other``, or a first-team approval or Launch
     retained by today's guide, refuses ``use_full_guide`` and writes nothing.
-    ``started`` asks nothing and answers ``computer_ready``. ``starting`` asks
+    ``started``, and ``team_added`` (a team start added its first team), ask
+    nothing and answer ``computer_ready``. ``starting`` asks
     nothing and dispatches nothing: it reads the start and answers
     ``computer_starting`` or ``start_failed``. ``fresh`` asks the folders card,
     pairing, one storage card and the workspace link, each only if an earlier
@@ -1600,7 +1678,7 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     from ..plane import owner_start
     from ..plane.owner_service import service_command
     from ..plane.owner_setup import managed_setup
-    from ..plane.owner_source import start_state
+    from ..plane.owner_source import STARTED, start_state
     if consent is None or profile is None:
         raise CommandFailure("invalid_argument", "the computer run is the typed guide only")
     if ssh is not None and profile.runtime is None:
@@ -1623,7 +1701,7 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
         carrier = {"transport": TRANSPORT}
-    if state == "started":
+    if state in STARTED:
         return _computer_ready(paths, installation, profile, ssh, carrier, consent)
     if state == "starting":
         # Core's read-only reader: it asks no card and dispatches nothing, even

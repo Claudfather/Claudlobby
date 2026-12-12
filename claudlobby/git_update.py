@@ -1928,7 +1928,7 @@ def _check_addition(store, settings):
         raise AdditionLapsed("a setting the plan read has changed; nothing was started")
 
 
-def start_addition(installation, *, files, previous_config, settings, recorded=None):
+def start_addition(installation, *, files, previous_config, settings, recorded=None, checked=None):
     """Add the first team to a computer started with no team, record first, checked against its plan.
 
     ``files`` maps each new team's exact absolute ``fleet.yaml`` path to the exact bytes the person
@@ -1939,8 +1939,10 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
 
     The operator gate admits the caller before anything, clearing included. The record exists before
     any team file, and ``recorded(record)`` lets the caller keep its own record of the start keyed on
-    its request id. A team file is only ever linked into an empty place. A difference from the plan,
-    or any stop before the prepare stage finalizes, leaves an unfinalized addition, which is cleared
+    its request id. A team file is only ever linked into an empty place. ``checked()`` runs once the
+    render matches the plan, before the prepare stage finalizes (a team start makes its project folder
+    there); what it raises clears the addition as a difference does. A difference from the plan, or
+    any stop before the prepare stage finalizes, leaves an unfinalized addition, which is cleared
     at once or by the next entry that prepares an update. A finalized one is dispatched by its request
     id (``apply_or_continue(expected_request_id=...)``, as a Launch dispatches a prepared first team).
     Returns ``{"update", "job"}``.
@@ -1974,6 +1976,8 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
                 _write_team_file(Path(path), content, record["request_id"])
             prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
             _check_addition(store, settings)
+            if checked is not None:
+                checked()
             prepare_application_operation(store, install_directory=Path(authorized["directory"]),
                                           interpreter=Path(authorized["interpreter"]))
             record = store.load()

@@ -746,7 +746,7 @@ class LinkStore:
         """
         from .owner_connected import OwnerConnected
         from .owner_setup import managed_setup
-        from .owner_source import start_state
+        from .owner_source import STARTED, start_state
         if not scope_shape(scope):
             raise AccessDenied("setup_denied")
         with self.access._connection(write=True) as conn:
@@ -757,7 +757,7 @@ class LinkStore:
             package = managed_setup(self.access.root)  # L3: the installation and the active revision
             if team_retained(self.access, conn):  # L4: today's guide set this computer up
                 raise AccessDenied("use_full_guide")
-            if start_state(self.access.root, package.installation) != "started":  # L5
+            if start_state(self.access.root, package.installation) not in STARTED:  # L5
                 raise AccessDenied("not_started")
             if signin_running(self.access.root):  # L6: a sign-in may be live
                 current = ProviderSignin._current(conn)[0] if "setup_provider" in _names(conn) else None
@@ -1024,14 +1024,14 @@ class ProviderSignin:
         not this process's. Returns this approval's attempt count, which its cap counts.
         """
         from .owner_setup import managed_setup
-        from .owner_source import start_state
+        from .owner_source import STARTED, start_state
         root = self.store.access.root
         if LinkStore._read(conn) != grant:
             raise AccessDenied("setup_denied")
         attempts = self._attempts(conn, grant, None)
         if not attempts and self.store.access._now() >= grant.unused_until:
             raise AccessDenied("setup_denied")
-        if start_state(root, managed_setup(root, grant).installation) != "started":
+        if start_state(root, managed_setup(root, grant).installation) not in STARTED:
             raise AccessDenied("not_started")
         if current is not None:
             if current['state'] in _TERMINAL:

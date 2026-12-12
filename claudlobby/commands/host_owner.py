@@ -67,10 +67,10 @@ def _card_finish_ready():
 
 
 # The rule (owner-approved wording, D14a): Owner changes require an interactive operator terminal, or
-# the setup guide with its page's approvals. One exception: the finish of a Launch whose team card was
-# approved with the messages mark may run without a terminal. It applies only what that card approved
-# (messages on for that team under the card's name, and the card's goal sent once to the lead) and asks
-# for nothing else.
+# the setup guide with its page's approvals. One exception: the finish of a Launch or a team start whose
+# team card was approved with the messages mark may run without a terminal. It applies only what that
+# card approved (messages on for that team under the card's name, and the card's goal sent once to the
+# lead), exactly once, and asks for nothing else.
 #
 # The threat model above stands: an operator terminal is a usability/accident boundary, not same-UID
 # isolation, and processes with the operator's privileges can edit the same authority files. So any
@@ -107,10 +107,11 @@ def _terminal(root):
 @contextmanager
 def _unattended_finish(root):
     """The rule's one exception: ``setup --_finish-setup`` with no terminal (the computer's own setup
-    waiter, after a marked Launch). The same operator gate as a terminal, on the selected root; no
-    terminal is opened. ``_completed`` then refuses anything but a card-approved Launch's finish. The
-    whole of it, gate included, runs under ``unattended_deadline``. The gate is read again while only
-    the unit catalog changes under it (the Launch's units still loading), for at most
+    waiter, after a marked Launch or a team start). The same operator gate as a terminal, on the
+    selected root; no terminal is opened. ``run`` then refuses anything but a card-approved Launch's
+    finish (``_completed``) or a team start's (``_team_finished``). The whole of it, gate included,
+    runs under ``unattended_deadline``. The gate is read again while only the unit catalog changes
+    under it (the Launch's or the team's units still loading), for at most
     ``UNATTENDED_GATE_SETTLE_S``; any other refusal stands at once."""
     from .operator_context import require_settled_operator_context
     from .host_owner_setup import UNATTENDED_GATE_SETTLE_S, unattended_deadline

@@ -20,10 +20,9 @@ from ..plane.owner_consent import TrustedWorkspacePresenter
 from .owner_stdio import StdioRefused, _unique
 
 #: The typed guide's folders under the team account's home: its own family (installation, data, Claude
-#: profile) and the first team's project folder. The workspace's starter-team read (plane/starter_team.py)
-#: composes the same folders into what it shows.
+#: profile). The first team's project folder is ``first_team_source()``'s (plane/starter_team.py), whose
+#: starter-team read composes the same folders into what it shows.
 BROWSER_FAMILY = ".local/share/claudlobby-browser"
-FIRST_TEAM_PROJECT = "claudfather-projects/first-team"
 PROVIDER_PROFILE = "provider-profile"
 
 
@@ -154,7 +153,8 @@ class FixedOwnerProfile:
                     and receipt["ref"] != request["source_revision"]):
                 raise StdioRefused("installation_changed")
             self.receipt_revision = receipt["ref"]
-            self.project = self.home / FIRST_TEAM_PROJECT
+            from ..plane.starter_team import first_team_source
+            self.project = self.home / first_team_source()["project"]
             self.account = self.family / PROVIDER_PROFILE
             self.policy = self.family / "host-policy/system.yaml"
             self.provider = self.family / "provider-bin/claude"
