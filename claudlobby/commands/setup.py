@@ -170,6 +170,12 @@ def _template_config(template: str, fleet: str, repository: str | None, goal: st
                              account_directory=account_directory, project_new=project_new)
 
 
+def one_paragraph_goal(goal: object) -> bool:
+    """The goal a team file carries: 1 to 2000 code points, no control character, no white space at either end."""
+    return (isinstance(goal, str) and bool(goal.strip()) and len(goal) <= 2000 and goal == goal.strip()
+            and not any(ord(char) < 32 or ord(char) == 127 for char in goal))
+
+
 def _template_content(template: str, fleet: str, repository: str | None, goal: str | None,
                       *, project_directory: str | None = None, account_directory: str | None = None,
                       project_new: str | None = None, package=None) -> bytes:
@@ -207,8 +213,7 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     parts = repository.split("/") if isinstance(repository, str) else []
     if template == "revenue-web-app" and not (isinstance(repository, str) and GITHUB_REPO_RE.fullmatch(repository)):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires an explicit OWNER/REPO")
-    if (not isinstance(goal, str) or not goal.strip() or len(goal) > 2000
-            or goal != goal.strip() or any(ord(char) < 32 or ord(char) == 127 for char in goal)):
+    if not one_paragraph_goal(goal):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires a single-paragraph --goal of 1–2000 characters")
     try:
         source = (package if package is not None else get_resources()).seeds / f"examples/teams/{template}/fleet.yaml"

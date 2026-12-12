@@ -1,0 +1,9 @@
+### Added — the computer run starts a first team from the workspace
+
+The computer run (`host owner setup --stdio-computer`) gains a team intent, `start_team`, so a page can start the first team on a started Linux computer, and send the goal of one whose finish never sent it. Nothing else reached `plan_team` and `start_team` before.
+
+- **The intent.** `start_team: true` on the prelude's first line (the prelude admits it only for the computer run, never with `link_claude`); on the start, `{"goal": "<text>"}` or `{}`. The goal is 1 to 2000 code points, well formed, with no NUL. The computer run's start may now be up to 32,768 bytes, enough for the longest goal; every other input frame stays at 16,384.
+- **With a goal.** One card, `start_team`: the plan's whole card (the goal word for word, the team, the project folder, what the team can do and asks first, its members) with its plan id and expiry. Its answer carries the name the team will see, as the marked team card's does. A yes starts the team and answers `team_starting` with the request id at once. A no, no answer, or any other ending before the start clears the plan.
+- **Without a goal.** Only while `team.start` reads `goal_unsent`: one card, `finish_team`, showing the recorded goal and name. A yes runs the page's finish from the start's own row, with no completion binding from the page, and answers `team_running`.
+- **Refusals.** `not_here` (not Linux, or over SSH), `not_started`, `team_start_failed` (a start that stopped or failed: it needs help a page cannot give yet), then the plan's own, in its order, now with `setup_denied`, `goal_format` (a goal the team file cannot carry as one paragraph) and `project_exists`, and after the card `preview_lapsed`. Without a goal: `busy`, `team_exists`, `no_team` or `goal_unsendable` (a later update replaced the start's record).
+- Today's guide keeps `use_team_run` as its answer on a started computer, and the link intent is unchanged.

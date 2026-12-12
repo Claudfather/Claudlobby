@@ -21,6 +21,9 @@ from ..stdio_json import unique_object, wire
 
 FRAME_BYTES = 16384
 OUTPUT_BYTES = 32768
+#: The computer run's start alone may be as long as an output line: its team intent carries a goal of up to
+#: 2000 code points, and an astral one escapes to 12 bytes.
+START_BYTES = OUTPUT_BYTES
 MAX_FRAMES = 128
 TOTAL_BYTES = 262144
 IDLE_SECONDS = 300
@@ -28,7 +31,7 @@ ADMISSION_SECONDS = 1800
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider",
+    "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team",
     "start_workspace_attachment_login", "seal_workspace_attachment", "enable_workspace_target_enrollment",
     "withdraw_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
@@ -110,13 +113,13 @@ class OwnerStdio:
     def hello(self):
         self.emit("hello", profile="owner-setup-v1")
 
-    def _read(self, allowed, *, expires_at=None, admission=True):
+    def _read(self, allowed, *, expires_at=None, admission=True, limit=FRAME_BYTES):
         if self._closed:
             raise StdioRefused("session_closed")
         end = min(time.monotonic() + IDLE_SECONDS, self._began + ADMISSION_SECONDS) if admission else None
         try:
             while b"\n" not in self._buffer:
-                if len(self._buffer) >= FRAME_BYTES:
+                if len(self._buffer) >= limit:
                     raise StdioRefused()
                 remaining = None if end is None else end - time.monotonic()
                 if expires_at is not None:
@@ -126,7 +129,7 @@ class OwnerStdio:
                     raise StdioRefused("expired")
                 if not select.select([self.incoming], [], [], remaining)[0]:
                     raise StdioRefused("expired")
-                part = os.read(self.incoming, min(4096, FRAME_BYTES - len(self._buffer)))
+                part = os.read(self.incoming, min(4096, limit - len(self._buffer)))
                 if not part:
                     raise StdioRefused("disconnected")
                 self._buffer.extend(part)
@@ -134,7 +137,7 @@ class OwnerStdio:
             self._buffer = bytearray(rest)
             self._partial_since = time.monotonic() if rest and b"\n" not in rest else None
             self._input_bytes += len(raw) + 1
-            if (len(raw) + 1 > FRAME_BYTES or self._input_bytes > TOTAL_BYTES
+            if (len(raw) + 1 > limit or self._input_bytes > TOTAL_BYTES
                     or any(c < 32 or c > 126 for c in raw)):
                 raise StdioRefused()
             value = json.loads(raw, object_pairs_hook=unique_object,
@@ -149,8 +152,9 @@ class OwnerStdio:
                 fields |= {"target_inspect"}
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
-            if kind == "start" and "update_record" in self._extra.get("start", ()) and "link_claude" in value:
-                fields |= {"link_claude"}  # The computer run's link intent: sent only when true.
+            if kind == "start" and "update_record" in self._extra.get("start", ()):
+                # The computer run's intents, each sent only when asked: link and team.
+                fields |= {"link_claude", "start_team"} & value.keys()
             if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
@@ -175,8 +179,11 @@ class OwnerStdio:
 
     def start(self, *, computer=False, connector=False):
         """``computer``: the computer run's start, which also carries ``update_record``:
-        null, or the request id and target of the update record the client read; and,
-        only with the link intent, ``link_claude``, which is only ever ``true``."""
+        null, or the request id and target of the update record the client read; and at
+        most one intent: the link intent, ``link_claude``, which is only ever ``true``, or
+        the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
+        formed, no NUL) to start a team, or ``{}`` to send the goal of one that runs.
+        That start alone may be ``START_BYTES`` long."""
         if computer:
             self._extra = {"start": {"update_record"}}
         elif connector:
@@ -184,7 +191,7 @@ class OwnerStdio:
             self._extra = {"start": fields}
         self._attachment_login = connector == "login"
         self._target_status = connector == "status"
-        value = self._read({"start"})
+        value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
         if "target_inspect" in value and value["target_inspect"] is not True:
             raise StdioRefused()
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
@@ -248,11 +255,13 @@ class OwnerStdio:
                 raise StdioRefused() from None
         if computer:
             known = value["update_record"]
-            if value["finish_setup"] is not None or value.get("link_claude", True) is not True or known is not None and (
+            if (value["finish_setup"] is not None or value.get("link_claude", True) is not True
+                    or "start_team" in value and ("link_claude" in value or not _team_intent(value["start_team"]))
+                    or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
                     or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                                     known[0]) is None
-                    or re.fullmatch(r"[0-9a-f]{40}", known[1]) is None):
+                    or re.fullmatch(r"[0-9a-f]{40}", known[1]) is None)):
                 raise StdioRefused()
         return value
 
@@ -266,9 +275,11 @@ class OwnerStdio:
         digest = hashlib.sha256(wire(proposal).rstrip(b"\n")).hexdigest()
         identifier = uuid4().hex
         self._pending = action
-        # The team card with the messages mark: its answer carries the name the team will see.
-        self._named = (action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
-                       and scope["grant"].get("messages") == {"sender": "card"})
+        # The team card with the messages mark, and the team run's two cards: the answer carries the
+        # name the team will see.
+        self._named = action in ("start_team", "finish_team") or (
+            action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
+            and scope["grant"].get("messages") == {"sender": "card"})
         try:
             self.emit("proposal", proposal_id=identifier, digest=digest, proposal=proposal)
             value = self._read({"decide"}, expires_at=expiry)
@@ -277,7 +288,7 @@ class OwnerStdio:
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
-            if action == "actor_alias":
+            if action in ("actor_alias", "finish_team"):  # finish_team: its caller compares the start's name
                 from ..operation_context import _valid_human_alias
                 if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
                     raise StdioRefused()
@@ -359,6 +370,18 @@ class OwnerStdio:
                 or getattr(result[0], "state", None) == "unknown"):
             raise StdioRefused("provider_install_unknown") from interrupted
         return result[0]
+
+
+def _team_intent(value):
+    """The start's team intent: ``{}``, or ``{"goal": text}`` with 1 to 2000 code points, well formed (no
+    lone surrogate) and no NUL. The team file's own rule, which is stricter, is the run's to check."""
+    if type(value) is not dict or not set(value) <= {"goal"}:
+        return False
+    if "goal" not in value:
+        return True
+    goal = value["goal"]
+    return (isinstance(goal, str) and 1 <= len(goal) <= 2000 and "\0" not in goal
+            and not any(0xD800 <= ord(char) <= 0xDFFF for char in goal))
 
 
 def _selectors(args):
@@ -636,6 +659,7 @@ def dispatch(args):
             if computer:
                 configured.update_record = request["update_record"]
                 configured.link_claude = request.get("link_claude") is True
+                configured.start_team = request.get("start_team")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

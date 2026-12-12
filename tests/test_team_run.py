@@ -1,0 +1,437 @@
+"""The computer run's team intent: the first team on a started computer, asked from the workspace.
+
+The computer is tests/test_team_start.py's `Started` (started by the computer run, Claude linked, the
+finish's reach a FakeCard, the computer's own waiter recorded instead of started). The run's cards go
+through the typed guide's consent to a stand-in channel that records each card and answers it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby.commands import host_owner_setup as guide
+from claudlobby.commands.owner_setup_consent import StdioGuideConsent
+from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.git_update import read_update
+from claudlobby.plane import team_start
+from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
+from claudlobby.plane.provider_signin import _names
+from claudlobby.plane.starter_team import first_team_source
+from tests.test_owner_computer_run import Computer
+from tests.test_plane_owner_setup import ALIAS
+from tests.test_team_start import GOAL, Started, _sent_once, _stopped
+
+#: The start card's keys: plan_team's whole card, with its plan id and expiry.
+CARD = {"goal", "fleet", "project", "team", "plan_id", "expires_at"}
+
+
+class Channel:
+    """The typed channel's side the run calls: every card recorded with its scope, then answered."""
+
+    def __init__(self, *, answer=ALIAS, decline=False, during=None):
+        self.answer, self.decline, self.during = answer, decline, during
+        self.cards, self.scopes, self.expiries = [], [], []
+
+    def approve(self, action, scope, *, original=True, expires_at=None):
+        self.cards.append(action)
+        self.scopes.append(scope)
+        self.expiries.append(expires_at)
+        if self.during is not None:
+            self.during()
+        if self.decline:
+            raise StdioRefused("declined")
+        return self.answer
+
+    def emit(self, kind, **body):
+        pytest.fail("the team run sent a state")
+
+    def check_cancel(self):
+        pass
+
+
+def _linux(monkeypatch):
+    from claudlobby.plane import owner_setup
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+
+
+def _run(computer, intent, channel=None, **kwargs):
+    channel = channel or Channel()
+    computer.channel = channel
+    result = guide.run_computer(SimpleNamespace(update_record=None, start_team=intent, **kwargs),
+                                computer.computer.paths(), computer.access, consent=StdioGuideConsent(channel),
+                                profile=computer.computer.profile)
+    return result.data
+
+
+def _refused(computer, intent, code, channel=None, **kwargs):
+    """The run refuses ``code`` before any card."""
+    channel = channel or Channel()
+    with pytest.raises(StdioRefused, match=f"^{code}$"):
+        _run(computer, intent, channel, **kwargs)
+    assert channel.cards == []
+
+
+def _plans(computer):
+    with sqlite3.connect(computer.access.path) as conn:
+        return conn.execute("SELECT plan_id FROM team_plans").fetchall() if "team_plans" in _names(conn) else []
+
+
+@pytest.fixture
+def started(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    return computer
+
+
+def test_the_team_run_starts_a_team_on_one_card(started):
+    """One card, plan_team's whole card; a yes starts the team and answers team_starting at once."""
+    computer = started
+    before = read_update(computer.case.installation)["request_id"]
+    channel = Channel()
+    result = _run(computer, {"goal": GOAL}, channel)
+    record = read_update(computer.case.installation)
+    assert record["request_id"] != before and record.get("addition_scope") is not None
+    assert result == {"state": "team_starting", "request_id": record["request_id"]}
+    assert channel.cards == ["start_team"]
+    assert computer.rows() == [(record["request_id"], "dispatched")] and _plans(computer) == []
+    assert [data["request_id"] for data in computer.waiters] == [record["request_id"]]
+    assert computer.team() == {"state": "launching", "request_id": record["request_id"]}
+    # The computer's own finish, once the addition is done, sends the card's goal under the card's name.
+    computer.case.run_job()
+    ids = {"plan_id": channel.scopes[0]["plan_id"], "request_id": record["request_id"],
+           "config_fingerprint": record["config_fingerprint"], "target": record["target"]}
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    _sent_once(computer)
+    assert computer.card.registered == [ALIAS]
+
+
+def test_the_start_card_is_the_plans_whole_card(started, monkeypatch):
+    """The goal word for word, the team, the project folder, the team's owner, can, asks_first and members,
+    the plan id and the plan's expiry; the card never outlives the plan."""
+    computer = started
+    plans = []
+    plan_team = team_start.plan_team
+    monkeypatch.setattr(team_start, "plan_team", lambda access, goal: plans.append(plan_team(access, goal)) or plans[-1])
+    goal = "Write the README in Català, 日本語 and emoji 🙂, then stop"
+    channel = Channel(decline=True)
+    with pytest.raises(StdioRefused, match="^declined$"):
+        _run(computer, {"goal": goal}, channel)
+    [plan], [scope] = plans, channel.scopes
+    assert set(scope) == CARD and scope == {**plan["card"], "plan_id": plan["plan_id"], "expires_at": plan["expires_at"]}
+    assert scope["goal"] == goal and scope["fleet"] == first_team_source()["fleet"]
+    assert scope["project"] == "~/" + first_team_source()["project"]
+    assert set(scope["team"]) == {"owner", "can", "asks_first", "members"}
+    assert [member["id"] for member in scope["team"]["members"]] == ["lead", "engineer", "reviewer"]
+    assert scope["team"]["can"] and scope["team"]["asks_first"]
+    assert "fingerprint" not in scope, "the plan's fingerprint stays on the computer"
+    assert channel.expiries == [plan["expires_at"]]
+
+
+@pytest.mark.parametrize("ending", ["declined", "expired", "cancelled", "disconnected"])
+def test_no_yes_clears_the_plan_and_starts_nothing(started, ending):
+    """A no, no answer, or a run that ends on its card: the plan is cleared and nothing else is written."""
+    computer = started
+    record = read_update(computer.case.installation)
+    seen = []
+
+    def ended():
+        seen.append(len(_plans(computer)))
+        raise StdioRefused(ending)
+    with pytest.raises(StdioRefused) as refused:
+        _run(computer, {"goal": GOAL}, Channel(during=ended))
+    assert refused.value.code == ending and seen == [1], "the plan was kept while its card was open"
+    assert _plans(computer) == [] and computer.rows() == []
+    assert read_update(computer.case.installation) == record
+    assert not (computer.root / "local/web-app").exists() and not computer.project.exists()
+    assert computer.team() == {"state": "none"} and computer.state() == "started"
+
+
+def _goal_unsent(computer):
+    """A team started by the run whose finish never ran: its waiter is recorded, never started."""
+    result = _run(computer, {"goal": GOAL})
+    done = computer.case.run_job()
+    assert done["phase"] == "done" and computer.team() == {"state": "goal_unsent", "request_id": result["request_id"]}
+    return result["request_id"]
+
+
+def _refusal_setup(computer, refusal, monkeypatch):
+    """Make the started computer one that refuses ``refusal``; returns the goal to send."""
+    from claudlobby.plane import owner_access, owner_setup
+    root = computer.root
+    goal = GOAL
+    if refusal == "not_here":
+        monkeypatch.setattr(owner_setup, "_linux", lambda: False)
+    elif refusal == "not_linked":
+        (root / ".env").write_text("# no sign-in line\n")
+    elif refusal == "team_exists":
+        _goal_unsent(computer)
+        computer.finish({**_last_ids(computer)}, unattended=True)
+        computer.waiters.clear()
+    elif refusal == "busy":
+        computer.held = team_start._planning(root)
+        computer.held.__enter__()
+    elif refusal == "setup_denied":
+        monkeypatch.setattr(owner_access.OwnerAccess, "_grant", lambda self, conn: None)
+    elif refusal == "goal_format":
+        goal = "One paragraph,\tthen a tab"
+    elif refusal == "project_exists":
+        computer.project.mkdir(parents=True)
+        (computer.project / "notes.txt").write_text("mine\n")
+    elif refusal == "team_start_failed":
+        _stopped(computer, monkeypatch, "after finalizing")
+        assert computer.team()["state"] == "failed"
+    return goal
+
+
+def _last_ids(computer):
+    record = read_update(computer.case.installation)
+    with sqlite3.connect(computer.access.path) as conn:
+        plan_id = conn.execute("SELECT plan_id FROM team_starts WHERE request_id=?", (record["request_id"],)).fetchone()[0]
+    return {"plan_id": plan_id, "request_id": record["request_id"], "config_fingerprint": record["config_fingerprint"],
+            "target": record["target"]}
+
+
+@pytest.mark.parametrize("refusal", ["not_here", "not_linked", "team_exists", "busy", "setup_denied",
+                                     "goal_format", "project_exists", "team_start_failed"])
+def test_team_run_refusals_before_any_card(started, monkeypatch, refusal):
+    """Each refusal is decided before the card: no card, no plan left, no start, no record changed."""
+    computer = started
+    goal = _refusal_setup(computer, refusal, monkeypatch)
+    record, rows = read_update(computer.case.installation), computer.rows()
+    channel = Channel()
+    try:
+        with pytest.raises(StdioRefused) as refused:
+            _run(computer, {"goal": goal}, channel)
+    finally:
+        if refusal == "busy":
+            computer.held.__exit__(None, None, None)
+    assert refused.value.code == refusal and refused.value.data == {}
+    assert channel.cards == [] and _plans(computer) == [] and computer.waiters == []
+    assert read_update(computer.case.installation) == record and computer.rows() == rows
+
+
+@pytest.mark.parametrize("goal", [" leading space", "trailing space ", "two\nparagraphs", "a next-line\u0085break",
+                                  "a delete\x7fcharacter"])
+def test_a_goal_the_team_file_cannot_carry_refuses_goal_format(started, goal):
+    _refused(started, {"goal": goal}, "goal_format")
+    assert _plans(started) == []
+
+
+@pytest.mark.parametrize("state, refusal", [("fresh", "not_started"), ("starting", "not_started"),
+                                            ("other", "use_full_guide")])
+def test_a_computer_not_started_refuses_before_any_card(tmp_path, monkeypatch, state, refusal):
+    """Not started, or one today's guide has state on (the run's own admission, before any intent)."""
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    if state == "starting":
+        computer.run()
+    elif state == "other":
+        (computer.case.root / "state/config.json").write_text("{}")
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    for intent in ({"goal": GOAL}, {}):
+        _refused(view, intent, refusal)
+
+
+def test_not_here_over_ssh(started):
+    computer = started
+    channel = Channel()
+    with pytest.raises(StdioRefused, match="^not_here$"):
+        guide._team_run(computer.computer.paths(), computer.access, computer.case.package(computer.computer.revision),
+                        "started", {"goal": GOAL}, consent=StdioGuideConsent(channel), ssh=object())
+    assert channel.cards == []
+
+
+@pytest.mark.parametrize("refusal", ["preview_lapsed", "project_exists"])
+def test_after_the_yes_a_changed_plan_starts_nothing(started, refusal):
+    """Changed while the card was open: refused after the yes, the plan cleared, no addition left."""
+    computer = started
+    record = read_update(computer.case.installation)
+
+    def change():
+        if refusal == "preview_lapsed":
+            settings = computer.case.settings
+            settings.write_text((settings.read_text() if settings.exists() else "") + "# changed\n")
+        else:
+            computer.project.mkdir(parents=True)
+            (computer.project / "notes.txt").write_text("mine\n")
+    channel = Channel(during=change)
+    with pytest.raises(StdioRefused) as refused:
+        _run(computer, {"goal": GOAL}, channel)
+    assert refused.value.code == refusal and channel.cards == ["start_team"]
+    assert _plans(computer) == [] and computer.rows() == [] and computer.waiters == []
+    assert read_update(computer.case.installation) == record
+    assert not (computer.root / "local/web-app").exists()
+    assert computer.team() == {"state": "none"}
+
+
+def test_the_card_answer_names_the_team_s_sender(started):
+    """The name comes from the card's answer: a refused one starts nothing."""
+    computer = started
+    with pytest.raises(StdioRefused, match="^setup_denied$"):
+        _run(computer, {"goal": GOAL}, Channel(answer="ada-lovelace"))
+    assert computer.rows() == [] and _plans(computer) == []
+
+
+def test_the_link_intent_and_the_team_intent_never_run_together(started):
+    _refused(started, {"goal": GOAL}, "invalid_request", link_claude=True)
+    assert _plans(started) == []
+
+
+@pytest.mark.parametrize("intent", [None, True, "team", ["goal"]])
+def test_anything_but_an_object_is_no_team_intent(started, intent):
+    """As with the link intent: no team card is asked, and the run is today's."""
+    from tests.test_owner_computer_run import lasting_service
+    computer = started
+    channel = Channel()
+    with lasting_service(computer.computer):
+        assert _run(computer, intent, channel)["state"] == "computer_ready"
+    assert channel.cards == [] and _plans(computer) == []
+
+
+# The finish fallback: the team intent with no goal, when the team runs and its goal was never sent.
+def test_the_finish_card_sends_the_recorded_goal_once(started):
+    computer = started
+    request_id = _goal_unsent(computer)
+    channel = Channel()
+    assert _run(computer, {}, channel) == {"state": "team_running", "request_id": request_id}
+    assert channel.cards == ["finish_team"]
+    assert channel.scopes == [{"request_id": request_id, "fleet": "web-app", "goal": GOAL, "alias": ALIAS}]
+    _sent_once(computer)
+    assert computer.card.registered == [ALIAS]
+    assert computer.team() == {"state": "running", "request_id": request_id, "goal": {"state": "sent"}}
+    with sqlite3.connect(computer.access.path) as conn:
+        payload = json.loads(conn.execute("SELECT payload FROM team_starts").fetchone()[0])
+    assert payload["messages"]["by"] == "page"
+    # Once it ran, the intent with no goal finds a running team.
+    with pytest.raises(StdioRefused, match="^team_exists$"):
+        _run(computer, {}, Channel())
+    _sent_once(computer)
+
+
+@pytest.mark.parametrize("answer, refusal", [(False, "declined"), ("human:grace-hopper", "invalid_request")])
+def test_a_finish_card_without_its_yes_sends_nothing(started, answer, refusal):
+    computer = started
+    request_id = _goal_unsent(computer)
+    with pytest.raises(StdioRefused, match=f"^{refusal}$"):
+        _run(computer, {}, Channel(decline=answer is False, answer=answer))
+    assert computer.card.sent == [] and computer.card.registered == []
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+
+
+def test_the_finish_is_refused_where_there_is_nothing_to_send(started, monkeypatch):
+    """No team (no_team), a start in flight (busy), and a start whose record a later update replaced."""
+    from claudlobby import git_update
+    computer = started
+    _refused(computer, {}, "no_team")
+    result = _run(computer, {"goal": GOAL})
+    _refused(computer, {}, "busy")  # launching: the addition is in flight
+    assert computer.card.sent == []
+    computer.case.run_job()
+    # The finish is bound to the start's own record, so once a later one replaced it the goal cannot be sent.
+    record = read_update(computer.case.installation)
+    later = {**{key: value for key, value in record.items() if key != "addition_scope"},
+             "request_id": "00000000-0000-4000-8000-00000000000a"}
+    monkeypatch.setattr(git_update, "read_update", lambda installation: later)
+    assert computer.team() == {"state": "goal_unsent", "request_id": result["request_id"]}
+    _refused(computer, {}, "goal_unsendable")
+    assert computer.card.sent == []
+
+
+def test_a_finish_that_finds_another_finish_running_refuses_busy(started):
+    """Another finish took the start's lock after the card: nothing is sent twice, and the answer is busy."""
+    computer = started
+    request_id = _goal_unsent(computer)
+    held = []
+
+    def take():
+        held.append(guide._finish_lock(computer.root, request_id))
+        assert held[0].__enter__() is True
+    try:
+        with pytest.raises(StdioRefused, match="^busy$"):
+            _run(computer, {}, Channel(during=take))
+    finally:
+        held[0].__exit__(None, None, None)
+    assert computer.card.sent == []
+
+
+def test_a_failed_start_refuses_the_finish_too(started, monkeypatch):
+    computer = started
+    _stopped(computer, monkeypatch, "after finalizing")
+    _refused(computer, {}, "team_start_failed")
+
+
+def test_a_dispatched_addition_that_failed_refuses_team_start_failed(started, monkeypatch):
+    """team_added from dispatch on, failed or not: the team intent says the start needs help, not team_exists."""
+    computer = started
+    _stopped(computer, monkeypatch, "after dispatch")
+    record = read_update(computer.case.installation)
+    failed = {**record, "phase": "done", "health_errors": {"lead": "synthetic"}}
+    from claudlobby import git_update
+    monkeypatch.setattr(git_update, "read_update", lambda installation: failed)
+    assert computer.state() == "team_added" and computer.team()["state"] == "failed"
+    for intent in ({"goal": GOAL}, {}):
+        _refused(computer, intent, "team_start_failed")
+
+
+def test_the_worst_case_cards_fit_one_output_line(started):
+    """The longest goal on the wire, 2000 astral code points (12 escaped bytes each), through the real
+    channel: its start, then the start card (the whole card) and the finish card, each one printable
+    ASCII line within the 32 KiB output line, and the goal read back word for word."""
+    from claudlobby.commands.owner_stdio import OUTPUT_BYTES, OwnerStdio
+    from tests.test_owner_stdio import read_frame, start, wire
+    goal = "\U0001F600" * 2000
+    plan = team_start.plan_team(started.access, goal)
+    scopes = {"start_team": {**plan["card"], "plan_id": plan["plan_id"], "expires_at": plan["expires_at"]},
+              "finish_team": {"request_id": "00000000-0000-4000-8000-00000000000a", "fleet": "web-app", "goal": goal,
+                              "alias": "human:" + "a" * 40}}
+    incoming, client = os.pipe()
+    observer, outgoing = os.pipe()
+    try:
+        console = OwnerStdio(incoming, outgoing)
+        console.hello()
+        session = read_frame(observer)["session_id"]
+        threading.Thread(target=os.write, daemon=True, args=(client, wire(
+            start(session, update_record=None, start_team={"goal": goal})))).start()
+        assert console.start(computer=True)["start_team"] == {"goal": goal}
+        answers = []
+        thread = threading.Thread(target=lambda: answers.extend(
+            console.approve(action, scope, expires_at=plan["expires_at"]) for action, scope in scopes.items()))
+        thread.start()
+        for seq, (action, scope) in enumerate(scopes.items(), start=2):
+            raw = bytearray()
+            while not raw.endswith(b"\n"):
+                raw.extend(os.read(observer, 1))
+            assert len(raw) <= OUTPUT_BYTES and all(32 <= byte <= 126 for byte in raw[:-1]), (action, len(raw))
+            proposal = json.loads(raw)
+            assert proposal["proposal"]["action"] == action and proposal["proposal"]["scope"] == scope
+            os.write(client, wire({"version": 1, "type": "decide", "seq": seq, "session_id": session,
+                                   "proposal_id": proposal["proposal_id"], "digest": proposal["digest"],
+                                   "approve": True, "actor_alias": ALIAS}))
+        thread.join(5)
+        assert answers == [ALIAS, ALIAS]
+    finally:
+        for fd in (incoming, client, observer, outgoing):
+            os.close(fd)
+
+
+def test_today_s_guide_still_answers_use_team_run(started, monkeypatch):
+    """The stable answer of today's guide on a started computer, before and after the team run added a team."""
+    from claudlobby.plane.owner_access import AccessDenied
+    computer = started
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine = SetupEngine(computer.access)
+    request = ("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "0" * 64, "0" * 40)
+    for state in ("started", "team_added"):
+        assert computer.state() == state
+        with pytest.raises(AccessDenied, match="^use_team_run$"):
+            engine.preview(object(), request[0], GOAL)
+        with pytest.raises(AccessDenied, match="^use_team_run$"):
+            engine.launch(object(), *request)
+        if state == "started":
+            _run(computer, {"goal": GOAL})

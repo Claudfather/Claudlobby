@@ -1,6 +1,7 @@
 """A first team on a computer the newer setup started with no team: its plan, its start and its finish.
 
-A run that adds the team asks one card between the two entry points:
+The run that adds the team (the computer run's team intent, ``host_owner_setup._team_run``) asks one
+card between the two entry points:
 
 - ``plan_team`` composes the team ``first_team_source()`` names for the person's goal, keeps the exact
   team-file bytes and every input they were made from in one plan row, and composes the card from
@@ -165,9 +166,16 @@ def _fingerprint(inputs):
     return _digest(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+def _one_paragraph(goal):
+    """The team file's goal rule, and no C1 control character either: YAML reads U+0085 as a line break."""
+    from ..commands.setup import one_paragraph_goal
+    return one_paragraph_goal(goal) and not any(0x80 <= ord(char) <= 0x9F for char in goal)
+
+
 def plan_team(access, goal):
     """The plan for ``goal``: the operator gate, then clearing, then the refusals, then the plan row
-    and the card. The project folder is ``first_team_source()``'s.
+    and the card. The project folder is ``first_team_source()``'s. After ``_admitted``'s refusals, a
+    goal the team file cannot carry as one paragraph refuses ``goal_format``.
 
     The card is composed from the kept bytes in memory: the goal exactly as the team file carries it,
     the bots, what they can do and ask first, and the project folder. Writes only the plan row.
@@ -181,6 +189,8 @@ def plan_team(access, goal):
     package = managed_setup(root)
     with _planning(root):
         _admitted(access, package, _clear(access, package.installation))
+        if not _one_paragraph(goal):
+            raise AccessDenied("goal_format")
         folder = _project()
         content, inputs = _inputs(access, package, goal, folder)
         team = composed_team(root, package, content)
@@ -196,6 +206,17 @@ def plan_team(access, goal):
             conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + PLAN_SECONDS, json.dumps(
                 {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8")})))
     return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card}
+
+
+def discard_plan(access, plan_id):
+    """Forget a plan its card never started: only that plan's row, so a newer plan stays. Best effort: a
+    row left behind lapses at its expiry and starts nothing."""
+    try:
+        with access._connection(write=True) as conn:
+            if "team_plans" in _names(conn):
+                conn.execute("DELETE FROM team_plans WHERE plan_id=?", (plan_id,))
+    except Exception:
+        pass
 
 
 def start_team(access, plan_id, plan_fingerprint, goal, name):
@@ -354,6 +375,14 @@ def named_start(access, values):
         row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=? AND plan_id=?",
                             (request_id, plan_id)).fetchone() if "team_starts" in _names(conn) else None)
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
+
+
+def recorded_start(access, request_id):
+    """The team start recorded under ``request_id`` (``team_state``'s), as its finish reads it, or None."""
+    with access._connection() as conn:
+        row = (conn.execute("SELECT plan_id, payload FROM team_starts WHERE request_id=?", (request_id,)).fetchone()
+               if "team_starts" in _names(conn) else None)
+    return None if row is None else StartCard(access, row["plan_id"], request_id, json.loads(row["payload"]))
 
 
 def _handed(start, record, fleets):
