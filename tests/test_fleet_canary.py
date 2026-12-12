@@ -53,6 +53,20 @@ def managed_canary(tmp_path):
     return paths.bot_runtime("worker").parent, expected, package.installation.directory
 
 
+def test_installed_tool_digest_detects_change_that_preserves_role_marker(managed_canary):
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    for bot in ("manager", "worker"):
+        tool = runtime / bot / "tools/canary-stamp.py"
+        original = tool.read_bytes()
+        tool.write_bytes(original + b"\n# Changed after staging.\n")
+        observed = inventory(runtime, expected, install)
+        assert observed["mismatches"] == [f"{bot}/tool-digests/canary-stamp.py"]
+        tool.write_bytes(original)
+    assert inventory(runtime, expected, install)["mismatches"] == []
+
+
 def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, managed_canary):
     import os
     from installed import inventory
@@ -161,6 +175,30 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, manage
         "manager/shared-resource-digests/_telegram-formatting.md",
         "worker/shared-resource-digests/_telegram-formatting.md",
     }
+
+
+def test_complete_instructions_hold_marker_preserving_changes(managed_canary):
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    assert inventory(runtime, expected, install)["mismatches"] == []
+    path = bytes(runtime.parent.parent / "shared")
+    sentence = b"Use the disposable identities on this host for canary probes. "
+    for bot in ("manager", "worker"):
+        file = runtime / bot / "CLAUDE.md"
+        original = file.read_bytes()
+        assert original.count(sentence) == original.count(path) == 1
+        for altered in (
+            original.replace(sentence, b""),
+            original + b"\nUnexpected protocol.\n",
+            original.replace(path, path + b"-other"),
+            original.replace(path, b"{shared_dir}"),
+            original.replace(b"\n", b"\r\n"),
+        ):
+            file.write_bytes(altered)
+            result = inventory(runtime, expected, install)
+            assert result["mismatches"] == [f"{bot}/instruction-digests/CLAUDE.md"]
+        file.write_bytes(original)
 
 
 @pytest.mark.parametrize("bot", ["manager", "worker"])
