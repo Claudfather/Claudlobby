@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import shlex
 import sys
@@ -208,7 +208,6 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
                                CommandError("internal_error", f"internal error; see {diagnostic}"))
     if callable(request_id):
         # Interactive confirmation can allocate an ID during the operation.
-        from dataclasses import replace
         result = replace(result, request_id=request_id())
     status = emit(result, json_output=json_output, lines=lines)
     if status == 0 and after_flush is not None:

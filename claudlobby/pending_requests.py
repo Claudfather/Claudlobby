@@ -280,15 +280,15 @@ def _all():
     return sorted(result, key=lambda item: item.created_at)
 
 
-def _row(item):
+def _row(item, bindings):
     from .remote_operator import bound_host
 
-    available = True
-    if item.host != "local":
+    if item.host != "local" and item.host not in bindings:
         try:
-            available = bound_host(item.host).fingerprint == item.binding
+            bindings[item.host] = bound_host(item.host).fingerprint
         except (CommandFailure, OSError):
-            available = False
+            bindings[item.host] = None
+    available = item.host == "local" or bindings[item.host] == item.binding
     return {**asdict(item), "ref": item.ref,
             "command": item.command if available else None,
             "hint": None if available else f"Restore the original SSH route and rerun claudlobby host add {item.host}."}
@@ -311,6 +311,7 @@ def dispatch(args):
             raise CommandFailure("conflict", "the pending reference changed during confirmation")
         return CommandOutput({"dismissed": item.ref, "outcome": "unknown"},
                              lines=(f"Dismissed {item.ref} locally. Delivery outcome remains unknown.",))
-    rows = [_row(item) for item in items]
+    bindings = {}
+    rows = [_row(item, bindings) for item in items]
     lines = [f"{item.describe()}\n  {row['command'] or row['hint']}" for item, row in zip(items, rows)]
     return CommandOutput({"items": rows}, lines=tuple(lines) or ("No pending sends.",))
