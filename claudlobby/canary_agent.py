@@ -10,8 +10,10 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
+import time
 import tty
 
 
@@ -49,6 +51,16 @@ def main():
     record = account / "sessions" / f"{os.getpid()}.json"
     record.parent.mkdir(exist_ok=True)
     start, domain = _start()
+    # The controller has no PID or signal authority. Only the offline worker
+    # listens to the fixture FIFO, and only while this session is alive.
+    inputs = [0]
+    crash_at = None
+    if directory.name == "worker":
+        inputs.append(os.open(base / "worker-exit", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW))
+        # Fail after launch, rather than failing the launch script. The
+        # watchdog must see a dead session in an otherwise enrolled service.
+        if (base / "repeat-exit").exists():
+            crash_at = time.monotonic() + 15
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
@@ -59,7 +71,24 @@ def main():
     else:
         print("> ", end="", flush=True)
     pending = bytearray()
-    while chunk := os.read(0, 4096):
+    while True:
+        remaining = None if crash_at is None else max(0, crash_at - time.monotonic())
+        ready, _, _ = select.select(inputs, [], [], remaining)
+        if crash_at is not None and time.monotonic() >= crash_at:
+            try:
+                fd = os.open(base / "repeat-exit", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                crash_at = None
+            else:
+                os.write(fd, b"x")
+                os._exit(42)
+        if len(inputs) == 2 and inputs[1] in ready and os.read(inputs[1], 1) == b"x":
+            os._exit(42)
+        if 0 not in ready:
+            continue
+        chunk = os.read(0, 4096)
+        if not chunk:
+            return
         os.write(1, chunk.replace(b"\r", b"\r\n> "))
         pending.extend(chunk)
         # tmux submits with CR. Literal LFs are part of the message. Consume

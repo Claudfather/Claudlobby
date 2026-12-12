@@ -16,6 +16,9 @@ claudlobby bot create --interactive  # author a bot; this does not start it
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
 claudlobby canary list  # this user's marked fixtures
+claudlobby canary crash <ID>  # request one offline worker exit
+claudlobby canary tick <ID>  # one sweep through the generated watchdog command
+claudlobby canary clear <ID>  # disarm a crash --repeat before the next sweep
 claudlobby canary down <ID>  # only the ID printed by up or list
 
 # Operations

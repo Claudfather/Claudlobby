@@ -124,7 +124,7 @@ class Canary:
             self.check()
             if not os.path.samestat(os.fstat(fd), self.base.lstat()):
                 raise CanaryError("canary changed while locking")
-            yield
+            yield fd
         finally:
             os.close(fd)
 
@@ -270,8 +270,36 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
             raise CanaryError("recorder reload is unconfirmed")
 
 
+def _published(canary, adapter, publication):
+    from .active_config import read_current_config
+
+    native = Native.observe(adapter)
+    current = read_current_config(canary.install.data_root, installation=canary.install)
+    if (publication != current["fingerprint"]
+            or current.get("supervision") != native.placement()):
+        raise CanaryError("fixture publication or native placement changed")
+    files = list(native.files(canary))
+    expected = {path.name for _, path, _, _ in files}
+    units = [row for row in current["units"] if row["platform"] == native.manager]
+    suffix = ".plist" if native.manager == "Darwin" else ".service"
+    watchdog = [row for row in units if Path(row["source"]).name == canary.prefix + ".keepalive" + suffix]
+    if watchdog:
+        if len(watchdog) != 1 or watchdog[0].get("scope") != "fleet":
+            raise CanaryError("unexpected canary watchdog")
+        units.remove(watchdog[0])
+    hashes = {Path(row["source"]).name: row["sha256"] for row in units}
+    if hashes.keys() != expected or len(units) != len(expected):
+        raise CanaryError("unexpected canary unit roster")
+    for _, file, _, _ in files:
+        if file.is_symlink() or (file.exists() and (
+                not file.is_file() or file.stat().st_uid != os.getuid()
+                or hashlib.sha256(file.read_bytes()).hexdigest() != hashes[file.name])):
+            raise CanaryError("canary definition changed, refusing teardown")
+    return native, files, watchdog[0] if watchdog else None
+
+
 def _teardown(canary, adapter):
-    from .active_config import _snapshot_path, read_current_config
+    from .active_config import _snapshot_path
 
     publication = canary.check()
     snapshot = _snapshot_path(canary.install.data_root)
@@ -282,22 +310,7 @@ def _teardown(canary, adapter):
         # Without a snapshot, never stop or unlink anything in the native domain.
         Native.observe(adapter).absent(canary, adapter, before=True)
     elif publication is not None:
-        native = Native.observe(adapter)
-        current = read_current_config(canary.install.data_root, installation=canary.install)
-        if (publication != current["fingerprint"]
-                or current.get("supervision") != native.placement()):
-            raise CanaryError("fixture publication or native placement changed")
-        files = list(native.files(canary))
-        expected = {path.name for _, path, _, _ in files}
-        units = [row for row in current["units"] if row["platform"] == native.manager]
-        hashes = {Path(row["source"]).name: row["sha256"] for row in units}
-        if hashes.keys() != expected or len(units) != len(expected):
-            raise CanaryError("unexpected canary unit roster")
-        for _, file, _, _ in files:
-            if file.is_symlink() or (file.exists() and (
-                    not file.is_file() or file.stat().st_uid != os.getuid()
-                    or hashlib.sha256(file.read_bytes()).hexdigest() != hashes[file.name])):
-                raise CanaryError("canary definition changed, refusing teardown")
+        native, files, _ = _published(canary, adapter, publication)
         for bot, file, target, endpoint in files:
             if not file.exists() and not file.is_symlink():
                 continue
@@ -371,3 +384,100 @@ def listing():
             yield canary.describe()
         except (ValueError, CanaryError, OSError):
             continue
+
+
+def _crash_worker(canary):
+    pipe = canary.base / "worker-exit"
+    fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise CanaryError("invalid offline worker control")
+        os.write(fd, b"x")
+    finally:
+        os.close(fd)
+
+
+def _sweep(canary, row, lock):
+    """Run exactly the composed one-shot through its own stable CLI admission.
+
+    The real supervisor owns the bot services. Never install a recurring job
+    whose child lifetime prevents scoped stop. Keep the fixture lock open in
+    the sweep and its background emitters even if the caller is interrupted.
+    """
+    from .job_operations import _await_group_quiet
+
+    admission = row["admission"]
+    if (row["fleet"] != FLEET or row["phase"] != "producers" or not row["enroll"]
+            or admission["mode"] != "oneshot" or admission["unit"] != canary.prefix + ".keepalive"
+            or admission["argv"][0] != str(canary.install.cli)
+            or canary.install.cli.resolve() != canary.install.cli):
+        raise CanaryError("unbound watchdog unit")
+    env = {**row["environment"], **canary.environment()}
+    env["PATH"] = row["environment"]["PATH"]
+    # A directory fd can be low enough to collide with a shell redirection.
+    lease = fcntl.fcntl(lock, fcntl.F_DUPFD, 32)
+    try:
+        process = subprocess.Popen(admission["argv"], env=env, cwd=canary.install.data_root,
+                                   pass_fds=(lease,), start_new_session=True,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+    finally:
+        os.close(lease)
+    try:
+        stdout, stderr = process.communicate(timeout=180)
+    finally:
+        _await_group_quiet((process.pid, {}))
+    if process.returncode or "skipped " in stdout:
+        raise CanaryError(f"watchdog sweep did not complete (exit {process.returncode}): "
+                          f"{(stderr or stdout)[-300:]}")
+
+
+def exercise(identifier, action, *, repeat=False):
+    canary = Canary(identifier)
+    resources = get_resources()
+    with canary.locked() as lock, _isolated(canary):
+        publication = canary.check()
+        if not publication:
+            raise CanaryError("canary has no publication")
+        native, files, watchdog = _published(canary, Adapter(resources), publication)
+        if watchdog is None:
+            raise CanaryError("create a new canary with watchdog support")
+        fault = canary.base / "repeat-exit"
+        if action == "clear":
+            info = fault.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_size > 4096):
+                raise CanaryError("unexpected worker fault record")
+            fault.unlink()
+            return {"id": identifier, "outcome": "fault cleared", "recurring_exits": info.st_size}
+        if action == "crash":
+            if repeat:
+                fault.touch(mode=0o600, exist_ok=False)
+            try:
+                _crash_worker(canary)
+            except BaseException:
+                if repeat:
+                    fault.unlink(missing_ok=True)
+                raise
+            return {"id": identifier, "outcome": "worker exit requested"}
+        if action != "tick":
+            raise CanaryError("unknown exercise")
+        if native.manager == "Linux":
+            # The shipped sweep tests registration in the user's config dir.
+            # Its private HOME sees only links to the two exact runtime units.
+            directory = Path.home() / ".config/systemd/user"
+            if directory.resolve() != directory:
+                raise CanaryError("redirected registration directory")
+            directory.mkdir(parents=True, exist_ok=True)
+            for bot, path, _, _ in files:
+                if bot:
+                    link = directory / path.name
+                    if not link.is_symlink():
+                        link.symlink_to(path)
+                    if link.readlink() != path:
+                        raise CanaryError("unexpected bot registration")
+            if set(directory.iterdir()) != {directory / path.name for bot, path, _, _ in files if bot}:
+                raise CanaryError("foreign bot registration")
+        _sweep(canary, watchdog, lock)
+        return {"id": identifier, "outcome": "watchdog completed"}
