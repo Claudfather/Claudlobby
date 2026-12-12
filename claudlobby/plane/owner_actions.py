@@ -63,9 +63,20 @@ class OwnerActions:
         from .owner_nudge_actions import OwnerNudgeActions
         from .owner_feedback_actions import OwnerFeedbackActions
         from .owner_permission_actions import OwnerPermissionActions
+        from .owner_mission import OwnerMission
         self.nudges = OwnerNudgeActions(self.root, package=self.package, authorization=self.authorization)
         self.feedback = OwnerFeedbackActions(self.root, package=self.package, authorization=self.authorization)
         self.permissions = OwnerPermissionActions(self.root, package=self.package, authorization=self.authorization)
+        self.mission = OwnerMission(self)
+
+    def dispatch(self, operation, reader, payload):
+        if operation in self.mission.actions:
+            return self.mission.perform(operation, reader, payload)
+        if operation == "context":
+            return self.context(reader, payload)
+        if operation == "prepare":
+            return self.prepare(reader, payload)
+        return self.operation(operation, reader, payload)
 
     def _task_action(self, kind):
         if kind == "nudge":
@@ -148,6 +159,8 @@ class OwnerActions:
         return self._task_action(payload.get("kind")).prepare(reader, payload)
 
     def admit_response(self, action, reader, result):
+        if action in self.mission.actions:
+            return self.mission.admit_response(reader, result)
         if result.get("version") == 2:
             # Context has one declared capability; operations retain its kind.
             if action == "context":

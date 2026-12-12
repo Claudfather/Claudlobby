@@ -71,7 +71,7 @@ def register_host_owner(hosts):
     allow_actions.set_defaults(func=_dispatch, public_command="host.owner.allow-actions")
     for capability, label in (("messages", "ordinary messages"), ("nudges", "selected-task nudges"),
                               ("feedback", "task-linked comments"),
-                              ("permissions", "task permission decisions")):
+                              ("permissions", "task permission decisions"), ("mission", "engineer mission edits")):
         allow = actions.add_parser("allow-" + capability,
             help=f"Allow {label} as a local human in one active fleet (interactive)")
         allow.add_argument("--target-fleet", required=True, help="Explicit active fleet name")

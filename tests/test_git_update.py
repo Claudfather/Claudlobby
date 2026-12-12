@@ -3423,6 +3423,7 @@ def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollov
 
 @pytest.mark.parametrize("drift_after_render", [False, True])
 def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(update, monkeypatch, drift_after_render):
+    from contextlib import nullcontext
     from uuid import uuid4
 
     from claudlobby import git_update as updater, update_entry, update_operation
@@ -3485,8 +3486,8 @@ def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(upda
     monkeypatch.setattr(updater, "prepare_candidate_render", candidate)
     with UpdateStore(installation) as store:
         with pytest.raises(updater.MissionConflict, match="Review the local edits"):
-            updater._prepare_update_locked(store, target=revision, reserve_mission=lambda: {
-                "request_id": request_id, "mission_edit": mission})
+            updater._prepare_update_locked(store, target=revision, reserve_mission=lambda: nullcontext({
+                "request_id": request_id, "mission_edit": mission}))
         assert stages == ["authorize", "prepare", "retire-render"]
         refused = store.load()
         assert refused["phase"] == "done" and refused["mission_refused"] is True

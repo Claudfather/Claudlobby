@@ -30,6 +30,9 @@ from .owner_view import VerifiedReader, create_owner_app
 from .owner_source import inspect_source, SourceDenied, SourceUnavailable
 from .owner_observation import owner_pairing_state, owner_read_profile, source_refusal
 
+from .owner_mission import FIELDS as MISSION_ACTIONS
+from ..mission_edit import MissionError, MissionReceiptMissing
+
 COOKIE_NAME = "__Host-claudlobby-owner"
 _COOKIE_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _MAX_BODY = 1024
@@ -39,6 +42,7 @@ _MAX_ACTION_WORKERS = 8
 _PREFIX = "/api/owner/"
 _METHODS = {"actions/context": "POST", "actions/prepare": "POST", "actions/send": "POST", "actions/receipt": "POST", "status": "GET", "pair": "POST", "login": "POST",
             "renew": "POST", "logout": "POST"}
+_METHODS.update({"actions/" + name: "POST" for name in MISSION_ACTIONS})
 PrincipalVerifier = Callable[[Scope], Awaitable[PrincipalRef]]
 _ENTRY_ASSETS = {
     "/owner": ("owner-entry.html", "text/html"),
@@ -440,9 +444,6 @@ class _OwnerBrowser:
                         raise AccessDenied("sign_in_required")
                     reader = VerifiedReader(principal, token)
                     operation = action.split("/", 1)[1]
-                    fn = (self.actions.context if operation == "context" else
-                          self.actions.prepare if operation == "prepare" else self.actions.operation)
-                    args = (reader, payload) if operation in {"context", "prepare"} else (operation, reader, payload)
                     # Shield the worker lifetime: disconnect/cancellation does not
                     # erase a committed or native effect. UUID inspection recovers it.
                     if self._action_workers >= _MAX_ACTION_WORKERS:
@@ -450,7 +451,7 @@ class _OwnerBrowser:
                     # Reservation and task creation contain no await: concurrent
                     # requests cannot race past the active-plus-queued ceiling.
                     self._action_workers += 1
-                    work = run_in_threadpool(fn, *args)
+                    work = run_in_threadpool(self.actions.dispatch, operation, reader, payload)
                     try:
                         task = asyncio.create_task(work)
                     except BaseException:
@@ -472,6 +473,10 @@ class _OwnerBrowser:
                     response = await run_in_threadpool(self._status, principal, token)
                 else:
                     response = await run_in_threadpool(self._mutate, action, principal, token)
+        except MissionReceiptMissing:
+            response = _response({"state": "unknown", "code": "mission_operation_unknown"}, 404)
+        except MissionError as exc:
+            response = _response({"state": "review_required", "message": str(exc)}, 409)
         except ActionNotStarted as exc:
             unavailable = isinstance(exc.refusal, (AccessUnavailable, OperationContextUnavailableError))
             response = _response({"state": "unavailable" if unavailable else "denied",

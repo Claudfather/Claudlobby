@@ -50,6 +50,17 @@
   <section id="rail-channel" aria-label="Team workspace">
     <div class="room-heading"><div class="room-title-group"><span class="room-type" id="room-type">Team chat</span><h2 id="room-title">Choose a team</h2></div>
       <button id="room-history-view" class="pill ghost" type="button">My messages</button>
+      <button id="team-settings" class="pill ghost" type="button" hidden>Team settings</button>
+      <dialog id="mission-dialog" aria-labelledby="mission-heading">
+        <h2 id="mission-heading">Team settings</h2>
+        <label>Engineer mission <textarea id="mission-field" rows="3" maxlength="2000"></textarea></label>
+        <p id="mission-review"></p>
+        <p id="mission-state" role="status"></p>
+        <button id="mission-preview" type="button">Preview</button>
+        <button id="mission-apply" type="button" hidden>Recompose</button>
+        <button id="mission-status" type="button" hidden>Check operation status</button>
+        <button id="mission-close" type="button">Close</button>
+      </dialog>
       <button id="room-options" class="pill ghost" type="button">Filters &amp; teams</button>
       <span class="room-latest"><span id="room-latest-status" role="status"></span><button id="room-latest" type="button" class="pill ghost" hidden>Jump to latest</button></span>
       <input id="search" type="search" placeholder="Search recorded activity…" aria-label="search the channel" autocomplete="off">

@@ -13,6 +13,7 @@
 import { clip, esc, ago, renderState, stateBlock } from "./panel-state.js";
 import { jget, createEventSource } from "./api-client.js";
 import * as interactionApi from "./api-client.js";
+import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel } from "./workspace-display.js";
@@ -2859,6 +2860,7 @@ $("room-message-info-body").addEventListener("click", event => {
       && workLoop.openRoomTask(event, () => messageInfoTrigger(key))) closeRoomInfo(false);
 });
 
+workLoop.missionForm = mountMissionForm(document, interactionApi.missionOperation);
 let workRoom;
 function syncWorkRoom() {
   const room = activeRoom();
@@ -2866,6 +2868,7 @@ function syncWorkRoom() {
   if (directConversation) resetConversationFocus();
   if (typeof resetTaskFilters === "function") resetTaskFilters();
   workRoom = room;
+  workLoop.missionForm?.select(room);
   workLoop.setRoom(room);
   showLoading();
   return true;
@@ -2889,6 +2892,7 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
         // Invalidate the action context as well as reads. pause saves the
         // current draft in memory; resume must fetch fresh authority for this room.
         workLoop.pause();
+        workLoop.missionForm?.select(null);
         workRoom = undefined;
         clearTimeout(refreshTimer); refreshTimer = null;
         clearTimeout(safetyTimer);

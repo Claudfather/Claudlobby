@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import stat
 import subprocess
@@ -18,6 +19,10 @@ from .paths import Paths
 
 class MissionError(ValueError):
     """A bounded explanation suitable for the CLI and an admitted owner."""
+
+
+class MissionReceiptMissing(MissionError):
+    """The supplied operation has no receipt for this fleet."""
 
 
 def _key(node, name):
@@ -157,11 +162,11 @@ def preview_mission(package, fleet, mission, *, authority="operator"):
 def mission_status(package, fleet, request_id):
     kept = _receipt(package.installation, fleet, _id(request_id))
     if kept is None:
-        raise MissionError("The host has no mission operation with that identifier for this team.")
+        raise MissionReceiptMissing("The host has no mission operation with that identifier for this team.")
     return public_mission_outcome(kept)
 
 
-def recompose_mission(package, fleet, mission, request_id, review, *, authorize=lambda: "operator"):
+def recompose_mission(package, fleet, mission, request_id, review, *, authorize=lambda: "operator", guard=nullcontext):
     """Accept the reviewed source and authority under the updater's single writer lock."""
     installation = package.installation
     _id(request_id)
@@ -181,14 +186,18 @@ def recompose_mission(package, fleet, mission, request_id, review, *, authorize=
         current = store.load()
         if current is not None and (current["phase"] != "done" or current.get("health_errors")):
             raise MissionError("A host update is still pending. Inspect its status first.")
+        @contextmanager
         def reserve():
-            if authorize() != authority:
-                raise MissionError("The approval changed. Preview the current mission again.")
             if _review(package, fleet, mission, request_id, authority)[0]["review"] != review:
                 raise MissionError("The team declaration changed. Preview it again.")
-            return {"request_id": request_id, "mission_edit": intent}
+            with guard():
+                if authorize() == authority:
+                    yield {"request_id": request_id, "mission_edit": intent}
+                    return
+            raise MissionError("The approval changed. Preview the current mission again.")
         try:
-            record = _prepare_update_locked(store, target=package.source_revision, reserve_mission=reserve)
+            record = _prepare_update_locked(store, target=package.source_revision, reserve_mission=reserve,
+                                            mission_owner=authority != "operator")
         except MissionConflict as exc:
             raise MissionError(str(exc)) from exc
         _, dispatch = _dispatch_locked(store, record)

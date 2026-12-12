@@ -4,12 +4,11 @@ Callers retain session/grant admission, explicit room selection and closing
 rechecks. This checks already resolved evidence; it neither grants nor caches.
 """
 from ..task_operations import TaskOperationContext
-from .owner_access import (AccessDenied, OwnerMessageGrant, OwnerNudgeGrant,
-                           OwnerFeedbackGrant, OwnerPermissionGrant)
+from .owner_access import AccessDenied, FleetActionGrant
 
 
 def check_owner_binding(ctx: TaskOperationContext, *, host: str, bindings: dict,
-                        grant: OwnerMessageGrant | OwnerNudgeGrant | OwnerFeedbackGrant | OwnerPermissionGrant,
+                        grant: FleetActionGrant,
                         refusal: str) -> None:
     if (ctx.host_uid != host or ctx.fleet_uid != grant.fleet_uid
             or bindings["host_uid"] != host or bindings["fleet_uid"] != grant.fleet_uid
