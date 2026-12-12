@@ -841,17 +841,23 @@ def test_provider_image_reads_bytes_of_the_running_process(tmp_path, monkeypatch
     from installed import digest
     import provider_image
 
-    original, replacement = Path("/bin/sleep"), Path("/bin/echo")
     if sys.platform == "linux":
-        # Use private copies for the Linux unlink check. On macOS, launch
-        # the system executable in place to preserve its platform signature.
-        original = Path(shutil.copy(original, tmp_path / "original"))
-        replacement = Path(shutil.copy(replacement, tmp_path / "replacement"))
+        # A shell builtin keeps this process alive on its private stdin. Set
+        # argv[0] to sh even on systems where several applets share one binary.
+        original = Path(shutil.copy("/bin/sh", tmp_path / "sh"))
+        replacement = tmp_path / "replacement"
+        replacement.write_text("#!/bin/sh\nexit 0\n")
+        replacement.chmod(0o755)
+        argv = ["sh", "-c", "read -r line"]
+    else:
+        # Launch the macOS system executable in place to retain its signature.
+        original, replacement = Path("/bin/sleep"), Path("/bin/echo")
+        argv = ["sleep", "60"]
     before = digest(original)
     assert digest(replacement) != before
     link = tmp_path / "selected"
     link.symlink_to(original)
-    with subprocess.Popen([str(link), "60"]) as child:
+    with subprocess.Popen(argv, executable=link, stdin=subprocess.PIPE) as child:
         try:
             assert provider_image.provider_sha256(child.pid) == before
             # Changing the launcher must never make the original process
