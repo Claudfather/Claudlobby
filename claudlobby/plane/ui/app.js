@@ -751,7 +751,7 @@ function placeRoomRows(el, rows) {
 function checkinArticle(data) {
   const rows = data.checkins || [], asks = rows.filter(row => row.action === 'ask').length;
   const el = document.createElement('article'); el.className = 'thread';
-  el.dataset.key = 'lead-checkins'; el.dataset.receipts = JSON.stringify([rows, data.checkins_state, data.checkins_truncated]);
+  el.dataset.key = 'lead-checkins'; el.dataset.receipts = JSON.stringify([rows, data.checkins_state, data.checkins_truncated, rows.map(row => ago(row.occurred_at))]);
   el.innerHTML = `<details${asks ? ' open' : ''}><summary>Recent check-ins${asks ? ` · ${asks} asked for input` : ''}</summary>
     <p>Recorded decisions, not a list of unanswered requests. Message the lead to follow up.</p>
     ${data.checkins_state === 'unavailable' ? '<p>Some check-in history is unavailable. Other activity may still be available.</p>' : ''}
