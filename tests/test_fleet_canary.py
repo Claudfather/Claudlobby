@@ -473,6 +473,34 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
         assignment.observe(None, tmp_path, sessions, args)
 
 
+def test_prompts_name_each_equipped_probe_and_separate_worker_discovery():
+    import shlex
+    from assignment import delivery_instruction, manager_prompt, worker_body, worker_wire
+    from installed import load_expected
+
+    challenge, assignment, mid = "b" * 32, "asg_" + "a" * 32, "msg_" + "c" * 32
+    worker = worker_body(assignment, challenge)
+    manager = manager_prompt(challenge)
+    delivery = delivery_instruction(assignment, challenge)
+    command = shlex.split(delivery["deliver_command"])
+    assert command[command.index("--text") + 1] == worker
+    assert worker_wire("wi_canary", assignment, mid, challenge).endswith(worker + f"\n⟦plane:{mid}⟧")
+    for prompt in (manager, delivery["delivery_prompt"]):
+        assert len(prompt.splitlines()) == 1
+    profiles = load_expected()["bots"]
+    for role, prompt in (("manager", manager), ("worker", worker)):
+        profile = profiles[role]
+        # Marker values must come from the installed snippets, never from the prompt.
+        assert len(profile["snippets"]) == 5
+        assert all(row["marker"] not in prompt for row in profile["snippets"])
+        for server, instance in profile["servers"].items():
+            for operation in instance["operations"]:
+                assert prompt.count(f"mcp__{server}__{operation}") == 1
+        for server in profile["absent"]:
+            assert prompt.count(f"mcp__{server}__") == 1
+            assert f"select:mcp__{server}__observe" in prompt
+
+
 def test_worker_wire_uses_the_receiver_form():
     from assignment import worker_wire
     mid = "msg_" + "a" * 32
@@ -570,6 +598,13 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
         ("Skill", call["input"], out, 4, 5)
     ]
     assert session_binding(bot) == {k: v for k, v in receipt.items() if k not in {"schema", "pending"}}
+    head = message("assistant", [{"type": "thinking"}], "end_turn")
+    head["message"]["id"] = "reply"
+    tail = end | {"message": end["message"] | {"id": "reply"}}
+    write(anchor, issue, result, head, tail, issue, result)
+    split = native_turn(bot, prompt)
+    assert (split.answer, split.answer_at) == ("Done", 4)
+    assert [(c.started, c.finished) for c in split.calls] == [(1, 2)]
     # The hook evidence for routed inputs measures the wire body and the
     # message trailer. The terminal's paste wrapper can bisect either.
     mark = "⟦plane:msg_" + "2" * 32 + "⟧"
@@ -623,6 +658,44 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
           anchor | {"sessionId": "other-session"}, end)
     with pytest.raises(ValueError, match="missing exact"):
         native_turn(bot, prompt)
+
+
+def test_split_terminal_answer_requires_adjacent_same_message_text(tmp_path, monkeypatch):
+    import witness
+
+    trace = tmp_path / "trace"
+    monkeypatch.setattr(witness, "session_binding", lambda _: {"session_id": "s", "transcript": str(trace)})
+    anchor = dict(type="user", sessionId="s", message={"content": "probe"})
+
+    def terminal(block, mid="reply", **fields):
+        return dict(type="assistant", sessionId="s",
+                    message=dict(id=mid, stop_reason="end_turn", content=[block]), **fields)
+
+    def read(*rows):
+        trace.write_text("".join(json.dumps(row) + "\n" for row in (anchor, *rows)))
+        return witness.native_turn(tmp_path, "probe")
+
+    thinking = {"type": "thinking"}
+    text = {"type": "text", "text": "answer"}
+    start, end = terminal(thinking), terminal(text)
+    turn = read(start, end, end)
+    assert (turn.answer, turn.answer_at, turn.calls) == ("answer", 2, [])
+    assert read(end, end).answer_at == 1
+    for change in ({"stop_reason": "max_tokens"}, {"content": [thinking, thinking]}):
+        assert read(start | {"message": start["message"] | change}, end).answer_at is None
+    for mid in (None, "", " "):
+        assert read(terminal(thinking, mid), terminal(text, mid)).answer_at is None
+    for boundary in (anchor | {"message": {"content": "next"}}, dict(type="result", sessionId="s"),
+                     dict(type="system", sessionId="s", subtype="turn_duration"), start | {"sessionId": "other"}):
+        assert read(start, boundary, end).answer_at is None
+    assert read(start | {"isApiErrorMessage": True}, end).answer_at is None
+    mixed = end["message"] | {"content": [text, {"type": "tool_use"}]}
+    for invalid in (terminal(text, "other"), end | {"sessionId": "other"},
+                    terminal({"type": "tool_use", "text": "x"}),
+                    end | {"isApiErrorMessage": True}, end | {"isSidechain": True},
+                    end | {"message": end["message"] | {"stop_reason": None}}, end | {"message": mixed}):
+        turn = read(start, invalid, end)
+        assert (turn.answer, turn.answer_at, turn.calls) == ("", None, [])
 
 
 def native_proof():
