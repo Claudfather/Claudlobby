@@ -46,7 +46,11 @@ LIMIT = 262144
 TTL = 600
 RECORD_BUDGET = LIMIT // 4
 MANAGER_POLLS = 20
-SEEDS = ("git", "python3-venv", "ca-certificates", "tmux", "jq")
+SEEDS = ("git", "python3-venv", "ca-certificates", "tmux", "jq", "gh")
+# Packages setup goes on without when the computer's package sources lack them. The
+# plan drops them and the card says so; every other seed still refuses the whole step.
+OPTIONAL = ("gh",)
+DROPPED = []
 # Admitted Tailscale releases: native_versions (plane/native_versions.py, sealed into
 # this artifact as its own module). The stamp is a compatibility gate, not native proof.
 SOCKET = "/var/run/tailscale/tailscaled.sock"
@@ -55,7 +59,11 @@ ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C",
 SHA = re.compile(r"[0-9a-f]{64}")
 TOKEN = re.compile(r"[A-Za-z0-9.+:~_-]+")
 TERMINAL = {"completed", "failed_partial", "conflict"}
-DISCLOSURE = ("Native apt resolves, downloads, verifies and installs the exact listed transaction. "
+GH_LINE = "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed."
+GH_PRESENT_LINE = "GitHub's tool (gh) is already installed on this computer."
+GH_DROPPED_LINE = ("GitHub's tool (gh) is not in this computer's package sources, so setup goes on without it. "
+    "Linking GitHub later will say the tool is missing.")
+DISCLOSURE = (GH_LINE + " Native apt resolves, downloads, verifies and installs the exact listed transaction. "
     "Existing apt hooks and package maintainer scripts/triggers execute as root and may change "
     "or restart services. Earlier hooks may execute even if our verifier refuses. Local "
     "conffiles are kept with --force-confdef and --force-confold. Selected-user lingering may "
@@ -622,7 +630,32 @@ def package_plan():
     installed = package_health(); arch = native(["/usr/bin/dpkg", "--print-architecture"]).strip()
     require(arch in ("amd64", "arm64") and not native(["/usr/bin/dpkg", "--print-foreign-architectures"]).strip(), "foreign_architecture_refused")
     seeds = [name for name in SEEDS if name not in installed]
-    rows = parse_simulation(native(apt_base() + ["--simulate", "install", "--"] + seeds), arch) if seeds else []
+    DROPPED.clear()
+
+    def simulate(names):
+        return parse_simulation(native(apt_base() + ["--simulate", "install", "--"] + names), arch) if names else []
+    try:
+        rows = simulate(seeds)
+    except Refusal as refusal:
+        # Drop an optional package only when apt proves it has no candidate here: the rest of
+        # the list resolves, apt's policy gives the package no candidate and a lone install
+        # of it fails. Any other failure (a lock, a timeout, another package) refuses as before.
+        optional = [name for name in seeds if name in OPTIONAL]
+        if refusal.code != "native_inspection_failed" or not optional:
+            raise
+        rest = [name for name in seeds if name not in OPTIONAL]
+        rows = simulate(rest)
+        for name in optional:
+            policy = native(["/usr/bin/apt-cache", "policy", "--", name])
+            require(not re.search(r"^\s*Candidate: (?!\(none\))\S", policy, re.M), refusal.code)
+            try:
+                simulate([name])
+            except Refusal as lone:
+                require(lone.code == "native_inspection_failed", lone.code)
+            else:
+                raise refusal
+        seeds = rest
+        DROPPED.extend(optional)
     require(len(rows) <= 64 and set(seeds) <= {row["package"] for row in rows}, "unsupported_package_plan")
     holds = set(native(["/usr/bin/apt-mark", "showhold"]).split())
     for row in rows:
@@ -1256,11 +1289,16 @@ def inspect_plan(kind, selection, api):
         package_health()
         return {"kind": kind, "binding": bound, "manager": manager, "apt": apt_configuration(),
                 "disclosure": "Explicit apt-get update changes package indices and executes configured apt update hooks. It does not install packages."}
+    DROPPED.clear()
     plan = {"kind": kind, "binding": bound, "packages": package_plan(), "manager": manager,
             "relay": relay_plan(selection), "disclosure": DISCLOSURE}
     if team:
         plan.update(login=login, disclosure=DISCLOSURE + " " + TEAM_DISCLOSURE)
     plan["disclosure"] += " " + RELAY_DISCLOSURE + " " + SETTLED_DISCLOSURE
+    if DROPPED:
+        plan["disclosure"] = plan["disclosure"].replace(GH_LINE, GH_DROPPED_LINE)
+    elif "gh" not in plan["packages"]["seeds"]:
+        plan["disclosure"] = plan["disclosure"].replace(GH_LINE, GH_PRESENT_LINE)
     return plan
 
 

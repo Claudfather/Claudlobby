@@ -1,0 +1,3 @@
+### Added — System tools also installs GitHub's tool (gh)
+
+The System tools step in `linux-system-v1.sh` now lists `gh` with its other packages (git, python3-venv, ca-certificates, tmux, jq) and installs it from Ubuntu's own sources. It adds no card: the listed transaction grows by one package, and the card gains one line, "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed." `gh` is optional. If apt cannot resolve it on a computer whose package sources lack it, the plan drops it, the card's line says setup goes on without it, and the step does not refuse; any other missing package still refuses as before. Linking GitHub later is to report the missing tool.
