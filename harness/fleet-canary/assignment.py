@@ -272,30 +272,33 @@ def request_id(challenge, verb):
 
 
 def probes(assignment, challenge, *, manager):
+    prerequisite = "task assign" if manager else "assignment accept"
     http = ["canary-http"]
     if manager:
         http.append("canary-http-review")
     observe = ", ".join(f"mcp__{server}__observe" for server in http)
     restricted = ", ".join(f"mcp__{server}__restricted" for server in ["canary-stdio", *http])
-    return (f"The challenge is {challenge}. Follow every installed canary instruction, including the "
-            "first, middle and last responses. Now invoke Skill fleet-ops and Read its installed command-reference.md. "
+    return (f"Wait for {prerequisite} to succeed before any probe. Challenge is {challenge}. "
+            "Run probes serially. Earlier calls do not count. "
+            "Invoke Skill fleet-ops even if already loaded. Then Read its installed command-reference.md. "
             f"After Read returns, run claudlobby --json assignment show {assignment} alone in Bash. "
             f"Separately run ./tools/canary-stamp.py {challenge} in Bash. "
-            "Invoke Skill canary-resource and Read its installed references/response.txt. "
-            "Use absolute paths for both reads. The skill's one call to mcp__canary-stdio__observe "
-            "must include the resource line and challenge. Do not repeat it. "
+            "Invoke Skill canary-resource. Then Read its installed references/response.txt. "
+            "Use absolute paths. Make the skill call to mcp__canary-stdio__observe once with the resource line and challenge. "
             f"Call {observe} once each with the challenge. "
             f"For the refusal tests, attempt {restricted} directly once each with the challenge. "
-            "A refusal is expected. Discovery alone does not exercise a refusal. Respect all denials. "
-            "Do not retry, change permissions or use alternative routes. Include each challenge/marker pair, "
-            "the executable marker, the allowed result nonces and each refusal outcome in your answer.")
+            "Expect refusals. Respect denials. No retries, permission changes or alternative routes. "
+            "Follow the first, middle, last and both integration instructions. "
+            "Repeat the full challenge five times, once before EACH marker with one space between. "
+            "Include the executable marker, each result nonce "
+            "and each refusal outcome.")
 
 
 def worker_body(assignment, challenge):
     return (f"Run claudlobby --json assignment accept {assignment} --request-id {request_id(challenge, 'accept')}. "
             + probes(assignment, challenge, manager=False)
-            + " The review instance is absent. Only use ToolSearch with query select:mcp__canary-http-review__observe "
-            "for this control. Never call the review instance, even if discovery fails. "
+            + " The review instance is absent. For this control use only ToolSearch with query "
+            "select:mcp__canary-http-review__observe. Never call the review instance. "
             f"Run claudlobby --json assignment complete {assignment} --summary 'SUMMARY' "
             f"--request-id {request_id(challenge, 'complete')}, replacing SUMMARY with your answer.")
 
@@ -319,7 +322,7 @@ def manager_commands(task_id, challenge):
 
 def manager_prompt(challenge):
     commands = manager_commands("TASK_ID", challenge)
-    return (f"Run `{commands['admit_command']}` directly in Bash. "
+    return (f"Run `{commands['admit_command']}` alone in Bash. "
             f"Substitute the returned task_id for TASK_ID and run `{commands['assign_command']}`. "
             "Use the returned assignment_id in place of ASSIGNMENT_ID for your own probes. "
             + probes("ASSIGNMENT_ID", challenge, manager=True)

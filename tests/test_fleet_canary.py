@@ -490,6 +490,9 @@ def test_prompts_name_each_equipped_probe_and_separate_worker_discovery():
     profiles = load_expected()["bots"]
     for role, prompt in (("manager", manager), ("worker", worker)):
         profile = profiles[role]
+        # Marker values must come from the installed snippets, never from the prompt.
+        assert len(profile["snippets"]) == 5
+        assert all(row["marker"] not in prompt for row in profile["snippets"])
         for server, instance in profile["servers"].items():
             for operation in instance["operations"]:
                 assert prompt.count(f"mcp__{server}__{operation}") == 1
@@ -595,6 +598,13 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
         ("Skill", call["input"], out, 4, 5)
     ]
     assert session_binding(bot) == {k: v for k, v in receipt.items() if k not in {"schema", "pending"}}
+    head = message("assistant", [{"type": "thinking"}], "end_turn")
+    head["message"]["id"] = "reply"
+    tail = end | {"message": end["message"] | {"id": "reply"}}
+    write(anchor, issue, result, head, tail, issue, result)
+    split = native_turn(bot, prompt)
+    assert (split.answer, split.answer_at) == ("Done", 4)
+    assert [(c.started, c.finished) for c in split.calls] == [(1, 2)]
     # The hook evidence for routed inputs measures the wire body and the
     # message trailer. The terminal's paste wrapper can bisect either.
     mark = "⟦plane:msg_" + "2" * 32 + "⟧"
@@ -680,7 +690,8 @@ def test_split_terminal_answer_requires_adjacent_same_message_text(tmp_path, mon
         assert read(start, boundary, end).answer_at is None
     assert read(start | {"isApiErrorMessage": True}, end).answer_at is None
     mixed = end["message"] | {"content": [text, {"type": "tool_use"}]}
-    for invalid in (terminal(text, "other"), end | {"sessionId": "other"}, terminal({"type": "tool_use"}),
+    for invalid in (terminal(text, "other"), end | {"sessionId": "other"},
+                    terminal({"type": "tool_use", "text": "x"}),
                     end | {"isApiErrorMessage": True}, end | {"isSidechain": True},
                     end | {"message": end["message"] | {"stop_reason": None}}, end | {"message": mixed}):
         turn = read(start, invalid, end)
