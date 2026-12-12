@@ -24,6 +24,9 @@ class PublishedDirectory:
 
 
 def published_directory(root, fleet=None) -> PublishedDirectory:
+    if fleet is not None and (not fleet.strip() or not fleet.isprintable()
+                              or fleet in (".", "..") or Path(fleet).name != fleet):
+        raise CommandFailure("invalid_argument", "--fleet must name one fleet")
     try:
         paths = resolve_paths(root=root)
     except ValueError as exc:
@@ -34,17 +37,23 @@ def published_directory(root, fleet=None) -> PublishedDirectory:
     try:
         snapshot = read_current_config(paths.root, installation=package.installation,
                                        revision=package.source_revision)
-        stamp = RuntimeReadStamp("git", source_revision=snapshot["revision"],
-                                 config_fingerprint=snapshot["fingerprint"])
-        selected = fleet
-        if is_generated_caller():
-            selected = directory_context(root=paths.root, fleet=fleet, package=package).fleet.name
+        stamp = RuntimeReadStamp.from_snapshot(snapshot)
         entries = snapshot["fleets"]
-        if selected is not None and selected not in entries:
-            raise CommandFailure("not_found", "fleet is not published here")
-        names = sorted(entries) if selected is None else [selected]
-        contexts = tuple(snapshot_context(paths.root, name, entries[name], bot=None, package=package)
-                         for name in names)
+
+        def frozen(*, root, fleet, package, bot=None):
+            # Origin, destination and returned rows must belong to this same publication.
+            if resolve_paths(root=root, package=package).root != paths.root or fleet not in entries:
+                raise CommandFailure("conflict", "caller is outside this published inventory")
+            return snapshot_context(paths.root, fleet, entries[fleet], bot=bot, package=package)
+
+        if is_generated_caller():
+            contexts = (directory_context(root=paths.root, fleet=fleet, package=package, resolver=frozen),)
+        else:
+            if fleet is not None and fleet not in entries:
+                raise CommandFailure("not_found", "fleet is not published here")
+            names = sorted(entries) if fleet is None else [fleet]
+            contexts = tuple(snapshot_context(paths.root, name, entries[name], bot=None, package=package)
+                             for name in names)
     except (PlanError, OSError) as exc:
         raise CommandFailure("unavailable", "published inventory unavailable") from exc
     except ValueError as exc:

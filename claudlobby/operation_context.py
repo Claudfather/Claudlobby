@@ -190,12 +190,12 @@ def is_generated_caller() -> bool:
         "BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"))
 
 
-def directory_context(*, root, fleet, package=None) -> Context:
+def directory_context(*, root, fleet, package=None, resolver=None) -> Context:
     """Constrain a scoped inventory request to its validated origin."""
     if (("BOT_SERVICE" in os.environ and not {"BOT_ID", "BOT_NAME"}.intersection(os.environ))
             or ("CLAUDLOBBY_TIMER_CONTEXT" in os.environ and "FLEET_ROOT" not in os.environ)):
         raise OperationContextError("incomplete generated caller")
-    destination, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
+    destination, origin = _selected_task_contexts(root=root, fleet=fleet, package=package, _resolver=resolver)
     if origin is not None and (destination.paths.root != origin.paths.root
                                or destination.fleet.name != origin.fleet.name):
         raise OperationContextError("inventory cannot leave the caller fleet")

@@ -7,11 +7,12 @@ from contextlib import closing
 from datetime import datetime, timezone
 import sqlite3
 import subprocess
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import TYPE_CHECKING
 
 from .bot_operations import _bind_committed_target, _stop_recorded
-from .config_units import inspect_git_declarations
+from .config_units import unit_declaration
 from .fleet_operations import observe_bound_session
 from .plane.db import open_ro
 from .status import _newest_heartbeat_rows, _latest_heartbeats, presence_by_alias
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
 LOCAL_SECONDS = 5.0
 MAX_PROBES = 4
+# Refuse drifted configuration artifacts before they can take a worker's budget.
+MAX_CONFIG_BYTES = 1024 * 1024
 _UNAVAILABLE = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 _LIVE = {"ready": "up", "absent": "down", "unknown": "sampling"}
 
@@ -34,6 +37,14 @@ def _adapter(package, deadline):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("directory observation expired")
+        if "svc_bot_session_observe" in command:
+            # A timeout kills the native process group before its EXIT trap runs.
+            with TemporaryDirectory(prefix="session-") as scratch:
+                kwargs["env"] = {**kwargs["env"], "TMPDIR": scratch}
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("directory observation expired")
+                return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
         return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
 
     return Adapter(package, runner=run)
@@ -71,12 +82,11 @@ def _sessions(directory, targets, deadline, pool):
         adapter = _adapter(package, deadline)
         initial = adapter.read("svc_inventory_catalog")
         catalog = _catalog(initial)
-        # A drifted unit is omitted from the verified declarations. Binding
-        # that target will refuse it without excluding the other sessions.
         selected = {context.fleet.name for context in directory.contexts}
-        units = [u for u in snapshot["units"] if u["scope"] == "bot" and u["fleet"] in selected]
-        bots, _ = inspect_git_declarations({**snapshot, "units": units}, catalog[0],
-                                           allow_unreadable=True)
+        committed = {item["source"]: item for item in snapshot["units"]
+                     if item["scope"] == "bot" and item["fleet"] in selected
+                     and item["platform"] == catalog[0]}
+        declarations = tuple(unit_declaration(item) for item in committed.values())
     except _UNAVAILABLE:
         return {}
 
@@ -85,17 +95,32 @@ def _sessions(directory, targets, deadline, pool):
             return "unknown", False
         try:
             binding = _bind_committed_target(context.paths.root, snapshot, context, bot,
-                                             adapter, catalog, bots)
-            binding.verify_configuration()
+                                             adapter, catalog, declarations,
+                                             max_unit_bytes=MAX_CONFIG_BYTES)
+            binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
+            if monotonic() >= deadline:
+                return "unknown", False
             # Share the host catalog and declarations, but require independent
             # installed/effective ownership so one bad unit cannot veto a peer.
             native = (_InventoryStart(adapter, initial)
                       if binding.adapter is adapter else binding.adapter)
             inventory = collect_enrollment(
-                context.paths.root, bots, adapter=native,
+                context.paths.root, (binding.declaration,), adapter=native,
                 only_names=frozenset({binding.declaration.source.name}),
-                stop_recorded=_stop_recorded).require_complete()
-            unit, session = observe_bound_session(binding, inventory, context.fleet.name, bot)
+                stop_recorded=_stop_recorded, max_unit_bytes=MAX_CONFIG_BYTES).require_complete()
+            # Inventory ownership and stability still need the committed bytes.
+            if len(inventory.units) != 1 or monotonic() >= deadline:
+                return "unknown", False
+            actual = inventory.units[0].generated
+            expected = committed[binding.entry["source"]]
+            if (actual.link is not None or actual.path != expected["source"]
+                    or actual.resolved != actual.path or actual.sha256 != expected["sha256"]
+                    or actual.mode != expected["mode"]):
+                return "unknown", False
+            unit, session = observe_bound_session(
+                binding, inventory, context.fleet.name, bot, socket_deadline=deadline)
+            if monotonic() >= deadline:
+                return "unknown", False
             return session, session == "ready" and not unit.installed
         except _UNAVAILABLE:
             return "unknown", False
@@ -121,7 +146,10 @@ def _heartbeats(context, deadline):
 
 
 def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -> dict:
-    """Return unfiltered counts and rows. The optional deadline is monotonic."""
+    """Return unfiltered rows under a monotonic observation budget.
+
+    Budgeted probes assume responsive local storage for filesystem calls.
+    """
     deadline = monotonic() + LOCAL_SECONDS if deadline is None else deadline
     targets = [(ctx, bot) for ctx in directory.contexts for bot in sorted(ctx.fleet.bots)]
     # Read telemetry while the native probes run. A hung unit should not
@@ -146,9 +174,10 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
         live = {bot: _LIVE[session] for bot, (session, _) in evidence.items()}
         try:
             presence = presence_by_alias(fleet.name, rows, live, now)
-        except (TypeError, ValueError, OverflowError):
+            beats = _latest_heartbeats(None, fleet.name, rows)
+        except (TypeError, ValueError, OverflowError, RecursionError):
             presence = presence_by_alias(fleet.name, {}, live, now)
-        beats = _latest_heartbeats(None, fleet.name, rows)
+            beats = {}
         for bot, (session, orphan) in evidence.items():
             coverage[session] += 1
             if orphan:

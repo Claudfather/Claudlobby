@@ -1,6 +1,7 @@
 """Bounded session and heartbeat observations on disposable installations."""
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import subprocess
 from time import monotonic
@@ -22,7 +23,8 @@ def published(current_runtime, monkeypatch):
     root, _, _, host = current_runtime
     ctx = load_active_context(root, "example", package=host.package)
     published = SimpleNamespace(contexts=(ctx,), snapshot=host.snapshot, check=Mock())
-    native = SimpleNamespace(calls=[], observations={"manager": "ready", "worker": "absent"})
+    native = SimpleNamespace(calls=[], scratch_by_bot={},
+                             observations={"manager": "ready", "worker": "absent"})
     # This private installation has no enrolled units. Model a clean stop
     # and a session that remained alive after de-enrollment.
     def run(command, *, timeout, **kwargs):
@@ -40,6 +42,9 @@ def published(current_runtime, monkeypatch):
             out = ""
         elif function == "svc_bot_session_observe":
             bot = Path(args[0]).name
+            scratch = Path(kwargs["env"]["TMPDIR"])
+            native.scratch_by_bot[bot] = scratch
+            (scratch / "temporary").touch()
             assert args[1] == f"com.example.{bot}"
             assert Path(args[3]) == host.directory / args[4]
             out = native.observations[bot]
@@ -99,13 +104,20 @@ def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
     root, selected, native = published
     denied = root / "runtime/bots/worker/com.example.worker.service"
     read_bytes = Path.read_bytes
+    open_file = os.open
 
     def read(path):
         if path == denied:
             raise PermissionError
         return read_bytes(path)
 
+    def open_checked(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError
+        return open_file(path, *args, **kwargs)
+
     monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(os, "open", open_checked)
     with pytest.raises(PermissionError):
         current_git_declarations(selected.snapshot, "Linux")
     result = directory.observe_bots(selected)
@@ -137,6 +149,7 @@ def test_hung_adapter_is_reaped_and_other_evidence_survives(published):
     start = monotonic()
     result = directory.observe_bots(selected, start + 0.5)
     assert 0.4 < monotonic() - start < 2
+    assert not native.scratch_by_bot["manager"].exists()
     assert result["items"][1]["last_heartbeat"]
     assert result["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
     native.calls.clear()
@@ -195,7 +208,98 @@ def test_partial_inventory_survives_filter_and_matches_text(published, monkeypat
     assert [row["bot_id"] for row in data["items"]] == (["manager"] if ready else [])
     assert main(args) == 6
     captured = capsys.readouterr()
-    assert "worker" not in captured.out and ("manager" in captured.out) == ready
+    rows = [line for line in captured.out.splitlines() if line.startswith("local  ")]
+    assert len(rows) == int(ready)
+    if ready:
+        assert rows[0].startswith("local  example  manager  manager  ready  ")
     assert f"{2-int(ready)} of 2" in captured.err
     assert main(args[:-1] + ["--json"]) == 6
     assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2
+
+
+def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
+    def unreadable(*args):
+        raise RecursionError
+
+    monkeypatch.setattr(directory, "_latest_heartbeats", unreadable)
+    result = directory.observe_bots(published[1])
+    assert result["coverage"]["ready"]
+    assert all(row["last_heartbeat"] is None for row in result["items"])
+
+
+def test_unit_changed_after_publication_is_not_probed(published, monkeypatch):
+    _, selected, native = published
+    collect = directory.collect_enrollment
+
+    def drift(root, declarations, **kwargs):
+        source = declarations[0].source
+        if declarations[0].bot == "manager":
+            source.write_bytes(source.read_bytes() + b"\n# changed\n")
+        return collect(root, declarations, **kwargs)
+
+    monkeypatch.setattr(directory, "collect_enrollment", drift)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+
+
+def test_unreadable_socket_is_not_absent(published, monkeypatch):
+    _, selected, _ = published
+    lstat = Path.lstat
+
+    def denied(path, *args, **kwargs):
+        if path.name == "com.example.worker" and path.parent.name.startswith("tmux-"):
+            raise PermissionError
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
+def test_drifted_configuration_directory_is_not_walked(published, monkeypatch):
+    root, selected, _ = published
+    path = root / "runtime/bots/manager/bot.conf"
+    path.unlink()
+    path.mkdir()
+    iterdir = Path.iterdir
+
+    def guard(directory):
+        if directory == path:
+            pytest.fail("walked a drifted bot.conf")
+        return iterdir(directory)
+
+    monkeypatch.setattr(Path, "iterdir", guard)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+
+
+@pytest.mark.parametrize("location", ["generated", "installed", "configuration"])
+def test_oversized_file_is_refused_without_reading_and_keeps_other_bots(
+        published, monkeypatch, location):
+    root, selected, native = published
+    bot_dir = root / "runtime/bots/manager"
+    unit_name = "com.example.manager.service"
+    install_dir = Path(selected.snapshot["supervision"]["directory"])
+    path = {"generated": bot_dir / unit_name,
+            "installed": install_dir / unit_name,
+            "configuration": bot_dir / "bot.conf"}[location]
+    if location == "installed":
+        install_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        stream.truncate(directory.MAX_CONFIG_BYTES + 1)
+    oversized = path.stat()
+    fdopen = os.fdopen
+    read_bytes = Path.read_bytes
+
+    def open_checked(fd, *args, **kwargs):
+        assert not os.path.samestat(os.fstat(fd), oversized), "opened oversized file for reading"
+        return fdopen(fd, *args, **kwargs)
+
+    def read_checked(candidate):
+        assert candidate != path, "read oversized file through its path"
+        return read_bytes(candidate)
+
+    monkeypatch.setattr(os, "fdopen", open_checked)
+    monkeypatch.setattr(Path, "read_bytes", read_checked)
+    result = directory.observe_bots(selected)
+    assert [(item["bot_id"], item["session"]) for item in result["items"]] == [
+        ("manager", "unknown"), ("worker", "absent")]
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]

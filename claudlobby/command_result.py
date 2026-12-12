@@ -118,10 +118,10 @@ class CommandFailure(Exception):
                  hint: str | ReferenceHint | PrefixHint | None = None,
                  retryable: bool = False, data: dict | None = None,
                  release_id: str | None = None, partial_lines: tuple[str, ...] = ()):
-        self.partial_lines = partial_lines
         if code not in _EXITS:
             raise ValueError("unknown public error code")
         self.error = CommandError(code, message, retryable, hint)
+        self.partial_lines = partial_lines
         self.data = data if data is not None else {}
         self.release_id = release_id
         super().__init__(message)
