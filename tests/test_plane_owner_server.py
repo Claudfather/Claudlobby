@@ -661,3 +661,61 @@ owner_server.serve(root, origin="https://plane.example.test", tailscale_binary=P
         if request_thread is not None:
             request_thread.join(timeout=10)
     assert answers and answers[0] in (202, 503)
+
+
+# A guarded reopen's own orphan: the typed browser guide serving Preview and Launch holds a private record,
+# and a reopen of the same approval asks it to stop by naming that record's token.
+def test_setup_guide_record_names_its_guide_only_while_held(socket_path):
+    from claudlobby.plane.owner_server import guide_record, guide_stop_requested, held_guide, request_guide_stop
+    record = socket_path.with_name(socket_path.name + ".guide")
+    assert held_guide(socket_path) is None
+    with guide_record(socket_path, "generation-1") as token:
+        assert held_guide(socket_path) == ("generation-1", token)
+        assert stat.S_IMODE(record.lstat().st_mode) == 0o600
+        with pytest.raises(OwnerServerConfigurationError):
+            with guide_record(socket_path, "generation-2"):
+                pytest.fail("a second guide held the record")
+        assert not guide_stop_requested(socket_path, token)
+        request_guide_stop(socket_path, "another guide's token")
+        assert not guide_stop_requested(socket_path, token), "a stop names exactly one guide"
+        request_guide_stop(socket_path, token)
+        assert guide_stop_requested(socket_path, token)
+        record.chmod(0o644)
+        assert held_guide(socket_path) is None, "a record that is not private names nobody"
+        record.chmod(0o600)
+    assert record.exists() and held_guide(socket_path) is None, "a record nobody holds names nobody"
+    with guide_record(socket_path, "generation-1") as again:
+        assert again != token and not guide_stop_requested(socket_path, again), "an old request never stops a later guide"
+
+
+def test_setup_guide_record_held_by_a_real_process_ends_with_it(socket_path):
+    from claudlobby.plane.owner_server import check_listener_available, held_guide, request_guide_stop
+    code = ("from pathlib import Path; import sys,time\n"
+            "from claudlobby.plane.owner_server import private_listener, guide_record, guide_stop_requested\n"
+            "path = Path(sys.argv[1])\n"
+            "with private_listener(path), guide_record(path, sys.argv[2]) as token:\n"
+            " print(token, flush=True)\n"
+            " while not guide_stop_requested(path, token): time.sleep(0.05)\n")
+    for ending in ("asked", "killed"):
+        process = subprocess.Popen([sys.executable, "-c", code, str(socket_path), "generation-1"],
+            env=constructed_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            assert select.select([process.stdout], [], [], 10)[0], "the guide did not start serving"
+            token = process.stdout.readline().strip()
+            assert held_guide(socket_path) == ("generation-1", token)
+            with pytest.raises(OwnerServerConfigurationError, match="running server"):
+                check_listener_available(socket_path)
+            if ending == "asked":
+                request_guide_stop(socket_path, token)
+                assert process.wait(timeout=10) == 0
+            else:
+                process.kill()
+                process.wait(timeout=5)
+            assert held_guide(socket_path) is None, ending
+            check_listener_available(socket_path)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+            process.stdout.close()
+            process.stderr.close()

@@ -280,6 +280,33 @@ its fixed profile is the managed Mac runtime. It then runs without a listener:
 No owner service is enrolled to keep the computer reachable. Reopening after the
 handoff means a fresh authenticated SSH connection.
 
+## Starting the guide again over its own orphan
+
+Over the browser carrier, the typed guide serves Preview and Launch from its own
+foreground process. If its page closes without cancelling, that guide can stay
+alive and keep the owner socket, so a guide started again for the same approval
+would be refused with "owner socket already has a running server". From
+`preview_launch_ready` until it exits, the guide holds a private record beside
+the socket, `owner.sock.guide`. The record names its approval's generation and a
+random token, under a lock that ends with the process. A guide started again
+checks two things. A live guide must hold the record. The retained approval must
+be allowed, active and without a Launch, exactly the one this run would approve,
+and of the generation the record names. If both hold, the new guide reads the
+store again, then writes `owner.sock.guide-stop` naming that guide's token. Between its waits the
+earlier guide checks for that request after its Launch hand-off check. It then
+stops as a cancel does: it drains its server and keeps the approval and its
+generation, and its error frame says `continued_elsewhere`. That frame tells its
+page (an orphan's, or one still open in another window) that setup went on in
+another window. A page should say so plainly and must not reopen by itself, so
+two windows never keep stopping each other. A Launch retained first is handed
+off as before, and so is one retained while the server drains. The new guide waits
+up to 30 seconds for the record and the socket to be released (a cancel still
+ends the wait), withdraws its request, then serves. It never asks a guide of
+another generation, a guide past Launch, a guide with no record or any other
+listener. Those, and an earlier guide that does not stop in time, keep the
+refusal. The SSH-controlled guide has no listener and holds no record. Nothing
+new crosses the carrier: the page sees the same wait until `preview_launch_ready`.
+
 ## The computer run
 
 `computer` (operation `owner-guide-computer-v1`) executes the admitted launcher

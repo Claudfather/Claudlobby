@@ -6,7 +6,7 @@ finish may run later on the stored card, with no one present (``_unattended_fini
 in ``host_owner``). The browser retains its explicit plan/launch/receipt protocol;
 the terminal stays open.
 """
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
 import http.client
 import json
@@ -446,7 +446,7 @@ def _finish_after_disconnect(paths, store, observed_approval):
         yield
     except (KeyboardInterrupt, StdioRefused) as exc:
         if isinstance(exc, StdioRefused) and exc.code not in {
-            "cancelled", "disconnected", "interrupted_unknown", "output_unavailable",
+            "cancelled", "continued_elsewhere", "disconnected", "interrupted_unknown", "output_unavailable",
         }:
             raise
         approved = observed_approval()
@@ -459,6 +459,69 @@ def _finish_after_disconnect(paths, store, observed_approval):
             except (Exception, KeyboardInterrupt):
                 pass  # Keep the original disconnect if its Launch cannot be proved.
         raise
+
+
+# A reopen waits this long for its own orphaned guide to let go of the owner socket (_take_over_orphan).
+_TAKEOVER_SECONDS = 30
+
+
+def _same_approval(grant, approval, installation, package):
+    """The retained grant is exactly the one this run would approve."""
+    return (grant.template, grant.project_directory, grant.account_directory, grant.managed_owner, grant.provider_signin, grant.fleet, grant.repository, grant.installation, grant.source_revision, grant.install_directory) == (
+        approval.template, approval.project_directory, approval.account_directory, approval.managed_owner, approval.provider_signin, approval.target_fleet, approval.repository, str(installation.directory), package.source_revision, str(approval.install_directory))
+
+
+def _take_over_orphan(store, socket, consent, matches):
+    """A guarded reopen's own orphan: the guide its page left serving Preview and Launch still holds the socket.
+
+    Only a live guide holding the record (owner_server.guide_record) for the generation of an active, unlaunched
+    approval that ``matches`` this run's is asked to stop, the store read again just before; it stops as a cancel does,
+    keeping the approval and its generation, and tells its page ``continued_elsewhere``. The reopen waits up to ``_TAKEOVER_SECONDS`` (a cancel still ends it) for
+    the record and the socket. Anything else is left alone, and serving refuses as before."""
+    from ..plane.owner_server import (OwnerServerConfigurationError, check_listener_available, held_guide,
+        request_guide_stop, withdraw_guide_stop)
+    def unlaunched():
+        retained = OwnerSetup(store).retained_state()
+        return (retained if retained.state == "allowed" and retained.grant is not None and retained.launch_id is None
+                and retained.launch_plan is None and retained.effective_active and matches(retained.grant) else None)
+    held = held_guide(socket)  # almost always None: no store read then
+    retained = unlaunched() if held is not None else None
+    if retained is None or held[0] != retained.grant.generation or unlaunched() != retained:
+        return
+    try:
+        request_guide_stop(socket, held[1])
+    except (OSError, OwnerServerConfigurationError):
+        return
+    try:
+        deadline = time.monotonic() + _TAKEOVER_SECONDS
+        while time.monotonic() < deadline:
+            consent.check_cancel()
+            if held_guide(socket) is None:
+                try:
+                    check_listener_available(socket)
+                    return
+                except (OSError, OwnerServerConfigurationError):
+                    pass
+            time.sleep(0.1)
+    finally:
+        withdraw_guide_stop(socket)
+
+
+def _hold_guide_record(stack, socket, generation):
+    """The typed browser guide's record while it serves Preview and Launch (_take_over_orphan). Returns the check its
+    loop makes between waits: a stop asked for this guide ends it as a cancel does, with ``continued_elsewhere`` so its
+    page (an orphan's, or one still open in another window) can say setup went on elsewhere. Best-effort: a guide that
+    cannot hold its record runs as before and is never taken over."""
+    from ..plane.owner_server import OwnerServerConfigurationError, guide_record, guide_stop_requested
+    from .owner_stdio import StdioRefused
+    try:
+        token = stack.enter_context(guide_record(socket, generation))
+    except (OSError, OwnerServerConfigurationError):
+        return lambda: None
+    def check():
+        if guide_stop_requested(socket, token):
+            raise StdioRefused("continued_elsewhere")
+    return check
 
 
 @contextmanager
@@ -1284,7 +1347,11 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     approved = None
     recover = (_finish_after_disconnect(paths, store, lambda: approved)
                if consent is not None and ssh is None else nullcontext())
-    with recover, (_ssh_waiting() if ssh is not None else
+    if consent is not None and ssh is None:
+        _take_over_orphan(store, Path(config["socket"]), consent,
+                          lambda grant: _same_approval(grant, approval, installation, package))
+    # The guide's record (held) is let go only after serving has drained, so a reopen waits for both.
+    with recover, ExitStack() as held, (_ssh_waiting() if ssh is not None else
                    _serving(service_command(paths.root, cli, config), Path(config["socket"]), config["origin"], **typed)) as child:
         if not selected:
             workspace_state, binding = store.workspace().status()
@@ -1306,9 +1373,7 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
             # serving is ready. Entry checks already refused pre-existing work;
             # compare the same grant below, then use the normal handoff loop.
             if retained.state == "allowed":
-                grant = retained.grant
-                if (grant.template, grant.project_directory, grant.account_directory, grant.managed_owner, grant.provider_signin, grant.fleet, grant.repository, grant.installation, grant.source_revision, grant.install_directory) != (
-                        approval.template, approval.project_directory, approval.account_directory, approval.managed_owner, approval.provider_signin, approval.target_fleet, approval.repository, str(installation.directory), package.source_revision, str(approval.install_directory)):
+                if not _same_approval(retained.grant, approval, installation, package):
                     raise CommandFailure("conflict", "retained setup approval differs; no grant was replaced")
                 _say(terminal, "Matching setup approval retained without renewal.\n")
             else:
@@ -1320,7 +1385,10 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
             terminal.flush()
         setup = OwnerSetup(store)
         approved = setup.local() if not selected else None
+        takeover = lambda: None  # a reopen of this approval asking this guide to stop
         if consent is not None:
+            if ssh is None:
+                takeover = _hold_guide_record(held, Path(config["socket"]), approved.generation)
             consent.state("preview_launch_ready", origin=config["origin"], generation=approved.generation, **carrier)
         try:
             while True:
@@ -1345,6 +1413,7 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
                                 reconnect))
                     if consent is not None and (retained.grant != approved or not retained.effective_active):
                         raise CommandFailure("conflict", "setup approval expired or changed; no grant was renewed")
+                takeover()  # after the handoff check: a retained Launch is handed off, never taken over
                 try:
                     child.wait(timeout=0.25)
                     break
