@@ -181,3 +181,20 @@ def test_rearming_during_the_launch_delay_does_not_inherit_an_exit(fixture):
         with locked_fault(fault, generation):
             pytest.fail("the launch timer inherited the next fault")
     assert not fault.read_bytes()
+
+
+def test_only_reconcile_can_retry_inventory_transition(monkeypatch):
+    from tests.scenarios.test_canary import ChangingInventory, result
+    import json
+
+    cause = "incomplete enrollment inventory: worker.plist: declared launchd activity changed during inventory"
+    failure = {"ok": False, "data": {"cause": cause}, "error": {"message": cause}}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+        [], 6, json.dumps(failure), ""))
+    with pytest.raises(ChangingInventory):
+        result("cli", {}, "fleet", "reconcile")
+    with pytest.raises(AssertionError):
+        result("cli", {}, "canary", "tick", "id")
+    failure["data"]["cause"] = "unavailable"
+    with pytest.raises(AssertionError):
+        result("cli", {}, "fleet", "reconcile")

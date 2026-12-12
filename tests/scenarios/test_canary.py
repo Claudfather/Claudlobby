@@ -14,8 +14,19 @@ from tests.conftest import ScratchPlaneEnv, constructed_env
 pytestmark = pytest.mark.harness
 
 
+class ChangingInventory(RuntimeError):
+    """A reconcile read straddled a launchd activity transition."""
+
+
 def result(cli, env, *args):
     run = subprocess.run([cli, "--json", *args], env=env, text=True, capture_output=True)
+    if run.returncode and args[-2:] == ("fleet", "reconcile"):
+        # Read the actual CLI error. Pytest can truncate its rendering of
+        # subprocess stdout in an assertion, including the distinguishing cause.
+        failure = json.loads(run.stdout)
+        cause = (failure.get("data") or {}).get("cause", "")
+        if "declared launchd activity changed during inventory" in cause:
+            raise ChangingInventory(cause)
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)
     assert response["ok"] is True
@@ -115,11 +126,9 @@ def wait_for_session(fleet, state, deadline):
     while True:
         try:
             worker = roster(fleet)["worker"]
-        except AssertionError as exc:
-            # An inventory can straddle the deliberate launchd exit. Only
-            # retry this read, never the crash or sweep that preceded it.
-            if ("declared launchd activity changed during inventory" not in str(exc)
-                    or time.monotonic() >= deadline):
+        except ChangingInventory:
+            # Retry only this read, never the crash or sweep.
+            if time.monotonic() >= deadline:
                 raise
             time.sleep(1)
             continue
