@@ -1645,6 +1645,139 @@ def test_link_signal_or_failure_on_the_wire(fixed_profile, monkeypatch, failure,
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
 
 
+# The computer run's team intent: its start key, its two cards and its frames on the wire.
+#: 2000 astral code points: each escapes to 12 bytes, the longest a goal can be on the wire.
+WORST_GOAL = "\U0001F600" * 2000
+
+
+def _computer_console(pipes, **extra):
+    """A computer run's channel after its hello, sent ``extra`` on its start (by a writer thread: the
+    longest start is more than a pipe holds)."""
+    from claudlobby.commands.owner_stdio import OwnerStdio
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    raw = wire(start(hello["session_id"], update_record=None, **extra))
+    threading.Thread(target=os.write, args=(pipes[2], raw), daemon=True).start()
+    return console, hello["session_id"], raw
+
+
+@pytest.mark.parametrize("value", [{"goal": "Build a small page"}, {"goal": WORST_GOAL}, {"goal": "é" * 2000}, {}])
+def test_stdio_computer_start_takes_the_team_intent(pipes, value):
+    from claudlobby.commands.owner_stdio import FRAME_BYTES
+    console, session, raw = _computer_console(pipes, start_team=value)
+    assert console.start(computer=True) == start(session, update_record=None, start_team=value)
+    if value.get("goal") == WORST_GOAL:
+        assert FRAME_BYTES < len(raw) <= 32768
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"start_team": value} for value in (True, False, None, 1, "goal", [], {"goal": ""}, {"goal": "x" * 2001},
+                                          {"goal": "\U0001F600" * 2001}, {"goal": "a\0b"}, {"goal": "a\ud800b"},
+                                          {"goal": 1}, {"goal": None}, {"goal": "x", "name": "human:ada"},
+                                          {"name": "human:ada"})],
+    {"start_team": {"goal": "x"}, "link_claude": True},
+    {"start_team": {}, "link_claude": True},
+])
+def test_stdio_computer_start_refuses_any_other_team_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+@pytest.mark.parametrize("extra", [{"start_team": {}}, {"start_team": {"goal": WORST_GOAL}, "update_record": None}])
+def test_stdio_todays_start_refuses_the_team_key(pipes, extra):
+    """Only the computer run takes the team intent, and only its start may be longer than a frame."""
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    threading.Thread(target=os.write, args=(pipes[2], wire(start(hello["session_id"], **extra))), daemon=True).start()
+    with pytest.raises(StdioRefused) as refused:
+        console.start()
+    assert refused.value.code == "invalid_request"
+
+
+def _team_card_answer(pipes, action, answer):
+    """One team-run card on the computer run's channel, answered with ``answer``'s keys."""
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, start_team={"goal": "Build a small page"})
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve(action, {"goal": "Build a small page"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    assert pending["proposal"]["action"] == action
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], **answer}))
+    thread.join(2)
+    assert not thread.is_alive() and len(outcome) == 1
+    return outcome[0]
+
+
+@pytest.mark.parametrize("action, answer, expected", [
+    *[(action, answer, expected) for action in ("start_team", "finish_team") for answer, expected in (
+        ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
+        ({"approve": False, "actor_alias": None}, "declined"),
+        ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
+        ({"approve": False}, "invalid_request"))],
+    ("start_team", {"approve": True, "actor_alias": "ada-lovelace"}, "sender_name_refused"),
+    ("finish_team", {"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),
+])
+def test_stdio_team_cards_are_always_marked(pipes, action, answer, expected):
+    """Both team-run cards reuse the marked decision: the answer carries actor_alias. The start's name
+    passes the sender rule; the finish's is the start's recorded name, which its caller compares."""
+    from claudlobby.commands.owner_stdio import StdioRefused
+    returned = _team_card_answer(pipes, action, answer)
+    if expected.startswith("human:"):
+        assert returned == expected
+    else:
+        assert isinstance(returned, StdioRefused) and returned.code == expected
+
+
+@pytest.mark.parametrize("sent", [{"goal": "Build a small page"}, {}, None])
+def test_dispatch_carries_the_team_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from uuid import uuid4
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"start_team": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.start_team)
+        if sent is None:
+            return CommandOutput({"state": "computer_ready", "origin": "https://host.example.test"})
+        return CommandOutput({"state": "team_starting" if sent else "team_running", "request_id": str(uuid4())})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent]
+    keys = ["origin"] if sent is None else ["request_id"]
+    assert sorted(frames[-1]) == sorted(["seq", "session_id", "type", "version", "state", *keys])
+    assert frames[-1]["type"] == "result"
+
+
+@pytest.mark.parametrize("refusal", ["not_here", "not_started", "team_start_failed", "not_linked", "team_exists", "busy",
+                                     "use_full_guide", "setup_denied", "goal_format", "project_exists", "declined",
+                                     "expired", "sender_name_refused", "preview_lapsed", "no_team", "goal_unsendable"])
+def test_team_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeypatch, refusal):
+    """A team run's refusal is an error frame with exactly code, state and retry."""
+    from claudlobby.commands import owner_stdio
+    request = dict(fixed_profile[1], update_record=None, start_team={"goal": "Build a small page"})
+
+    def run_computer(*_args, **_kwargs):
+        raise owner_stdio.StdioRefused(refusal)
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == refusal
+    assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
+    assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
+
+
 @pytest.mark.parametrize("operation", ["status", "revoke", "enroll"])
 def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypatch, pipes, operation):
     from claudlobby.commands import owner_stdio

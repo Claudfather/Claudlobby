@@ -714,6 +714,61 @@ def test_computer_with_the_link_key_takes_the_same_route_and_revision_check(inst
     assert snapshot(home) == before
 
 
+# The computer run's team intent: start_team on the first line, only as true (the line is at most 1024
+# bytes, so the goal rides the start), only for the computer run and never with the link key.
+@pytest.mark.parametrize("known", [None, RECORD])
+def test_prelude_computer_request_takes_the_team_key(known):
+    module = payload()
+    raw = frame(update_record=known, start_team=True)
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        assert module.request(reader, time.monotonic() + .2, "computer") == json.loads(raw)
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.parametrize("action, raw", [
+    *[("computer", frame(update_record=None, start_team=value))
+      for value in (False, None, 1, "true", [True], {}, {"goal": "A short goal"})],
+    ("computer", frame(update_record=None, start_team=True, link_claude=True)),
+    ("computer", frame(start_team=True)),  # the computer run's record key is still required
+    *[(action, frame(start_team=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, start_team=True)) for action in ("setup", "status", "api")],
+])
+def test_prelude_team_key_refuses_anything_else(action, raw):
+    module = payload()
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        with pytest.raises(module.Refusal) as error:
+            module.request(reader, time.monotonic() + .2, action)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+#: The website's build guard on the guide it sends: core's own bound (GUIDE_BYTE_BOUND) is wider.
+WEBSITE_GUIDE_BYTES = 65536
+
+
+def test_the_guide_with_the_team_key_fits_the_website_s_guard():
+    assert SCRIPT.stat().st_size <= WEBSITE_GUIDE_BYTES
+
+
+def test_computer_with_the_team_key_takes_the_same_route(installed, tmp_path):
+    """The team intent changes nothing in the script: the computer route, exactly as without it."""
+    module, home, _install, value, python = installed
+    before = snapshot(home)
+    result = run_mode(module, tmp_path, home, python, "computer", dict(value, update_record=None, start_team=True),
+                      "setup --stdio-computer")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    assert snapshot(home) == before
+
+
 @pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
 def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path, monkeypatch):
     module = payload()

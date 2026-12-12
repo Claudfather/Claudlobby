@@ -1,6 +1,7 @@
 """A first team on a computer the newer setup started with no team: its plan, its start and its finish.
 
-A run that adds the team asks one card between the two entry points:
+The run that adds the team (the computer run's team intent, ``host_owner_setup._team_run``) asks one
+card between the two entry points:
 
 - ``plan_team`` composes the team ``first_team_source()`` names for the person's goal, keeps the exact
   team-file bytes and every input they were made from in one plan row, and composes the card from
@@ -21,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import unicodedata
 from uuid import uuid4
 
 from ..git_update import _digest
@@ -65,17 +67,22 @@ def _clear(access, installation):
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
-    record's own: no other start can be between its record and its row while the lock is held, so a
-    row the record does not name was never handed to the updater."""
+    record's own and one whose team the committed configuration lists: that start was handed to the
+    updater and its mark was lost, and ``_handed`` reads it as handed, even once a later update's
+    record stands. Any other was never handed over."""
     from ..git_update import UpdateBusyError, UpdateStore, clear_unfinalized_addition
     try:
         with UpdateStore(installation) as store:
             record = clear_unfinalized_addition(store)
             if os.path.lexists(access.path):
+                standing = None if record is None else record.get("request_id")
+                fleets = _committed(access.root, installation)
                 with access._connection(write=True) as conn:
                     if "team_starts" in _names(conn):
-                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id IS NOT ?",
-                                     (None if record is None else record.get("request_id"),))
+                        spared = [start["request_id"] for start in _starts(conn)
+                                  if start["request_id"] == standing or start["payload"]["fleet"] in fleets]
+                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id NOT IN "
+                                     "(" + ",".join("?" * len(spared)) + ")", spared)
             return record
     except UpdateBusyError:
         raise AccessDenied("busy") from None
@@ -165,9 +172,24 @@ def _fingerprint(inputs):
     return _digest(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+#: Unicode categories a team run's goal never carries: line and paragraph separators, format characters,
+#: private use, unassigned and surrogate code points.
+_UNCARRIED = frozenset(("Zl", "Zp", "Cf", "Co", "Cn", "Cs"))
+
+
+def _one_paragraph(goal):
+    """The team file's goal rule, made stricter for a goal from the team run: no C1 control (YAML reads
+    U+0085 as a line break) and no character of ``_UNCARRIED``, except U+200D, the zero-width joiner,
+    so emoji sequences stay whole. The command line's ``--goal`` keeps the team file's rule."""
+    from ..commands.setup import one_paragraph_goal
+    return one_paragraph_goal(goal) and not any(
+        0x80 <= ord(char) <= 0x9F or char != "\u200d" and unicodedata.category(char) in _UNCARRIED for char in goal)
+
+
 def plan_team(access, goal):
     """The plan for ``goal``: the operator gate, then clearing, then the refusals, then the plan row
-    and the card. The project folder is ``first_team_source()``'s.
+    and the card. The project folder is ``first_team_source()``'s. After ``_admitted``'s refusals, a
+    goal the team file cannot carry as one paragraph refuses ``goal_format``.
 
     The card is composed from the kept bytes in memory: the goal exactly as the team file carries it,
     the bots, what they can do and ask first, and the project folder. Writes only the plan row.
@@ -181,6 +203,8 @@ def plan_team(access, goal):
     package = managed_setup(root)
     with _planning(root):
         _admitted(access, package, _clear(access, package.installation))
+        if not _one_paragraph(goal):
+            raise AccessDenied("goal_format")
         folder = _project()
         content, inputs = _inputs(access, package, goal, folder)
         team = composed_team(root, package, content)
@@ -198,12 +222,23 @@ def plan_team(access, goal):
     return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card}
 
 
+def discard_plan(access, plan_id):
+    """Forget a plan its card never started: only that plan's row, so a newer plan stays. Best effort: a
+    row left behind lapses at its expiry and starts nothing."""
+    try:
+        with access._connection(write=True) as conn:
+            if "team_plans" in _names(conn):
+                conn.execute("DELETE FROM team_plans WHERE plan_id=?", (plan_id,))
+    except Exception:
+        pass
+
+
 def start_team(access, plan_id, plan_fingerprint, goal, name):
     """The start, after the card's yes under ``name`` (the messages mark): the kept plan, unexpired,
     with that fingerprint, that goal and unchanged inputs; then the addition's order (the update
     record, this start's row, the team file, the render checked against the plan, the project folder,
     dispatch, the row marked dispatched); then the computer's own finish. Returns the ids at once and
-    never waits for the updater.
+    never waits for the updater. Once dispatched, the start happened: nothing after it is a refusal.
 
     A plan that lapsed or changed refuses ``preview_lapsed``, as does a render that differs from it; a
     project folder taken since the plan, ``project_exists``. Either clears the addition, so nothing is
@@ -262,7 +297,10 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
             raise AccessDenied(code) from None
         raise
     record = dispatched["update"]
-    _mark(access, record["request_id"], "dispatched")
+    try:
+        _mark(access, record["request_id"], "dispatched")
+    except Exception:
+        pass  # Handed over all the same: a row left prepared reads as handed once its team is committed.
     start_finish(Paths(root, package=package), access, StartCard(access, plan_id, record["request_id"], start),
                  {"state": "launch_handoff", "generation": plan_id, "request_id": record["request_id"],
                   "config_fingerprint": record["config_fingerprint"], "source_revision": record["target"]})
@@ -354,6 +392,14 @@ def named_start(access, values):
         row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=? AND plan_id=?",
                             (request_id, plan_id)).fetchone() if "team_starts" in _names(conn) else None)
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
+
+
+def recorded_start(access, request_id):
+    """The team start recorded under ``request_id`` (``team_state``'s), as its finish reads it, or None."""
+    with access._connection() as conn:
+        row = (conn.execute("SELECT plan_id, payload FROM team_starts WHERE request_id=?", (request_id,)).fetchone()
+               if "team_starts" in _names(conn) else None)
+    return None if row is None else StartCard(access, row["plan_id"], request_id, json.loads(row["payload"]))
 
 
 def _handed(start, record, fleets):

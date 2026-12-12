@@ -61,12 +61,17 @@ def compose(goal, package):
                              account_directory=str(account), package=package)
 
 
+def _template_mission(package):
+    """The template's own mission, without any goal."""
+    import yaml
+    return yaml.safe_load((package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml").read_bytes())["fleet"]["mission"]
+
+
 def written_goal(content, package):
     """The goal exactly as a composed team file carries it, or None when its mission has another shape."""
     import yaml
-    template = yaml.safe_load((package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml").read_bytes())
     mission = (yaml.safe_load(content) or {}).get("fleet", {}).get("mission")
-    prefix, suffix = "Approved goal: ", ". " + template["fleet"]["mission"]
+    prefix, suffix = "Approved goal: ", ". " + _template_mission(package)
     if not isinstance(mission, str) or not mission.startswith(prefix) or not mission.endswith(suffix):
         return None
     return mission[len(prefix):-len(suffix)]
@@ -115,16 +120,18 @@ def _rules(bot, paths):
             [*(permissions.deny or []), *expertise_deny, *guardrail_deny])
 
 
-def holds(rule, fleet, paths, rules=None):
+def holds(rule, fleet, paths, rules=None, mission=None):
     """Whether one rule a team-level line rests on holds for this team (team_words).
 
-    ``rules`` is every bot's ``_rules`` when the caller already has them (``_checker``)."""
+    ``rules`` is every bot's ``_rules`` when the caller already has them (``_checker``). ``mission``,
+    when given, is the mission a mission rule reads instead of the fleet's: the template's own, so a
+    goal in the composed mission never makes a line hold."""
     kind, value = rule
     bots = list(fleet.bots.values())
     if kind == "guardrail":
         return all(value in bot.guardrails for bot in bots)
     if kind == "mission":
-        said = " ".join(str(fleet.mission or "").split()).lower()
+        said = " ".join(str((fleet.mission if mission is None else mission) or "").split()).lower()
         return " ".join(value.split()).lower() in said
     rules = rules or [_rules(bot, paths) for bot in bots]
     if kind == "not_denied":
@@ -134,10 +141,10 @@ def holds(rule, fleet, paths, rules=None):
     raise ValueError(f"unknown rule kind {kind!r}")
 
 
-def _checker(fleet, paths):
+def _checker(fleet, paths, mission=None):
     """``holds`` for one read, resolving each bot's permissions once."""
     rules = [_rules(bot, paths) for bot in fleet.bots.values()]
-    return lambda rule: holds(rule, fleet, paths, rules)
+    return lambda rule: holds(rule, fleet, paths, rules, mission)
 
 
 def body_bytes(answer):
@@ -170,7 +177,7 @@ def composed_team(root, package, content):
 
 def _team(root, package, content=None):
     fleet, paths, revision = _load(root, package, content)
-    check, managers = _checker(fleet, paths), fleet.manager_bots()
+    check, managers = _checker(fleet, paths, _template_mission(package)), fleet.manager_bots()
     manager = next((bot for bot in fleet.bots if bot in managers), None)
     members = []
     # Managers first; sorted() keeps the fleet's own order otherwise.
