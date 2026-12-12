@@ -1085,7 +1085,8 @@ def test_invalid_managed_render_options_start_nothing_and_take_no_ticket(rs, opt
     ("http://127.0.0.1:8000/render", "http://127.0.0.1:8001",
      ["http://127.0.0.1:8000", "http://127.0.0.1:8001"], "page-origin+allow"),
     ("about:blank", None, [], "no-host"),
-], ids=["declared-origins", "no-host"])
+    ("/project/page #1.html", None, [], "no-host"),
+], ids=["declared-origins", "no-host", "local-file"])
 def test_a_managed_script_requires_a_scope_and_uses_the_declared_page(rs, page, allow, origins, reach):
     _stub(rs, "systemd-run", FAKE_SCOPE)
     options = [f"--page={page}"]
@@ -1102,7 +1103,8 @@ def test_a_managed_script_requires_a_scope_and_uses_the_declared_page(rs, page, 
         at = given.index("--managed-script")
         managed = json.loads(given[at + 1])
         assert given[at + 2:] == ["--", *script]
-        assert managed["page"] == page
+        expected_url = "file:///project/page%20%231.html" if page.startswith("/") else page
+        assert managed["page"] == expected_url
         assert "--headless" in managed["browser"] and "about:blank" in managed["browser"]
         if page != "about:blank":
             assert page not in managed["browser"]

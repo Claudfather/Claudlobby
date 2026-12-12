@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import contextlib
 import ctypes
 import errno
 import ipaddress
@@ -20,12 +21,14 @@ import os
 import re
 import shutil
 import socket
+import stat
 import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, List, Optional
 
 SETUP_SECONDS = 15
+STOP_SECONDS = 2
 CONNECT_SECONDS = 60
 MAX_CONNECTIONS = 32
 TCP_CHUNK = 32 * 1024
@@ -34,6 +37,7 @@ ADAPTER = "/run/heavy-slot-managed.py"
 PRIVATE_HOME = "/run/heavy-slot-home"
 CDP_ENV = "HEAVY_SLOT_CDP_ENDPOINT"
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+MANAGED_BROWSER = "/usr/bin/chromium"
 FIXED_RUNTIME_DIRS = ("/usr", "/bin", "/lib", "/lib64", "/sbin", "/etc/fonts",
                       "/etc/ssl/certs", "/etc/chromium", "/etc/chromium.d")
 
@@ -116,7 +120,7 @@ def _find_executable(name: str) -> Path:
     return Path(os.path.abspath(found))
 
 
-def _sandbox_argv(browser, script, proxy_host, proxy_port, control_path):
+def _sandbox_argv(browser, script, page, proxy_host, proxy_port, control_path):
     """Mount system libraries and the caller's working project, with fresh IPC paths."""
     bwrap = shutil.which("bwrap", path=SYSTEM_PATH)
     if bwrap is None:
@@ -125,8 +129,8 @@ def _sandbox_argv(browser, script, proxy_host, proxy_port, control_path):
     if len(work.parts) <= 2 or work == Path.home().resolve() or work.parts[1] in (
             "bin", "dev", "etc", "lib", "lib64", "proc", "run", "sbin", "sys", "usr"):
         raise ManagedRenderError("run the script render from a dedicated project directory")
-    if browser[0] != "/usr/bin/chromium" or not os.access(browser[0], os.X_OK):
-        raise ManagedRenderError("managed script renders require /usr/bin/chromium")
+    if browser[0] != MANAGED_BROWSER or not os.access(browser[0], os.X_OK):
+        raise ManagedRenderError(f"managed script renders require {MANAGED_BROWSER}")
     script_exe = _find_executable(script[0])
     base = [bwrap, "--unshare-user", "--unshare-net", "--unshare-pid", "--unshare-ipc",
             "--unshare-uts", "--die-with-parent", "--new-session", "--clearenv",
@@ -145,10 +149,8 @@ def _sandbox_argv(browser, script, proxy_host, proxy_port, control_path):
              "--ro-bind", str(control_path), CONTROL,
              "--chdir", str(work), "--setenv", "HOME", PRIVATE_HOME,
              "--setenv", "PATH", SYSTEM_PATH, "--setenv", "TMPDIR", "/tmp",
-             "--setenv", "LANG", "C.UTF-8"]
-    if "HEAVY_SLOT_PAGE" in os.environ:
-        base += ["--setenv", "HEAVY_SLOT_PAGE", os.environ["HEAVY_SLOT_PAGE"]]
-    base += ["--", "/usr/bin/python3", "-I", ADAPTER]
+             "--setenv", "LANG", "C.UTF-8", "--setenv", "HEAVY_SLOT_PAGE", page,
+             "--", "/usr/bin/python3", "-I", ADAPTER]
     config = json.dumps([proxy_host, proxy_port, browser, [str(script_exe), *script[1:]]])
     return base + [config]
 
@@ -169,7 +171,7 @@ async def _control_loop(control, report_started, pid):
     raise ManagedRenderError("the namespace ended without reporting the script's result")
 
 
-async def _run_managed(browser, script, host, port, report_started):
+async def _run_managed(browser, script, page, host, port, report_started):
     loop = asyncio.get_running_loop()
     with tempfile.TemporaryDirectory(prefix="heavy-render-", dir="/tmp") as tmp:
         control_path = Path(tmp) / "control"
@@ -177,8 +179,9 @@ async def _run_managed(browser, script, host, port, report_started):
             control_listener.bind(str(control_path))
             control_listener.listen(1)
             control_listener.setblocking(False)
-            argv = _sandbox_argv(browser, script, host, port, control_path)
-            child = await asyncio.create_subprocess_exec(*argv)
+            argv = _sandbox_argv(browser, script, page, host, port, control_path)
+            child = await asyncio.create_subprocess_exec(
+                *argv, stdin=asyncio.subprocess.DEVNULL)
             accepted = asyncio.create_task(loop.sock_accept(control_listener))
             exited = asyncio.create_task(child.wait())
             try:
@@ -189,55 +192,40 @@ async def _run_managed(browser, script, host, port, report_started):
                 control, _ = accepted.result()
                 control_listener.close()
                 with control:
-                    control.setblocking(True)
                     control.settimeout(SETUP_SECONDS)
                     message, fd = await loop.run_in_executor(None, _socket_message, control)
                     if message.startswith(b"error:") and fd is None:
                         raise ManagedRenderError(message[6:].decode(errors="replace"))
-                    offline = host is None and port is None
-                    if offline:
-                        if message != b"offline" or fd is not None:
-                            if fd is not None:
-                                os.close(fd)
-                            raise ManagedRenderError("unexpected proxy for an offline render")
+                    # run_managed admits a host and port together or neither.
+                    offline = host is None
+                    if message != (b"offline" if offline else b"listener") or (fd is None) != offline:
+                        if fd is not None:
+                            os.close(fd)
+                        raise ManagedRenderError("unexpected proxy for an offline render" if offline
+                                                 else "the namespace did not start its loopback proxy")
+                    async with contextlib.AsyncExitStack() as stack:
+                        if not offline:
+                            listener = stack.enter_context(socket.socket(fileno=fd))
+                            await stack.enter_async_context(await asyncio.start_server(
+                                Relay((host, port)).forward, sock=listener))
                         control.setblocking(False)
                         await loop.sock_sendall(control, b"ready")
                         result = await _control_loop(control, report_started, child.pid)
-                    else:
-                        if message != b"listener" or fd is None:
-                            if fd is not None:
-                                os.close(fd)
-                            raise ManagedRenderError("the namespace did not start its loopback proxy")
-                        with socket.socket(fileno=fd) as listener:
-                            relay = Relay((host, port))
-                            proxy = await asyncio.start_server(relay.forward, sock=listener)
-                            async with proxy:
-                                control.setblocking(False)
-                                await loop.sock_sendall(control, b"ready")
-                                result = await _control_loop(control, report_started, child.pid)
-                if await asyncio.wait_for(asyncio.shield(exited), 2) != 0:
+                if await asyncio.wait_for(asyncio.shield(exited), STOP_SECONDS) != 0:
                     raise ManagedRenderError("the private script namespace failed to shut down")
                 return result
             finally:
                 accepted.cancel()
-                if not exited.done():
-                    try:
-                        child.terminate()
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        await asyncio.wait_for(asyncio.shield(exited), 2)
-                    except asyncio.TimeoutError:
-                        try:
-                            child.kill()
-                        except ProcessLookupError:
-                            pass
-                        await exited
+                await _stop_process(child)
 
 
-def run_managed(browser_argv: List[str], script_argv: List[str], proxy_host: Optional[str],
-                proxy_port: Optional[int], report_started: Callable[[int], None]) -> int:
+def run_managed(browser_argv: List[str], script_argv: List[str], page: str,
+                proxy_host: Optional[str], proxy_port: Optional[int],
+                report_started: Callable[[int], None]) -> int:
     """Start Chromium and the render script in one loopback-only namespace."""
+    for fd, name in ((1, "stdout"), (2, "stderr")):
+        if stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise ManagedRenderError(f"managed script renders require a pipe, terminal or file for {name}")
     if (proxy_host is None) != (proxy_port is None):
         raise ManagedRenderError("the private proxy requires both a host and a port")
     if proxy_host is not None:
@@ -248,7 +236,7 @@ def run_managed(browser_argv: List[str], script_argv: List[str], proxy_host: Opt
         if not local or not isinstance(proxy_port, int) or not 0 < proxy_port <= 65535:
             raise ManagedRenderError("the private proxy must use an IPv4 loopback address and port")
     try:
-        return asyncio.run(_run_managed(browser_argv, script_argv, proxy_host, proxy_port,
+        return asyncio.run(_run_managed(browser_argv, script_argv, page, proxy_host, proxy_port,
                                         report_started))
     except asyncio.TimeoutError as exc:
         raise ManagedRenderError("the private network did not start or stop in time") from exc
@@ -342,7 +330,7 @@ async def _stop_process(process):
         except ProcessLookupError:
             pass
         try:
-            await asyncio.wait_for(process.wait(), 2)
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
         except asyncio.TimeoutError:
             try:
                 process.kill()

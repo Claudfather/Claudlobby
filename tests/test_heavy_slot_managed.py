@@ -4,6 +4,7 @@ import asyncio
 import ctypes.util
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,11 +12,37 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.conftest import load_lib_module
+from tests.conftest import constructed_env, load_lib_module
 from tests.test_heavy_slot_render import EX_REFUSED, EX_STOPPED, WRAPPER, _record
 from tests.test_heavy_slot_render import pages, rs, stub_chromium, user_scope  # noqa: F401
 
 managed = load_lib_module("heavy-slot-managed")
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_socket_backed_output_refuses_the_script_before_launch(stream):
+    code = """
+import runpy
+import sys
+
+managed = runpy.run_path(sys.argv[1])
+try:
+    managed["run_managed"]([], [], "about:blank", None, None, None)
+except managed["ManagedRenderError"] as exc:
+    print(exc, file=sys.stderr if sys.argv[2] == "stdout" else sys.stdout)
+    raise SystemExit(80)
+"""
+    bound, peer = socket.socketpair()
+    with bound, peer:
+        output = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, stream: bound}
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", code, managed.__file__, stream], **output,
+            env=constructed_env(), text=True, timeout=5,
+        )
+    diagnostic = result.stderr if stream == "stdout" else result.stdout
+    assert result.returncode == EX_REFUSED, diagnostic
+    assert f"require a pipe, terminal or file for {stream}" in diagnostic
+
 
 FAKE_CHROMIUM = """\
 import pathlib, socket, sys

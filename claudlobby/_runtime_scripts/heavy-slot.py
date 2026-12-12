@@ -168,7 +168,6 @@ import ipaddress
 import json
 import os
 import re
-import runpy
 import secrets
 import select
 import selectors
@@ -4334,12 +4333,12 @@ def cmd_keep(args: List[str]) -> int:
         return 125
     say({"cgroup": cgroup})
     if managed is not None:
+        import runpy  # only a managed render loads its adapter
         try:
             adapter = runpy.run_path(str(Path(__file__).with_name("heavy-slot-managed.py")))
-            os.environ["HEAVY_SLOT_PAGE"] = managed["page"]
             try:
                 status = adapter["run_managed"](
-                    managed["browser"], argv, managed["host"], managed["port"],
+                    managed["browser"], argv, managed["page"], managed["host"], managed["port"],
                     lambda pid: say({"pid": pid}))
             except adapter["ManagedRenderError"] as e:
                 say({"stop": ["reach", str(e)]})
@@ -4565,16 +4564,19 @@ def cmd_run(args: List[str]) -> int:
         return EX_REFUSED
     shape = _shape_argv(argv)
     lines = start = reach = proxy = managed = None
-    browser = _classify(_toks(argv), lenient=True) == "chromium"
-    direct = _strip_runners(_toks(argv))
-    direct_browser = bool(direct and _base(direct[0]) in _CHROMIUM)
+    tokens = _toks(argv)
+    browser = _classify(tokens, lenient=True) == "chromium"
+    # The heavy-command classifier also sees browsers behind package executors.
+    # Only a direct browser has arguments that compose_render can rewrite.
+    job = _strip_runners(tokens)
+    direct_browser = bool(job) and _base(job[0]) in _CHROMIUM
     if page is not None and (profile != "render" or direct_browser):
         print("heavy-slot: --page is for a render script. A direct browser takes its page "
               "in the browser arguments.", file=sys.stderr)
         return EX_REFUSED
     if browser and profile is None and not sys.platform.startswith("linux"):
         # A plain run starts a browser on Linux only, as a render runs on Linux only.
-        name = _base(_strip_runners(_toks(argv))[0])
+        name = _base(job[0])
         print(f"heavy-slot: NOT RUN: `{name}` is a browser, and a plain run starts a browser "
               f"on Linux only, as a render runs on Linux only (this host: {sys.platform})",
               file=sys.stderr)
@@ -4607,9 +4609,9 @@ def cmd_run(args: List[str]) -> int:
                 browser_argv, reach, dropped, origins = compose_render(
                     ["/usr/bin/chromium", "--headless", "about:blank"], allow,
                     proxy.port, proxy.host, declared_page=page)
-                managed = {"page": page, "browser": browser_argv,
-                           "host": proxy.host if origins else None,
-                           "port": proxy.port if origins else None}
+                host, port = (proxy.host, proxy.port) if origins else (None, None)
+                url = Path(page).as_uri() if page.startswith("/") else page
+                managed = {"page": url, "browser": browser_argv, "host": host, "port": port}
             policy = _policy_refusal() if origins else None
             if policy:
                 raise RenderRefused("policy", f"{policy}, and a page render does not run on a "
