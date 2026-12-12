@@ -47,6 +47,15 @@ function runEndedMessage(data) {
     || data.run === 'update' && !(data.outcome === 'stopped' || data.outcome === 'refused' && data.reason === 'other')) return null;
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
+// The browser carrier's frame mode, from the document address (the website's publisher serves this view at exactly four
+// addresses): 'saved' for the saved return (saved_workspace=1, read as it always was), 'workspace' for the website's
+// workspace page, only at the exact query ?owner_transport=browser-v1&workspace_page=1 (another key, a repeated key or
+// another value leaves it off), else 'setup'.
+export function frameMode(search) {
+  const query = new URLSearchParams(search);
+  if (query.getAll('saved_workspace').join(',') === '1') return 'saved';
+  return JSON.stringify([...query].sort()) === '[["owner_transport","browser-v1"],["workspace_page","1"]]' ? 'workspace' : 'setup';
+}
 const CONNECTED_PATH = '/api/owner/connected/';
 function entryRoute(path, options, endpoint) {
   const url = new URL(path);
@@ -70,13 +79,17 @@ const SETTLED_SESSION = 40000;
 const sshOnlyNote = 'This view cannot open Mac computers over SSH. Choose Sign in again on the saved computer in your workspace.';
 
 export function createConnectedWorkspace({ documentContext, documentOrigin = globalThis.location?.origin,
-  fetch = globalThis.fetch.bind(globalThis), savedEntry = false, createClient = createConnectedReadClient,
+  fetch = globalThis.fetch.bind(globalThis), mode = 'setup', createClient = createConnectedReadClient,
   createTransport = createWorkspaceReadTransport, createEnrollment = createWorkspaceEnrollment, setTimeout = globalThis.setTimeout,
   clearTimeout = globalThis.clearTimeout, onRetire = () => {}, now = () => Date.now() / 1000,
   monotonicNow = () => globalThis.performance.now(), MutationObserver = globalThis.MutationObserver } = {}) {
   const browserTransport = fetch.browserOwnerTransport === true; // Presentation only; core remains the grant authority.
-  const returning = browserTransport && savedEntry === true;
-  const reopen = returning ? 'Reopen your workspace' : 'Reopen setup from your workspace';
+  // mode (frameMode) applies only to the browser carrier. The saved return and the website's workspace page have a
+  // neutral panel and parts reads instead of the guided first-team setup; the workspace page, like the setup frame,
+  // connects on open and may ask for runs.
+  const returning = browserTransport && mode === 'saved';
+  const neutral = returning || browserTransport && mode === 'workspace';
+  const reopen = neutral ? 'Reopen your workspace' : 'Reopen setup from your workspace';
   // part_names is optional: the embedding page's names for the parts view. A malformed value is dropped whole
   // (partNames), never the document.
   const documentFields = ['version', 'user_id', 'workspace_id', 'context_generation', 'shell_origin', 'operational_origin', 'references', 'expires_at'];
@@ -108,9 +121,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   let sequence = 0, loading = null, refreshTimer = null, paused = true;
   let clearEntryTicket = () => {};
   let framedWorking = false; // the browser carrier's frame shows its working form (render)
-  // The view asks the setup page (the frame's parent, at the exact shell origin) to run something; only a press in the
-  // Claude part calls this, never a read, a timer or a render. 'link': the permission card for linking Claude. 'update':
-  // only to bring the page's own update offer into view; the page starts nothing from it.
+  // The view asks the setup page or the workspace page (the frame's parent, at the exact shell origin) to run something;
+  // only a press in the Claude part calls this, never a read, a timer or a render. 'link': the permission card for
+  // linking Claude. 'update': only to bring the page's own update offer into view; the page starts nothing from it.
   function requestRun(run) {
     const view = mount?.document.defaultView;
     if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update'].includes(run)) return false;
@@ -126,12 +139,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     return doc.references.some(ref => ref.reference_id === id) ? id : null;
   }
   const shown = reference => { const id = boundReference(); return id === null || id === reference.reference_id; };
-  // Opened from the website's setup (the browser carrier, not a saved return), the person's Open workspace is their
-  // request to connect: the bound computer gets one Connect, sent as its panel's Connect would be, once the account
-  // check admitted it and the carrier bound it. Core still decides the grant: a refused Connect leaves the panel's
-  // Connect with its reason, and one that could not complete is tried again only by the quiet reconnect below (seen
-  // again, two tries per lapse), never by this open. A saved return
-  // (savedEntry) keeps its explicit Connect. The Connect belongs to the open: if the first account check does not
+  // Opened from the website's setup or its workspace page (the browser carrier, not a saved return), the person's Open
+  // workspace, or loading that page, is their request to connect: the bound computer gets one Connect, sent as its
+  // panel's Connect would be, once the account check admitted it and the carrier bound it. Core still decides the grant:
+  // a refused Connect leaves the panel's Connect with its reason, and one that could not complete is tried again only by
+  // the quiet reconnect below (seen again, two tries per lapse), never by this open. A saved return (saved_workspace=1) keeps
+  // its explicit Connect. The Connect belongs to the open: if the first account check does not
   // admit the saved computers, it is dropped, so a later recheck (every 30 s, or when the tab is shown again) never
   // sends it; the person then chooses Connect.
   let connectOnOpen = browserTransport && !returning, firstAccountCheck = true;
@@ -179,7 +192,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (continuity?.ended) return continuity.changed ? 'Your account or saved computers changed. ' + reopen + '.'
       : status.remediation || '';
     if (expired) return 'Your connection to this computer ended. Choose Connect to continue.'; // this panel's button says Connect
-    if (continuity?.connectRequired) return returning
+    if (continuity?.connectRequired) return neutral
       ? 'Couldn’t confirm a connection to this computer. Make sure it’s online, then choose Connect again.'
       : 'Could not connect to this computer. Make sure it is on and online, then choose Connect again.';
     if (connection === 'denied') return 'This computer did not accept the connection. Make sure this workspace is approved on it, then choose Connect again.';
@@ -353,14 +366,14 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         nextClients.push(row);
         row.client.activity?.({visible:mount?.document.visibilityState === 'visible'});
         if (entryMode) continue;
-        if (!returning) row.setup = createGuidedSetup({client:row.client,setTimeout,clearTimeout,
+        if (!neutral) row.setup = createGuidedSetup({client:row.client,setTimeout,clearTimeout,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           storageKey:`claudlobby:first-team:${doc.user_id}:${doc.workspace_id}:${doc.context_generation}:${reference.reference_id}:${reference.revision}`,
           // A followed Launch ends at its clean done receipt: a parts read held back meanwhile is sent then, once.
           onChange:() => { if (browserTransport && row.parts && !row.setup?.following()) void row.parts.release(); }});
         // On a bridged page the panel stays, and nothing is read for the parts, while it follows a launch this page sent.
         row.parts = createWorkspaceParts({client:row.client, key:row.key, names:partLabels, onChange:changed,
-          onSetupPage:browserTransport && !returning, savedEntry:returning, request:requestRun, now, setTimeout, clearTimeout,
+          mode:browserTransport ? mode : null, request:requestRun, now, setTimeout, clearTimeout,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           hold:() => browserTransport && row.setup?.following(), name:() => row.label || computerLabel(reference)});
         row.actions = row.client.createActions({key:row.key,
@@ -555,7 +568,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const row = clients[index];
     if (!row || pending.has(index) || row.enrollment?.snapshot().busy) return false;
     if (entryMode && operation === 'enroll') return false;
-    if (!['connect','check','renew','logout','enroll'].includes(operation) && !(returning && operation === 'parts')) return false;
+    if (!['connect','check','renew','logout','enroll'].includes(operation) && !(neutral && operation === 'parts')) return false;
     // A Connect the person chose (or this view's own Connect on open) starts a new lapse budget; after Disconnect
     // nothing reconnects by itself until they choose Connect.
     if (operation === 'connect' && !row.reconnecting) { resetLapse(row); row.disconnected = false; }
@@ -797,13 +810,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       proposal.setAttribute('aria-label','Local workspace approval ' + new URL(reference.endpoint_origin).hostname);
       const setupPanel = document.createElement('div'); setupPanel.className = 'setup-focus-panel'; setupPanel.setAttribute('role','group');
       setupPanel.setAttribute('aria-label','First-team setup ' + new URL(reference.endpoint_origin).hostname);
-      const setupEyebrow = document.createElement('p'); setupEyebrow.className = 'eyebrow setup-focus-eyebrow'; setupEyebrow.textContent = 'First-team setup';
       const setupHeading = document.createElement('h2'); setupHeading.className = 'setup-focus-title'; setupHeading.tabIndex = -1;
-      const setupBody = document.createElement('div'); setupPanel.append(setupEyebrow,setupHeading,setupBody); help.append(setupPanel);
+      const setupBody = document.createElement('div'); setupPanel.append(setupHeading,setupBody); help.append(setupPanel);
       clients[index].parts.mountView(document); // joins the setup host the first time it is shown (below)
       // In the browser carrier the panel is the whole view, and its first step is this computer's explicit Connect.
       let savedControls;
-      if (returning) {
+      if (neutral) {
         setupPanel.setAttribute('aria-label','Computer connection');
         setupBody.className = 'setup-panel';
         const status = document.createElement('p'); status.className = 'setup-lede'; status.setAttribute('role','status');
@@ -827,11 +839,11 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           const button = buttons.find(({operation}) => operation === 'enroll').button;
           (button.disabled ? row : button).focus();
         } }}); } element.append(row);
-      controls.rows.push({row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,setupEyebrow,savedControls,focused:false,partsShown:false,working:false,panelPlace:help,approvalState:'idle',setupOnly:false,attentionState:null});
+      controls.rows.push({row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,savedControls,focused:false,partsShown:false,working:false,panelPlace:help,approvalState:'idle',setupOnly:false,attentionState:null});
     });
     const attentionCleared = [];
     controls.rows.forEach((controls,index) => {
-      const {row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,setupEyebrow,savedControls} = controls;
+      const {row,label,detail,primary,goto,buttons,help,summary,steps,access,setupPanel,setupHeading,savedControls} = controls;
       const {reference,client,enrollment} = clients[index], status = client.snapshot();
       row.hidden = phase !== 'ready' || !shown(reference); // a computer the browser carrier cannot reach is not listed
       const continuity = client.continuity?.();
@@ -853,7 +865,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       const readOnly = status.readOnly === true;
       const held = !readOnly && browserTransport && (setup?.following() || parts.launchUnfinished());
       const partsShown = phase === 'ready' && !!mount.setupHost && !row.hidden && parts.started() && !held
-        && (!returning || status.state !== 'setup_only' && parts.teams() !== 0);
+        && (!neutral || status.state !== 'setup_only') && (!returning || parts.teams() !== 0);
       // The working form: in the browser carrier the bound computer, started with a team and showing its parts, is
       // the connected view a direct connection gets, with its parts as a strip above its teams. The same facts as the
       // 'shared' layout below, so a renewal of its session (which keeps the parts shown) does not change the form.
@@ -873,8 +885,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         && (readOnly ? status.state === 'ready' || controls.working && lapsed
           : partsShown ? parts.teams() !== 0 : controls.working && lapsed);
       // The working form offers no first-time setup in the card: its disclosure holds only the connection options.
-      summary.textContent = controls.working || returning ? 'Connection options' : 'Connection options and first-time setup';
-      steps.hidden = readOnly || controls.working || returning;
+      summary.textContent = controls.working || neutral ? 'Connection options' : 'Connection options and first-time setup';
+      steps.hidden = readOnly || controls.working || neutral;
       // What the computer says of a Launch is shown in the panel's steps; it sends nothing and resumes nothing.
       if (setup && browserTransport) { setup.showLaunchUnderway?.(parts.launchUnfinished()); if (parts.noTeam()) setup.noTeam?.(); }
       const focused = !readOnly && phase === 'ready' && !!mount.setupHost && !row.hidden && !partsShown && !controls.working
@@ -893,12 +905,11 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         controls.partsShown = partsShown;
         if (partsShown && panelFocus && !focused) parts.root?.focus?.({preventScroll:true});
       }
-      // The saved workspace panel never leads into the guide. The guide has a neutral heading before Connect.
-      const neutralPanel = returning || browserTransport && focused && ['not_connected','denied','disconnected','signed_out','unavailable'].includes(connection);
-      setupHeading.textContent = neutralPanel ? name : focused ? `Finish setting up ${name}` : 'First-team setup';
-      setupEyebrow.hidden = neutralPanel;
-      goto.hidden = returning || !focused;
-      const labels = {ready:readOnly ? 'Connected · Read-only' : 'Connected',setup_only:returning ? 'Setup access only' : 'First-team setup',not_connected:'Not connected',denied:'Access denied',disconnected:'Disconnected',signed_out:'Disconnected',checking:'Checking connection',unavailable:'Connection unavailable',renewing:'Keeping connected',logout:'Disconnecting'};
+      // The saved workspace and workspace page panels never lead into the guide. The guide has a neutral heading before Connect.
+      const neutralPanel = neutral || browserTransport && focused && ['not_connected','denied','disconnected','signed_out','unavailable'].includes(connection);
+      setupHeading.textContent = neutralPanel ? name : focused ? `Boot up your team on ${name}` : 'First-team setup';
+      goto.hidden = neutral || !focused;
+      const labels = {ready:readOnly ? 'Connected · Read-only' : 'Connected',setup_only:neutral ? 'Setup access only' : 'First-team setup',not_connected:'Not connected',denied:'Access denied',disconnected:'Disconnected',signed_out:'Disconnected',checking:'Checking connection',unavailable:'Connection unavailable',renewing:'Keeping connected',logout:'Disconnecting'};
       const pendingLabel = reconnecting ? 'Reconnecting…'
         : {connect:'Connecting',check:'Checking connection',renew:'Keeping connected'}[pending.get(index)]
         || (readOnly && continuity?.renewing ? 'Keeping connected' : null);
@@ -908,7 +919,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (working) label.dataset.tone = 'working'; else delete label.dataset.tone;
       label.title = new URL(reference.endpoint_origin).hostname;
       row.setAttribute('aria-label', name + ' — ' + new URL(reference.endpoint_origin).hostname);
-      const toPanel = returning ? 'Open the workspace on this computer.' : 'Finish setting up this computer in the setup panel.';
+      const toPanel = neutral ? 'Open the workspace on this computer.' : 'Finish setting up this computer in the setup panel.';
       const retryRefused = connection === 'denied' && status.state === 'unavailable' && !continuity?.ended && !continuity?.renewalUnknown;
       // It renews by itself while visible, so no warning shows; only a failed renewal asks for Keep connected.
       const refreshFailed = !!continuity?.refreshFailure && status.state === 'ready';
@@ -939,7 +950,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         : status.state === 'renewing' ? 'renew' : 'connect';
       const primaryTitle = {connect:lapse ? 'Reconnect' : 'Connect',check:'Check connection',logout:'Disconnect',renew:'Keeping connected'}[primaryOperation];
       primary.dataset.operation = primaryOperation; primary.textContent = primaryTitle;
-      primary.classList.toggle('connection-primary-quiet', focused && !returning); // Go to setup leads instead
+      primary.classList.toggle('connection-primary-quiet', focused && !neutral); // Go to setup leads instead
       primary.setAttribute('aria-label', primaryTitle + ' ' + new URL(reference.endpoint_origin).hostname);
       const disabled = operation => row.hidden || pending.has(index)
         || ['checking','renewing','logout'].includes(status.state)
@@ -1132,6 +1143,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     // this boundary; the shell checks the exact origin and frame source.
     const view = document.defaultView;
     if (doc && !disposed && view && view.parent !== view) {
+      // In the website's frame the page above already names the product: workspace.css hides this view's brand heading.
+      invoke(() => document.documentElement.setAttribute('data-framed','website'));
       invoke(() => view.parent.postMessage({type:'claudfather.workspace.ready',version:1}, doc.shell_origin));
       if (browserTransport) { reportForm(view); reportSize(document, view); }
     }

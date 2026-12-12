@@ -517,6 +517,28 @@ It retains a neutral panel through failed reads and retained Launches, offers
 an explicit Check workspace, and opens Rooms and Tasks after a ready session
 and a confirmed team. It has no guided setup or Claude setup controls.
 
+The browser carrier has three frame modes, chosen by the document address; the
+website's publisher serves the view at exactly these and the bare
+`/connected`, and none of them grants anything. `?owner_transport=browser-v1`
+is the setup frame: the guided first-team panel, the one Connect for Open
+workspace, and the Claude part's runs. `&saved_workspace=1` is the saved
+entry above: an explicit Connect, and no runs. `&workspace_page=1` is the
+website's workspace page, and only that exact query selects it: another key, a
+repeated key or another value leaves it off, and beside `saved_workspace=1` the
+saved entry wins. Loading that page is the request to connect, so the view
+sends its bound computer the one Connect the setup frame sends. It has the
+saved entry's neutral panel and parts reads, including on a `setup_only`
+session (the page routes on that answer; such a session still never opens
+Rooms or Tasks), and no guided setup. With a `ready` session a started computer
+shows its parts with no team, and the working form with one. Its Claude part
+asks the page for the link and update runs as the setup frame's does. When the
+page answers the view's own pending Link Claude with `refused` and `other`, it
+cannot run it here: the view hides Link Claude, with no line and no error, and
+reads nothing, until a new connection. In every frame the website embeds (a
+valid document context and a parent window) the document also marks
+`<html data-framed="website">`, under which `workspace.css` hides only the
+view's brand heading; Rooms, Tasks and More stay.
+
 When the answer says `started`, the computer's parts show in the setup host: this
 computer, Claude, bots and, only when the embedding page names it, the helper.
 Each part is one element with `data-part` and `data-state`, a name and one status

@@ -13,7 +13,7 @@ const enrollmentURL = uri(await read('workspace-enrollment.js'));
 const workspaceText = await read('connected-workspace.js');
 const partsURL = new URL('../claudlobby/plane/ui/workspace-parts.js',import.meta.url).href;
 const workspaceURL = uri(workspaceText.replace('"./guided-setup.js"',JSON.stringify(new URL('../claudlobby/plane/ui/guided-setup.js',import.meta.url).href)).replace('"./workspace-parts.js"',JSON.stringify(partsURL)).replace('"./workspace-enrollment.js"',JSON.stringify(enrollmentURL)).replace('"./connected-read-client.js"',JSON.stringify(carrierURL)).replace('"./two-source-read.js"',JSON.stringify(adapterURL)));
-const {createConnectedWorkspace} = await import(workspaceURL);
+const {createConnectedWorkspace, frameMode} = await import(workspaceURL);
 const {createConnectedReadClient, IDLE_CAP} = await import(carrierURL);
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const wi = 'wi_'+'1'.repeat(32), fleetUID='fleet_'+'2'.repeat(32);
@@ -900,7 +900,7 @@ test('setup-only computer stays visible without blocking the other admitted dash
   const host=rail.children[0];
   assert.equal(host.id,'setup-focus');assert.equal(panel.parentNode,host,'setup-only moves the panel into the main area');
   assert.equal(host.hidden,false);assert.equal(rail.dataset.setupFocus,'only','with nothing readable, setup replaces the main area');
-  assert.equal(descendants(panel).find(n=>n.tagName==='H2').textContent,'Finish setting up a.example.test');
+  assert.equal(descendants(panel).find(n=>n.tagName==='H2').textContent,'Boot up your team on a.example.test');
   assert.ok(!help.open,'the sidebar card stays compact');assert.equal(goto.hidden,false);
   assert.match(primary.className,/connection-primary-quiet/,'Go to setup leads; Disconnect is quiet');
   assert.match(card.children[2].textContent,/setup panel/);
@@ -2917,13 +2917,13 @@ function framedPage(ui) {
 }
 // One localStorage per test, restored once after every landing in it closes (t.after runs first-in, first-out).
 const landingStorage=new WeakMap();
-function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,savedEntry,connector,before,dependencies}={}) {
+function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,mode,connector,before,dependencies}={}) {
   if(!landingStorage.has(t)){const restore=stubLocalStorage();landingStorage.set(t,[]);t.after(()=>{for(const close of landingStorage.get(t))close();restore();});}
   const h=harness({references,connector,dependencies}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
   if(metadata)h.metadata=metadata;
   before?.(h); // runs before the view mounts, so before its first account check
   if(browser)h.api.dispose();
-  const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,savedEntry}):h.api;
+  const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,mode}):h.api;
   landingStorage.get(t).push(()=>workspace.dispose()); // the guide keeps its saved setup in localStorage, as in a browser
   workspace.mountSessionControls({document:h.ui.document,element:h.ui.get('owner-session'),onConnectionAttention:event=>attention.push(event)});
   const cards=()=>h.ui.get('owner-session').children.filter(e=>e.className==='connection-card');
@@ -2964,7 +2964,7 @@ test('opened from the website\'s setup, the view connects its bound computer its
   assert.equal(l.frame.page.attributes['data-workspace-view'],'setup','workspace.css shows only the setup panel under this marker');
   assert.equal(l.host.hidden,false);assert.equal(l.rail.dataset.setupFocus,'only');assert.equal(l.status().hidden,true);
   assert.equal(l.panel(),panel,'the same panel continues the setup');
-  assert.equal(panel.children.find(n=>n.tagName==='H2').textContent,'Finish setting up a.example.test');
+  assert.equal(panel.children.find(n=>n.tagName==='H2').textContent,'Boot up your team on a.example.test');
   assert.deepEqual(stepShape(panel).map(row=>row.slice(0,2)),[['connect','done'],['approve','done'],['signin','current'],['goal','upcoming'],['launch','upcoming']]);
   assert.ok(descendants(stepsOf(panel)[0]).some(n=>n.textContent==='Connected'&&visible(n)),'the Connect step shows Connected');
   assert.ok(!descendants(stepsOf(panel)[0]).some(n=>n.textContent==='Connect to see what is set up on this computer.'&&visible(n)));
@@ -4228,8 +4228,8 @@ const setupMarker=l=>l.frame.page.attributes['data-workspace-view'];
 const formsPosted=l=>l.frame.posts.filter(([message])=>message.type==='claudfather.workspace.form').map(([message])=>message.form);
 // Connect on a bridged page whose computer is already started; answer: its parts read.
 // Opened from the website's setup: the view's own Connect (for Open workspace) reaches a ready computer.
-async function workingPage(t,{teams=1,answer}={}) {
-  const l=landing(t);
+async function workingPage(t,{teams=1,answer,...options}={}) {
+  const l=landing(t,options);
   l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/setup/state',answer||(()=>reply(200,partsAnswer({teams}))));
   await l.workspace.checkAccount();await flush();
   return {l,parts:()=>partsOf(l.host)};
@@ -5105,9 +5105,9 @@ const runRequests=l=>l.frame.posts.filter(([message])=>message.type==='claudfath
 const runEnded=(changes={})=>({type:'claudfather.workspace.run-ended',version:1,run:'link',outcome:'approved',reason:null,...changes});
 const deliver=(l,data,over={})=>l.frame.view.listeners.get('message')({source:l.frame.view.parent,origin:SHELL,data,...over});
 // A bridged page whose parts read answers whatever `holder.answer` says when it is read.
-async function claudePage(t,answer) {
+async function claudePage(t,answer,options={}) {
   const holder={answer};
-  const w=await workingPage(t,{teams:0,answer:()=>reply(200,holder.answer)});
+  const w=await workingPage(t,{teams:0,answer:()=>reply(200,holder.answer),...options});
   return {...w,holder,l:w.l};
 }
 const signinAnswerFor=holder=>init=>{const body=JSON.parse(init.body);
@@ -5697,7 +5697,7 @@ test('linked wins over an ended sign-in',async t=>{
   assert.equal(claudeLine(live.l).textContent,claudeSentences.saved);assert.equal(live.l.h.calls.filter(c=>c.url.endsWith('/setup/signin-status')).length,0,'no sign-in step for a linked computer');
 });
 test('a saved workspace stays neutral through Connect and a pending parts read',async t=>{
-  const l=landing(t,{savedEntry:true});await l.workspace.checkAccount();await flush();
+  const l=landing(t,{mode:'saved'});await l.workspace.checkAccount();await flush();
   const endpoint=landingRefs[0].endpoint_origin+'/api/owner/connected/';
   const challenge=deferred(),parts=deferred();
   l.h.overrides.set(endpoint+'challenge',()=>challenge.promise);
@@ -5725,7 +5725,7 @@ test('a saved workspace stays neutral through Connect and a pending parts read',
 
 test('a saved workspace sends nothing to its computer until Connect is chosen, even once the carrier binds it',async t=>{
   for(const bound of [landingRefs[0].reference_id,null]){
-    const l=landing(t,{savedEntry:true,bound});await l.workspace.checkAccount();await flush();
+    const l=landing(t,{mode:'saved',bound});await l.workspace.checkAccount();await flush();
     if(bound===null){l.carrier.bind(landingRefs[0].reference_id);await flush();}
     await l.workspace.checkAccount();l.h.timer(30000);await flush();
     assert.deepEqual(l.mutations(),[],'a plain reopen keeps its explicit Connect');
@@ -5740,7 +5740,7 @@ test('saved workspace shows recovery for a refusal, lost answer, or setup-only s
     [()=>{throw new Error('lost');},/Couldn’t confirm a connection/,'Connect',0],
     [setupOnlyIssue,/Couldn’t confirm the workspace/,'Check workspace',1],
   ]){
-    const l=landing(t,{savedEntry:true});await l.workspace.checkAccount();await flush();
+    const l=landing(t,{mode:'saved'});await l.workspace.checkAccount();await flush();
     const endpoint=landingRefs[0].endpoint_origin+'/api/owner/connected/';
     l.h.overrides.set(endpoint+'issue',replyIssue);
     l.h.overrides.set(endpoint+'setup/state',()=>reply(403,{state:'denied'}));
@@ -5762,7 +5762,7 @@ test('saved workspace shows recovery for a refusal, lost answer, or setup-only s
   }
 });
 test('a saved workspace checks a held Launch without following it, then opens when the same computer reports a team',async t=>{
-  const l=landing(t,{savedEntry:true});await l.workspace.checkAccount();await flush();
+  const l=landing(t,{mode:'saved'});await l.workspace.checkAccount();await flush();
   const endpoint=landingRefs[0].endpoint_origin+'/api/owner/connected/';
   const provider={state:'not_linked',link:'available',signin:signinPartOf({phase:'waiting',attempt_id:id(32),state:'waiting'})};
   let answer=partsAnswer({teams:1,team:{state:'launch_unfinished'},provider});
@@ -5779,11 +5779,11 @@ test('a saved workspace checks a held Launch without following it, then opens wh
   assert.equal(descendants(parts).some(n=>n.tagName==='BUTTON'&&visible(n)),false);
   assert.deepEqual(l.mutations().filter(call=>call.url.includes('/setup/')).map(call=>call.url),[endpoint+'setup/state',endpoint+'setup/state']);
 });
-test('before Connect no first-team heading',async t=>{
+test('before Connect no first-team heading; the panel has no eyebrow',async t=>{
   const l=landing(t);offlineAtOpen(l);await l.workspace.checkAccount();await flush();
   const panel=l.panel(),heading=panel.children.find(n=>n.tagName==='H2');
   assert.equal(heading.textContent,'a.example.test');
-  const eyebrow=panel.children.find(n=>/setup-focus-eyebrow/.test(n.className));assert.equal(visible(eyebrow),false);
+  assert.deepEqual(panel.children.map(n=>n.tagName),['H2','DIV'],'no "First-team setup" eyebrow above the heading');
   const texts=l.shownText();
   assert.ok(texts.includes('Connect this computer')&&texts.includes('Connect to see what is set up on this computer.'));
   assert.ok(texts.every(text=>!/first-team|finish setting up|launch/i.test(text)),texts.join(' | '));
@@ -5791,7 +5791,8 @@ test('before Connect no first-team heading',async t=>{
   l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/issue',setupOnlyIssue);
   l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/setup/context',()=>reply(200,landingContext));
   descendants(stepsOf(panel)[0]).find(n=>n.tagName==='BUTTON').click();await flush();
-  assert.equal(heading.textContent,'Finish setting up a.example.test');assert.equal(visible(eyebrow),true);
+  assert.equal(heading.textContent,'Boot up your team on a.example.test');
+  assert.ok(descendants(panel).every(n=>n.textContent!=='First-team setup'));
 });
 test('a stored tick is not drawn before confirmation, and is cleared on no team',async()=>{
   const kept=[['test',JSON.stringify({version:2,pending:landingBinding,conflicts:[],legacy:[]})],['test:launch',JSON.stringify(landingBinding)]];
@@ -6483,4 +6484,83 @@ test('a 256 KiB starter instructions answer on a slow link (400 ms each round tr
   h.send('end',{id:request.id});
   assert.deepEqual(await reading,body);
   assert.ok(clock<wait.delay,`${clock} ms of round trips`);assert.equal(wait.live,false,'the wait ended with the answer');
+});
+
+// The website's frame (C1): the page above names the product, so the view's brand heading goes and its views stay.
+test('the brand heading is hidden only in the website\'s frame',async t=>{
+  const l=landing(t);
+  assert.equal(l.frame.page.attributes['data-framed'],'website');
+  const css=(await read('workspace.css')).replace(/\/\*[\s\S]*?\*\//g,'');
+  assert.deepEqual([...css.matchAll(/([^{}]*data-framed[^{}]*)\{([^{}]*)\}/g)].map(([,selector,body])=>[selector.trim(),body.trim()]),
+    [[':root[data-framed="website"] .plane-workspace > header > h1','display:none;']],'only the brand heading, never Rooms, Tasks or More');
+  const html=await read('index.html');
+  assert.match(html,/<header>\s*<h1>Claudfather<\/h1>\s*<nav id="view-nav"/);
+  for(const [name,framed] of [['opened straight from the computer',false],['an invalid document',true]]){
+    const h=harness({count:1,...(framed?{dependencies:{documentContext:null}}:{})});
+    const page={attributes:{},setAttribute(k,v){this.attributes[k]=v;}},view={postMessage:()=>{}};
+    view.parent=framed?{postMessage:()=>{}}:view;
+    h.ui.document.documentElement=page;h.ui.document.defaultView=view;
+    h.mount();
+    assert.equal(page.attributes['data-framed'],undefined,name);h.api.dispose();
+  }
+});
+
+// The workspace page (C2): the website's /workspace frames the view at /connected?owner_transport=browser-v1&workspace_page=1.
+test('only the exact workspace page address selects it; the saved return reads as before',()=>{
+  assert.equal(frameMode('?owner_transport=browser-v1&workspace_page=1'),'workspace');
+  assert.equal(frameMode('?workspace_page=1&owner_transport=browser-v1'),'workspace');
+  assert.equal(frameMode('?owner_transport=browser-v1&saved_workspace=1'),'saved');
+  assert.equal(frameMode('?owner_transport=browser-v1'),'setup');
+  assert.equal(frameMode(''),'setup');
+  for(const search of ['?owner_transport=browser-v1&workspace_page=1&extra=1','?owner_transport=browser-v1&workspace_page=1&workspace_page=1',
+    '?owner_transport=browser-v1&owner_transport=browser-v1&workspace_page=1','?owner_transport=browser-v1&workspace_page=0',
+    '?owner_transport=browser-v1&workspace_page=true','?owner_transport=browser-v2&workspace_page=1','?workspace_page=1',
+    '?owner_transport=browser-v1%2Cworkspace_page%2C1'])
+    assert.equal(frameMode(search),'setup',search);
+  assert.equal(frameMode('?owner_transport=browser-v1&saved_workspace=1&workspace_page=1'),'saved',
+    'combined with the saved return it is the saved return');
+});
+test('the workspace page connects on open, reads parts on a setup-only session and has no guided setup',async t=>{
+  const l=landing(t,{mode:'workspace'});
+  l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/issue',setupOnlyIssue);
+  l.h.overrides.set(setupURL+'state',()=>reply(200,partsAnswer({computer:'not_started',team:{state:'approved'}})));
+  assert.deepEqual(l.mutations(),[],'nothing is sent before the account check admits the computer');
+  await l.workspace.checkAccount();await flush();
+  assert.deepEqual(mutationNames(l),['challenge','issue','state'],'one Connect for the page load, then the parts read the page routes on');
+  assert.equal(setupMarker(l),'setup');
+  assert.deepEqual(stepsOf(l.panel()),[],'no first-team steps');
+  assert.equal(l.panel().children.find(n=>n.tagName==='H2').textContent,'a.example.test');
+  assert.ok(l.shownText().includes('This computer currently allows setup access only.'),l.shownText().join(' | '));
+  assert.ok(l.shownText().every(line=>!/first.team|Finish setting|Boot up|Approve setup|Launch/i.test(line)),l.shownText().join(' | '));
+});
+test('on the workspace page a started computer with no team offers Link Claude, which asks the page',async t=>{
+  const {l}=await claudePage(t,linkAnswer(),{mode:'workspace'});
+  assert.equal(setupMarker(l),'setup');assert.equal(partsOf(l.host).hidden,false);assert.equal(l.panel(),undefined);
+  assert.deepEqual(claudeButtons(l),['Link Claude']);assert.equal(claudeLine(l).hidden,true,'not "Link Claude from the page where you added this computer."');
+  claudeButton(l,'Link Claude').click();await flush();
+  assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'link'},SHELL]]);
+  assert.equal(claudeLine(l).textContent,claudeSentences.waiting);
+});
+test('on the workspace page a started computer with a team opens the working form',async t=>{
+  const w=await workingPage(t,{mode:'workspace'}),{l}=w;
+  assert.equal(setupMarker(l),undefined);assert.equal(l.rail.dataset.setupFocus,'shared');
+  assert.equal(w.parts().hidden,false);assert.equal(l.panel(),undefined);
+});
+test('the workspace page hides Link Claude, with no error, when the page answers refused (other); the setup frame keeps it',async t=>{
+  for(const [mode,reason] of [['workspace','other'],['workspace','busy'],['setup','other']]){
+    const name=mode+', '+reason,workspacePage=mode==='workspace';
+    const {l}=await claudePage(t,linkAnswer(),{mode});
+    claudeButton(l,'Link Claude').click();await flush();
+    const reads=stateCalls(l.h).length;
+    deliver(l,runEnded({outcome:'refused',reason}));await flush();
+    if(workspacePage&&reason==='other'){
+      assert.deepEqual(claudeButtons(l),[],name+': not available here');
+      assert.equal(claudeBox(l).hidden,true,name+': no line and no error');
+      assert.equal(stateCalls(l.h).length,reads,name+': nothing ran, so nothing is read again');
+      assert.equal(runRequests(l).length,1);
+    } else {
+      assert.deepEqual(claudeButtons(l),['Link Claude'],name+': as today');
+      assert.equal(stateCalls(l.h).length,reads+1,name);
+    }
+  }
 });

@@ -1,6 +1,6 @@
 // The parts view: one row for each part of a started computer, from the parts read (setup-state).
 // It reads over a connection the person already made. Its one working control is the Claude part's: Link Claude
-// asks the setup page (never this view) to run the permission card, and the sign-in that follows is claude-signin.js.
+// asks the embedding page (never this view) to run the permission card, and the sign-in that follows is claude-signin.js.
 // Every sentence a person reads here is the owner's approved wording (2026-11-23). The Claude part's own sentences
 // (CLAUDE_TEXT and claude-signin.js's link endings) are final as of 2026-11-26: the owner delegated their words.
 import { createClaudeSignin, SIGNIN_PROGRESS, linkEnding, LINK_ENDING_BUTTONS, LINK_CLOSING } from "./claude-signin.js";
@@ -82,13 +82,18 @@ function answer(value) {
 // follows it, shared by every request made meanwhile. A refusal, a lost answer or a computer whose core has no parts read leaves
 // started() false, so the view shows exactly what it showed before this read existed; once an answer is shown for this
 // connection, such a refresh keeps it, so one failed read never takes the view away.
-// The Claude part (section "The Claude part" of the plan): onSetupPage is true on the setup page's own frame (the
-// browser carrier), the only place Link Claude can be asked. request(run) asks that page, with run 'link' or 'update',
-// and says whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
+// The Claude part (section "The Claude part" of the plan). mode: the browser carrier's frame mode ('setup', 'saved' or
+// 'workspace', connected-workspace.js frameMode), null for a view opened straight from the computer. The setup frame and
+// the workspace page can run what the view asks (pageRuns), the only places Link Claude can be asked. request(run) asks
+// that page, with run 'link' or 'update', and says whether it was sent; the view only ever calls it from a press.
+// runEnded(message) takes the page's answer.
 export function createWorkspaceParts({client, name, names = null, key, hold = () => false, onChange = () => {},
-  onSetupPage = false, savedEntry = false, request = () => false, now = () => Date.now()/1000, visible = () => true,
+  mode = null, request = () => false, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
+  // The saved return never acts on setup; it and the workspace page also read parts on a setup-only session (the page
+  // routes on the answer).
+  const pageRuns = mode === 'setup' || mode === 'workspace', savedEntry = mode === 'saved', workspacePage = mode === 'workspace';
   let current = null, readFor = null, reading = null, disposed = false, mount = null, last = client.snapshot();
   // The starter team (team-chart.js), under the Bots row while the computer has no team; made with the view.
   let chart = null;
@@ -101,11 +106,12 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   // with no storage: the parts read is its memory. busy/busyOp: one sign-in call at a time. notice: 'refused' (a status
   // check refused on a view that did not run the link) or 'closing' (a begin on the setup page that never reached the
   // computer), each cleared when the read's sign-in changes. noOffer: the page answered "Go to the update" with no
-  // offer to show; cleared by a read with a link marker and by a new connection.
-  let noOffer = false, waiting = false, stopShown = false, stopTimer = null, settling = 0, sg = null, busy = false, busyOp = null,
+  // offer to show; cleared by a read with a link marker and by a new connection. linkNotHere: the workspace page answered
+  // this view's Link Claude at once with refused (other), so it cannot run it: Link Claude is hidden, with no error,
+  // until a new connection.
+  let linkNotHere = false, noOffer = false, waiting = false, stopShown = false, stopTimer = null, settling = 0, sg = null, busy = false, busyOp = null,
     epochs = 0, notice = null, noticeFor = null;
-  // A saved browser entry can read parts on a setup-only session but never acts on setup.
-  const acceptsParts = state => state === 'ready' || savedEntry && state === 'setup_only';
+  const acceptsParts = state => state === 'ready' || (savedEntry || workspacePage) && state === 'setup_only';
   const ready = () => {
     const state = client.snapshot();
     return !state.readOnly && acceptsParts(state.state);
@@ -125,7 +131,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       || passing(before.state) && state.state === 'ready' && (state.read_profile?.host_uid ?? null) === current?.host;
     if (current && renewal && current.epoch === before.epoch) { current = {...current, epoch:state.epoch}; readFor = state.epoch; }
     else {
-      if (state.epoch !== before.epoch) noOffer = false; // a new connection: the page is asked again
+      if (state.epoch !== before.epoch) noOffer = linkNotHere = false; // a new connection: the page is asked again
       if (current && (current.epoch !== state.epoch || !acceptsParts(state.state))) { current = null; dropSignin(); }
     }
     if (!state.readOnly && acceptsParts(state.state) && readFor !== state.epoch) void read();
@@ -222,7 +228,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       const restored = operation === 'signin-retry' ? g.module.restoreRetry(error) : '';
       if (!disposed && !g.dead) {
         if (g.answered || restored) g.module.failed(operation, error, restored, g.epoch);
-        else if (onSetupPage && (operation === 'signin-begin' && (refusal(error) || error?.code === 'signin_not_started')
+        else if (pageRuns && (operation === 'signin-begin' && (refusal(error) || error?.code === 'signin_not_started')
           || g.lost && refusal(error))) {
           // This page ran the link and began the sign-in itself, and that begin never reached the computer: the computer
           // refused it, this browser never sent it, or the computer refused a later call for the attempt of a begin whose
@@ -232,7 +238,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
         }
         // A lost or failed answer on the page that ran the link (a begin that may in fact have started, or a check) is
         // an ordinary failure: the step keeps its attempt and offers Check sign-in progress.
-        else if (onSetupPage) { if (operation === 'signin-begin') g.lost = true; g.module.failed(operation, error, restored, g.epoch); }
+        else if (pageRuns) { if (operation === 'signin-begin') g.lost = true; g.module.failed(operation, error, restored, g.epoch); }
         // Off the setup page, the computer's refusal of a call this view never ran the link for, or a Try again this
         // browser never sent, sends the person back to the setup page: nothing started here. A lost or failed answer
         // proves nothing: the step keeps its attempt and offers Check sign-in progress, as once any call has been answered.
@@ -272,6 +278,10 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       if (message.outcome !== 'refused') return false;
       noOffer = true; onChange(); return true;
     }
+    // The workspace page cannot run it (plan 17's condition on that page): nothing ran, so nothing is read again.
+    if (workspacePage && waiting && message.outcome === 'refused' && message.reason === 'other') {
+      wait(false); linkNotHere = true; onChange(); return true;
+    }
     // An approval this view waited for keeps its waiting line with no button until that read answers, so Link Claude never
     // flashes back between an approval and its begin. Any other answer, or one this view never waited for, settles nothing.
     const expecting = waiting, settle = expecting && message.outcome === 'approved';
@@ -289,8 +299,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     }
     return true;
   }
+  const canLink = () => pageRuns && !linkNotHere;
   function pressLink() {
-    if (!onSetupPage || busy || waiting || settling) return; // a second press of a double-click asks nothing more
+    if (!canLink() || busy || waiting || settling) return; // a second press of a double-click asks nothing more
     notice = null;
     if (request('link') === true) { wait(true); onChange(); }
   }
@@ -367,7 +378,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // whose read says.
     const unconfirmed = state === 'unknown' && m.reason() === 'child_quiet_unproven';
     const ending = linkEnding({state, reason:m.reason(), code_sent:m.flags().sent, retryable:m.retryable(), unconfirmed});
-    return {line:ending.line, button:ending.button === 'link' && !onSetupPage ? null : ending.button};
+    return {line:ending.line, button:ending.button === 'link' && !canLink() ? null : ending.button};
   }
   function claudeView() {
     const c = current, signin = c.signin;
@@ -375,7 +386,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     const waitingView = {line:CLAUDE_TEXT.waiting, button:stopShown ? 'stop' : null};
     if (c.provider === 'linked' || sg?.module.state() === 'connected') return {line:CLAUDE_TEXT.saved};       // linked wins over any sign-in
     if (savedEntry) return c.link === 'not_here' ? {} : {line:CLAUDE_TEXT.elsewhere};
-    if (notice === 'closing') return {line:LINK_CLOSING, button:onSetupPage ? 'link' : null};
+    if (notice === 'closing') return {line:LINK_CLOSING, button:canLink() ? 'link' : null};
     if (signin && signin.phase !== 'ended') {
       const done = endedView();
       if (done) return done;
@@ -388,11 +399,12 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       return endedView() ?? {step:true};
     if (signin) {
       const ending = linkEnding(signin), button = ending.button;
-      return {line:ending.line, button:button === 'link' && !onSetupPage ? null : button};
+      return {line:ending.line, button:button === 'link' && !canLink() ? null : button};
     }
     if (c.link === 'not_here') return {};                                // a nine-card computer links Claude in its own road
-    if (c.link === null) return onSetupPage ? (noOffer ? {line:CLAUDE_TEXT.update} : {line:CLAUDE_TEXT.update, button:'update'}) : {line:CLAUDE_TEXT.elsewhere};
-    if (!onSetupPage) return {line:CLAUDE_TEXT.elsewhere};
+    if (c.link === null) return pageRuns ? (noOffer ? {line:CLAUDE_TEXT.update} : {line:CLAUDE_TEXT.update, button:'update'}) : {line:CLAUDE_TEXT.elsewhere};
+    if (!pageRuns) return {line:CLAUDE_TEXT.elsewhere};
+    if (linkNotHere) return {};
     return waiting || settling ? waitingView : {button:'link'};
   }
   function renderClaude() {

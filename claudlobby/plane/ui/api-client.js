@@ -1,5 +1,5 @@
 // The same renderer consumes either native host reads or an admitted workspace.
-import { createConnectedWorkspace, MAX_WORKSPACE_CONTEXT_BYTES } from "./connected-workspace.js";
+import { createConnectedWorkspace, frameMode, MAX_WORKSPACE_CONTEXT_BYTES } from "./connected-workspace.js";
 import { createBrowserOwnerTransport } from "./browser-owner-transport.js";
 
 const contextElement = globalThis.document?.getElementById('workspace-document-context');
@@ -14,8 +14,7 @@ const query = new URLSearchParams(globalThis.location?.search || '');
 const selection = query.getAll('owner_transport');
 const browser = selection.length ? createBrowserOwnerTransport({documentContext:context,selection}) : null;
 const connected = contextElement || browser ? createConnectedWorkspace({documentContext:context,
-  ...(browser ? {fetch:browser.fetch,onRetire:browser.dispose,
-    savedEntry:query.getAll('saved_workspace').join(',') === '1'} : {})}) : null;
+  ...(browser ? {fetch:browser.fetch,onRetire:browser.dispose,mode:frameMode(query)} : {})}) : null;
 export const readOnlyWorkspaceEntry = connected?.readOnlyWorkspaceEntry === true;
 export const mountSessionControls = connected?.mountSessionControls;
 export const dispose = connected?.dispose;
