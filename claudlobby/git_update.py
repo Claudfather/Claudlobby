@@ -78,9 +78,10 @@ def _sync(path: Path) -> None:
         os.close(fd)
 
 
-def _write(path: Path, content: bytes, temporary: Path | None = None) -> None:
-    """Atomically: a temporary file beside `path`, synced, then renamed. A caller that must find one
-    left by a hard stop names it (`temporary`), and it is created only if it does not exist."""
+def _write(path: Path, content: bytes, temporary: Path | None = None, *, replace: bool = True) -> None:
+    """Atomically: a temporary file beside `path`, synced, then renamed over it, or with `replace=False`
+    linked into an empty place (FileExistsError when one is there). A caller that must find one left by
+    a hard stop names it (`temporary`), and it is created only if it does not exist."""
     if temporary is None:
         fd, name = tempfile.mkstemp(prefix=".update-", dir=path.parent)
         temporary = Path(name)
@@ -91,7 +92,7 @@ def _write(path: Path, content: bytes, temporary: Path | None = None) -> None:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        (os.replace if replace else os.link)(temporary, path)
         _sync(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
@@ -1711,7 +1712,7 @@ def unfinalized_addition(record):
 
 
 def _addition_temporary(path, request_id):
-    """Where a team start writes a team file before renaming it into place: hidden, so no render reads it."""
+    """Where a team start writes a team file before linking it into place: hidden, so no render reads it."""
     return path.with_name(f".{path.name}.{request_id}")
 
 
@@ -1750,22 +1751,37 @@ def _clear_team_file(path, digest, request_id):
     return aside
 
 
-def clear_unfinalized_addition(store):
+def _discard_candidate_checkout(store, record):
+    """An unfinalized addition's own checkout, which nothing consented to: removed by force, since a
+    hard stop may have left it part made. One Git cannot remove stays under this request id, which
+    nothing reuses."""
+    source = _plain(store.work / ("candidate-" + record["request_id"]))
+    if record["candidate_source"] != str(source):
+        raise UpdateError("candidate cleanup ownership differs; files retained")
+    if source.exists():
+        _git(store.installation, "worktree", "remove", "--force", str(source), check=False)
+
+
+def clear_unfinalized_addition(store, *, admitted=False):
     """Under the held lock, clear an addition that stopped before its consent was frozen; returns the
     record that stands (None once one is cleared).
 
     A team file that no committed configuration lists fails every render, so each entry that prepares
-    an update runs this first. Each step is safe to run again and the record goes last, so an
-    interrupted clearing finishes at the next entry. A finalized addition is never cleared: like a
-    prepared first team, only its team start dispatches it, by its request id.
+    an update runs this first. There is something to clear only after the current application's
+    operator gate admits the caller (``admitted``: it already has), so a refused caller clears nothing.
+    Each step is safe to run again and the record goes last, so an interrupted clearing finishes at
+    the next entry. A team start whose request id no longer names the record was cleared; its own row
+    is its caller's. A finalized addition is never cleared (see ``_prepare_update_locked``).
     """
     store._assert_locked()
     record = store.load()
     if not unfinalized_addition(record):
         return record
+    if not admitted:
+        _authorize_operator(store)
     record = _retire_candidate_render(store, record)
     if record.get("candidate_source") is not None:
-        _remove_candidate_checkout(store, record)
+        _discard_candidate_checkout(store, record)
     kept = []
     for name, digest in record["addition_scope"]["manifests"].items():
         aside = _clear_team_file(Path(name), digest, record["request_id"])
@@ -1779,9 +1795,10 @@ def clear_unfinalized_addition(store):
 
 
 def _clear_quietly(store):
-    """Clearing after a refused or interrupted start; anything it cannot finish, the next entry finishes."""
+    """Clearing after a refused or interrupted start the gate admitted; anything it cannot finish, the
+    next entry finishes."""
     try:
-        clear_unfinalized_addition(store)
+        clear_unfinalized_addition(store, admitted=True)
     except Exception:
         pass
 
@@ -1831,6 +1848,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         # Launch dispatches it, and a Launch never resolves a prepared remote.
         raise NotContinuable(f"update request {record['request_id']} is a team preparation that was never "
                              "dispatched; only its Launch dispatches it")
+    # A plain `continue` goes on with a finalized, undispatched first team or addition and dispatches it.
+    # Only an approved team start finalizes an addition, after its render matched its plan, so this
+    # dispatches only what the person approved.
     if pending and record["phase"] != "prepare" and record.get("job_support") is not None:
         jobs, independent, adapter = _retained_job(store)
         _authorize_retained_operator(store, adapter)
@@ -1888,9 +1908,11 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
     return _run_dispatched(installation, dispatch, dispatched_request_id)
 
 
-def _check_addition(store, inputs):
+def _check_addition(store, settings):
     """The unfinalized render against the plan: the installed revision, exactly the approved team
-    files, and each input the plan read. Any difference raises AdditionLapsed."""
+    files, and the host settings file every render reads (``host_override_path``), whose sha256 the
+    plan read (None for absent). Any difference raises AdditionLapsed."""
+    from .config import host_override_path
     from .config_plan import read_rendered
     record = store.load()
     rendered = read_rendered(store.root, record["candidate_render"])
@@ -1898,29 +1920,28 @@ def _check_addition(store, inputs):
               for item in rendered.effects.get("fleet_sources", {}).values()}
     if rendered.revision != record["target"] or frozen != record["addition_scope"]["manifests"]:
         raise AdditionLapsed("the team's render differs from its plan; nothing was started")
-    for path, digest in inputs.items():
-        node = rendered.inputs.get(str(path), {}).get("state", {}).get("node", {})
-        while node.get("kind") == "symlink":
-            node = node.get("content", {})
-        seen = {"file": node.get("sha256"), "absent": "absent"}.get(node.get("kind"))
-        if seen != (digest or "absent"):
-            raise AdditionLapsed("a setting the plan read has changed; nothing was started")
+    node = rendered.inputs.get(str(host_override_path()), {}).get("state", {}).get("node", {})
+    while node.get("kind") == "symlink":
+        node = node.get("content", {})
+    if {"file": node.get("sha256"), "absent": "absent"}.get(node.get("kind")) != (settings or "absent"):
+        raise AdditionLapsed("a setting the plan read has changed; nothing was started")
 
 
-def start_addition(installation, *, files, previous_config, inputs, recorded=None):
+def start_addition(installation, *, files, previous_config, settings, recorded=None):
     """Add the first team to a computer started with no team, record first, checked against its plan.
 
     ``files`` maps each new team's exact absolute ``fleet.yaml`` path to the exact bytes the person
     approved; ``previous_config`` is the committed configuration's fingerprint the plan was made on;
-    ``inputs`` maps other files the plan read (the settings file) to their sha256, None for absent.
-    The plan binds these inputs, not a render: a render needs the team file in place, and two
-    renders of the same inputs differ by the time each composes.
+    ``settings`` is the sha256 of the host settings file the plan read, None for absent, which the
+    render's own read must match. The plan binds these inputs, not a render: a render needs the team
+    file in place, and two renders of the same inputs differ by the time each composes.
 
-    The record exists before any team file, and ``recorded(record)`` lets the caller keep its own
-    record of the start keyed on its request id. A difference from the plan, or any stop before the
-    prepare stage finalizes, leaves an unfinalized addition, which is cleared at once or by the next
-    entry that prepares an update. A finalized one is dispatched by its team start, by its request id
-    (``apply_or_continue(expected_request_id=...)``, as a Launch dispatches a prepared first team).
+    The operator gate admits the caller before anything, clearing included. The record exists before
+    any team file, and ``recorded(record)`` lets the caller keep its own record of the start keyed on
+    its request id. A team file is only ever linked into an empty place. A difference from the plan,
+    or any stop before the prepare stage finalizes, leaves an unfinalized addition, which is cleared
+    at once or by the next entry that prepares an update. A finalized one is dispatched by its request
+    id (``apply_or_continue(expected_request_id=...)``, as a Launch dispatches a prepared first team).
     Returns ``{"update", "job"}``.
     """
     from .active_config import read_current_config
@@ -1929,7 +1950,8 @@ def start_addition(installation, *, files, previous_config, inputs, recorded=Non
         raise UpdateError("an addition requires the exact bytes of each team file")
     scope = _addition_scope({"manifests": {path: _digest(content) for path, content in files.items()}})
     with UpdateStore(installation) as store:
-        record = clear_unfinalized_addition(store)
+        authorized = _authorize_operator(store)
+        record = clear_unfinalized_addition(store, admitted=True)
         if record is not None and (record["phase"] != "done" or record.get("health_errors")):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
         current = read_current_config(store.root, installation=installation)
@@ -1940,7 +1962,6 @@ def start_addition(installation, *, files, previous_config, inputs, recorded=Non
             raise AdditionLapsed("this computer's configuration changed since the plan; nothing was started")
         if any(os.path.lexists(path) for path in files):
             raise UpdateError("a team file the addition would write already exists; nothing was changed")
-        authorized = _authorize_operator(store)
         if record is not None:
             _application_stage(store, "retire-render")
         store.prepare_target(_head(installation), request_id=str(uuid.uuid4()), addition_scope=scope)
@@ -1951,15 +1972,15 @@ def start_addition(installation, *, files, previous_config, inputs, recorded=Non
             for path, content in files.items():
                 _write_team_file(Path(path), content, record["request_id"])
             prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
-            _check_addition(store, inputs)
+            _check_addition(store, settings)
+            prepare_application_operation(store, install_directory=Path(authorized["directory"]),
+                                          interpreter=Path(authorized["interpreter"]))
+            record = store.load()
+            if record["phase"] != "quiesce" or not record.get("finalized", True):
+                raise UpdateError("the addition did not finalize; nothing was started")
         except BaseException:
-            _clear_quietly(store)
+            _clear_quietly(store)  # only an unfinalized addition is ever cleared
             raise
-        prepare_application_operation(store, install_directory=Path(authorized["directory"]),
-                                      interpreter=Path(authorized["interpreter"]))
-        record = store.load()
-        if record["phase"] != "quiesce" or not record.get("finalized", True):
-            raise UpdateError("the addition did not finalize; its team start continues it by its request id")
         observed, dispatch = _dispatch_locked(store, record)
         if dispatch is None:
             return {"update": store.load(), "job": observed}
@@ -1967,12 +1988,17 @@ def start_addition(installation, *, files, previous_config, inputs, recorded=Non
 
 
 def _write_team_file(path, content, request_id):
-    """One team file, atomically, through a hidden temporary file that clearing can find after a stop."""
+    """One team file, through a hidden temporary file that clearing can find after a stop, linked into
+    an empty place: never over a file already there. One that appeared since the check stops the
+    start, and clearing keeps it aside unless its bytes are the approved ones."""
     for directory in (path.parent.parent, path.parent):
         if directory.is_symlink() or os.path.lexists(directory) and not directory.is_dir():
             raise UpdateError("a team file's directory is redirected; nothing was started")
         directory.mkdir(exist_ok=True)
-    _write(path, content, _addition_temporary(path, request_id))
+    try:
+        _write(path, content, _addition_temporary(path, request_id), replace=False)
+    except FileExistsError:
+        raise UpdateError("a team file appeared where the addition writes; nothing was started") from None
 
 
 def _dispatch_locked(store, record):

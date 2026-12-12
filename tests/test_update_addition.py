@@ -46,12 +46,13 @@ def _team(case, goal=GOAL):
 
 
 def _settings(case):
-    return {str(case.settings): updater._digest(case.settings.read_bytes()) if case.settings.exists() else None}
+    """The plan's digest of the host settings file, None while it is absent."""
+    return updater._digest(case.settings.read_bytes()) if case.settings.exists() else None
 
 
 def _start(case, files=None, **kwargs):
     kwargs.setdefault("previous_config", read_current_config(case.root, installation=case.installation)["fingerprint"])
-    kwargs.setdefault("inputs", _settings(case))
+    kwargs.setdefault("settings", _settings(case))
     return updater.start_addition(case.installation, files=files or _team(case), **kwargs)
 
 
@@ -98,7 +99,7 @@ def _boots_again(case):
 
 
 def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
-    """C1.1's proof: from a process holding the reader lease, the addition's order, then every stage to DONE."""
+    """From a process holding the reader lease: the record before the team file, then every stage to DONE."""
     from claudlobby.installation import _runtime_lock
     case = _computer(tmp_path, monkeypatch, owner="on")
     before = read_current_config(case.root, installation=case.installation)
@@ -171,10 +172,10 @@ def test_a_start_whose_plan_lapsed_starts_nothing(tmp_path, monkeypatch, capsys)
     with pytest.raises(AdditionLapsed, match="configuration changed"):
         _start(case, previous_config="0" * 64)
     assert read_update(case.installation) == finished and _local(case) == []
-    # A setting the plan read is checked against the render, and the addition is cleared. Its record
-    # had replaced the start's finished one, so no operation is left.
+    # The host settings file the render reads itself must be the one the plan read, and the addition
+    # is cleared. Its record had replaced the start's finished one, so no operation is left.
     with pytest.raises(AdditionLapsed, match="setting"):
-        _start(case, inputs={str(case.settings): "0" * 64})
+        _start(case, settings="0" * 64)
     assert read_update(case.installation) is None and _local(case) == []
     assert not (case.root / "state/update-work/render").exists() and len(case.dispatches) == 1
     _updates_again(case)
@@ -198,21 +199,66 @@ def _torn_temporary(path, content, request_id):
     updater._addition_temporary(path, request_id).write_bytes(content[:10])
 
 
-@pytest.mark.parametrize("step", ["recorded", "temporary", "file", "render"])
+def _torn_checkout(store, **kwargs):
+    """The render ran, then its checkout lost a tracked file, as a hard stop mid-checkout leaves one."""
+    _real_render(store, **kwargs)
+    (Path(store.load()["candidate_source"]) / "templates/candidate.txt").unlink()
+
+
+_real_render = updater.prepare_candidate_render
+
+
+@pytest.mark.parametrize("step", ["recorded", "temporary", "file", "render", "torn checkout"])
 def test_a_start_stopped_before_its_consent_is_frozen_is_cleared_by_the_next_entry(tmp_path, monkeypatch, step):
-    """C1.4's kill tests, steps 1 to 4: the record is unfinalized, so any later update entry clears it."""
+    """A start stopped at any point before it finalizes leaves an unfinalized addition, which nothing
+    consented to: a plain `continue` clears it and finds nothing to do, and updates and starts go on."""
     case = _computer(tmp_path, monkeypatch)
     if step == "recorded":
         record = _stopped(case, monkeypatch, recorded=_interrupt)
     elif step == "temporary":
         record = _stopped(case, monkeypatch, "_write_team_file", instead=_torn_temporary)
+    elif step == "torn checkout":
+        record = _stopped(case, monkeypatch, "prepare_candidate_render", instead=_torn_checkout)
     else:
         record = _stopped(case, monkeypatch, {"file": "_write_team_file", "render": "prepare_candidate_render"}[step])
     assert updater.unfinalized_addition(record) and len(case.dispatches) == 1
-    assert bool(record.get("candidate_render")) == (step == "render")
-    if step != "render":
-        _updates_again(case)
-    _boots_again(case)  # after a render, the team start's own entry clears it first
+    assert bool(record.get("candidate_render")) == (step in ("render", "torn checkout"))
+    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _local(case) == [] and len(case.dispatches) == 1
+    assert not (case.root / f"state/update-work/candidate-{record['request_id']}").exists()
+    _updates_again(case)
+    _boots_again(case)
+
+
+def test_a_caller_the_operator_gate_refuses_clears_nothing(tmp_path, monkeypatch):
+    case = _computer(tmp_path, monkeypatch)
+    record = _stopped(case, monkeypatch, "_write_team_file")
+    before = _local(case)
+    with monkeypatch.context() as patch:
+        def refused(*_args, **_kwargs):
+            raise UpdateError("operator context refused")
+        patch.setattr(updater, "_authorize_operator", refused)
+        for entry in (lambda: updater.apply_or_continue(case.installation), lambda: _start(case)):
+            with pytest.raises(UpdateError, match="operator context refused"):
+                entry()
+    assert read_update(case.installation) == record and _local(case) == before
+    assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending" and _local(case) == []
+
+
+def test_a_team_file_that_appears_under_a_start_is_never_overwritten(tmp_path, monkeypatch):
+    case = _computer(tmp_path, monkeypatch)
+    path = case.root / "local/web-app/fleet.yaml"
+    seen = []
+
+    def appears(record):
+        seen.append(record["request_id"])
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"fleet: {name: mine}\n")
+    with pytest.raises(UpdateError, match="appeared"):
+        _start(case, recorded=appears)
+    aside = updater.set_aside_path(path, seen[0])
+    assert not path.exists() and aside.read_bytes() == b"fleet: {name: mine}\n"
+    assert read_update(case.installation) is None
 
 
 def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys):
@@ -229,8 +275,10 @@ def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_delet
     assert read_current_config(case.root, installation=case.installation)["fleets"] == {}
 
 
-def test_a_finalized_start_is_dispatched_only_by_its_request_id(tmp_path, monkeypatch):
-    """C1.4's kill test, step 5: finalized and not dispatched. It is consented, so nothing clears it."""
+@pytest.mark.parametrize("route", ["request id", "plain continue"])
+def test_a_finalized_start_is_dispatched_by_its_request_id_or_a_plain_continue(tmp_path, monkeypatch, route):
+    """A start that stopped after it finalized and before dispatch: only an approved start finalizes,
+    after its render matched its plan, so nothing clears it and it is dispatched as it stands."""
     case = _computer(tmp_path, monkeypatch)
     record = _stopped(case, monkeypatch, "_dispatch_locked", instead=lambda store, record: None)
     assert record["phase"] == "quiesce" and record.get("job_dispatch") is None
@@ -244,15 +292,16 @@ def test_a_finalized_start_is_dispatched_only_by_its_request_id(tmp_path, monkey
     with pytest.raises(UpdateError, match="existing frozen target"):
         updater.apply_or_continue(case.installation, target=case.add_target())
     assert read_update(case.installation) == record
-    # The team start dispatches it by its request id.
-    resumed = updater.apply_or_continue(case.installation, expected_request_id=record["request_id"])
+    # The team start dispatches it by its request id; a plain `continue` at the terminal dispatches it too.
+    resumed = updater.apply_or_continue(case.installation, **(
+        {"expected_request_id": record["request_id"]} if route == "request id" else {}))
     assert resumed["job"] == {"dispatch": "started"} and case.dispatches[-1] == record["request_id"]
     assert case.run_job()["phase"] == "done"
     assert set(read_current_config(case.root, installation=case.installation)["fleets"]) == {"web-app"}
 
 
 def test_a_dispatched_start_is_continued_by_its_request_id_and_never_cleared(tmp_path, monkeypatch):
-    """C1.4's kill test, step 6: the run died after dispatch; the updater's job carries it to DONE."""
+    """The start stopped after dispatch: nothing clears it, and the updater's job carries it to DONE."""
     case = _computer(tmp_path, monkeypatch)
     record = _start(case)["update"]
     with UpdateStore(case.installation) as store:
