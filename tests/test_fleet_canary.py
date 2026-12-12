@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import shutil
+from uuid import UUID
 
 import pytest
 
@@ -193,7 +194,7 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
     bot = tmp_path / "bots/worker"
     (bot / "data").mkdir(parents=True)
     account = tmp_path / ".canary-worker"
-    sid = "12345678-1234-4123-8123-123456789abc"
+    sid = str(UUID(int=1, version=4))
     trace = account / "projects" / transcript_slug(bot) / (sid + ".jsonl")
     trace.parent.mkdir(parents=True)
     receipt = {"schema": 1, "session_id": sid, "pending": False, "cwd": str(bot), "account": str(account),
