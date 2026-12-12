@@ -76,9 +76,11 @@ the database also does not restore host login credentials or browser grants.
 ## Merging into a local git project
 
 `claudlobby project merge` is the one door to a local git project's `main`
-(`fleet.yaml` `projects`, a shared bare repository on this computer). It is an
-effect adapter for this owner: it writes the scope itself and checks it
-immediately before the merge.
+(`fleet.yaml` `projects`, a shared bare repository on this computer outside the
+data root). It is an effect adapter for this owner: it writes the scope itself
+and checks it immediately before the merge. Only the fleet's manager (the
+team's lead) may request or make a merge (`not_the_lead`), even while another
+bot holds the task's assignment.
 
 `claudlobby --json project merge --request PROJECT --task TASK_ID --branch B --commit SHA --reason TEXT --request-id UUID`
 needs a full commit id that is the tip of `B` in the shared repository. It
@@ -102,12 +104,14 @@ compare-and-swap, so a conflict (`merge_conflict`) or a `main` another merge
 moved first (`main_moved`) changes nothing. It never force-pushes, never
 rewrites history and never merges into anything but `main`. It records
 `project_merged` (task, permission, branch, commit, `main` before and after,
-the commit's subject) under its request receipt. The `main` update's reflog
-entry names the request, so a retry with the same UUID after a lost response
-reports the merge instead of merging twice.
+the commit's subject) under its request receipt. A retry with the same UUID
+after a lost response reports the merge instead of merging twice; it records an
+earlier update only for this exact branch, commit and approved permission, and
+only while `main` still holds it (`not_merged` otherwise).
 
-A new shared repository refuses non-fast-forward pushes and branch deletions
-and keeps a reflog of every update. Bots share one operating-system account, so
+A new shared repository refuses every push to `main`, non-fast-forward pushes
+and branch deletions, and keeps a reflog of every update; setup sets these again
+when it reuses an untouched one. Bots share one operating-system account, so
 these are accident guards, not a security boundary. A GitHub origin is not
 merged by this command yet.
 

@@ -887,27 +887,33 @@ seed_all_checkouts() {
 # clone_project_copies <bot_dir>
 # Each declared git project (CLAUDLOBBY_PROJECTS from bot.conf: space-separated
 # name=origin pairs) gets this bot's own copy at projects/<name>. A missing copy
-# is cloned from the project's origin. An existing copy is never deleted, reset,
-# moved or cloned over, whatever state its files and branches are in. A copy that
-# is a link or not a clone (reason not_a_clone), that clones another repository
-# (origin_differs), or that could not be cloned (clone_failed) records
-# project_clone_failed, so the bot's brief shows the copy missing; the bot still
-# starts. Always returns 0.
+# is cloned from the project's origin into a hidden staging folder and renamed
+# into place only once whole, so an interrupted clone never passes for a copy
+# (the next start removes the staging folder and clones again). An existing copy
+# is never deleted, reset, moved or cloned over, whatever state its files and
+# branches are in. A copy that is a link or not a clone (reason not_a_clone),
+# that clones another repository (origin_differs), or that could not be cloned
+# (clone_failed) records project_clone_failed, so the bot's brief shows the copy
+# missing; the bot still starts. Always returns 0.
 clone_project_copies() {
-    local bot_dir="$1" entry name origin copy reason current
+    local bot_dir="$1" entry name origin copy staging reason current
     [ -n "${CLAUDLOBBY_PROJECTS:-}" ] || return 0
     mkdir -p "$bot_dir/projects" "$bot_dir/logs" 2>/dev/null || true
     for entry in $CLAUDLOBBY_PROJECTS; do
         name="${entry%%=*}"
         origin="${entry#*=}"
         copy="$bot_dir/projects/$name"
+        staging="$bot_dir/projects/.cloning-$name"
         reason=""
         if [ -L "$copy" ] || { [ -e "$copy" ] && [ ! -d "$copy/.git" ]; }; then
             reason="not_a_clone"
         elif [ -e "$copy" ]; then
             current="$(git -C "$copy" config --get remote.origin.url 2>/dev/null || true)"
             [ "$current" = "$origin" ] || reason="origin_differs"
-        elif ! GIT_TERMINAL_PROMPT=0 git clone --quiet -- "$origin" "$copy" >>"$bot_dir/logs/startup.log" 2>&1; then
+        elif ! { rm -rf -- "$staging" \
+                && GIT_TERMINAL_PROMPT=0 git clone --quiet -- "$origin" "$staging" >>"$bot_dir/logs/startup.log" 2>&1 \
+                && mv -- "$staging" "$copy"; }; then
+            rm -rf -- "$staging" 2>/dev/null || true
             reason="clone_failed"
         fi
         [ -n "$reason" ] || continue

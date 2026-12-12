@@ -356,13 +356,19 @@ def protected_home_places(home: Path) -> list[Path]:
 
 
 def _local_origin(value: Any, where: str, home: Path, protected: list[Path]) -> str:
-    """An absolute path inside the account's *home* and outside its *protected* folders."""
-    path = os.path.normpath(os.path.expanduser(value)) if isinstance(value, str) else ""
-    candidate = Path(path)
-    if (not _PROJECT_PATH_RE.fullmatch(path) or not candidate.is_relative_to(home) or candidate == home
-            or any(candidate.is_relative_to(p) or p.is_relative_to(candidate) for p in protected)):
+    """A real path inside the account's resolved *home*, outside its *protected* folders.
+
+    Resolved first, as a mount's target is: `~` is the resolved home, and no
+    link below it may lead the origin anywhere else.
+    """
+    text = value if isinstance(value, str) else ""
+    path = os.path.normpath(str(home) + text[1:] if text == "~" or text.startswith("~/") else text)
+    real = Path(path).resolve()
+    if (not _PROJECT_PATH_RE.fullmatch(path) or Path(path) != real or not real.is_relative_to(home)
+            or real == home or any(real.is_relative_to(p) or p.is_relative_to(real) for p in protected)):
         raise ValueError(f"{where}: a local project origin must be an absolute path inside the account's "
-                         "home, outside its protected folders, using letters, digits and ._/@+- only")
+                         "home with no links, outside its protected folders, using letters, digits and "
+                         "._/@+- only")
     return path
 
 

@@ -56,6 +56,29 @@ def test_refused_projects(tmp_path, entry, message):
         _fleet(tmp_path, [entry])
 
 
+@pytest.mark.parametrize(("leads_to", "below"), [("system", ""), ("protected", ""), ("outside_home", ""),
+                                               ("inside_home", ""), ("outside_home", "/x.git")])
+def test_a_link_below_home_refuses_wherever_it_leads(tmp_path, leads_to, below):
+    home = Path.home().resolve()
+    (home / ".ssh").mkdir(exist_ok=True)
+    (home / "real.git").mkdir()
+    target = {"system": Path("/etc"), "protected": home / ".ssh", "outside_home": tmp_path,
+              "inside_home": home / "real.git"}[leads_to]
+    (home / "linked").symlink_to(target)
+    written = "~/linked" + below
+    with pytest.raises(ValueError, match="no links"):
+        _fleet(tmp_path, [{"name": "x", "origin": {"local": written}}])
+
+
+def test_a_home_reached_through_a_link_keeps_its_real_path(tmp_path, monkeypatch):
+    home = Path.home().resolve()
+    link = tmp_path / "home-link"
+    link.symlink_to(home)
+    monkeypatch.setenv("HOME", str(link))
+    fleet = _fleet(tmp_path, [{"name": "x", "origin": {"local": "~/claudfather-projects/x.git"}}])
+    assert fleet.bots["lead"].projects[0].local == str(home / "claudfather-projects/x.git")
+
+
 def test_duplicate_names_and_disagreeing_bots_refuse(tmp_path):
     entry = {"name": "x", "origin": {"local": "~/a/x.git"}}
     with pytest.raises(ValueError, match="declared twice"):

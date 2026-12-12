@@ -39,9 +39,9 @@ build output, caches and secrets stay out of commits.
 
 ## How work reaches main
 
-Nobody pushes to `main`. A change reaches it only through
-`claudlobby project merge`, after the owner approves a merge of that exact
-commit. There is no pull request on a project kept on this computer. Never
+Nobody pushes to `main`; the shared repository refuses it. A change reaches
+it only through `claudlobby project merge`, which only the lead runs, after
+the owner approves a merge of that exact commit. There is no pull request on a project kept on this computer. Never
 create a repository, add a remote, publish a project or sign in to GitHub;
 those are the owner's steps. Deployment, new spending and deleting or
 destructively changing data still go through the core task permission request

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -12,13 +14,23 @@ from tests.conftest import constructed_env
 from tests.test_project_create import git
 
 LIB = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts" / "lib-common.sh"
+#: A git whose clone is killed partway: the folder and its origin exist, nothing else.
+KILLED_CLONE = """#!/bin/sh
+if [ "$1" = clone ]; then
+    for last; do :; done
+    mkdir -p "$last/.git" && printf '[remote "origin"]\\n\\turl = %s\\n' "$4" >"$last/.git/config"
+    exit 137
+fi
+exec REAL "$@"
+"""
 
 
-def _clone_step(bot_dir, projects):
+def _clone_step(bot_dir, projects, **environment):
     """Run clone_project_copies with emit_fleet_event recorded instead of sent."""
     script = (f'. "{LIB}"; emit_fleet_event() {{ printf "EVENT %s %s %s\\n" "$1" "$2" "$3"; }}; '
               'clone_project_copies "$1"; echo "rc=$?"')
-    env = constructed_env(CLAUDLOBBY_PROJECTS=projects, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    env = constructed_env(CLAUDLOBBY_PROJECTS=projects, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                          **environment)
     result = subprocess.run(["bash", "-c", script, "_", str(bot_dir)], capture_output=True, text=True,
                             env=env, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -88,6 +100,23 @@ def test_a_failed_clone_is_reported_and_the_rest_still_cloned(project, tmp_path)
     assert lines == ['EVENT project_clone_failed startup {"project":"gone","reason":"clone_failed"}', "rc=0"]
     assert not (bot_dir / "projects/gone").exists()
     assert (bot_dir / "projects/shop/.git").is_dir()
+    assert sorted(p.name for p in (bot_dir / "projects").iterdir()) == ["shop"]
+
+
+def test_an_interrupted_clone_never_passes_for_a_copy(project, tmp_path):
+    bare, bot_dir = project
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "git").write_text(KILLED_CLONE.replace("REAL", shutil.which("git")))
+    (stub / "git").chmod(0o755)
+    killed = _clone_step(bot_dir, f"shop={bare}", PATH=f"{stub}{os.pathsep}{os.environ['PATH']}")
+    assert killed == ['EVENT project_clone_failed startup {"project":"shop","reason":"clone_failed"}', "rc=0"]
+    assert list((bot_dir / "projects").iterdir()) == []
+    # A start that died with the clone leaves only the hidden folder; the next start clones afresh.
+    (bot_dir / "projects/.cloning-shop/.git").mkdir(parents=True)
+    assert _clone_step(bot_dir, f"shop={bare}") == ["rc=0"]
+    assert sorted(p.name for p in (bot_dir / "projects").iterdir()) == ["shop"]
+    assert (bot_dir / "projects/shop/.gitignore").read_text() == gp.STARTING_GITIGNORE
 
 
 def test_bots_without_projects_are_unchanged(tmp_path):

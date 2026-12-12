@@ -28,7 +28,9 @@ fleet:
     # Setup fills this in: one {name, origin: {local: PATH}, merge: ask}.
     projects: []
     # No Bash(git *) or Bash(gh *): auto mode's classifier reviews each git
-    # command. The GitHub sign-in on this computer stays the owner's.
+    # command. The GitHub sign-in on this computer stays the owner's: `fleet
+    # setup` also adds Read and Edit denies of the home's .config/gh/** as
+    # absolute rules, and any other path that declares this team must too.
     tool_permissions:
       allow: ["Read(./projects/**)"]
       deny: ["Bash(gh auth *)"]

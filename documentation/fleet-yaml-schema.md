@@ -872,8 +872,8 @@ defaults:
 
 `origin` is exactly one of `local:` (the absolute path of a bare repository on
 this computer, inside the account's home and outside its protected folders such
-as `~/.ssh`, `~/.config` and the Claude profile; letters, digits and `._/@+-`
-only) or `github: OWNER/NAME`. A bot's own `projects` list replaces the fleet
+as `~/.ssh`, `~/.config` and the Claude profile, with no link anywhere below the
+home; letters, digits and `._/@+-` only) or `github: OWNER/NAME`. A bot's own `projects` list replaces the fleet
 default. Names are unique, and two bots naming one project must agree on its
 origin and merge setting.
 
@@ -886,8 +886,9 @@ another repository, or the clone failed) records the critical
 A bot with projects also gets a composed `.gitconfig`: the operator's own
 `~/.gitconfig` first, then a commit identity of the bot's name and
 `<bot>@<fleet>.invalid` (a GitHub App identity, where one is composed, wins).
-Work reaches a local project's `main` only through `claudlobby project merge`
-after the owner approves that exact commit
+Work reaches a local project's `main` only through `claudlobby project merge`,
+which only the fleet's manager (the lead) runs, after the owner approves that
+exact commit; the shared repository refuses every push to `main`
 ([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).
 Each project is also a derived registry project at tier `review`
 ([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).
