@@ -263,7 +263,7 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 time.sleep(0.02)
             assert sock.is_socket()
             for unit, msgid in zip(bots, probes):
-                env = {**manager, **unit["environment"]}
+                env = constructed_env(**{**manager, **unit["environment"]})
                 assert env["PLANE_EMIT_DISABLED"] == "0"
                 assert env["PLANE_SOCKET"] == fixture.describe()["socket"]
                 assert Path(env["HOME"]) == base / "home"
@@ -349,3 +349,23 @@ esac
         canary._stop_recorder(private, adapter, native, file, target, endpoint)
     assert (private.base / "calls").read_text() == "reload\n"
     assert file.read_text() == "expected"
+
+
+def test_fixture_dependencies_survive_export_removal(scratch_plane_env):
+    from pathlib import Path
+    from claudlobby.canary_fixture import install_fixture
+    from claudlobby.installation import Installation
+
+    base = scratch_plane_env.socket_dir().resolve()
+    install = Installation(base / "install", base / "data")
+    resources = canary.get_resources()
+    package = Path(canary.__file__).parent
+    install_fixture(install, resources, package, package.parent / "requirements-runtime.lock")
+    # No module needed to tear down the recorder may come from the
+    # disposable export that ran canary up.
+    subprocess.run([install.environment / "bin/python", "-I", "-c", """
+from pathlib import Path
+import jinja2, pydantic, sys, yaml
+for module in (yaml, jinja2, pydantic):
+    assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+"""], check=True, env=constructed_env(), cwd=base)
