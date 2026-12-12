@@ -172,7 +172,7 @@ def test_interrupted_and_incompatible_replies_are_not_empty_directories(monkeypa
 
 @pytest.mark.parametrize(("script", "expected"), [
     ("import time; time.sleep(60)", "timeout"),
-    ("import sys; sys.stderr.write('Connection timed out' + 'x' * 200000); sys.exit(255)", "timeout"),
+    ("import sys; sys.stderr.write('Connection timed out\\n' + 'x' * 200000); sys.exit(255)", "timeout"),
     ("import sys; sys.stdin.buffer.read(); print('x'*2048)", "unavailable"),
     ("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())", None),
 ])
@@ -266,6 +266,8 @@ def test_remote_selector_is_finite_and_unique(channel, capsys):
     for suffix in (["--seed", "fleet", "list"], ["bot", "stop", "worker"],
                    ["host", "list"], ["host", "update", "siblings"]):
         assert main(["--host=mini", *suffix]) == 2
+    assert main(["--json", "--root", "/wrong", "--host=mini", "--root=/tmp", "fleet", "list"]) == 2
+    assert json.loads(capsys.readouterr().out)["command"] == "fleet.list"
     for other in (["--host=local"], ["--fleet", "a", "--fleet=b"]):
         with pytest.raises(SystemExit) as failure:
             main(["--json", "--host=mini", *other, "fleet", "list"])
@@ -313,3 +315,16 @@ def test_launcher_exits_without_a_frame(monkeypatch, status, code):
     with pytest.raises(CommandFailure) as refused:
         remote._exchange(HostTarget("mini"), "identity", {}, None)
     assert refused.value.error.code == code
+
+
+def test_ssh_hostname_does_not_classify_the_error(monkeypatch):
+    real = subprocess.Popen
+
+    def refused(argv, **options):
+        script = "import sys; sys.stderr.write('ssh: Could not resolve hostname timeout: unknown host'); sys.exit(255)"
+        return real([sys.executable, "-c", script], **options)
+
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    with pytest.raises(CommandFailure) as failure:
+        remote._exchange(HostTarget("timeout"), "identity", {}, None)
+    assert failure.value.error.code == "unavailable"
