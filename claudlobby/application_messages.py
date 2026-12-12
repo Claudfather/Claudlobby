@@ -13,6 +13,9 @@ from .application_result import ApplicationOutcome
 from .command_result import CommandFailure
 
 _RECEIPT_WAIT_S = 10
+# Allow the box read (5s), compaction (60s), native send (30s), receipt,
+# two repair attempts (15s + 12s each) and recording overhead on the host.
+OPERATOR_SEND_BUDGET_S = 5 + 60 + 30 + _RECEIPT_WAIT_S + 2 * (15 + 12) + 20
 
 
 def _data(route, outcome, *, parent_message_id=None) -> dict:
@@ -62,7 +65,7 @@ def _alert_tiers(route):
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
-                          require_durable_request=False, provenance=None) -> ApplicationOutcome:
+                          require_durable_request=False, provenance=None, replay_only=False) -> ApplicationOutcome:
     """Send and observe an authorized, frozen route under the caller's runtime admission.
 
     The caller must already hold runtime mutation admission and authorize the
@@ -70,8 +73,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     authorize an actor; a browser gateway must do that before calling it.
     ``caller_context`` is a prebound TaskOperationContext for a human caller;
     generated callers are bound from the route's origin for receipt lookup.
-    Owner sends require a durable request and native reservation before effects;
-    ordinary CLI callers retain the default best-effort recording behavior.
+    Operator and owner sends require a durable request and native reservation.
+    Generated callers retain the default best-effort recording behavior.
     ``provenance`` is the connected session's record for a new message receipt;
     a report never carries one.
     """
@@ -107,7 +110,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                kind="answer" if parent_message_id is not None else kind,
                                parent_message_id=parent_message_id,
                                retry_uncertain=retry_uncertain,
-                               require_durable_request=require_durable_request,
+                               require_durable_request=require_durable_request, replay_only=replay_only,
                                trusted_tiers=trusted_tiers, provenance=provenance)
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:

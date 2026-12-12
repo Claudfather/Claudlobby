@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import shlex
 import sys
@@ -22,7 +22,8 @@ _EXITS = {"internal_error": 1, "selection_defect": 1, "invalid_argument": 2, "no
           "release_mismatch": 7, "timeout": 8,
           "receipt_unobservable": 9, "receipt_mismatch": 10, "recording_degraded": 11}
 _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", "status"): "host.status",
-           ("host", "spec"): "host.spec",
+           ("host", "list"): "host.list", ("host", "spec"): "host.spec",
+           ("host", "add"): "host.add", ("host", "operator-stdio"): "host.operator-stdio",
            ("library", "list"): "library.list", ("library", "create"): "library.create",
            ("host", "env", "tiers"): "host.env.tiers", ("host", "cache", "warm"): "host.cache.warm",
            ("host", "job", "list"): "host.job.list", ("host", "job", "show"): "host.job.show",
@@ -42,6 +43,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
            ("host", "activate"): "host.activate", ("host", "repair-start"): "host.repair-start",
            ("host", "repair-after-reset"): "host.repair-after-reset",
            ("host", "abort-adoption"): "host.abort-adoption",
+           ("config", "bots"): "config.bots",
            ("config", "validate"): "config.validate",
            ("config", "plan"): "config.plan", ("config", "explain"): "config.explain",
            ("config", "diff"): "config.diff", ("migration", "plan"): "migration.plan",
@@ -57,11 +59,11 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
            ("checkin", "selection", "focus-refs"): "checkin.selection.focus-refs"}
 _PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
     ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "move", "create", "remove")),
-    ("fleet", ("show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge")),
+    ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge")),
     ("task", ("list", "show", "reviews", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move", "feedback")),
     ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
     ("message", ("show", "receipt", "wait", "send", "reply")),
-    ("request", ("show",)),
+    ("request", ("show", "pending")),
     ("workstream", ("list", "show", "open", "progress", "renew", "block", "unblock", "close", "prune")),
     ("event", ("list", "show"))) for verb in verbs})
 _PUBLIC.update({("bot", "automation", action): f"bot.automation.{action}"
@@ -109,16 +111,20 @@ class CommandOutput:
     data: dict
     release_id: str | None = None
     lines: tuple[str, ...] = ()
+    after_flush: Callable[[], None] | None = None
 
 
 class CommandFailure(Exception):
     def __init__(self, code: str, message: str, *,
                  hint: str | ReferenceHint | PrefixHint | None = None,
                  retryable: bool = False, data: dict | None = None,
-                 release_id: str | None = None):
+                 release_id: str | None = None, partial_lines: tuple[str, ...] = (),
+                 after_flush: Callable[[], None] | None = None):
         if code not in _EXITS:
             raise ValueError("unknown public error code")
         self.error = CommandError(code, message, retryable, hint)
+        self.partial_lines = partial_lines
+        self.after_flush = after_flush
         self.data = data if data is not None else {}
         self.release_id = release_id
         super().__init__(message)
@@ -146,6 +152,8 @@ def emit(result: CommandResult, *, json_output: bool, lines: tuple[str, ...] = (
     if json_output:
         print(json.dumps(asdict(result), sort_keys=True, separators=(",", ":")))
     elif result.error:
+        if lines:
+            print("\n".join(lines))
         print(result.error.message, file=sys.stderr)
         if result.error.hint:
             hint = result.error.hint
@@ -177,14 +185,18 @@ def emit(result: CommandResult, *, json_output: bool, lines: tuple[str, ...] = (
 
 
 def execute(command: str, operation: Callable[[], CommandOutput], *, json_output: bool,
-            request_id: str | None = None) -> int:
+            request_id: str | None | Callable[[], str | None] = None) -> int:
     """Preserve handled partial results; unexpected exception text stays private."""
     lines = ()
+    after_flush = None
     try:
         output = operation()
+        after_flush = getattr(output, 'after_flush', None)
         lines = output.lines
         result = CommandResult(True, command, request_id, output.release_id, output.data, None)
     except CommandFailure as exc:
+        lines = exc.partial_lines
+        after_flush = exc.after_flush
         result = CommandResult(False, command, request_id, exc.release_id, exc.data, exc.error)
     except (ImportError, OSError) as exc:
         component = "application dependencies" if isinstance(exc, ImportError) else "host data access"
@@ -197,7 +209,19 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
         print(f"diagnostic {diagnostic}: {type(exc).__name__}", file=sys.stderr)
         result = CommandResult(False, command, request_id, None, {},
                                CommandError("internal_error", f"internal error; see {diagnostic}"))
-    return emit(result, json_output=json_output, lines=lines)
+    if callable(request_id):
+        # Interactive confirmation can allocate an ID during the operation.
+        result = replace(result, request_id=request_id())
+    status = emit(result, json_output=json_output, lines=lines)
+    if after_flush is not None:
+        sys.stdout.flush()
+        if status != 0 and not json_output:
+            sys.stderr.flush()
+        try:
+            after_flush()
+        except (OSError, CommandFailure):
+            print("Could not retire the local reference. Inspect claudlobby request pending.", file=sys.stderr)
+    return status
 
 
 def _command_from_argv(tokens: list[str]) -> str | None:
@@ -205,10 +229,10 @@ def _command_from_argv(tokens: list[str]) -> str | None:
     index = 0
     while index < len(tokens):
         token = tokens[index]
-        if token in ("--root", "--fleet"):
+        if token in ("--root", "--fleet", "--host"):
             index += 2
             continue
-        if token.startswith(("--root=", "--fleet=")) or token in (
+        if token.startswith(("--root=", "--fleet=", "--host=")) or token in (
                 "--seed", "-v", "--verbose", "--json"):
             index += 1
             continue
@@ -222,6 +246,15 @@ def _command_from_argv(tokens: list[str]) -> str | None:
 
 _PUBLIC.update({("host", "owner", action): "host.owner." + action
                 for action in ("allow-setup", "setup-status", "revoke-setup")})
+
+class SingleSelector(argparse.Action):
+    """An explicit destination must be unambiguous, even with equals syntax."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None or not values.strip():
+            parser.error("specify each destination selector once")
+        setattr(namespace, self.dest, values)
+
 
 class ResultArgumentParser(argparse.ArgumentParser):
     """Structured syntax errors for migrated routes, argparse behavior elsewhere."""

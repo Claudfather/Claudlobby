@@ -22,7 +22,8 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from ..plane.mission_request import valid_request as valid_mission_request
-from .owner_stdio import StdioRefused, _unique, _wire
+from ..stdio_json import unique_object, wire
+from .owner_stdio import StdioRefused
 
 WEBSITE_ISSUER = 'https://claudfather.ai'
 OPERATIONAL_ORIGIN = 'https://plane.claudfather.ai'
@@ -157,7 +158,7 @@ def operation_request(operation, payload, token, last_event_id):
         suffix = operation[5:]
         path = '/api/owner/connected/read/' + ('tasks/' + payload['task_id'] if suffix == 'task' else suffix)
     query = urlencode({k: v for k, v in payload.items() if k != 'task_id'}).encode() if operation.startswith('read-') else b''
-    body = b'' if get else _wire(payload).rstrip(b'\n')
+    body = b'' if get else wire(payload).rstrip(b'\n')
     if len(body) > 32768:
         raise ValueError('owner body too large')
     if not get:
@@ -205,7 +206,7 @@ class APIChannel:
         if self.torn:
             raise StdioRefused('output_unavailable')
         self.output_seq += 1
-        raw = _wire({**values, 'version': 1, 'type': kind, 'seq': self.output_seq, 'session_id': self.session_id})
+        raw = wire({**values, 'version': 1, 'type': kind, 'seq': self.output_seq, 'session_id': self.session_id})
         if len(raw) > 32768 or self.output_seq > 4096:
             raise StdioRefused('output_limit')
         total = len(raw)
@@ -261,12 +262,12 @@ class APIChannel:
         self.partial_since = time.monotonic() if rest else None
         self.input_bytes += len(raw) + 1
         try:
-            value = json.loads(raw, object_pairs_hook=_unique,
+            value = json.loads(raw, object_pairs_hook=unique_object,
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             kind = value.get('type')
             extra = (_START if kind == 'start' else {'chunk_id'} if kind == 'ack'
                      else _CALL if kind == 'call' else set())
-            if (kind not in allowed or set(value) != _BASE | extra or _wire(value) != raw + b'\n'
+            if (kind not in allowed or set(value) != _BASE | extra or wire(value) != raw + b'\n'
                     or value['session_id'] != self.session_id or type(value['version']) is not int or value['version'] != 1
                     or type(value['seq']) is not int or value['seq'] != self.input_seq + 1
                     or value['seq'] > 4096 or self.input_bytes > 262144):

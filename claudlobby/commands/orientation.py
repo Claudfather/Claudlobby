@@ -32,7 +32,7 @@ def _context(args):
         return resolve_context(root=args.root, fleet=fleet, bot=bot, seed=args.seed)
     except BotNotFoundError as exc:
         raise CommandFailure("not_found", "bot is not declared in the selected fleet",
-                             hint="inspect bot list in the selected fleet") from exc
+                             hint="inspect config bots in the selected fleet") from exc
     except InvalidPathSelector as exc:
         explicit = {"root": args.root is not None, "fleet": args.fleet is not None,
                     "seed": args.seed}[exc.selector]
@@ -295,8 +295,14 @@ def _project(context, project):
 def dispatch(args) -> CommandOutput:
     context = _context(args)
     command = args.public_command
-    data = {"context": _base(context)}
     fleet = context.fleet
+    if command == "config.bots":
+        # Authored inputs are useful even before the first publication.
+        items = [_bot(context, name) for name in sorted(fleet.bots)]
+        lines = [f"Fleet {fleet.name}"]
+        lines.extend(f"{item['bot_id']}  {item['role']}  session not probed" for item in items)
+        return CommandOutput({"fleet": fleet.name, "items": items, "next_cursor": None}, lines=tuple(lines))
+    data = {"context": _base(context)}
     lines = [f"Fleet {fleet.name}; manager {fleet.manager}; data {context.paths.root}."]
     release = data["context"]["release"]
     lines.append(f"Executing release: {release['executing_release_id'] or 'unverified'}; "
@@ -314,9 +320,6 @@ def dispatch(args) -> CommandOutput:
             lines.append(f"Declared mission: {fleet.mission}")
         if fleet.mission_file:
             lines.append(f"Mission pointer: {fleet.mission_file}")
-    elif command == "bot.list":
-        data.update(items=[_bot(context, name) for name in sorted(fleet.bots)], next_cursor=None)
-        lines.extend(f"{item['bot_id']}  {item['role']}  session not probed" for item in data["items"])
     elif command in {"bot.show", "bot.capabilities"}:
         data["bot"] = _bot(context, context.bot_id, capabilities=command == "bot.capabilities")
         lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")

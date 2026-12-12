@@ -1,0 +1,342 @@
+"""Bounded session and heartbeat observations on disposable installations."""
+
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import subprocess
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from claudlobby import directory_observations as directory
+from claudlobby.active_config import load_active_context
+from claudlobby.plane.db import db_file
+from claudlobby.supervision_inventory import Adapter
+from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
+from tests.test_status import _land_heartbeats
+
+
+@pytest.fixture
+def published(current_runtime, monkeypatch):
+    root, _, _, host = current_runtime
+    ctx = load_active_context(root, "example", package=host.package)
+    published = SimpleNamespace(contexts=(ctx,), snapshot=host.snapshot, check=Mock())
+    native = SimpleNamespace(calls=[], scratch_by_bot={},
+                             observations={"manager": "ready", "worker": "absent"})
+    # This private installation has no enrolled units. Model a clean stop
+    # and a session that remained alive after de-enrollment.
+    def run(command, *, timeout, **kwargs):
+        function, *args = command[5:]
+        native.calls.append((function, args))
+        assert 0 < timeout <= directory.LOCAL_SECONDS
+        if function == "svc_inventory_catalog":
+            out = f"manager\tLinux\ndirectory\t{host.directory}\n"
+        elif function == "svc_inventory_properties":
+            out = (f"Id={args[0]}\nLoadState=not-found\nActiveState=inactive\n"
+                   "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
+                   "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n")
+        elif function == "svc_bot_unit_owned_by":
+            assert Path(args[0]).parent == Path(args[1])
+            out = ""
+        elif function == "svc_bot_session_observe":
+            bot = Path(args[0]).name
+            scratch = Path(kwargs["env"]["TMPDIR"])
+            native.scratch_by_bot[bot] = scratch
+            (scratch / "temporary").touch()
+            assert args[1] == f"com.example.{bot}"
+            assert Path(args[3]) == host.directory / args[4]
+            out = native.observations[bot]
+            if callable(out):
+                return out(timeout)
+        elif function == "svc_activation_quiet":
+            out = "inactive\tno-cgroup-witness"
+        else:
+            pytest.fail(f"unexpected native call {function}")
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(run))
+    return root, published, native
+
+
+def test_direct_session_observations_survive_missing_plane_and_keep_orphans(published):
+    root, selected, native = published
+    db_file(root).unlink()
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=1, unknown=0)
+    assert result["warnings"] == ["example/manager has a ready session without enrollment"]
+    assert [(row["bot_id"], row["role"], row["session"], row["activity"])
+            for row in result["items"]] == [
+        ("manager", "manager", "ready", "unknown"), ("worker", "worker", "absent", "down")]
+    assert all(row["last_heartbeat"] is None for row in result["items"])
+    assert not db_file(root).exists()
+    # One shared catalog, followed by an independent recheck for each unit.
+    assert sum(f == "svc_inventory_catalog" for f, _ in native.calls) == 3
+    selected.check.assert_called_once_with()
+
+
+def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):
+    _, selected, native = published
+    native.observations["worker"] = "unknown"
+    result = directory.observe_bots(selected)
+    assert result["items"][1]["session"] == "absent"
+    assert any(f == "svc_activation_quiet" for f, _ in native.calls)
+    selected.check.side_effect = ValueError("generation changed")
+    with pytest.raises(ValueError, match="generation changed"):
+        directory.observe_bots(selected)
+
+
+def test_changed_generated_unit_and_signal_failures_stay_local(published):
+    root, selected, native = published
+    native.observations["manager"] = lambda timeout: subprocess.CompletedProcess([], -9, "absent", "")
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    native.observations["manager"] = "ready"
+    (root / "runtime/bots/worker/com.example.worker.service").unlink()
+    native.calls.clear()
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+
+
+def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
+    from claudlobby.config_units import current_git_declarations
+    root, selected, native = published
+    denied = root / "runtime/bots/worker/com.example.worker.service"
+    read_bytes = Path.read_bytes
+    open_file = os.open
+
+    def read(path):
+        if path == denied:
+            raise PermissionError
+        return read_bytes(path)
+
+    def open_checked(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(os, "open", open_checked)
+    with pytest.raises(PermissionError):
+        current_git_declarations(selected.snapshot, "Linux")
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+
+
+def test_hung_catalog_keeps_recorded_activity(published, monkeypatch):
+    root, selected, _ = published
+    _land_heartbeats(root, "example", "manager", ["IDLE"])
+
+    def slow(command, **kwargs):
+        assert command[5] == "svc_inventory_catalog"
+        return _run_child(["/bin/sleep", "30"], **kwargs)
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(slow))
+    result = directory.observe_bots(selected, monotonic() + 0.5)
+    assert result["coverage"]["unknown"] == 2
+    assert result["items"][0]["activity"] == "idle"
+
+
+def test_hung_adapter_is_reaped_and_other_evidence_survives(published):
+    root, selected, native = published
+    _land_heartbeats(root, "example", "worker", ["BUSY"])
+
+    def slow(timeout):
+        return _run_child(["/bin/sleep", "30"], timeout=timeout, env={}, text=True, capture_output=True)
+    native.observations["manager"] = slow
+    start = monotonic()
+    result = directory.observe_bots(selected, start + 0.5)
+    assert 0.4 < monotonic() - start < 2
+    assert not native.scratch_by_bot["manager"].exists()
+    assert result["items"][1]["last_heartbeat"]
+    assert result["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    native.calls.clear()
+    result = directory.observe_bots(selected, start)
+    assert result["coverage"]["unknown"] == 2
+    assert not native.calls
+
+
+_run_child = Adapter._run
+
+
+def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_path, monkeypatch):
+    _land_heartbeats(tmp_path, "alpha", "lead", ["BUSY"])
+    _land_heartbeats(tmp_path, "beta", "LEAD", ["IDLE"])
+    selected = SimpleNamespace(contexts=tuple(SimpleNamespace(
+        paths=SimpleNamespace(root=tmp_path),
+        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": SimpleNamespace(name="Lead")}))
+        for fleet in ("alpha", "beta")), check=Mock())
+    monkeypatch.setattr(directory, "_sessions", lambda *a: {
+        ("alpha", "lead"): Mock(result=lambda: ("unknown", False)),
+        ("beta", "lead"): Mock(result=lambda: ("ready", False))})
+    reader = Mock(wraps=directory._newest_heartbeat_rows)
+    monkeypatch.setattr(directory, "_newest_heartbeat_rows", reader)
+    result = directory.observe_bots(selected)
+    assert reader.call_count == 2
+    assert [(r["fleet"], r["session"], r["activity"]) for r in result["items"]] == [
+        ("alpha", "unknown", "working"), ("beta", "ready", "idle")]
+    assert all(r["last_heartbeat"] for r in result["items"])
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    reader.return_value = {"lead": {"value": '{"state":"BUSY"}', "ingested_at": old,
+                                    "occurred_at": old, "alias": "bot:alpha/lead"}}
+    assert directory.observe_bots(selected)["items"][0]["activity"] == "stale"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_partial_inventory_survives_filter_and_matches_text(published, monkeypatch, capsys, ready):
+    import json
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    root, snapshot, native = published
+    monkeypatch.setattr(context, "get_resources", lambda: snapshot.contexts[0].paths.package)
+    def failed_probe(timeout):
+        return subprocess.CompletedProcess([], -9, "", "")
+
+    native.observations["worker"] = failed_probe
+    if not ready:
+        native.observations["manager"] = failed_probe
+    args = ["--root", str(root), "bot", "list", "--running"]
+    assert main(args + ["--json"]) == 6
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["command"] == "bot.list" and result["error"]["code"] == "unavailable"
+    data = result["data"]
+    assert data["directory_version"] == 1 and data["source"] == "committed"
+    assert data["coverage"] == dict(ready=int(ready), absent=0, unknown=2-int(ready), declared=2)
+    assert [row["bot_id"] for row in data["items"]] == (["manager"] if ready else [])
+    assert main(args) == 6
+    captured = capsys.readouterr()
+    rows = [line for line in captured.out.splitlines() if line.startswith("local  ")]
+    assert len(rows) == int(ready)
+    if ready:
+        assert rows[0].startswith("local  example  manager  manager  ready  ")
+    assert f"{2-int(ready)} of 2" in captured.err
+    assert main(args[:-1] + ["--json"]) == 6
+    assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2
+
+
+def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
+    def unreadable(*args):
+        raise RecursionError
+
+    monkeypatch.setattr(directory, "_latest_heartbeats", unreadable)
+    result = directory.observe_bots(published[1])
+    assert result["coverage"]["ready"]
+    assert all(row["last_heartbeat"] is None for row in result["items"])
+
+
+def test_unit_changed_after_publication_is_not_probed(published, monkeypatch):
+    _, selected, native = published
+    collect = directory.collect_enrollment
+
+    def drift(root, declarations, **kwargs):
+        source = declarations[0].source
+        if declarations[0].bot == "manager":
+            source.write_bytes(source.read_bytes() + b"\n# changed\n")
+        return collect(root, declarations, **kwargs)
+
+    monkeypatch.setattr(directory, "collect_enrollment", drift)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+
+
+def test_unreadable_socket_is_not_absent(published, monkeypatch):
+    _, selected, _ = published
+    lstat = Path.lstat
+
+    def denied(path, *args, **kwargs):
+        if path.name == "com.example.worker" and path.parent.name.startswith("tmux-"):
+            raise PermissionError
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
+def test_drifted_configuration_directory_is_not_walked(published, monkeypatch):
+    root, selected, _ = published
+    path = root / "runtime/bots/manager/bot.conf"
+    path.unlink()
+    path.mkdir()
+    iterdir = Path.iterdir
+
+    def guard(directory):
+        if directory == path:
+            pytest.fail("walked a drifted bot.conf")
+        return iterdir(directory)
+
+    monkeypatch.setattr(Path, "iterdir", guard)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+
+
+@pytest.mark.parametrize("location", ["generated", "installed", "configuration"])
+def test_oversized_file_is_refused_without_reading_and_keeps_other_bots(
+        published, monkeypatch, location):
+    root, selected, native = published
+    bot_dir = root / "runtime/bots/manager"
+    unit_name = "com.example.manager.service"
+    install_dir = Path(selected.snapshot["supervision"]["directory"])
+    path = {"generated": bot_dir / unit_name,
+            "installed": install_dir / unit_name,
+            "configuration": bot_dir / "bot.conf"}[location]
+    if location == "installed":
+        install_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as stream:
+        stream.truncate(directory.MAX_CONFIG_BYTES + 1)
+    oversized = path.stat()
+    fdopen = os.fdopen
+    read_bytes = Path.read_bytes
+
+    def open_checked(fd, *args, **kwargs):
+        assert not os.path.samestat(os.fstat(fd), oversized), "opened oversized file for reading"
+        return fdopen(fd, *args, **kwargs)
+
+    def read_checked(candidate):
+        assert candidate != path, "read oversized file through its path"
+        return read_bytes(candidate)
+
+    monkeypatch.setattr(os, "fdopen", open_checked)
+    monkeypatch.setattr(Path, "read_bytes", read_checked)
+    result = directory.observe_bots(selected)
+    assert [(item["bot_id"], item["session"]) for item in result["items"]] == [
+        ("manager", "unknown"), ("worker", "absent")]
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+
+
+def test_configuration_change_during_observation_invalidates_ready(published):
+    root, selected, native = published
+
+    def drift(timeout):
+        (root / "runtime/bots/manager/bot.conf").write_text("changed")
+        return subprocess.CompletedProcess([], 0, "ready", "")
+
+    native.observations["manager"] = drift
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+
+
+def test_replaced_snapshot_cannot_block_the_final_stamp(current_runtime, monkeypatch):
+    from claudlobby import context
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.directory import published_directory
+
+    root, _, _, host = current_runtime
+    monkeypatch.setattr(context, "get_resources", lambda: host.package)
+    selected = published_directory(root)
+    path = root / "state/config.json"
+    path.unlink()
+    os.mkfifo(path)
+    # Regressions must fail instead of hanging the suite on a blocking open.
+    original = os.open
+    monkeypatch.setattr(Path, "read_bytes", lambda *_: pytest.fail("blocking FIFO read"))
+
+    def checked(target, flags, *args, **kwargs):
+        if target == path:
+            assert flags & os.O_NONBLOCK
+        return original(target, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", checked)
+    with pytest.raises(CommandFailure) as changed:
+        selected.check()
+    assert changed.value.error.code == "conflict"

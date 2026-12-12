@@ -2,6 +2,31 @@
 
 The command list moved from the root `CLAUDE.md` ("Key Commands"), which keeps the reboot snapshot and the test setup. Each command's `--help` is the reference.
 
+## Find a team
+
+| Question | Command |
+| --- | --- |
+| Which fleets are deployed here? | `claudlobby fleet list` |
+| Which bots are declared in a fleet? | `claudlobby --fleet F config bots` |
+| Which bots will the seed provide? | `claudlobby --seed config bots` |
+| Which sessions are ready, absent or unknown? | `claudlobby bot list` |
+| Which sessions are ready in one fleet? | `claudlobby --fleet F bot list --running` |
+
+**Breaking change.** Move scripts reading authored rosters from `--fleet F bot list`
+to `--fleet F config bots`. Check grants and external scripts before upgrading.
+Require `data.directory_version == 1` for operational consumers using `--json`.
+The published snapshot excludes pending edits and unrelated vault manifests.
+
+Operators see all published fleets even with a default fleet in the environment.
+Use an explicit `--fleet` to narrow the list. Generated callers stay in their own
+fleet. A ready session does not prove message delivery. Activity uses the latest
+heartbeat. An absent session shows `down` even without a heartbeat.
+When a session cannot be observed, exit 6 preserves available
+rows and reports the unknown count, even when `--running` hides those rows.
+Coverage always counts the whole selected roster.
+
+## Command reference
+
 ```bash
 # Composition
 claudlobby config validate  # check fleet.yaml against library
@@ -49,3 +74,92 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <memory|lessons|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## Known hosts
+
+Run `claudlobby host list` or `claudlobby host list --json` on the account
+you work from. The list always includes `local`, even on a workstation with
+no fleet. It reads aliases offline. A configured name says nothing about
+reachability or approval.
+
+Add an optional entry in `~/.config/claudlobby/hosts.yaml` on this account.
+
+```yaml
+external_hosts:
+  mini: {ssh: team-mini}
+```
+
+Use `mini: {}` when the SSH alias is also `mini`. The only optional fields
+are `ssh` (one SSH alias or DNS name) and `cli` (an absolute path to the
+stable launcher, for example `/opt/team/bin/claudlobby`). Keep SSH settings
+in the SSH client. Changes here take effect on the next read.
+
+To share a name, add `external_hosts: [mini]` under
+[`fleet`](fleet-yaml-schema.md#fleetexternal_hosts) in the manifest. After
+the usual managed update, `claudlobby --fleet engineering host list` shows
+`local` and the references published by that fleet. Each operator supplies
+their own route. References have no effect on startup, services, jobs,
+membership or permissions.
+
+## Inspect a remote installation
+
+First verify that ordinary SSH works and trusts the intended host. Run
+`claudlobby host add mini` in a terminal. Check the SSH route, installation
+identity, destination account, launcher and supported operations before
+typing `yes`. Use `--ssh team-mini` for another SSH alias, or
+`--cli /opt/team/bin/claudlobby` if the stable launcher is absent from the
+noninteractive PATH. Adding or changing a route rewrites the account YAML.
+Review an existing entry again after any route or identity change.
+
+```bash
+claudlobby --host mini fleet list
+claudlobby --host mini bot list
+claudlobby --host mini --fleet support bot list --running --json
+```
+
+The alias selects one installation, whose launcher supplies its own data root.
+The workstation needs the CLI and SSH access. No remote roster is copied.
+A missing or incompatible destination fails the command. There is no fallback
+to another machine. Omit `--host` or use `--host local` to inspect this machine.
+
+## Send a message and recover it
+
+```bash
+claudlobby --host mini --fleet support message send --to lead --text "Review the draft"
+claudlobby --host mini --fleet support message send --to lead --file ./note.txt --request-id UUID
+claudlobby request pending
+claudlobby --host mini --fleet support request show UUID
+```
+
+Omit `--host mini` for a local send. Remote sends require an explicit fleet.
+The initiating client reads the file. Only its text travels to the selected
+installation. In a terminal, check the sender, host identity and recipient,
+then type `yes` to allocate a request ID. Automation, including agents in a
+terminal, should replace `UUID` with a stable, lowercase hyphenated UUID for
+each intent. A repeat of a pending ID requires an existing matching receipt.
+An operator cannot use `--retry-uncertain` for a new attempt. Generated bots still need
+an explicit ID and can only use local operations.
+
+**Delivery policy change.** Operator sends require a private recovery reference
+on the initiating account and a durable request reservation at the destination.
+A storage failure before reservation prevents transport. A later failure can
+leave delivery unknown. An attempted transmission alone is insufficient proof.
+Look for a received message with a delivered integrity verdict.
+
+After a disconnect, run `claudlobby request pending` from the original account.
+It prints a complete inspection command per unresolved send. Local recovery
+uses the original installation launcher. This list stores
+no body or delivery history. Inspecting the original never resends. The
+reference is retired after verified success reaches the output stream. A
+confirmed refusal for an unpublished bot clears only a new reference. During
+a Plane outage, retained recording and transport facts can still be available.
+Check the separate recording proof and receiver verdict before assuming delivery. For
+another distinct send to a recipient with an unresolved reference, provide
+a new explicit UUID. Avoid automatic retries on a missing reply.
+
+If an alias has changed, restore its original SSH route, account and stable
+launcher, then run `host add` again and verify the original identity. Never
+redirect an unresolved request to a replacement installation. If recovery
+is impossible, run `claudlobby request pending --dismiss REF` with the full
+reference shown in the list. Confirm the original identity and timestamp.
+Dismissal removes only this account’s pointer. The outcome remains unknown.

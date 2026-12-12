@@ -239,6 +239,13 @@ def test_stable_launcher_executes_actual_source_cli_without_resource_copies(tmp_
     assert not (installation.source / "claudlobby/_resources").exists()
     (installation.data_root / "state").mkdir(exist_ok=True)
     (installation.data_root / "state/update.json").write_text('{"schema":1,"maintenance":false,"phase":"saving"}')
+    for selector in (("--host=mini",), ("--host", "mini")):
+        refused = _launch(installation, *selector, "--json", "host", "update", "status")
+        assert refused.returncode == 2, refused.stderr
+        assert json.loads(refused.stdout)["error"]["code"] == "invalid_argument"
+        missing = _launch(installation, *selector, "--json", "fleet", "list")
+        assert missing.returncode in (3, 4), missing.stderr
+        assert json.loads(missing.stdout)["command"] == "fleet.list"
     # Quiescing bots still need the CLI until the updater raises maintenance.
     assert _launch(installation, "--version").stdout == "claudlobby source-fixture\n"
 
@@ -289,6 +296,8 @@ def test_stable_launcher_update_route_is_independent_and_never_falls_back(tmp_pa
     (installation.data_root / "state/update.json").write_text('{"schema":1,"maintenance":true,"phase":"cutover"}')
     outcome = _launch(installation, *prefix, "host", "update", "status")
     assert outcome.returncode == 0 and outcome.stdout == "independent update status\n"
+    local = _launch(installation, "--host=local", *prefix, "host", "update", "status")
+    assert local.stdout == "independent update status\n"
     for action in ("runtime", "siblings"):
         outcome = _launch(installation, *prefix, "host", "update", action)
         assert outcome.returncode != 0 and "maintenance" in outcome.stderr

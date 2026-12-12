@@ -31,8 +31,8 @@ def _snapshot_path(root: Path) -> Path:
     return path
 
 
-def _snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
-                      package: PackageResources) -> Context:
+def snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
+                     package: PackageResources) -> Context:
     from .config import load_fleet_snapshot
     from yaml import YAMLError
     if (not isinstance(item, dict) or set(item) != {"manifest", "fleet", "projects"}
@@ -101,7 +101,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     for name, item in snapshot["fleets"].items():
         if not isinstance(name, str) or not name:
             raise PlanError("effective configuration has an invalid fleet name")
-        contexts.append(_snapshot_context(installation.data_root, name, item, bot=None, package=package))
+        contexts.append(snapshot_context(installation.data_root, name, item, bot=None, package=package))
     outputs = snapshot["owned_outputs"]
     if not isinstance(outputs, list):
         raise PlanError("effective configuration ownership is invalid")
@@ -302,12 +302,19 @@ def publish_current_config(snapshot: dict, *, installation: Installation,
         temporary.unlink(missing_ok=True)
 
 
-def read_current_config(root: Path, *, installation: Installation, revision: str | None = None) -> dict:
+def read_current_config(root: Path, *, installation: Installation, revision: str | None = None,
+                        max_bytes: int | None = None) -> dict:
     """Read only committed effective inputs; never repair from authored sources."""
     if Path(root) != installation.data_root:
         raise PlanError("effective configuration belongs to another data root")
     try:
-        snapshot = json.loads(_snapshot_path(root).read_bytes())
+        path = _snapshot_path(root)
+        if max_bytes is None:
+            raw = path.read_bytes()
+        else:
+            from .supervision_inventory import read_bounded_regular
+            _, raw = read_bounded_regular(path, max_bytes)
+        snapshot = json.loads(raw)
         _validate_snapshot(snapshot, installation, revision)
         return snapshot
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -324,6 +331,12 @@ class RuntimeReadStamp:
     source_revision: str | None = None
     config_fingerprint: str | None = None
 
+    @classmethod
+    def from_snapshot(cls, snapshot: dict):
+        """Stamp the generation already validated by read_current_config."""
+        return cls("git", source_revision=snapshot["revision"],
+                   config_fingerprint=snapshot["fingerprint"])
+
     @property
     def release_id(self):
         return self.selection["release_id"] if self.selection is not None else None
@@ -339,10 +352,11 @@ class RuntimeReadStamp:
             return self.provenance
         return {key: self.selection[key] for key in ("release_id", "activation_id", "plan_id")}
 
-    def check(self, root, *, package, message="current runtime changed during read"):
+    def check(self, root, *, package, message="current runtime changed during read", max_bytes=None):
         from .command_result import selection_read_conflict
         try:
-            same = runtime_read_stamp(root, package=package) == self
+            options = {} if max_bytes is None else {"max_bytes": max_bytes}
+            same = runtime_read_stamp(root, package=package, **options) == self
         except (PlanError, OSError):
             same = False
         if not same:
@@ -351,15 +365,16 @@ class RuntimeReadStamp:
             raise failure
 
 
-def runtime_read_stamp(root: Path, *, package: PackageResources | None = None) -> RuntimeReadStamp | None:
+def runtime_read_stamp(root: Path, *, package: PackageResources | None = None,
+                       max_bytes: int | None = None) -> RuntimeReadStamp | None:
     """Read only config.json for Git; legacy selection remains migration-only."""
     package = package if package is not None else get_resources()
     if package.installation is not None:
         if not package.source_revision:
             raise PlanError("current Git runtime revision is unavailable")
-        snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision)
-        return RuntimeReadStamp("git", source_revision=snapshot["revision"],
-                                config_fingerprint=snapshot["fingerprint"])
+        snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision,
+                                       max_bytes=max_bytes)
+        return RuntimeReadStamp.from_snapshot(snapshot)
     raise PlanError("operational reads require a managed Git installation")
 
 
@@ -411,7 +426,7 @@ def load_active_context(root: Path, fleet: str | None, *, bot: str | None = None
         fleet = next(iter(snapshot["fleets"]))
     if fleet not in snapshot["fleets"]:
         raise PlanError("effective configuration has no selected frozen fleet")
-    return _snapshot_context(root, fleet, snapshot["fleets"][fleet], bot=bot, package=package)
+    return snapshot_context(root, fleet, snapshot["fleets"][fleet], bot=bot, package=package)
 
 
 def resolve_active_context(*, root: Path | None = None, fleet: str | None = None,
