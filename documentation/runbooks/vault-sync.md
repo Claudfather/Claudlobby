@@ -77,7 +77,7 @@ Metric samples per vault (subject `vault:<name>`):
 | `vault.state` | Claudron's `sync --check` verdict, or **`unknown`** when the installed engine has no such flag |
 | `vault.ahead` / `vault.behind` / `vault.uncommitted` | from the `sync --check` output, read before the sync, when it carries them |
 
-Plus one `vault_sync` system event on any failure, carrying the refusal text.
+Plus one `vault_sync` system event on any failure, carrying the exit code. The engine's own refusal text can name files, so it stays out of the event, the log line and the alert; the check in step 1 below shows it.
 
 **`unknown` is a real answer, not a gap.** Until Claudron's health door ships,
 the job records `unknown` rather than inventing a state. A fabricated `clean`
@@ -87,7 +87,7 @@ is precisely the success-shaped output this program exists to end.
 
 ```
 FLEET ALERT vault_sync_failed — vault sync FAILED for vault:<name> (state=…):
-<detail> — run 'claudron sync --check --vault <path>'; this job never resolves
+claudron sync failed (rc=<n>) -- run 'claudron sync --check --vault <path>'; this job never resolves
 a conflict
 ```
 
