@@ -91,6 +91,12 @@ def summarize(response, notes):
 
     observed = total("observed_seconds")
     weeks = observed / WINDOWS["7d"].total_seconds()
+    # Plane can retain a restart after the bot's last sample is gone.
+    # Never use a different bot's observed time for that episode.
+    unattributed = any(bot["unplanned"] and not bot["observed_seconds"] for bot in bots.values())
+    rate = None
+    if weeks and not unattributed and not total("unclassified"):
+        rate = total("unplanned") / weeks
     idle = notes["idle"]
     if not isinstance(idle, list) or any(row is not None and not isinstance(row, dict) for row in idle):
         raise ValueError("expected an idle sample list")
@@ -105,8 +111,7 @@ def summarize(response, notes):
         "observed_bot_seconds": observed, "missing_bot_seconds": total("missing_seconds"),
         "uptime_fraction": (observed - total("down_seconds")) / observed if observed else None,
         "observed_bot_weeks": weeks,
-        "unplanned_per_observed_bot_week": (
-            total("unplanned") / weeks if weeks and not total("unclassified") else None),
+        "unplanned_per_observed_bot_week": rate,
         "cold": attempts(notes.get("cold"), "cold"), "bridge": attempts(notes.get("bridge"), "bridge"),
         "idle": {"expected": len(idle), "missing": idle.count(None), "samples": pairs},
     }

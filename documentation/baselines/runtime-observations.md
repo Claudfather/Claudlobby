@@ -36,7 +36,9 @@ For each bot classify each `restart_count` episode from the incident
 and operator record as `planned`, `unplanned` or `null` for unknown. Repeated
 kicks during one outage count once. The uptime reader separates episodes
 after a long silence. The report preserves those counts outside the rate.
-An unclassified counted episode withholds the fleet rate.
+The report withholds the fleet rate when any counted episode is unclassified
+or a bot has an unplanned restart and zero observed seconds. In both cases
+the report retains the episode counts.
 
 For each cold launch and bridge attempt, record seconds from invocation
 to confirmed readiness, `"timeout"`, `"failed"` or `null` for a missing

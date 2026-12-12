@@ -9,6 +9,7 @@ import pytest
 
 from claudlobby.uptime import WINDOWS, compute_metrics
 from harness import reliability_baseline as baseline
+from tests.conftest import constructed_env
 
 
 @pytest.fixture
@@ -54,6 +55,21 @@ def test_unclassified_episodes_withhold_the_rate(receipts, label, rate):
     assert baseline.summarize(*receipts)["unplanned_per_observed_bot_week"] == rate
 
 
+def test_an_unobserved_restart_cannot_borrow_another_bots_exposure(receipts):
+    response, notes = receipts
+    end = datetime(2026, 1, 8, tzinfo=timezone.utc)
+    # A retained event can outlive its samples. The reader counts that
+    # first episode even when there is no earlier up record.
+    response["data"]["bots"]["two"]["24h"] = compute_metrics(
+        [(end - timedelta(minutes=1), "RESTART")], WINDOWS["24h"], now=end)
+    notes["bots"]["two"] = ["unplanned"]
+    report = baseline.summarize(response, notes)
+    assert report["episodes"]["unplanned"] == 2
+    assert report["observed_bot_seconds"] == 180
+    assert report["bots"]["two"]["observed_seconds"] == 0
+    assert report["unplanned_per_observed_bot_week"] is None
+
+
 def test_empty_window_is_not_perfect_uptime(receipts):
     response, notes = receipts
     for bot, values in response["data"]["bots"].items():
@@ -95,7 +111,7 @@ def test_read_only_cli(receipts, tmp_path):
     for ok in (True, False):
         response["ok"] = ok
         run = subprocess.run([sys.executable, Path(baseline.__file__), path],
-                             input=json.dumps(response), text=True, capture_output=True)
+                             input=json.dumps(response), env=constructed_env(), text=True, capture_output=True)
         if ok:
             assert run.returncode == 0, run.stderr
             assert json.loads(run.stdout) == baseline.summarize(response, notes)
