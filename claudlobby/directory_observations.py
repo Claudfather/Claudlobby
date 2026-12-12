@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 import sqlite3
 import subprocess
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -34,6 +35,11 @@ def _adapter(package, deadline):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("directory observation expired")
+        if "svc_bot_session_observe" in command:
+            # A timeout kills the native process group before its EXIT trap runs.
+            with TemporaryDirectory(prefix="session-") as scratch:
+                kwargs["env"] = {**kwargs["env"], "TMPDIR": scratch}
+                return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
         return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
 
     return Adapter(package, runner=run)
@@ -75,6 +81,7 @@ def _sessions(directory, targets, deadline, pool):
         # that target will refuse it without excluding the other sessions.
         selected = {context.fleet.name for context in directory.contexts}
         units = [u for u in snapshot["units"] if u["scope"] == "bot" and u["fleet"] in selected]
+        committed = {item["source"]: item for item in units if item["platform"] == catalog[0]}
         bots, _ = inspect_git_declarations({**snapshot, "units": units}, catalog[0],
                                            allow_unreadable=True)
     except _UNAVAILABLE:
@@ -86,6 +93,8 @@ def _sessions(directory, targets, deadline, pool):
         try:
             binding = _bind_committed_target(context.paths.root, snapshot, context, bot,
                                              adapter, catalog, bots)
+            if not (binding.spec.bot_dir / "bot.conf").is_file():
+                return "unknown", False  # Never fingerprint a drifted directory tree.
             binding.verify_configuration()
             # Share the host catalog and declarations, but require independent
             # installed/effective ownership so one bad unit cannot veto a peer.
@@ -95,6 +104,15 @@ def _sessions(directory, targets, deadline, pool):
                 context.paths.root, bots, adapter=native,
                 only_names=frozenset({binding.declaration.source.name}),
                 stop_recorded=_stop_recorded).require_complete()
+            # A target may have changed while it was waiting for a worker.
+            if len(inventory.units) != 1 or monotonic() >= deadline:
+                return "unknown", False
+            actual = inventory.units[0].generated
+            expected = committed[binding.entry["source"]]
+            if (actual.link is not None or actual.path != expected["source"]
+                    or actual.resolved != actual.path or actual.sha256 != expected["sha256"]
+                    or actual.mode != expected["mode"]):
+                return "unknown", False
             unit, session = observe_bound_session(binding, inventory, context.fleet.name, bot)
             return session, session == "ready" and not unit.installed
         except _UNAVAILABLE:
