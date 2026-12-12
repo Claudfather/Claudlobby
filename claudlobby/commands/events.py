@@ -259,7 +259,8 @@ def dispatch(args) -> CommandOutput:
         if next_cursor:
             lines += (f"next_cursor: {next_cursor}",)
         lines += (coverage,)
-        return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage}, lines=lines)
+        return CommandOutput({"items": items, "next_cursor": next_cursor, "coverage": coverage,
+                              "source_revision": paths.package.source_revision}, lines=lines)
     except (sqlite3.Error, RuntimeError, ValueError) as exc:
         raise CommandFailure("unavailable", f"Plane events are unreachable: {exc}", retryable=True) from exc
     finally:
