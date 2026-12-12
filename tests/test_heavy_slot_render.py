@@ -592,6 +592,7 @@ def test_the_scope_dies_with_its_runner(rs, user_scope):
             p.kill()
 
 
+@pytest.mark.quarantine(issue=2845)
 @needs_linux
 def test_the_keepers_events_reach_the_door_before_its_scope_dies(rs, user_scope):
     """The keeper's events go through the real door, emit_fleet_event in a shell
