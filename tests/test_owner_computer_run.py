@@ -799,7 +799,7 @@ class LinkComputer:
 
 def test_computer_run_without_link_unchanged(tmp_path, monkeypatch):
     """Without the intent (absent, false, or anything but True) the run is today's, to the byte."""
-    from claudlobby.commands.owner_stdio import _wire
+    from claudlobby.stdio_json import wire
     computer = Computer(tmp_path, monkeypatch)
     first = computer.run()
     assert computer.channel.cards == CARDS and first.data["state"] == "computer_starting"
@@ -809,7 +809,7 @@ def test_computer_run_without_link_unchanged(tmp_path, monkeypatch):
         with lasting_service(computer):
             result = guide.run_computer(SimpleNamespace(update_record=None, **args), computer.paths(), computer.access,
                                         consent=StdioGuideConsent(computer.channel), profile=computer.profile)
-        assert _wire(result.data) == b'{"origin":"https://host.example.test","state":"computer_ready"}\n'
+        assert wire(result.data) == b'{"origin":"https://host.example.test","state":"computer_ready"}\n'
         assert computer.channel.cards == [] and computer.channel.states == []
     assert _link_rows(computer.access) == []
 
