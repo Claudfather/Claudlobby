@@ -106,6 +106,8 @@ def check_dedicated_account(bot, account, settings):
         if os.path.lexists(path):
             require(stat.S_ISREG(path.lstat().st_mode) and path.stat().st_uid == os.geteuid(),
                     "unexpected provider registry owner or type")
+    if legacy.exists():
+        require(any(entry.name == legacy.name for entry in account.iterdir()), "ambiguous legacy registry filename")
     registry = legacy if legacy.exists() and legacy.stat().st_size else current
     require(registry.is_file() and registry.stat().st_size, "missing provider project trust")
     data = json.loads(registry.read_bytes())

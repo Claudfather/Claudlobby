@@ -128,3 +128,17 @@ def test_account_registry_holds_unexpected_native_mcp(instrument, tmp_path, scop
     active.write_text(json.dumps(config))
     with pytest.raises(ValueError, match="trust for this bot|account MCP"):
         instrument.check_dedicated_account(bot, account, {})
+
+
+def test_legacy_account_registry_requires_exact_spelling(instrument, tmp_path):
+    bot, account = tmp_path / "bot", tmp_path / "account"
+    bot.mkdir()
+    account.mkdir()
+    trusted = {"projects": {str(bot): {"hasTrustDialogAccepted": True}}}
+    (account / ".claude.json").write_text(json.dumps(trusted))
+    (account / ".CONFIG.JSON").write_text(json.dumps(trusted | {"mcpServers": {"extra": {}}}))
+    if (account / ".config.json").exists():
+        with pytest.raises(ValueError, match="ambiguous legacy registry filename"):
+            instrument.check_dedicated_account(bot, account, {})
+    else:
+        instrument.check_dedicated_account(bot, account, {})
