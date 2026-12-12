@@ -5,7 +5,7 @@ Use this two-bot control on a dedicated canary installation with its own OS acco
 ## Set up the control
 
 1. Prepare the installation using the [managed setup procedure](../../documentation/getting-started.md). Use fresh dedicated provider homes. The observer checks for account-level instructions, additional equipment and settings that can modify the profile. The supervised trial still has to qualify host-wide policy and native discovery. Give the host a distinct `host.unit_prefix` in its host policy and configure its native jobs to use that policy. Provision the dedicated manager and worker logins at `~/.canary-manager` and `~/.canary-worker` under the selected OS user.
-2. Freeze the digest of `fixture/expected.json` before composing. The checked-in profile expects the three shared skill files from a private source checkout at mode `0600`. If the reviewed source uses different modes, record each exact source mode in the independent kit before freezing its digest. Retain that kit for the whole trial. Copy `fixture/library/` to `DATA/local/canary/library/` and `backend.py` to `DATA/local/canary/backend.py`. Give first-fleet setup the contents of `fixture/fleet.yaml.example` as its reviewed manifest. Keep the test checkout and observer ledger outside the bots' working directories.
+2. Freeze the digest of `fixture/expected.json` before composing. The checked-in profile expects the three shared skill files from a private source checkout at mode `0600`. If the reviewed source uses different modes, record each exact source mode in the independent kit before freezing its digest. Retain that kit for the whole trial. Prepare a private directory containing exactly `fleet.yaml` from `fixture/fleet.yaml.example`, the complete `fixture/library/` as `library/`, and `backend.py`. Set the manifest to the mode written by first-fleet setup with `chmod 600 "$PROFILE_STAGE/fleet.yaml"`. Preserve the intended modes on the remaining files. Run `python3 "$KIT/staged_inputs.py" profile "$PROFILE_STAGE"` and retain its `sha256` as `PROFILE_SHA256` before installing anything. Copy the staged library and backend into `DATA/local/canary/`, preserving modes, and give first-fleet setup the staged manifest. Keep the test checkout and observer ledger outside the bots' working directories.
 3. Start the observer under its own account with `python3 backend.py serve --state NEW_PRIVATE_DIRECTORY`. It listens on loopback, creates a new challenge and generates short-lived test principals. Install only the corresponding bot's private environment file at its configured bot environment tier before starting the bots. Create an exchange directory under the observer account with a group readable by the supervising user. Give only the observer write access to the exchange. Use a physical absolute path and a shared read group, for example an observer-owned directory with mode `2750`. The observer exports each handoff into that directory and the supervising user reads it in place. The agents need only their own identity and the service endpoint. Use a new observer and fresh bot environment for each trial, following the normal restart boundary.
 4. Use the stable installation CLI for first-fleet setup and subsequent changes. Record the preparatory fingerprint shown by the updater, and the committed fingerprint from `config diff --json` after publication. They describe different records. Repeat the trial on the working baseline, the exact candidate and a recovery to the reviewed revision under the current restrictions. Retain the original update request after an interruption.
 
@@ -25,11 +25,11 @@ Before dispatch the observer exports a fresh read-only handoff. Use a new destin
 python3 "$KIT/backend.py" handoff --state "$OBSERVER_STATE" --out "$EXCHANGE/initial"
 ```
 
-As the supervising user, take the challenge from that handoff. Enable full content capture on the disposable communication and task records for the duration of this trial. Begin binds the challenge to the current revision, fingerprint and both supervised sessions. It also checks for a previous admission request. Keep the resulting file and its digest with the operator outside bot-writable storage. Send the exact `manager_prompt` from that file to the manager in its own session.
+As the supervising user, take the challenge from that handoff. Enable full content capture on the disposable communication and task records for the duration of this trial. Begin binds the challenge to the completed update request, its retained render, the staged profile, the committed fingerprint and both supervised sessions. It also checks for a previous admission request. Keep the resulting file and its digest with the operator outside bot-writable storage. Send the exact `manager_prompt` from that file to the manager in its own session.
 
 ```sh
 python3 "$KIT/assignment.py" begin --installation "$INSTALL" --root "$DATA" \
-  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --challenge "$CHALLENGE" \
   --backend-state "$EXCHANGE/initial" > "$OPERATOR_TRIAL"
 shasum -a 256 "$OPERATOR_TRIAL"
 ```
@@ -38,7 +38,7 @@ The manager admits and assigns the task through the stable CLI using fixed reque
 
 ```sh
 python3 "$KIT/assignment.py" delivery-prompt --installation "$INSTALL" --root "$DATA" \
-  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --challenge "$CHALLENGE" \
   --assignment "$ASSIGNMENT" --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
 
@@ -54,7 +54,7 @@ As the supervising user with access to both native transcripts, verify the retai
 
 ```sh
 python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
-  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --challenge "$CHALLENGE" \
   --assignment "$ASSIGNMENT" --backend-state "$EXCHANGE/final" \
   --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
@@ -62,6 +62,8 @@ python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
 A missing native tool result, a backend effect under the wrong identity, a restricted effect, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. The measured Claude headless control returned “No such tool available” for an exact denied MCP name. That observation alone leaves rule attribution open. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
 
 ## Compare staged inputs
+
+At begin, delivery and observation, the trial hashes the manifest and overlay descriptors from the completed update’s retained render together with the installed backend client. It compares that digest to the independently staged profile and checks for later changes to the installed files. It also checks that the render produced the committed configuration and that the profile uses no additional templates, legacy voices or project declarations. The backend digest measures its file on disk. The running server needs its separate native witness. The redacted result carries the profile and expectation digests, the render and committed fingerprints, and a digest of the update request ID. Provider authentication and mutable fleet state live outside the profile stage.
 
 Place the delivery owner's complete portable inputs in a private, immutable staging directory. Include the pinned source and binary identities, resolved plugin trees, policy, expected inventory and the portable render or publisher asset graph applicable to the update. Measure a baseline and candidate separately. Compare the stage against the independently retained digest at the point where the delivery owner is about to publish those same bytes.
 
