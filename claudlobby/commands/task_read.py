@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import asdict, replace
+import shlex
 import sqlite3
 
 from ..command_result import CommandFailure, CommandOutput
@@ -108,7 +109,7 @@ def _read(args) -> CommandOutput:
         if args.public_command == "task.list" and args.bot is not None:
             if args.bot not in destination.fleet.bots:
                 raise CommandFailure("not_found", "bot is not in the active fleet",
-                                     hint="inspect claudlobby bot list")
+                                     hint=f"inspect claudlobby --fleet {shlex.quote(destination.fleet.name)} bot list")
             bot_uid = bindings["bots"][args.bot]
 
         # connect_ro cannot initialize an absent DB, and query_only prevents

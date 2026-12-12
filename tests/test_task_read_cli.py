@@ -80,7 +80,8 @@ def test_list_show_assignment_and_scoped_reference_hints_are_read_only(active, c
         assert missing["hint"]["candidates"] == []
     _call(capsys, root, "task", "list", "--limit", "2", "--cursor",
           first["next_cursor"], expected=2)
-    _call(capsys, root, "task", "list", "--bot", "outside", expected=3)
+    outside = _call(capsys, root, "task", "list", "--bot", "outside", expected=3)
+    assert outside["error"]["hint"] == "inspect claudlobby --fleet example bot list"
     with sqlite3.connect(db_file(root)) as conn:
         after = (conn.execute("SELECT COUNT(*) FROM identity_registry").fetchone()[0],
                  conn.execute("SELECT COUNT(*) FROM ingest_ledger").fetchone()[0])

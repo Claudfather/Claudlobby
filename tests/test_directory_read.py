@@ -199,7 +199,10 @@ def test_partial_inventory_survives_filter_and_matches_text(published, monkeypat
     assert [row["bot_id"] for row in data["items"]] == (["manager"] if ready else [])
     assert main(args) == 6
     captured = capsys.readouterr()
-    assert "worker" not in captured.out and ("manager" in captured.out) == ready
+    rows = [line for line in captured.out.splitlines() if line.startswith("local  ")]
+    assert len(rows) == int(ready)
+    if ready:
+        assert rows[0].startswith("local  example  manager  manager  ready  ")
     assert f"{2-int(ready)} of 2" in captured.err
     assert main(args[:-1] + ["--json"]) == 6
     assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2
