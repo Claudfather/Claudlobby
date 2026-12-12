@@ -11,6 +11,7 @@ import pytest
 from claudlobby.config_install import _materialize, review_nodes
 from claudlobby.config_staging import render_git_configuration
 from claudlobby.paths import Paths
+from tests.conftest import constructed_env
 from tests.package_fixtures import git_package
 
 
@@ -857,7 +858,9 @@ def test_provider_image_reads_bytes_of_the_running_process(tmp_path, monkeypatch
     assert digest(replacement) != before
     link = tmp_path / "selected"
     link.symlink_to(original)
-    with subprocess.Popen(argv, executable=link, stdin=subprocess.PIPE) as child:
+    with subprocess.Popen(
+        argv, executable=link, stdin=subprocess.PIPE, env=constructed_env(),
+    ) as child:
         try:
             assert provider_image.provider_sha256(child.pid) == before
             # Changing the launcher must never make the original process
