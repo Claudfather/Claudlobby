@@ -99,3 +99,24 @@ the usual managed update, `claudlobby --fleet engineering host list` shows
 `local` and the references published by that fleet. Each operator supplies
 their own route. References have no effect on startup, services, jobs,
 membership or permissions.
+
+## Inspect a remote installation
+
+First verify that ordinary SSH works and trusts the intended host. Run
+`claudlobby host add mini` in a terminal. Check the SSH route, installation
+identity, destination account, launcher and supported operations before
+typing `yes`. Use `--ssh team-mini` for another SSH alias, or
+`--cli /opt/team/bin/claudlobby` if the stable launcher is absent from the
+noninteractive PATH. Adding or changing a route rewrites the account YAML.
+Review an existing entry again after any route or identity change.
+
+```bash
+claudlobby --host mini fleet list
+claudlobby --host mini bot list
+claudlobby --host mini --fleet support bot list --running --json
+```
+
+The alias selects one installation, whose launcher supplies its own data root.
+The workstation needs the CLI and SSH access. No remote roster is copied.
+A missing or incompatible destination fails the command. There is no fallback
+to another machine. Omit `--host` or use `--host local` to inspect this machine.

@@ -235,3 +235,34 @@ def test_stable_destination_launcher_supplies_root_and_existing_identity(tmp_pat
     inventory = remote.remote_operation("mini", "fleet.list", {"fleet": None})
     assert inventory["items"] == []
     assert inventory["config_fingerprint"] == snapshot["fingerprint"]
+
+
+@pytest.mark.parametrize("prefix", [("--host=mini",), ("--host", "mini"), ("--root", "/tmp", "--host=mini")])
+def test_public_remote_list_keeps_partial_exit_and_never_forwards_root(channel, capsys, monkeypatch, prefix):
+    _add(capsys)
+    monkeypatch.setattr(adapter, "_invoke", lambda *_: _inventory())
+    assert main([*prefix, "--fleet=support", "bot", "list", "--running", "--json"]) == 6
+    result = json.loads(capsys.readouterr().out)
+    assert result["command"] == "bot.list" and result["data"]["items"][0]["host"] == "mini"
+    assert len(channel) == 2
+    assert channel[-1][1]["params"] == {"fleet": "support", "running": True}
+
+
+@pytest.mark.parametrize("marker", ["BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT",
+                                    "CLAUDLOBBY_TIMER_CONTEXT"])
+def test_generated_remote_reads_stop_before_contact(channel, monkeypatch, marker):
+    monkeypatch.setenv(marker, "")
+    assert main(["--host", "mini", "fleet", "list"]) == 4
+    assert not channel
+
+
+def test_remote_selector_is_finite_and_unique(channel, capsys):
+    for suffix in (["--seed", "fleet", "list"], ["bot", "stop", "worker"],
+                   ["host", "list"], ["host", "update", "siblings"]):
+        assert main(["--host=mini", *suffix]) == 2
+    for other in (["--host=local"], ["--fleet", "a", "--fleet=b"]):
+        with pytest.raises(SystemExit) as failure:
+            main(["--json", "--host=mini", *other, "fleet", "list"])
+        assert failure.value.code == 2
+        assert json.loads(capsys.readouterr().out)["command"] == "fleet.list"
+    assert not channel

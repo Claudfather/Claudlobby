@@ -1299,7 +1299,7 @@ def _global_option(argument: str) -> str:
     """Normalize only unambiguous argparse global long-option prefixes."""
     option = argument.partition("=")[0]
     if option.startswith("--"):
-        matches = [name for name in ("--root", "--fleet", "--seed", "--json",
+        matches = [name for name in ("--root", "--fleet", "--host", "--seed", "--json",
                                      "--version", "--verbose", "--help") if name.startswith(option)]
         if len(matches) == 1:
             return matches[0]
@@ -1333,6 +1333,32 @@ def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
     if inherited is not None and inherited != str(installation.data_root):
         raise InstallationError("environment data root differs from the recorded installation")
     return ["--root", str(installation.data_root), *arguments]
+
+
+def _local_update_args(argv: list[str]) -> list[str] | None:
+    """Strip only a single global --host local from the independent updater."""
+    result = []
+    seen_host = False
+    iterator = iter(argv)
+    for argument in iterator:
+        option = _global_option(argument)
+        if option == "--host":
+            value = argument.partition("=")[2] if "=" in argument else next(iterator, None)
+            if seen_host or value != "local":
+                return None
+            seen_host = True
+            continue
+        result.append(argument)
+        if option in {"--root", "--fleet"} and "=" not in argument:
+            result.append(next(iterator, ""))
+        elif not option.startswith("-"):
+            # A misplaced selector must not enter the updater either.
+            rest = list(iterator)
+            if any(_global_option(arg) == "--host" for arg in rest):
+                return None
+            result.extend(rest)
+            break
+    return result
 
 
 def _update_route(argv: list[str]) -> str | None:
@@ -1610,11 +1636,12 @@ def _launch(argv: list[str]) -> int:
         if runtime or len(arguments) != 7 or arguments[2] != "_setup-wait":
             raise InstallationError("setup continuation has an invalid argument vector")
         return _setup_wait(installation, arguments[3:], environment)
-    if _update_route(arguments):
+    update_args = _local_update_args(arguments)
+    if update_args and _update_route(update_args):
         updater = installation.bin / "claudlobby-update"
         if not updater.is_file() or not os.access(updater, os.X_OK):
             raise InstallationError("independent Git updater is unavailable; no runtime fallback attempted")
-        os.execve(updater, [str(updater), *arguments], environment)
+        os.execve(updater, [str(updater), *update_args], environment)
     if len(arguments) > 2 and arguments[2] == "_native-shell":
         if os.environ.get("CLAUDLOBBY_INSTALLATION") != str(installation.directory):
             raise InstallationError("native shell installation differs from its launcher")

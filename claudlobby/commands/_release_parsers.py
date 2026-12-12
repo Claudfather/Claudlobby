@@ -4,7 +4,6 @@ from importlib import import_module
 
 from . import lazy
 from ..command_result import execute
-from . import lazy
 
 
 def _dispatch(args):

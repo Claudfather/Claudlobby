@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import sys
 
@@ -53,6 +54,15 @@ def _close_unwritable_stderr() -> None:
             pass  # The stream is closed, though its last flush failed.
 
 
+class _Selector(argparse.Action):
+    """An explicit destination must be unambiguous, even with equals syntax."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None or not values.strip():
+            parser.error("specify each destination selector once")
+        setattr(namespace, self.dest, values)
+
+
 class _CliParser(ResultArgumentParser):
     """The CLI's own parser, and through add_subparsers every parser below it.
 
@@ -85,7 +95,11 @@ def _run(argv: list[str] | None) -> int:
         "--root", help="Mutable host data root (or CLAUDLOBBY_ROOT); package resources come from this CLI's installation"
     )
     parser.add_argument(
-        "--fleet",
+        "--host", dest="operator_host", action=_Selector, metavar="HOST",
+        help="Run inventory on one approved SSH alias (default local)",
+    )
+    parser.add_argument(
+        "--fleet", action=_Selector,
         help="Fleet overlay name (uses local/<fleet>/ for fleet.yaml, library overlay, runtime/). "
         "Public fleet operations default to generated session context when available; "
         "host-wide preparation does not inherit that scope. "
@@ -119,6 +133,11 @@ def _run(argv: list[str] | None) -> int:
         format="%(asctime)s %(levelname)-8s %(message)s",
         datefmt="%H:%M:%S",
     )
+    if args.operator_host not in (None, "local"):
+        from .command_result import execute
+        from .commands.remote import dispatch
+        return execute(getattr(args, "public_command", args.cmd), lambda: dispatch(args),
+                       json_output=getattr(args, "json", False))
     return args.func(args)
 
 
