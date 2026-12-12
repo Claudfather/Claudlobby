@@ -25,6 +25,9 @@ def dispatch(args):
             return CommandOutput(data, lines=(f"Canary {data['id']} running at {data['root']}",
                                               f"Private CLI {data['cli']}",
                                               f"Remove with claudlobby canary down {data['id']}"))
+        if args.canary_action in {"crash", "clear", "tick"}:
+            data = canary.exercise(args.id, args.canary_action, repeat=getattr(args, "repeat", False))
+            return CommandOutput(data, lines=(f"Canary {args.id} {data['outcome']}",))
         return CommandOutput(canary.down(args.id), lines=(f"Removed canary {args.id}",))
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise CommandFailure("not_found", "canary or required resource not found") from exc

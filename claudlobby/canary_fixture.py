@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -66,7 +67,7 @@ def _manifest(base, prefix):
         "name": FLEET, "manager": "manager", "service_prefix": prefix,
         # Use the shipped event hooks for baseline measurements. All
         # unrelated system defaults and channels remain off.
-        "system_defaults": {"hooks": True, "timers": False, "observability": False,
+        "system_defaults": {"hooks": True, "timers": True, "observability": False,
                             "guardrails": False, "protocols": False, "skills": False, "resources": False},
         "plugins": {"include_defaults": False},
         "accounts": {name: str(base / "home" / name) for name in BOTS},
@@ -92,22 +93,22 @@ def _render(paths, prefix, base):
     manifest = paths.fleet_yaml
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps(_manifest(base, prefix)))
-    fleet, _ = load_fleet(manifest)
+    fleet, defaults = load_fleet(manifest)
     builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={
         "fleet_manifests": {FLEET: str(manifest)}, "units": []})
     builder.effects["fleet_sources"] = {FLEET: {
         kind: {"path": str(path), "sha256": builder.input_content(path)}
         for kind, path in (("fleet", manifest), ("projects", paths.projects_yaml))}}
 
-    def family(directory, label, bot=None):
+    def family(directory, label, *, scope, phase, bot=None):
         files = {}
         for suffix in (".plist", ".service"):
             path = directory / (label + suffix)
             files[path.name] = (path.read_bytes(), path.stat().st_mode & 0o777)
             builder.file(path, files[path.name][0], mode=files[path.name][1])
         builder.effects["units"].extend(unit_family(
-            files, destination=directory, scope="bot" if bot else "host",
-            phase="bots" if bot else "ingest", fleet=FLEET if bot else None, bot=bot))
+            files, destination=directory, scope=scope, phase=phase,
+            fleet=None if scope == "host" else FLEET, bot=bot))
 
     for name in BOTS:
         bot = fleet.bots[name]
@@ -135,8 +136,13 @@ def _render(paths, prefix, base):
             output.chmod(item.mode)
             if relative not in (spec.label + ".service", spec.label + ".plist"):
                 builder.file(output, item.content.encode(), mode=item.mode)
-        family(directory, spec.label, name)
-    family(composer.compose_host_timers(paths), prefix + "-plane-daemon")
+        family(directory, spec.label, scope="bot", phase="bots", bot=name)
+    family(composer.compose_host_timers(paths), prefix + "-plane-daemon", scope="host", phase="ingest")
+    # Freeze the shipped service command for explicit one-shot runs only.
+    # Never install a timer or let a scheduler start work during teardown.
+    timers = composer.compose_fleet_timers(
+        fleet, paths, {"jobs": {"keepalive": defaults["jobs"]["keepalive"]}})
+    family(timers, prefix + ".keepalive", scope="fleet", phase="producers")
     return builder.freeze(paths.package.source_revision)
 
 
@@ -157,6 +163,7 @@ def prepare(base, prefix, resources, placement):
     agent.write_bytes(f"#!{installation.environment}/bin/python -I\n".encode()
                       + (package / "canary_agent.py").read_bytes())
     agent.chmod(0o700)
+    os.mkfifo(base / "worker-exit", 0o600)
     for bot in BOTS:
         (base / "home" / bot).mkdir()
     root = installation.data_root
