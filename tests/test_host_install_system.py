@@ -197,15 +197,26 @@ def _note_names(reader, leaf):
     note.write_bytes(reader.module.canonical(value))
 
 
-def test_a_note_for_an_earlier_leaf_the_ledger_lists_reads_optional(reader):
+EARLIER = "e" * 64
+
+
+def _listing(reader, monkeypatch):
+    """This script's ledger with one earlier leaf listed. The real one is empty whenever
+    CONTRACT last changed; what the read does with an entry is the same for any leaf."""
+    ledger = {**reader.host._ledger(), "SUFFICIENT": {EARLIER: ("b" * 64, "the card's wording")}}
+    monkeypatch.setattr(reader.host, "_ledger", lambda: ledger)
+    return ledger
+
+
+def test_a_note_for_an_earlier_leaf_the_ledger_lists_reads_optional(reader, monkeypatch):
     """Optional only when asked about the ledger's own leaf: the website asks with the
     leaf it pins, and only this revision's ledger says what an earlier one leaves."""
-    ledger = reader.host._ledger()
-    assert ledger["SUFFICIENT"], "the ledger lists no earlier leaf"
-    for earlier in ledger["SUFFICIENT"]:
-        _note_names(reader, earlier)
-        assert reader.read(leaf=ledger["LEAF"]) == "optional"
-        assert reader.read(leaf="c" * 64) == "unsettled"
+    _note_names(reader, EARLIER)
+    assert EARLIER not in reader.host._ledger()["SUFFICIENT"]
+    assert reader.read(leaf=reader.host._ledger()["LEAF"]) == "unsettled"
+    ledger = _listing(reader, monkeypatch)
+    assert reader.read(leaf=ledger["LEAF"]) == "optional"
+    assert reader.read(leaf="c" * 64) == "unsettled"
     _note_names(reader, "c" * 64)  # a leaf the ledger does not list
     assert reader.read(leaf=ledger["LEAF"]) == "unsettled"
     _note_names(reader, ledger["LEAF"])
@@ -213,9 +224,9 @@ def test_a_note_for_an_earlier_leaf_the_ledger_lists_reads_optional(reader):
 
 
 @pytest.mark.parametrize("change", [{"node": "nodekey:" + "d" * 64}, {"home": "/home/alice"}, {"uid": 1002}])
-def test_an_earlier_leafs_note_for_another_node_home_or_account_reads_unsettled(reader, change):
-    ledger = reader.host._ledger()
-    _note_names(reader, next(iter(ledger["SUFFICIENT"])))
+def test_an_earlier_leafs_note_for_another_node_home_or_account_reads_unsettled(reader, monkeypatch, change):
+    ledger = _listing(reader, monkeypatch)
+    _note_names(reader, EARLIER)
     assert reader.read(leaf=ledger["LEAF"], **change) == "unsettled"
 
 
@@ -243,9 +254,8 @@ def test_a_note_or_relay_that_is_not_exactly_roots_reads_unsettled(reader, monke
     socket_path = reader.run / "claudlobby-owner-1001.sock"
     leaf = reader.leaf
     if listed:
-        ledger = reader.host._ledger()
-        _note_names(reader, next(iter(ledger["SUFFICIENT"])))
-        leaf = ledger["LEAF"]
+        leaf = _listing(reader, monkeypatch)["LEAF"]
+        _note_names(reader, EARLIER)
         assert reader.read(leaf=leaf) == "optional"
     else:
         assert reader.read() == "settled"

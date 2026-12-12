@@ -3,10 +3,11 @@ already leave it (claudlobby/preinstall/linux_system_ledger.py).
 
 host-install-v1.sh answers update-status's `system` as `optional` when root's settled
 note names a leaf the ledger lists. These tests keep that honest: the ledger is bound
-to the leaf, CONTRACT is computed from the leaf's own code, each entry is recomputed
-from its leaf in history, the packer refuses to call a change optional on its own,
-every root effect is classified, and every tool core runs is classified, so a new
-need of root fails here until someone says what provides it.
+to the leaf, CONTRACT is computed from the leaf's own code and carries the code the
+root worker reaches, each entry is recomputed from its leaf in history, the packer
+refuses --optional when CONTRACT changed, every root door is
+classified, and every tool core runs is classified, so a new need of root fails here
+until someone says what provides it.
 """
 import ast
 import collections
@@ -92,7 +93,8 @@ def test_contract_reads_the_same_on_every_python_this_runs_on():
 # Each entry is recomputed from its leaf in history.
 
 def _history():
-    """{sha256: bytes} of every committed linux-system-v1.sh; None without history."""
+    """{sha256: bytes} of every committed linux-system-v1.sh; skips without history, but
+    not in CI."""
     leaf = LEAF_PATH.relative_to(ROOT).as_posix()
     log = subprocess.run(["git", "-C", str(ROOT), "log", "--format=%H", "--", leaf], capture_output=True, text=True)
     commits = log.stdout.split() if log.returncode == 0 else []
@@ -113,31 +115,63 @@ def _history():
     return found
 
 
+def _unreproduced(value, history):
+    """The entries that cannot be recomputed: not a committed leaf, or its own code
+    gives another CONTRACT. Each must be dropped."""
+    return [leaf[:8] for leaf, (contract, _) in value["SUFFICIENT"].items()
+            if leaf not in history or not pack.contract(pack.leaf_sources(history[leaf])) == contract == value["CONTRACT"]]
+
+
 def test_every_entry_is_recomputed_from_its_own_leaf():
-    """Each listed leaf is in history; its own code gives this CONTRACT; its reason names
-    every effect-path definition that changed on the way to the next newer leaf (the
-    packer's rule); and it writes its settled note as this leaf does, so the status
-    script reads its notes. An entry that cannot be recomputed must be dropped."""
-    value, history = ledger(), _history()
-    newer = current()
-    settle = pack._shape(pack._namespace(newer)[0]["settle"])
-    assert value["SUFFICIENT"], "the seeded entries are gone: say why in the ledger's own PR"
-    for leaf, (contract, reason) in value["SUFFICIENT"].items():
-        assert leaf in history, f"ledger entry {leaf[:8]} is not a committed leaf: drop it"
-        sources = pack.leaf_sources(history[leaf])
-        assert pack.contract(sources) == contract == value["CONTRACT"], leaf[:8]
-        assert pack.unnamed(reason, pack.changed_effect_path(sources, newer)) == [], leaf[:8]
-        assert pack._shape(pack._namespace(sources)[0]["settle"]) == settle, f"{leaf[:8]} writes its settled note another way"
-        newer = sources
+    value = ledger()
+    assert _unreproduced(value, _history() if value["SUFFICIENT"] else {}) == []
 
 
-# The packer classifies each leaf change; it never calls one optional on its own.
+def test_an_entry_that_cannot_be_recomputed_is_named():
+    leaf, card_only, worker = (pack.render_leaf(sources) for sources in (
+        current(), _optional_only(), _changed('if not manager["linger"] or any(', 'if not manager["linger"] and any(')))
+    history = {hashlib.sha256(each).hexdigest(): each for each in (leaf, card_only, worker)}
+    for each, expected in ((card_only, []), (worker, [hashlib.sha256(worker).hexdigest()[:8]]), (b"x", ["2d711642"])):
+        entry = hashlib.sha256(each).hexdigest()
+        assert _unreproduced(_listing({entry: (ledger()["CONTRACT"], "x")}), history) == expected
+
+
+def test_the_seeds_first_proposed_do_not_recompute():
+    """c41b326a and c53907a6, the two leaves before this one, each changed code the root
+    worker runs on the way here (the Tailscale minimum, then the package plan), so
+    neither may be listed."""
+    history = _history()
+    for prefix in ("c41b326a", "c53907a6"):
+        (leaf,) = [sha for sha in history if sha.startswith(prefix)]
+        assert pack.contract(pack.leaf_sources(history[leaf])) != ledger()["CONTRACT"]
+
+
+# The packer classifies each leaf change; a change to what the card does is required.
+
+def _source(suffix):
+    (name,) = [name for name in current() if name.endswith(suffix)]
+    return name
+
 
 def _changed(old, new, name="linux_system_payload.py", sources=None):
     sources = dict(sources or current())
+    name = _source(name)
     assert old in sources[name], old
     sources[name] = sources[name].replace(old, new, 1)
     return sources
+
+
+def _edits(*edits):
+    sources = current()
+    for edit in edits:
+        sources = _changed(*edit, sources=sources)
+    return sources
+
+
+def _listing(sufficient=None):
+    """This ledger with an earlier entry, so emptying it shows."""
+    value = ledger()
+    return {**value, "SUFFICIENT": sufficient or {"f" * 64: (value["CONTRACT"], "an earlier leaf")}}
 
 
 OPTIONAL_SEED = ('SEEDS = ("git", "python3-venv", "ca-certificates", "tmux", "jq", "gh")\n',
@@ -146,46 +180,36 @@ OPTIONAL_LIST = ('OPTIONAL = ("gh",)\n', 'OPTIONAL = ("gh", "bubblewrap")\n')
 
 
 def _optional_only():
-    return _changed(*OPTIONAL_LIST, sources=_changed(*OPTIONAL_SEED))
+    """A change to what the card proposes, not to what it does: an optional seed."""
+    return _edits(OPTIONAL_SEED, OPTIONAL_LIST)
 
 
 def test_an_unchanged_leaf_leaves_the_ledger_as_it_is():
     leaf = LEAF_PATH.read_bytes()
-    assert pack.classify(ledger(), leaf, leaf) == (ledger(), "the leaf is unchanged, and so is the ledger")
+    assert pack.classify(_listing(), leaf, leaf) == (_listing(), "the leaf is unchanged, and so is the ledger")
 
 
 def test_a_leaf_change_must_be_classified():
     with pytest.raises(pack.PackRefused, match="--optional REASON or --required"):
-        pack.classify(ledger(), LEAF_PATH.read_bytes(), pack.render_leaf(_optional_only()))
+        pack.classify(_listing(), LEAF_PATH.read_bytes(), pack.render_leaf(_optional_only()))
 
 
 def test_an_optional_change_adds_the_previous_leaf_first():
     before, after = LEAF_PATH.read_bytes(), pack.render_leaf(_optional_only())
-    updated, _ = pack.classify(ledger(), before, after, optional="bubblewrap as an OPTIONAL seed")
+    updated, _ = pack.classify(_listing(), before, after, optional="bubblewrap as an OPTIONAL seed")
     old = hashlib.sha256(before).hexdigest()
     assert updated["LEAF"] == hashlib.sha256(after).hexdigest() and updated["CONTRACT"] == ledger()["CONTRACT"]
-    assert list(updated["SUFFICIENT"]) == [old, *ledger()["SUFFICIENT"]]
+    assert list(updated["SUFFICIENT"]) == [old, *_listing()["SUFFICIENT"]]
     assert updated["SUFFICIENT"][old] == (ledger()["CONTRACT"], "bubblewrap as an OPTIONAL seed")
 
 
 def test_required_empties_the_ledger():
-    updated, _ = pack.classify(ledger(), LEAF_PATH.read_bytes(), pack.render_leaf(_optional_only()), required=True)
+    updated, _ = pack.classify(_listing(), LEAF_PATH.read_bytes(), pack.render_leaf(_optional_only()), required=True)
     assert updated["SUFFICIENT"] == {} and updated["CONTRACT"] == ledger()["CONTRACT"]
 
 
-def test_code_on_the_effect_path_must_be_named_to_be_optional():
-    """Required by default: a change the worker can reach is optional only when the
-    reason names each definition that changed."""
-    after = pack.render_leaf(_changed('require(len(rows) <= 64 and', 'require(len(rows) <= 65 and'))
-    with pytest.raises(pack.PackRefused, match="effect path changed: package_plan"):
-        pack.classify(ledger(), LEAF_PATH.read_bytes(), after, optional="a larger plan")
-    updated, _ = pack.classify(ledger(), LEAF_PATH.read_bytes(), after, optional="a larger plan: package_plan")
-    assert len(updated["SUFFICIENT"]) == len(ledger()["SUFFICIENT"]) + 1
-
-
 def test_a_full_ledger_drops_its_oldest_entry():
-    value = ledger()
-    full = {**value, "SUFFICIENT": {format(n, "064x"): (value["CONTRACT"], "x") for n in range(pack.LEDGER_ENTRIES)}}
+    full = _listing({format(n, "064x"): (ledger()["CONTRACT"], "x") for n in range(pack.LEDGER_ENTRIES)})
     updated, message = pack.classify(full, LEAF_PATH.read_bytes(), pack.render_leaf(_optional_only()), optional="y")
     assert len(updated["SUFFICIENT"]) == pack.LEDGER_ENTRIES and format(pack.LEDGER_ENTRIES - 1, "064x") not in updated["SUFFICIENT"]
     assert "oldest dropped" in message
@@ -196,43 +220,140 @@ def test_a_ledger_for_another_leaf_is_refused():
         pack.classify({**ledger(), "LEAF": "0" * 64}, LEAF_PATH.read_bytes(), LEAF_PATH.read_bytes())
 
 
+WORKER_STEP = ('            relay_activate(record["selection"], record["proposal"]["relay"]["state"])\n',
+               '            relay_activate(record["selection"], record["proposal"]["relay"]["state"])\n            tune()\n')
+
+
+def _new_step(body):
+    """A new definition `tune` with `body`, run by the worker after the relay."""
+    return (("def private_worker(request_id, source, api):\n",
+             "def tune():\n" + body + "\n\ndef private_worker(request_id, source, api):\n"), WORKER_STEP)
+
+
 # Each change of these is required: CONTRACT changes, so the ledger empties by itself
 # and --optional is refused. The case name says what it catches.
 REQUIRED = {
-    "a_new_required_seed": OPTIONAL_SEED,
-    "a_package_version_floor": ("OPTIONAL = (\"gh\",)\n", "OPTIONAL = (\"gh\",)\nFLOORS = {\"tmux\": \"3.4\"}\n"),
-    "a_new_root_effect": ('                require(native(["/usr/bin/loginctl", "enable-linger"',
-                          '                native(["/usr/sbin/sysctl", "--system"], effect=True)\n'
-                          '                require(native(["/usr/bin/loginctl", "enable-linger"'),
-    "a_new_root_file": ("def relay_activate(selection, planned):\n",
-                        "def limits():\n    write_file(Path(\"/etc/sysctl.d/90-claudlobby.conf\"), b\"\", 0o644)\n\n\n"
-                        "def relay_activate(selection, planned):\n"),
-    "a_tighter_account_check": ('    require(account.pw_shell == "/bin/bash", "team_account_shell")\n',
-                                '    require(account.pw_shell == "/bin/bash" and not account.pw_gecos, "team_account_shell")\n'),
-    "another_useradd_option": ('"--key", "HOME_MODE=0700"', '"--key", "HOME_MODE=0750"'),
-    "the_relay_socket_mode": ('"SocketMode=0600\\n', '"SocketMode=0660\\n'),
-    "a_looser_relay_check": ("and info.st_gid == 0\n", "\n"),
-    "the_relay_target": ('RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"',
-                         'RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/plane/owner.sock"'),
-    "the_lingering_effect": ('"/usr/bin/loginctl", "enable-linger"', '"/usr/bin/loginctl", "enable-linger", "--now"'),
+    "a_new_required_seed": (OPTIONAL_SEED,),
+    "a_package_version_floor": (("OPTIONAL = (\"gh\",)\n", "OPTIONAL = (\"gh\",)\nFLOORS = {\"tmux\": \"3.4\"}\n"),),
+    "an_upgrade_rule_in_the_package_plan": (
+        ("    seeds = [name for name in SEEDS if name not in installed]\n",
+         '    seeds = [name for name in SEEDS if name not in installed or name == "tmux" and installed[name]["version"] < "3.4"]\n'),),
+    "a_larger_package_plan": (("require(len(rows) <= 64 and", "require(len(rows) <= 65 and"),),
+    "a_weaker_linger_guard": (('if not manager["linger"] or any(', 'if not manager["linger"] and any('),),
+    "a_new_root_effect": (('                require(native(["/usr/bin/loginctl", "enable-linger"',
+                           '                native(["/usr/sbin/sysctl", "--system"], effect=True)\n'
+                           '                require(native(["/usr/bin/loginctl", "enable-linger"'),),
+    "a_new_root_file_through_open": _new_step("    with open('/etc/sysctl.d/90-claudlobby.conf', 'w') as stream:\n"
+                                              "        stream.write('fs.inotify.max_user_instances=1024\\n')\n"),
+    "a_new_root_file_through_os_open": _new_step("    flags = os.O_WRONLY | os.O_CREAT\n"
+                                                 "    os.write(os.open('/etc/sysctl.d/90-claudlobby.conf', flags, 0o644), b'x')\n"),
+    "a_new_root_file_no_step_runs": (("def relay_activate(selection, planned):\n",
+                                      "def limits():\n    write_file(Path(\"/etc/sysctl.d/90-claudlobby.conf\"), b\"\", 0o644)\n\n\n"
+                                      "def relay_activate(selection, planned):\n"),),
+    "a_tighter_account_check": (('    require(account.pw_shell == "/bin/bash", "team_account_shell")\n',
+                                 '    require(account.pw_shell == "/bin/bash" and not account.pw_gecos, "team_account_shell")\n'),),
+    "another_useradd_option": (('"--key", "HOME_MODE=0700"', '"--key", "HOME_MODE=0750"'),),
+    "the_relay_socket_mode": (('"SocketMode=0600\\n', '"SocketMode=0660\\n'),),
+    "a_looser_relay_check": (("and info.st_gid == 0\n", "\n"),),
+    "the_relay_target": (('RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"',
+                          'RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/plane/owner.sock"'),),
+    "the_lingering_effect": (('"/usr/bin/loginctl", "enable-linger"', '"/usr/bin/loginctl", "enable-linger", "--now"'),),
+    "a_higher_tailscale_minimum": (("MINIMUM = (1, 104, 7)", "MINIMUM = (1, 120, 0)", "native_versions.py"),),
+    "the_entry_preflight": (("_BODY_LIMIT = 262144", "_BODY_LIMIT = 524288", "workspace_entry_preflight.py"),),
+    "the_local_api_the_worker_is_handed": (('require(uid == 0 and pid > 1, "not_native_root_daemon")',
+                                            'require(pid > 1, "not_native_root_daemon")'),),
 }
 
 
 @pytest.mark.parametrize("case", sorted(REQUIRED))
 def test_a_change_to_what_core_relies_on_empties_the_ledger(case):
-    after = pack.render_leaf(_changed(*REQUIRED[case]))
-    updated, message = pack.classify(ledger(), LEAF_PATH.read_bytes(), after)
+    after = pack.render_leaf(_edits(*REQUIRED[case]))
+    updated, message = pack.classify(_listing(), LEAF_PATH.read_bytes(), after)
     assert updated["SUFFICIENT"] == {} and message.startswith("required root change")
     with pytest.raises(pack.PackRefused, match="required root change"):
-        pack.classify(ledger(), LEAF_PATH.read_bytes(), after, optional="any reason")
+        pack.classify(_listing(), LEAF_PATH.read_bytes(), after, optional="any reason")
 
 
 def test_a_tool_core_now_needs_empties_the_ledger_with_no_leaf_change(monkeypatch):
     """gh moving from optional to required changes CONTRACT on its own."""
     monkeypatch.setattr(pack, "NEEDS", {"card": {**pack.NEEDS["card"], "gh": "gh"}, "card-optional": {}})
     leaf = LEAF_PATH.read_bytes()
-    updated, message = pack.classify(ledger(), leaf, leaf)
+    updated, message = pack.classify(_listing(), leaf, leaf)
     assert updated["SUFFICIENT"] == {} and message.startswith("required root change")
+
+
+def test_only_the_seed_lists_and_wording_are_left_out():
+    """What CONTRACT does not carry: the payload's command line and request reader,
+    the seed lists and wording. A change there is what --optional, with a reviewed
+    reason, is for."""
+    definitions, values = pack._namespace(current())
+    code, constants = pack._reach(definitions, values, (*pack.CONTRACT_ROOTS, *pack.changers(definitions)))
+    assert sorted(set(definitions) - set(code)) == ["main", "read_request"]
+    assert sorted(set(values) - set(constants)) == []
+    assert sorted(name for name in constants if pack.CARVED_OUT.fullmatch(name)) == [
+        "DISCLOSURE", "DROPPED", "GH_DROPPED_LINE", "GH_LINE", "GH_PRESENT_LINE", "OPTIONAL", "RELAY_DISCLOSURE",
+        "SEEDS", "SETTLED_DISCLOSURE", "TEAM_DISCLOSURE"]
+
+
+CHANGES = {
+    # Calls that can change a file, or make a native effect.
+    "write_file(path, b'', 0o644)": True, "native(argv, effect=True)": True,
+    "open(path, 'w')": True, "open(path, 'a+')": True, "open(path, mode)": True, "open(path, mode='xb')": True,
+    "os.open(path, flags)": True, "os.open(path, os.O_WRONLY | os.O_CREAT)": True,
+    "os.open(path, os.O_RDONLY | os.O_TRUNC)": True, "os.fdopen(fd, 'w')": True, "os.write(fd, data)": True,
+    "os.replace(a, b)": True, "shutil.copy(a, b)": True, "shutil.move(a, b)": True, "shutil.rmtree(path)": True,
+    "path.open('a')": True, "path.open(mode)": True, "path.write_text(text)": True, "path.replace(other)": True,
+    "libc.renameat2(-100, a, -100, b, 1)": True, "tempfile.mkstemp(dir=path)": True,
+    # Calls that only read.
+    "native(argv)": False, "open(path)": False, "open(path, 'rb')": False, "os.fdopen(fd)": False,
+    "os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)": False, "path.open('rb')": False,
+    "text.replace(a, b)": False, "shutil.which(name)": False, "os.stat(path)": False,
+}
+
+
+@pytest.mark.parametrize("call", sorted(CHANGES))
+def test_what_counts_as_changing_a_file(call):
+    assert pack._changes(ast.parse(call).body[0].value) is CHANGES[call]
+
+
+def _payload(sources):
+    """The leaf's program, loaded as the leaf loads it, with its command line idle."""
+    import types
+    module = types.ModuleType("linux_system_fixture")
+    for name, text in sources.items():
+        compiled = compile(text, name, "exec")
+        if name.endswith(pack.MODULES):
+            sealed = types.ModuleType("sealed_" + name.rsplit("/", 1)[-1].removesuffix(".py"))
+            sealed.native_versions = getattr(module, "native_versions", None)
+            exec(compiled, sealed.__dict__)
+            setattr(module, "native_versions" if name.endswith("native_versions.py") else "publication_preflight", sealed)
+        else:
+            exec(compiled, module.__dict__)
+    return module
+
+
+def _unplanned_floors(sources, monkeypatch):
+    """The floored packages package_plan leaves alone when each seed is installed, and
+    each floored one below its floor."""
+    module = _payload(sources)
+    floors, argv = getattr(module, "FLOORS", {}), []
+    monkeypatch.setattr(module, "apt_configuration", lambda: {})
+    monkeypatch.setattr(module, "package_health", lambda: {name: {"version": "0", "architecture": "amd64"}
+                                                           for name in module.SEEDS})
+    monkeypatch.setattr(module, "native", lambda command, effect=False: argv.append(command) or (
+        "amd64" if command[-1] == "--print-architecture" else ""))
+    monkeypatch.setattr(module, "parse_simulation", lambda text, arch: [
+        {"package": name, "old": "0", "new": "9"} for name in argv[-1][argv[-1].index("--") + 1:]])
+    return sorted(set(floors) - set(module.package_plan()["seeds"]))
+
+
+def test_a_package_installed_below_its_floor_is_planned(monkeypatch):
+    """A floor in CONTRACT means the card upgrades a package below it, so a computer
+    whose card completed has it. Today's leaf states none; one that states a floor
+    must plan the upgrade."""
+    assert _unplanned_floors(current(), monkeypatch) == []
+    floored = _edits(REQUIRED["a_package_version_floor"][0])
+    assert _unplanned_floors(floored, monkeypatch) == ["tmux"], "the check would miss an unplanned floor"
 
 
 # Every root door and proposal section is classified.
@@ -383,45 +504,120 @@ def _command(words):
     return None
 
 
-def python_tools():
-    """({tool: {file}}, {file: calls whose command cannot be read}) over claudlobby/**/*.py,
-    the root card's own sources aside."""
-    tools, unresolved = collections.defaultdict(set), collections.Counter()
+def _argv_head(node):
+    """The name an argv expression starts with: x, [x, ...], [*x, ...], x + [...], list(x)."""
+    while True:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            node = node.elts[0].value if isinstance(node.elts[0], ast.Starred) else node.elts[0]
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            node = node.left
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1:
+            node = node.args[0]
+        else:
+            return None
+
+
+def _python_files():
+    """{(dotted module, path): tree} over claudlobby/**/*.py, the root card's own sources aside."""
+    files = {}
     for path in sorted((ROOT / "claudlobby").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith("claudlobby/preinstall/"):
-            continue
-        tree = ast.parse(path.read_text())
-        aliases, imported = {}, {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                aliases.update((alias.asname or alias.name, alias.name) for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                imported.update((alias.asname or alias.name, (node.module, alias.name)) for alias in node.names)
+        if not rel.startswith("claudlobby/preinstall/"):
+            files[(rel.removesuffix(".py").removesuffix("/__init__").replace("/", "."), rel)] = ast.parse(path.read_text())
+    return files
+
+
+def _resolver(tree):
+    """A function from a call to its (module, name) key, through this file's imports."""
+    aliases, imported = {}, {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases.update((alias.asname or alias.name, alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imported.update((alias.asname or alias.name, (node.module, alias.name)) for alias in node.names)
+
+    def resolve(call, here):
+        function = call.func
+        if isinstance(function, ast.Name):
+            return imported.get(function.id, (here, function.id))
+        if isinstance(function, ast.Attribute):
+            owner = function.value.id if isinstance(function.value, ast.Name) else ""
+            return (here if owner in ("self", "cls") else aliases.get(owner, owner)), function.attr
+        return None
+    return resolve
+
+
+def _known(key):
+    return key in COMMAND_CALLS or key in SHELL_CALLS or key in SPAWN_CALLS
+
+
+def _parameters(function):
+    return [argument.arg for argument in function.args.posonlyargs + function.args.args
+            if argument.arg not in ("self", "cls")]
+
+
+def _wrappers(files):
+    """{(module, function): argument position}: functions that run a command one of
+    their own arguments holds, through any number of such functions."""
+    candidates = []  # (key, parameters, [(called key, its first two arguments' heads)])
+    for (here, _), tree in files.items():
+        resolve = _resolver(tree)
+        for function in ast.walk(tree):
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and _parameters(function):
+                calls = [(resolve(call, here), [_argv_head(argument) for argument in call.args[:2]])
+                         for call in ast.walk(function) if isinstance(call, ast.Call)]
+                candidates.append(((here, function.name), _parameters(function), calls))
+    wrappers, grown = {}, True
+    while grown:
+        grown = False
+        for key, parameters, calls in candidates:
+            for called, heads in calls if key not in wrappers else ():
+                position = 1 if called in SPAWN_CALLS else 0 if _known(called) else wrappers.get(called)
+                if position is not None and position < len(heads) and heads[position] in parameters:
+                    wrappers[key], grown = parameters.index(heads[position]), True
+                    break
+    return wrappers
+
+
+def python_tools():
+    """({tool: {file}}, {file: calls whose command cannot be read}) over claudlobby/**/*.py,
+    the root card's own sources aside. A call is a command call when it is the standard
+    library's, or a wrapper's (a function that runs a command its argument holds); a
+    wrapper's own call with that argument is read at its callers instead."""
+    files = _python_files()
+    wrappers = _wrappers(files)
+    tools, unresolved = collections.defaultdict(set), collections.Counter()
+    for (here, rel), tree in files.items():
+        resolve = _resolver(tree)
         module = _assignments(ast.Module(body=[node for node in tree.body if not isinstance(
             node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))], type_ignores=[]))
-        enclosing = {}
+        enclosing, owners = {}, {}
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 local = _assignments(node)
                 for item in ast.walk(node):
                     enclosing.setdefault(id(item), local)
+                    owners.setdefault(id(item), node)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            function = node.func
-            if isinstance(function, ast.Attribute):
-                owner = aliases.get(function.value.id, function.value.id) if isinstance(function.value, ast.Name) else ""
-                key, name = (owner, function.attr), function.attr
-            elif isinstance(function, ast.Name):
-                key, name = imported.get(function.id, ("", function.id)), function.id
-            else:
+            key = resolve(node, here)
+            if key is None:
                 continue
-            known = key in COMMAND_CALLS or key in SHELL_CALLS or key in SPAWN_CALLS
-            index = 1 if key in SPAWN_CALLS else 0
-            argument = node.args[index] if len(node.args) > index else next(
+            if key not in wrappers and (here, key[1]) in wrappers and isinstance(node.func, ast.Attribute):
+                key = (here, key[1])  # this file's own method, through another name for its object
+            known, name = _known(key), key[1]
+            position = 1 if key in SPAWN_CALLS else wrappers.get(key, 0)
+            argument = node.args[position] if len(node.args) > position else next(
                 (keyword.value for keyword in node.keywords if keyword.arg in ("args", "cmd", "argv", "command")), None)
-            if not known and not (name in LIKELY and (name == "which" or isinstance(argument, (ast.List, ast.Tuple)))):
+            owner = owners.get(id(node))
+            if (owner is not None and (here, owner.name) in wrappers and argument is not None
+                    and _argv_head(argument) in _parameters(owner)):
+                continue  # the wrapper's own run of its argument: read at its callers
+            counted = known or key in wrappers
+            if not counted and not (name in LIKELY and (name == "which" or isinstance(argument, (ast.List, ast.Tuple)))):
                 continue  # another kind of run or call: only an argv literal says it runs a command
             shell = key in SHELL_CALLS or any(keyword.arg == "shell" and isinstance(keyword.value, ast.Constant)
                                               and keyword.value.value for keyword in node.keywords)
@@ -430,16 +626,24 @@ def python_tools():
             for tool in found:
                 if tool is not None and tool != sys.executable and TOOL.fullmatch(tool):
                     tools[tool].add(rel)
-            if known and (argvs is None or any(tool is None or not TOOL.fullmatch(tool) for tool in found)):
+            if counted and (argvs is None or any(tool is None or not TOOL.fullmatch(tool) for tool in found)):
                 unresolved[rel] += 1
     return tools, unresolved
 
 
+def _expansion(inner):
+    """What ${...} or a double-quoted word reads as: ${NAME:-word}'s word, $NAME for one
+    variable alone, and @ for anything else."""
+    default = re.fullmatch(r"\$\{[A-Za-z_]\w*:?-([A-Za-z][\w./-]*)\}", inner)
+    variable = re.fullmatch(r"\$(?:\{([A-Za-z_]\w*|[@*0-9])(?:\[[@*]\])?\}|([A-Za-z_]\w*|[@*0-9]))", inner)
+    return default.group(1) if default else "$" + (variable.group(1) or variable.group(2)) if variable else "@"
+
+
 def _skeleton(text):
-    """Shell text with quoted text and comments blanked (a quoted word reads @), heredoc
-    bodies and arithmetic dropped, command substitutions kept as code, and
-    ${NAME:-word} read as its word."""
-    out, index, size, stack, heredocs = [], 0, len(text), ["code"], []
+    """Shell text with quoted text and comments blanked (a quoted word reads as
+    `_expansion` reads it), heredoc bodies and arithmetic dropped, and command
+    substitutions kept as code."""
+    out, index, size, stack, heredocs, quotes = [], 0, len(text), ["code"], [], []
     while index < size:
         char, top = text[index], stack[-1]
         if char == "\n":
@@ -466,7 +670,7 @@ def _skeleton(text):
                 index += 2
             elif char == '"':
                 stack.pop()
-                out.append("@")
+                out.append(_expansion(text[quotes.pop() + 1:index]))
                 index += 1
             elif text.startswith("$(", index) and not text.startswith("$((", index):
                 stack.append("subst")
@@ -490,6 +694,7 @@ def _skeleton(text):
             index += 1 if char == "'" else 2
         elif char == '"':
             stack.append("dquote")
+            quotes.append(index)
             index += 1
         elif text.startswith("$((", index) or text.startswith("((", index):
             depth, end = 0, index + (1 if char == "$" else 0)
@@ -527,8 +732,7 @@ def _skeleton(text):
                     continue
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
-            default = re.fullmatch(r"[A-Za-z_]\w*:?-([A-Za-z][\w./-]*)", text[index + 2:end - 1])
-            out.append(default.group(1) if default else "@")
+            out.append(_expansion(text[index:end]))
             index = end
         else:
             heredoc = re.match(r"<<(-?)\s*(['\"]?)([A-Za-z_]\w*)\2", text[index:index + 80])
@@ -562,7 +766,9 @@ def shell_scripts():
 
 
 def _shell_commands(text):
-    """The literal command words of shell text, through wrappers and `command -v`."""
+    """The command word of each simple command in shell text, through wrappers and
+    `command -v`: a literal, `$NAME` for one held in a variable, or @ for another
+    quoted word."""
     for line in _skeleton(text).split("\n"):
         line = re.sub(r"=\([^()]*\)", "=@", line)  # an array value
         line = re.sub(r"(^|;;|\bin\b)\s*\(?[^\s()|;]+(\s*\|\s*[^\s()|;]+)*\s*\)", r"\1 ; ", line)  # case patterns
@@ -571,22 +777,51 @@ def _shell_commands(text):
             while words and re.fullmatch(r"[A-Za-z_]\w*(\[[^]]*\])?\+?=.*|\d*[<>]+&?\S*", words[0]):
                 words.pop(0)
             tool = _command(words) if words else None
-            if tool and TOOL.fullmatch(tool):
+            if tool:
                 yield tool
 
 
+SHELL_ASSIGNMENT = re.compile(r"(?m)^[ \t]*(?:(?:export|local|readonly|declare|typeset)(?:[ \t]+-\w+)*[ \t]+)?"
+                              r"([A-Za-z_]\w*)=(.*)$")
+
+
+def _shell_values(text):
+    """{NAME: [tool, ...]} for each variable assigned in shell text: the tool each
+    assignment names (a word, or ${OTHER:-word}), "" for `command -v`, whose tools the
+    scan reads where it is, and None for anything else."""
+    values = collections.defaultdict(list)
+    for name, value in SHELL_ASSIGNMENT.findall(text):
+        value = value.split(" #", 1)[0].strip()
+        word = re.fullmatch(r'"?(?:\$\{[A-Za-z_]\w*:?-)?(/?[A-Za-z][\w./+-]*)\}?"?', value)
+        values[name].append("" if re.match(r'"?\$\(\s*command -v ', value) else word.group(1) if word else None)
+    return values
+
+
 def shell_tools():
-    """{tool: {file}} over the runtime shell scripts. A command held in a variable is
-    not read: nearly all are this repository's own scripts."""
+    """({tool: {file}}, {file: [NAME, ...]}) over the runtime shell scripts: the tools
+    they run, and the variables a command is held in that the scan cannot read (one
+    assigned anything but a tool, or not here at all: the caller's, or $@ in a wrapper)."""
     scripts = shell_scripts()
     functions = {name for text in scripts.values()
                  for name in re.findall(r"(?m)^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)", text)}
-    tools = collections.defaultdict(set)
+    tools, variables = collections.defaultdict(set), collections.defaultdict(set)
     for path, text in scripts.items():
-        for tool in _shell_commands(text):
-            if tool not in SHELL_KEYWORDS | SHELL_BUILTINS | functions and not tool.endswith((".sh", ".py")):
-                tools[tool].add(path.relative_to(ROOT).as_posix())
-    return tools
+        rel, values = path.relative_to(ROOT).as_posix(), _shell_values(text)
+        for head in _shell_commands(text):
+            variable = re.fullmatch(r"\$([A-Za-z_]\w*|[@*0-9])", head)
+            if variable:
+                held = values.get(variable.group(1), [None])
+                if None in held:
+                    variables[rel].add(head)
+                    continue
+                found = [tool for tool in held if tool]
+            else:
+                found = [head]
+            for tool in found:
+                if (TOOL.fullmatch(tool) and tool not in SHELL_KEYWORDS | SHELL_BUILTINS | functions
+                        and not tool.endswith((".sh", ".py"))):
+                    tools[tool].add(rel)
+    return tools, {rel: sorted(names) for rel, names in variables.items()}
 
 
 # Each tool core runs, by what provides it on Linux. "card" and "card-optional" come
@@ -620,24 +855,56 @@ WITHOUT = {"gh": {
 # Each required seed that no tool names, and where core uses it.
 CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
              "ca-certificates": ("claudlobby/bootstrap.py", '"https://github.com/')}
-# Calls whose command the scan cannot read, by file: grandfathered at these counts.
-# A new one fails; say what it runs by making its command readable (a literal or a
-# module constant), or raise the count here with the tool it runs classified above.
+# Command calls whose command the scan cannot read, by file: the standard library's
+# and the wrappers' (a function that runs a command one of its arguments holds).
+# Exact, so a change either way updates it: a new one says what it runs by making
+# its command readable (a literal or a module constant), or is counted here with
+# the tool it runs classified above.
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
-    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2, "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4,
-    "claudlobby/_runtime_scripts/heavy-slot.py": 3, "claudlobby/bootstrap.py": 1, "claudlobby/claudron_compat.py": 1,
-    "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 1, "claudlobby/commands/host_owner.py": 1,
-    "claudlobby/commands/host_owner_setup.py": 2, "claudlobby/commands/lessons_migrate.py": 1,
-    "claudlobby/commands/plane.py": 2, "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1,
-    "claudlobby/composer.py": 2, "claudlobby/conformance.py": 1, "claudlobby/credential_check.py": 1,
-    "claudlobby/delivery.py": 1, "claudlobby/doctor.py": 1, "claudlobby/fleet_pulse.py": 1,
-    "claudlobby/fleet_reload.py": 1, "claudlobby/git_update.py": 3, "claudlobby/host_update_operations.py": 1,
-    "claudlobby/infra/spec.py": 2, "claudlobby/installation.py": 7, "claudlobby/mcp_packages.py": 1,
-    "claudlobby/message_transport.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
-    "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1, "claudlobby/plane/sampler.py": 1,
-    "claudlobby/repo_pull_operations.py": 1, "claudlobby/setup_observations.py": 1,
-    "claudlobby/supervision_inventory.py": 1,
+    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
+    "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
+    "claudlobby/bootstrap.py": 1, "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
+    "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
+    "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
+    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
+    "claudlobby/conformance.py": 1, "claudlobby/credential_check.py": 1, "claudlobby/doctor.py": 1,
+    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1, "claudlobby/git_update.py": 3,
+    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2, "claudlobby/installation.py": 7,
+    "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
+    "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
+    "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
+    "claudlobby/setup_observations.py": 1,
+}
+# Shell commands held in a variable the scan cannot read (one assigned anything but
+# a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
+# above. A quoted word that is not one variable alone is not read at all.
+SHELL_VARIABLES = {
+    "claudlobby/_runtime_scripts/creds-check.sh": ["$CLAUDLOBBY_CLI", "$TG_POST", "$fn"],
+    "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
+    "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
+    "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
+    "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
+    "claudlobby/_runtime_scripts/lib-common.sh": [
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$ask", "$bin", "$claude_bin",
+        "$notify_fn", "$p", "$profile", "$py", "$python"],
+    "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
+    "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
+    "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/plane-daemon.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/plane-expire.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/plane-prune.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/plane-view.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/pre-stop-handoff.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/reconcile-fleet.sh": ["$_TMUX_BIN"],
+    "claudlobby/_runtime_scripts/reload-fleet.sh": ["$@", "$CLAUDLOBBY_CLI", "$_claude"],
+    "claudlobby/_runtime_scripts/runtime-admission.sh": ["$CLAUDLOBBY_CLI"],
+    "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
+    "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
+    "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
+    "claudlobby/_runtime_scripts/supervisor.sh": ["$before_action", "$cli", "$launchctl_command", "$logger"],
+    "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
+    "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
 }
 NEW_TOOL = ("If Claudlobby needs this on Linux and only root can install it, add its package to SEEDS. "
             "That changes the contract: a required root change.")
@@ -646,13 +913,14 @@ NEW_TOOL = ("If Claudlobby needs this on Linux and only root can install it, add
 @pytest.fixture(scope="module")
 def runtime_tools():
     tools, unresolved = python_tools()
-    for tool, files in shell_tools().items():
+    shell, variables = shell_tools()
+    for tool, files in shell.items():
         tools[tool] |= files
-    return tools, unresolved
+    return tools, unresolved, variables
 
 
 def test_every_tool_core_runs_is_classified(runtime_tools):
-    tools, _ = runtime_tools
+    tools, _, _ = runtime_tools
     classes = {**TOOLS, **{tool: "card" for tool in pack.NEEDS["card"]},
                **{tool: "card-optional" for tool in pack.NEEDS["card-optional"]}}
     unclassified = {tool: sorted(files)[:3] for tool, files in tools.items() if tool not in classes}
@@ -680,7 +948,7 @@ def test_base_tools_are_on_a_default_ubuntu_server():
 
 
 def test_each_caller_of_an_optional_tool_has_a_test_without_it(runtime_tools):
-    tools, _ = runtime_tools
+    tools, _, _ = runtime_tools
     assert set(WITHOUT) == set(pack.NEEDS["card-optional"])
     for tool, callers in WITHOUT.items():
         assert set(callers) == tools[tool], f"each {tool} caller needs a test that runs it without {tool}"
@@ -689,17 +957,18 @@ def test_each_caller_of_an_optional_tool_has_a_test_without_it(runtime_tools):
             assert re.search(rf"(?m)^\s*def {name}\(", (ROOT / path).read_text()), node
 
 
-def test_calls_whose_command_cannot_be_read_only_shrink(runtime_tools):
-    _, unresolved = runtime_tools
-    grown = {path: (UNRESOLVED.get(path, 0), count) for path, count in unresolved.items()
-             if count > UNRESOLVED.get(path, 0)}
-    assert not grown, f"calls whose command the scan cannot read grew: {grown}. {NEW_TOOL}"
-    assert all(count > 0 for count in UNRESOLVED.values())
+def test_the_commands_the_scan_cannot_read_are_exactly_these(runtime_tools):
+    _, unresolved, variables = runtime_tools
+    moved = {path: (UNRESOLVED.get(path, 0), unresolved.get(path, 0)) for path in {*UNRESOLVED, *unresolved}
+             if UNRESOLVED.get(path, 0) != unresolved.get(path, 0)}
+    assert not moved, f"calls whose command the scan cannot read, (listed, found): {moved}. {NEW_TOOL}"
+    assert variables == SHELL_VARIABLES, f"shell commands held in a variable the scan cannot read moved. {NEW_TOOL}"
 
 
 def test_the_scan_reads_constants_wrappers_and_shell_defaults():
     """What the scan sees through: a module constant, a local list, list + list, a
-    wrapper, a for loop over argvs, command -v, ${NAME:-tool} and a heredoc it skips."""
+    command wrapper, a for loop over argvs, a function that runs its argument, command
+    -v, ${NAME:-tool}, a variable it names, and a heredoc it skips."""
     tree = ast.parse('SQLITE = "/usr/bin/sqlite3"\n'
                      'def f(extra):\n    argv = ["curl", "-s"] + extra\n    subprocess.run(argv)\n'
                      '    subprocess.run([SQLITE, "x"])\n    subprocess.run(["timeout", "60", "gh", "api"])\n'
@@ -711,9 +980,14 @@ def test_the_scan_reads_constants_wrappers_and_shell_defaults():
     # A name bound more than once reads as each of its values.
     assert {_command(argv) for call in calls for argv in _argvs(call, [local, module])} == {
         "/usr/bin/sqlite3", "curl", "gh", "jq", "tmux"}
+    sources = {("m", "m.py"): ast.parse(
+        'def _sh(argv, timeout=5):\n    return subprocess.run(argv, timeout=timeout)\n'
+        'def _go(command):\n    return _sh(command)\n'
+        'def f(name):\n    _go(["rsync", name])\n')}  # f runs rsync, not its argument
+    assert _wrappers(sources) == {("m", "_sh"): 0, ("m", "_go"): 0}
     text = ('CURL="$(command -v curl 2>/dev/null)"\n${TMUX_BIN:-tmux} ls\npython3 - <<\'EOF\'\nimport os\nEOF\n'
-            'x=$(printf "%s" "$y" | with_timeout 5 jq -r .a)\n')
-    assert set(_shell_commands(text)) == {"curl", "tmux", "python3", "printf", "jq"}
+            'x=$(printf "%s" "$y" | with_timeout 5 jq -r .a)\n"$CLI" run\n')
+    assert set(_shell_commands(text)) - {"@"} == {"curl", "tmux", "python3", "printf", "jq", "$CLI"}
 
 
 # The callers of gh, each run without it.

@@ -428,8 +428,9 @@ names an earlier leaf that the script's ledger (`linux_system_ledger.py`, which
 and `system_leaf_sha256` is the ledger's own leaf: running the newer card would
 change something, but nothing this revision needs, so a client may offer it
 rather than require it. A leaf change is required by default and empties the
-ledger. Anything
-else is `unsettled`: no note, another leaf (a newer card asks again), another
+ledger; it can be marked optional, with a reviewed reason, only when the
+fingerprint of what core relies on from root is unchanged. Anything else is
+`unsettled`: no note, another leaf (a newer card asks again), another
 node, account or home, a note or folder that is not exactly root's, no relay
 socket, anything that cannot be read, and always on a Mac. `settled` is root's
 verification when its request completed, not a fresh inspection; the card's own

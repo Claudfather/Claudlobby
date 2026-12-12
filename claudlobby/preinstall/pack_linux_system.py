@@ -7,14 +7,20 @@ the one source of the Tailscale releases setup admits, and of
 linux_system_ledger.py, the earlier leaves whose completed card is enough for
 this revision.
 
-A leaf change must be classified. If CONTRACT (what the card leaves that this
-revision relies on) changed, the ledger empties by itself: a required root
-change. Otherwise say which it is: --required empties the ledger, and
---optional REASON keeps the earlier entries and adds the previous leaf. REASON
-must name each effect-path definition that changed (the packer lists them), so
-a change on the effect path is never optional by default. Pack once per change,
-from the ledger on the main branch: a second pack would list a leaf that was
-never released, and the ledger test refuses an entry it cannot find in history.
+A leaf change must be classified. CONTRACT fingerprints what a completed card
+leaves that this revision relies on, as code: everything the root worker and the
+apt hook reach (with the local API object the worker is handed), each definition
+the scan finds making a native effect or writing a file, the team account's
+checks, the owner relay, the sealed modules, the required seeds with their floors
+and the tools this revision needs from the card. Only the command line, the
+request reader, the seed lists and wording are left out. If CONTRACT changed, the
+change is required and the ledger empties by itself. Otherwise you say which it
+is: --required empties the ledger, and --optional REASON keeps the earlier
+entries and adds the previous leaf. REASON is for a reviewer: --optional rests on
+CONTRACT covering the effect path and on that reviewed reason for a change to
+what the card proposes or says. Pack once per change, from the
+ledger on the main branch: a second pack would list a leaf that was never
+released, and the ledger test refuses an entry it cannot find in history.
 """
 
 import argparse
@@ -77,23 +83,31 @@ FOOTER = """for name, code in payloads:
 # each caller copes without them (tests/test_linux_root_contract.py runs each).
 # Part of CONTRACT, so a tool that becomes required empties the ledger.
 NEEDS = {"card": {"git": "git", "jq": "jq", "tmux": "tmux"}, "card-optional": {"gh": "gh"}}
-# Definitions whose code CONTRACT carries, with everything they name: the team
-# account's checks and creation, and the owner relay. Effect calls and root
-# writes are found wherever they are.
-CONTRACT_ROOTS = ("team_policy", "team_plan", "team_block", "sudo_rules", "subordinate", "directory_service",
-                  "next_uid", "relay_socket", "relay_units", "relay_expected", "relay_state", "relay_loaded",
-                  "relay_running", "relay_proxy", "relay_install", "relay_activate")
-# The effect path: everything the worker and the apt hook reach. Wording and the
-# seed lists are left out: CONTRACT carries the required seeds.
-EFFECT_ROOTS = ("private_worker", "private_hook")
+# Definitions whose code CONTRACT carries, with everything they name: the effect
+# path (everything the worker and the apt hook reach, and LocalAPI, which main
+# hands the worker as an argument rather than by name), the team account's checks
+# and creation, and the owner relay. Definitions that make a native effect or can
+# change a file are found wherever they are. Only main and read_request, the
+# command line and the request reader, are left out.
+EFFECT_ROOTS = ("private_worker", "private_hook", "LocalAPI")
+CONTRACT_ROOTS = (*EFFECT_ROOTS, "team_policy", "team_plan", "team_block", "sudo_rules", "subordinate",
+                  "directory_service", "next_uid", "relay_socket", "relay_units", "relay_expected", "relay_state",
+                  "relay_loaded", "relay_running", "relay_proxy", "relay_install", "relay_activate")
+# Values CONTRACT leaves out: the seed lists (it carries the required seeds and
+# their floors), the packages a run dropped, and wording.
 CARVED_OUT = re.compile(r"SEEDS|OPTIONAL|DROPPED|\w*DISCLOSURE|\w*_LINE")
-# Calls that can change a file: os.<name>, another object's method (a path's own,
-# libc's renameat2, tempfile's), and the leaf's write_file helper.
+# Calls that can change a file: os.<name>; os.open unless its flags are read flags
+# only; open(), os.fdopen() and an object's open() unless the mode is a literal
+# that only reads; shutil's copies and moves; another object's writing method (a
+# path's own, libc's renameat2, tempfile's); and the leaf's write_file helper.
 OS_WRITES = {"link", "symlink", "replace", "rename", "renames", "unlink", "remove", "rmdir", "mkdir", "makedirs",
-             "chmod", "fchmod", "lchmod", "chown", "fchown", "lchown", "truncate", "ftruncate", "utime"}
+             "chmod", "fchmod", "lchmod", "chown", "fchown", "lchown", "truncate", "ftruncate", "utime",
+             "write", "pwrite", "writev", "mkfifo", "mknod"}
+SHUTIL_WRITES = {"copy", "copy2", "copyfile", "copytree", "copymode", "copystat", "move", "rmtree", "chown",
+                 "unpack_archive", "make_archive"}
 METHOD_WRITES = {"unlink", "mkdir", "rmdir", "rename", "symlink_to", "hardlink_to", "write_bytes", "write_text",
                  "chmod", "touch", "renameat2", "mkstemp", "mkdtemp"}
-WRITE_FLAGS = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
+READ_FLAGS = {"O_RDONLY", "O_NOFOLLOW", "O_NONBLOCK", "O_DIRECTORY", "O_CLOEXEC", "O_NOCTTY", "O_PATH", "O_NOATIME"}
 # Fields that differ between Python releases without changing what the code does.
 _UNSHAPED = {"ctx", "kind", "type_comment", "type_params", "type_ignores"}
 
@@ -133,7 +147,7 @@ def _shape(node):
         value = getattr(node, field, None)
         if field in _UNSHAPED or value is None or value == []:
             continue
-        if (field == "body" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        if (field == "body" and isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                 and ast.get_docstring(node, clean=False) is not None):
             value = value[1:]
         body.append([field, _shape(value)])
@@ -175,89 +189,73 @@ def _reach(definitions, values, roots):
     return sorted(name for name in seen if name in definitions), sorted(name for name in seen if name in values)
 
 
-def _effects(definitions):
-    """Each native(..., effect=True) call: its function, and its argv as written, a
-    local name followed to what it is assigned; with the nodes, for what they name."""
-    found = []
-    for name, node in definitions.items():
-        local = {}
-        for item in ast.walk(node):
-            if isinstance(item, ast.Assign):
-                for target in item.targets:
-                    if isinstance(target, ast.Name):
-                        local.setdefault(target.id, []).append(item.value)
-        for item in ast.walk(node):
-            if (isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id == "native"
-                    and any(keyword.arg == "effect" for keyword in item.keywords)):
-                argv = item.args[0] if item.args else None
-                shown = local.get(argv.id, [argv]) if isinstance(argv, ast.Name) else [argv]
-                found.append(([name, _shape(item.keywords), _shape(shown)], [item, *shown]))
-    return found
+def _argument(call, index, keyword):
+    if len(call.args) > index:
+        return call.args[index]
+    return next((item.value for item in call.keywords if item.arg == keyword), None)
 
 
-def _writes(definitions):
-    """Each call that can change a file: its function and the call as written."""
-    found = []
-    for name, node in definitions.items():
-        for item in ast.walk(node):
-            if not isinstance(item, ast.Call):
-                continue
-            function = item.func
-            if isinstance(function, ast.Name):
-                writes = function.id == "write_file"
-            elif not isinstance(function, ast.Attribute):
-                writes = False
-            elif isinstance(function.value, ast.Name) and function.value.id == "os":
-                writes = function.attr in OS_WRITES or function.attr == "open" and any(
-                    isinstance(flag, ast.Attribute) and flag.attr in WRITE_FLAGS
-                    for argument in item.args[1:] for flag in ast.walk(argument))
-            else:  # str.replace takes two arguments, a path's replace one
-                writes = function.attr in METHOD_WRITES or function.attr == "replace" and len(item.args) == 1
-            if writes:
-                found.append(([name, _shape(item)], [item]))
-    return found
+def _reads_only(mode):
+    """Whether an open() mode only reads: absent ("r"), or a literal with no w, a, x or +."""
+    return mode is None or isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not set("wax+") & set(mode.value)
+
+
+def _read_flags(flags):
+    """Whether os.open's flags are os.O_* read flags joined by |, and nothing else."""
+    if isinstance(flags, ast.BinOp) and isinstance(flags.op, ast.BitOr):
+        return _read_flags(flags.left) and _read_flags(flags.right)
+    return (isinstance(flags, ast.Attribute) and isinstance(flags.value, ast.Name) and flags.value.id == "os"
+            and flags.attr in READ_FLAGS)
+
+
+def _changes(call):
+    """Whether a call makes a native effect or can change a file."""
+    function = call.func
+    if isinstance(function, ast.Name):
+        return (function.id == "write_file" or function.id == "open" and not _reads_only(_argument(call, 1, "mode"))
+                or function.id == "native" and any(item.arg == "effect" for item in call.keywords))
+    if not isinstance(function, ast.Attribute):
+        return False
+    owner = function.value.id if isinstance(function.value, ast.Name) else None
+    if owner == "os":
+        if function.attr == "open":
+            return not _read_flags(_argument(call, 1, "flags"))
+        if function.attr == "fdopen":
+            return not _reads_only(_argument(call, 1, "mode"))
+        return function.attr in OS_WRITES
+    if owner == "shutil":
+        return function.attr in SHUTIL_WRITES
+    if function.attr == "open":
+        return not _reads_only(_argument(call, 0, "mode"))
+    # str.replace takes two arguments, a path's replace one
+    return function.attr in METHOD_WRITES or function.attr == "replace" and len(call.args) == 1
+
+
+def changers(definitions):
+    """The definitions that make a native effect or can change a file."""
+    return sorted(name for name, node in definitions.items()
+                  if any(isinstance(item, ast.Call) and _changes(item) for item in ast.walk(node)))
 
 
 def contract(sources):
     """CONTRACT: the fingerprint of what a completed System tools card leaves that this
     revision of Claudlobby relies on, read from the leaf's own sources (never run):
     the required seeds and their version floors, the tools this revision needs from
-    them (NEEDS), every native effect call, every root file write, and the code of
-    the team account's checks and the owner relay, with everything these name. Any
-    change to them is a required root change."""
+    them (NEEDS), the sealed modules, and the code of the effect path, of every
+    definition that makes a native effect or can change a file, of the team
+    account's checks and of the owner relay, with everything these name but the
+    seed lists and wording. Any change to them is a required root change."""
     definitions, values = _namespace(sources)
     seeds, optional = ast.literal_eval(values["SEEDS"]), ast.literal_eval(values.get("OPTIONAL", ast.Tuple([])))
     floors = ast.literal_eval(values["FLOORS"]) if "FLOORS" in values else {}
-    effects, writes = _effects(definitions), _writes(definitions)
-    named = {item.id for _, nodes in effects + writes for node in nodes for item in ast.walk(node)
-             if isinstance(item, ast.Name)}
-    code, constants = _reach(definitions, values, (*CONTRACT_ROOTS, *sorted(named)))
+    code, constants = _reach(definitions, values, (*CONTRACT_ROOTS, *changers(definitions)))
     return _digest({"packages": {name: floors.get(name) for name in seeds if name not in optional},
                     "needs": NEEDS,
-                    "effects": sorted((shown for shown, _ in effects), key=json.dumps),
-                    "writes": sorted((shown for shown, _ in writes), key=json.dumps),
+                    "sealed": {name: _digest(_shape(ast.parse(text))) for name, text in sources.items()
+                               if name.endswith(MODULES)},
                     "code": {name: _digest(_shape(definitions[name])) for name in code},
-                    "values": {name: _digest(_shape(values[name])) for name in constants}})
-
-
-def effect_path(sources):
-    """{name: digest} of every definition and value the worker and the apt hook reach,
-    the carve-outs aside: what --optional must name when it changed."""
-    definitions, values = _namespace(sources)
-    code, constants = _reach(definitions, values, EFFECT_ROOTS)
-    return {**{name: _digest(_shape(definitions[name])) for name in code},
-            **{name: _digest(_shape(values[name])) for name in constants if not CARVED_OUT.fullmatch(name)}}
-
-
-def changed_effect_path(before, after):
-    """The effect-path names whose code differs between two leaves' sources."""
-    old, new = effect_path(before), effect_path(after)
-    return sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
-
-
-def unnamed(reason, changed):
-    """The changed names `reason` does not name as a word."""
-    return [name for name in changed if not re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", reason)]
+                    "values": {name: _digest(_shape(values[name])) for name in constants
+                               if not CARVED_OUT.fullmatch(name)}})
 
 
 def read_ledger(text):
@@ -338,10 +336,6 @@ def classify(ledger, before, after, optional=None, required=False):
                           "with --optional REASON or --required")
     if not REASON.fullmatch(optional):
         raise PackRefused("REASON is 1 to 80 printable ASCII characters, with no quote or backslash")
-    missing = unnamed(optional, changed_effect_path(leaf_sources(before), leaf_sources(after)))
-    if missing:
-        raise PackRefused("code on the effect path changed: " + ", ".join(missing) + ". Name each in REASON once "
-                          "you have checked that this revision does not need it, or pack with --required")
     sufficient = list({old: (fingerprint, optional), **ledger["SUFFICIENT"]}.items())
     dropped = len(sufficient) - LEDGER_ENTRIES
     return ({"LEAF": new, "CONTRACT": fingerprint, "SUFFICIENT": dict(sufficient[:LEDGER_ENTRIES])},
@@ -352,7 +346,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Pack the Linux SYSTEM leaf and classify its change.")
     kind = parser.add_mutually_exclusive_group()
     kind.add_argument("--optional", metavar="REASON",
-                      help="this revision does not need the change; REASON names each changed effect-path definition")
+                      help="this revision does not need the change: REASON says why, for review")
     kind.add_argument("--required", action="store_true", help="this revision needs the change")
     args = parser.parse_args(argv)
     leaf_path, ledger_path = DIRECTORY / LEAF_NAME, DIRECTORY / LEDGER_NAME
