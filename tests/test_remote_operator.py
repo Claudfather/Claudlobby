@@ -12,6 +12,7 @@ import sysconfig
 import pytest
 
 from claudlobby import remote_operator as remote
+from claudlobby.stdio_json import wire
 from claudlobby.__main__ import main
 from claudlobby.command_result import CommandFailure, CommandResult
 from claudlobby.commands import operator_stdio as adapter
@@ -41,7 +42,7 @@ def channel(tmp_path, monkeypatch):
         calls.append((target, frame))
         output = adapter.serve(tmp_path / "fixture", payload)
         result = CommandResult(True, "host.operator-stdio", None, None, output.data, None)
-        return 0, remote._wire(asdict(result))
+        return 0, wire(asdict(result))
 
     monkeypatch.setattr(remote, "_ssh", exchange)
     return calls
@@ -145,7 +146,7 @@ def test_reject_incompatible_or_unrelated_rows(channel, capsys, monkeypatch, cha
 def test_adapter_rejects_unbound_or_unsupported_frames(channel, monkeypatch, change):
     monkeypatch.setattr(adapter, "_invoke", lambda *_: pytest.fail("unbound operation"))
     with pytest.raises(CommandFailure):
-        adapter.serve(None, remote._wire(_request(**change)))
+        adapter.serve(None, wire(_request(**change)))
 
 
 @pytest.mark.parametrize("key", ["BOT_ID", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"])
@@ -285,7 +286,7 @@ def test_scoped_read_rejects_empty_fleet_and_wrong_filter(channel, capsys, monke
     def changed(target, payload):
         frame = json.loads(payload)
         frame["params"]["fleet"] = "different"
-        return exchange(target, remote._wire(frame))
+        return exchange(target, wire(frame))
 
     monkeypatch.setattr(remote, "_ssh", changed)
     with pytest.raises(CommandFailure, match="compatible"):
@@ -295,7 +296,7 @@ def test_scoped_read_rejects_empty_fleet_and_wrong_filter(channel, capsys, monke
 def test_retryable_read_refusal_retains_safe_hint(monkeypatch):
     error = {"schema_version": 1, "command": "host.operator-stdio", "ok": False,
              "error": {"code": "conflict", "retryable": True, "hint": "PRIVATE"}}
-    monkeypatch.setattr(remote, "_ssh", lambda *args: (4, remote._wire(error)))
+    monkeypatch.setattr(remote, "_ssh", lambda *args: (4, wire(error)))
     with pytest.raises(CommandFailure) as exc:
         remote._exchange(HostTarget("mini"), "fleet.list", {"fleet": None}, IDENTITY)
     assert exc.value.error.retryable and exc.value.error.hint == "retry the same inventory read"

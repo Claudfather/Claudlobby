@@ -24,16 +24,14 @@ from uuid import uuid4
 import yaml
 
 from .command_result import CommandFailure, CommandOutput
-from .commands.owner_stdio import _unique, _wire
+from .operator_protocol import INPUT_LIMIT, OUTPUT_LIMIT, require_operator, validate_params
+from .stdio_json import unique_object, wire
 from .host_directory import (HostDirectoryError, HostTarget, hosts_path, load_hosts,
                              parse_host_target, validate_host_label)
-from .operation_context import _valid_human_alias, is_generated_caller
+from .operation_context import _valid_human_alias
 from .plane.ids import ID_PATTERNS
 
 
-OPERATIONS = ("identity", "fleet.list", "bot.list")
-INPUT_LIMIT = 512 * 1024
-OUTPUT_LIMIT = 1024 * 1024
 REPLY_SECONDS = 10
 
 
@@ -51,7 +49,7 @@ class HostBinding:
 
     @property
     def fingerprint(self):
-        return hashlib.sha256(_wire(asdict(self))).hexdigest()
+        return hashlib.sha256(wire(asdict(self))).hexdigest()
 
 
 def _identity_valid(value):
@@ -59,11 +57,6 @@ def _identity_valid(value):
             and all(isinstance(item, str) and item.isprintable() for item in value.values())
             and re.fullmatch(ID_PATTERNS["host"], value["host_uid"])
             and _valid_human_alias(value["operator"]) and Path(value["launcher"]).is_absolute())
-
-
-def _operator_only():
-    if is_generated_caller():
-        raise CommandFailure("conflict", "remote operations require an operator shell")
 
 
 def _approval_path(host):
@@ -85,7 +78,7 @@ def _contents(path: Path, *, private=False):
 
 def bound_host(host: str) -> HostBinding:
     """Always resolve the current route. An old approval cannot redirect a selection."""
-    _operator_only()
+    require_operator()
     try:
         approval = _approval_path(host)
         target = load_hosts().get(host)
@@ -96,7 +89,7 @@ def bound_host(host: str) -> HostBinding:
     content = _contents(approval, private=True)
     if content:
         try:
-            record = json.loads(content, object_pairs_hook=_unique)
+            record = json.loads(content, object_pairs_hook=unique_object)
             identity = record["identity"]
             if _identity_valid(identity):
                 binding = HostBinding(host, target, **identity)
@@ -158,14 +151,14 @@ def _save(binding, before, hosts):
             entries = {name: {k: v for k, v in asdict(route).items() if v is not None}
                        for name, route in hosts.items()}
             _replace(path, yaml.safe_dump({"external_hosts": entries}).encode())
-        _replace(approval, _wire({"fingerprint": binding.fingerprint, "identity": binding.identity}))
+        _replace(approval, wire({"fingerprint": binding.fingerprint, "identity": binding.identity}))
     finally:
         os.close(fd)
 
 
 def dispatch(args):
     """Preview an existing installation and require interactive review before writing."""
-    _operator_only()
+    require_operator()
     if args.seed or args.fleet is not None:
         raise CommandFailure("invalid_argument", "host add is account-wide")
     try:
@@ -240,25 +233,10 @@ def _ssh(target, payload):
         raise CommandFailure("unavailable", "SSH operation unavailable") from exc
 
 
-def validate_params(command, params):
-    if isinstance(params, dict):
-        if command == "identity" and not params:
-            return
-        fleet = params.get("fleet")
-        if fleet is None or (isinstance(fleet, str) and fleet.strip() and fleet.isprintable()
-                             and Path(fleet).name == fleet and fleet not in (".", "..")):
-            if command == "fleet.list" and params.keys() == {"fleet"}:
-                return
-            if (command == "bot.list" and params.keys() == {"fleet", "running"}
-                    and isinstance(params["running"], bool)):
-                return
-    raise CommandFailure("invalid_argument", "unsupported remote operation or scope")
-
-
 def _exchange(target, command, params, expected):
     request = {"version": 1, "id": uuid4().hex, "operation": command,
                "params": params, "expected": expected}
-    payload = _wire(request)
+    payload = wire(request)
     if len(payload) > INPUT_LIMIT:
         raise CommandFailure("invalid_argument", "operator request exceeds input limit")
     status, raw = _ssh(target, payload)
@@ -266,7 +244,7 @@ def _exchange(target, command, params, expected):
         raise CommandFailure("unavailable", "remote launcher unavailable",
                              hint="verify SSH access and use host add --cli with the stable launcher path")
     try:
-        result = json.loads(raw, object_pairs_hook=_unique)
+        result = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as exc:
         raise CommandFailure("unavailable", "incomplete operator reply") from exc
     try:
@@ -285,7 +263,7 @@ def _exchange(target, command, params, expected):
         reply = result["data"]
         if (status or result["ok"] is not True or result["error"] is not None
                 or type(reply["version"]) is not int or reply["version"] != 1 or reply["operation"] != command
-                or reply["params_digest"] != hashlib.sha256(_wire(params)).hexdigest()
+                or reply["params_digest"] != hashlib.sha256(wire(params)).hexdigest()
                 or reply["id"] != request["id"] or not _identity_valid(reply["identity"])
                 or not isinstance(reply["operations"], list) or command not in reply["operations"]
                 or not all(op in reply["operations"] for op in ("identity", "fleet.list", "bot.list"))

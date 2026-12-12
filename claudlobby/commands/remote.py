@@ -7,9 +7,8 @@ def dispatch(args):
     command = getattr(args, "public_command", None)
     if command not in {"fleet.list", "bot.list"} or args.seed:
         raise CommandFailure("invalid_argument", "this command or seed cannot use a remote host")
-    from ..operation_context import is_generated_caller
-    if is_generated_caller():
-        raise CommandFailure("conflict", "remote operations require a direct operator")
+    from ..operator_protocol import require_operator
+    require_operator()
     if args.root is not None:
         from ..context import resolve_paths
         try:

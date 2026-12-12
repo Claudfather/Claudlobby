@@ -12,14 +12,13 @@ from ..command_result import CommandFailure, CommandOutput
 from ..context import resolve_paths
 from ..operation_context import OperationContextError, _local_operator_alias
 from ..plane.ids import read_host_uid
-from ..remote_operator import (INPUT_LIMIT, OPERATIONS, OUTPUT_LIMIT, _operator_only,
-                               validate_params)
-from .owner_stdio import _unique, _wire
+from ..operator_protocol import INPUT_LIMIT, OPERATIONS, OUTPUT_LIMIT, require_operator, validate_params
+from ..stdio_json import unique_object, wire
 
 
 def current_identity(root):
     """Take authority from the installed runtime and OS, never from the frame."""
-    _operator_only()
+    require_operator()
     try:
         paths = resolve_paths(root=root)
         installation = paths.package.installation
@@ -58,7 +57,7 @@ def _invoke(root, command, params, identity):
 def serve(root, raw):
     """No command-line reconstruction, forwarding, user-supplied paths or actor overrides."""
     try:
-        frame = json.loads(raw, object_pairs_hook=_unique)
+        frame = json.loads(raw, object_pairs_hook=unique_object)
         if (not isinstance(frame, dict)
                 or frame.keys() != {"version", "id", "operation", "params", "expected"}
                 or not re.fullmatch(r"[a-f0-9]{32}", frame["id"])):
@@ -74,15 +73,15 @@ def serve(root, raw):
         raise CommandFailure("conflict", "operator account or installation changed")
     data = _invoke(root, command, frame["params"], identity)
     reply = {"version": 1, "id": frame["id"], "identity": identity, "operation": command,
-             "params_digest": hashlib.sha256(_wire(frame["params"])).hexdigest(),
+             "params_digest": hashlib.sha256(wire(frame["params"])).hexdigest(),
              "operations": list(OPERATIONS), "data": data}
-    if len(_wire(reply)) > OUTPUT_LIMIT - 512:
+    if len(wire(reply)) > OUTPUT_LIMIT - 512:
         raise CommandFailure("unavailable", "operator result exceeds the reply limit")
     return CommandOutput(reply)
 
 
 def dispatch(args):
-    _operator_only()
+    require_operator()
     if args.seed or args.fleet is not None or args.operator_host is not None or not args.json:
         raise CommandFailure("invalid_argument", "operator adapter requires an unscoped JSON channel")
     return serve(args.root, _read(sys.stdin.fileno()))
