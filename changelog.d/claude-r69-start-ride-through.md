@@ -1,0 +1,3 @@
+### Fixed — the workspace view rides through a team start's restart and says when the team runs (#3373)
+
+A team start restarts the computer's owner and view services for a few seconds. A read lost then, with its status check also unanswered, left the framed workspace view on "could not be confirmed. Choose Check connection" until a press. The view now checks again by itself after 3, 6 and 12 s. Meanwhile it says Reconnecting and keeps the parts it showed. It offers Check connection only if the last check still gets no answer. A team start that is planning or launching is now read again every 15 s while the view is visible. The Bots row shows the start's state, Running included, with its own mark, instead of the "1 team set up" count beside an empty ring.
