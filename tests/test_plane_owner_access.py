@@ -62,6 +62,23 @@ def test_action_batch_preserves_matching_grants_and_excludes_permissions(access)
     assert store.local_action_status().permission_grants == ()
 
 
+def test_mission_requires_its_own_revocable_fleet_grant(access):
+    store, _ = access
+    owner = pair(store)
+    session = store.open_session(OWNER)
+    scope = dict(host_uid=owner.host_uid, fleet_uid=FLEET)
+    binding = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
+    allow_messages(store, owner)
+    with pytest.raises(AccessDenied, match="mission_not_allowed"):
+        store.authorize_mission(session.token, OWNER, **scope)
+    grant = store.allow_mission(**binding)
+    assert store.authorize_mission(session.token, OWNER, **scope) == grant
+    with pytest.raises(AccessDenied):
+        store.authorize_mission(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=OTHER_FLEET)
+    store.revoke_mission(expected_owner=owner, fleet_uid=FLEET, expected_grant=grant)
+    assert store.allow_mission(**binding).generation != grant.generation
+
+
 def test_action_batch_conflicting_actor_rolls_back_entire_selection(access):
     store, _ = access
     owner = pair(store)

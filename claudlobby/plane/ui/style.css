@@ -381,3 +381,7 @@ h2 .hint { text-transform: none; letter-spacing: 0; }
 #fleet-totals small.warn { color: var(--warn); }
 #fleet-totals .dim { font-size: inherit; }
 .host-facts { color: var(--dim); font-size: 11px; padding: 4px 8px; }
+
+#mission-dialog { width: min(32rem, 88vw); }
+#mission-field { display: block; width: 100%; box-sizing: border-box; }
+#mission-review { white-space: pre-line; overflow-wrap: anywhere; }

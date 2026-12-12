@@ -8,7 +8,7 @@ commands supplied by a record. Its installed status entry survives src/env loss.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -1036,7 +1036,8 @@ def _run_stage(store, stage, command, **options):
             raise
 
 
-def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False):
+def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
+                       mission_owner=False):
     """One fixed private stage in a fresh verified application process."""
     store._assert_locked()
     if stage not in _STAGES:
@@ -1059,6 +1060,10 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         if stage != "authorize":
             raise UpdateError("initialization consent is accepted only at operator authorization")
         args.extend(["--initialization-scope", json.dumps(_initialization_scope(initialization), sort_keys=True)])
+    if mission_owner:
+        if stage != "authorize" or initialization is not None or convert_sealed:
+            raise UpdateError("mission owner admission is limited to a new reviewed edit")
+        args.append("--mission-owner")
     if convert_sealed:
         if stage != 'authorize' or initialization is not None:
             raise UpdateError('sealed conversion is accepted only at local authorization')
@@ -1883,16 +1888,19 @@ def _authorize_operator(store, **options):
 
 
 def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
-                           from_prepared_remote=False, convert_sealed=False, reserve_mission=None):
+                           from_prepared_remote=False, convert_sealed=False, reserve_mission=None, mission_owner=False):
     """Use the held update lock for canonical preparation; never dispatch native work."""
     store._assert_locked()
     installation = store.installation
     proposed = _initialization_scope(initialization) if initialization is not None else None
-    record = clear_unfinalized_addition(store)
+    # A one-field approval cannot clear another operation or its authored files.
+    record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(store)
     _require_expected_request(record, expected_request_id)
     pending = record is not None and (record["phase"] != "done" or record.get("health_errors"))
     if record is not None and proposed is not None:
         _check_initialization_intent(record, proposed)
+    if mission_owner and (pending or reserve_mission is None or proposed is not None or convert_sealed or from_prepared_remote):
+        raise UpdateError("mission owner admission requires a new reviewed configuration edit")
     if not pending and proposed is not None and (record is not None or target is None):
         raise UpdateError("initialization requires a fresh operation and one frozen target")
     initial_scope = record.get('initialization_scope') if pending else proposed
@@ -1931,19 +1939,22 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             options["initialization"] = initial_scope
         elif conversion:
             options["convert_sealed"] = True
+        elif mission_owner:
+            options["mission_owner"] = True
         authorized = _authorize_operator(store, **options)
         if not pending:
             if from_prepared_remote:
                 target = _fetch_prepared_target(installation, target)
             if target is None:
                 return record
-            if record is not None:
-                _application_stage(store, "retire-render")
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
             if conversion:
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
-            reservation = reserve_mission() if reserve_mission is not None else {"request_id": str(uuid.uuid4())}
-            store.prepare_target(target, **reservation, **intent)
+            reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
+            with reservation as request:
+                if record is not None:
+                    _application_stage(store, "retire-render")
+                store.prepare_target(target, **request, **intent)
         record = store.load()
         if record["phase"] == "prepare":
             if unconsented_candidate(record):

@@ -135,8 +135,8 @@ class OwnerGrant:
 
 
 @dataclass(frozen=True)
-class OwnerMessageGrant:
-    """Locally approved ordinary-message actor for one fleet and owner revision."""
+class FleetActionGrant:
+    """One locally approved actor, fleet and generation under a paired owner."""
 
     owner: OwnerGrant
     fleet_uid: str
@@ -146,45 +146,39 @@ class OwnerMessageGrant:
 
 
 @dataclass(frozen=True)
-class OwnerNudgeGrant:
-    """Locally approved task-nudge actor; independent of ordinary messages."""
-
-    owner: OwnerGrant
-    fleet_uid: str
-    actor_uid: str
-    actor_alias: str
-    generation: str
+class OwnerMessageGrant(FleetActionGrant):
+    """Ordinary messages."""
 
 
 @dataclass(frozen=True)
-class OwnerFeedbackGrant:
-    """Locally approved task comments; neither messages nor nudges grant this."""
-
-    owner: OwnerGrant
-    fleet_uid: str
-    actor_uid: str
-    actor_alias: str
-    generation: str
+class OwnerNudgeGrant(FleetActionGrant):
+    """Task nudges."""
 
 
 @dataclass(frozen=True)
-class OwnerPermissionGrant:
-    """Explicit local authority to decide exact task permission requests."""
+class OwnerFeedbackGrant(FleetActionGrant):
+    """Task comments."""
 
-    owner: OwnerGrant
-    fleet_uid: str
-    actor_uid: str
-    actor_alias: str
-    generation: str
+
+@dataclass(frozen=True)
+class OwnerPermissionGrant(FleetActionGrant):
+    """Task permission decisions."""
+
+
+@dataclass(frozen=True)
+class OwnerMissionGrant(FleetActionGrant):
+    """Recompose the selected team's engineer mission."""
 
 
 # Fixed internal namespaces. No request or caller chooses a table or grant type.
 _ACTION_GRANTS = {"message": ("message_grants", OwnerMessageGrant),
                   "nudge": ("nudge_grants", OwnerNudgeGrant),
                   "feedback": ("feedback_grants", OwnerFeedbackGrant),
-                  "permission": ("permission_grants", OwnerPermissionGrant)}
+                  "permission": ("permission_grants", OwnerPermissionGrant),
+                  "mission": ("mission_grants", OwnerMissionGrant)}
 ACTION_DENIALS = {"message": "messages_not_allowed", "nudge": "nudges_not_allowed",
-                  "feedback": "feedback_not_allowed", "permission": "permissions_not_allowed"}
+                  "feedback": "feedback_not_allowed", "permission": "permissions_not_allowed",
+                  "mission": "mission_not_allowed"}
 
 
 @dataclass(frozen=True)
@@ -194,6 +188,7 @@ class OwnerLocalStatus:
     nudge_grants: tuple[OwnerNudgeGrant, ...]
     feedback_grants: tuple[OwnerFeedbackGrant, ...]
     permission_grants: tuple[OwnerPermissionGrant, ...]
+    mission_grants: tuple[OwnerMissionGrant, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -549,7 +544,7 @@ class OwnerAccess:
                     "WHERE owner_revision = ? ORDER BY fleet_uid", (owner.revision,)).fetchall()
                 return tuple(self._action_grant(conn, owner, row["fleet_uid"], action) for row in fleets)
             return OwnerLocalStatus(owner, retained("message"), retained("nudge"), retained("feedback"),
-                                    retained("permission"))
+                                    retained("permission"), retained("mission"))
 
     def local_status(self) -> tuple[OwnerGrant | None, tuple[OwnerMessageGrant, ...]]:
         """Compatibility read of pairing and its retained ordinary-message grants."""
@@ -779,6 +774,22 @@ class OwnerAccess:
                            host_uid: str, fleet_uid: str) -> OwnerFeedbackGrant:
         """Admit task comments only; target/release/source belong to caller."""
         return self._authorize_action("feedback", token, principal, host_uid, fleet_uid)
+
+    def mission_reservation(self):
+        """Serialize revocation and binding changes with acceptance of the original request."""
+        return self._connection(write=True)
+
+    def allow_mission(self, *, expected_owner, fleet_uid, actor_uid, actor_alias):
+        return self._allow_action("mission", expected_owner, fleet_uid, actor_uid, actor_alias)
+
+    def current_mission_grant(self, *, expected_owner, fleet_uid):
+        return self._current_action("mission", expected_owner, fleet_uid)
+
+    def revoke_mission(self, *, expected_owner, fleet_uid, expected_grant):
+        self._revoke_action("mission", expected_owner, fleet_uid, expected_grant)
+
+    def authorize_mission(self, token, principal, *, host_uid, fleet_uid):
+        return self._authorize_action("mission", token, principal, host_uid, fleet_uid)
 
     def allow_permissions(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                           actor_uid: str, actor_alias: str) -> OwnerPermissionGrant:

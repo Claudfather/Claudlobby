@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from claudlobby.plane import owner_actions
 from claudlobby.plane.owner_browser import COOKIE_NAME, create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
-from tests.test_plane_owner_messages import gateway, native_receiver  # noqa: F401
+from tests.test_plane_owner_messages import gateway, native_owner_gateway, native_receiver  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
 from tests.test_plane_two_fleets import _Sampler
@@ -38,6 +38,62 @@ def context(client):
     response = post(client, "context", {"room": "example"})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_foreground_mission_recompose_refuses_before_updater(browser_actions, monkeypatch):
+    from claudlobby import mission_edit
+    from claudlobby.commands import operator_context
+
+    _, client, adapter, _, owner, ctx, _, _ = browser_actions
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
+    monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: None)
+    monkeypatch.setattr(mission_edit, "read_mission", lambda *_: {"mission": "Current mission"})
+    monkeypatch.setattr(mission_edit, "recompose_mission", lambda *args, **kwargs: pytest.fail("entered updater"))
+
+    room = {"room": "example"}
+    assert post(client, "mission-read", room).status_code == 403
+    binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
+                   actor_alias=ctx.caller.alias)
+    grant = adapter.access.allow_mission(**binding)
+    first = post(client, "mission-read", room)
+    assert first.status_code == 200 and first.json()["mission"] == "Current mission"
+    request = dict(room, request_id=str(uuid4()))
+    status = post(client, "mission-status", request)
+    assert status.status_code == 404 and status.json()["code"] == "mission_operation_unknown"
+    response = post(client, "mission-recompose", dict(request, mission="New mission", review="review"))
+    assert response.status_code == 409 and "enrolled Plane owner service" in response.json()["message"]
+
+    adapter.access.revoke_mission(expected_owner=owner, fleet_uid=ctx.fleet_uid, expected_grant=grant)
+    assert post(client, "mission-read", room).status_code == 403
+    adapter.access.allow_mission(**binding)
+    second = post(client, "mission-read", room)
+    assert second.status_code == 200
+    assert second.json()["authority"] != first.json()["authority"]
+    assert second.json()["receipt_scope"] == first.json()["receipt_scope"]
+
+
+def test_enrolled_owner_mission_recompose_admits_core_operation(native_owner_gateway, monkeypatch):
+    from claudlobby import mission_edit
+    from claudlobby.plane.owner_mission import OwnerMission
+
+    (adapter, reader, owner, ctx, _), _, _ = native_owner_gateway
+    bind_source(adapter.root)
+    adapter.access.allow_mission(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
+                                 actor_alias=ctx.caller.alias)
+    calls = []
+
+    def recompose(package, room, mission, request_id, review, *, authorize, guard):
+        with guard():
+            calls.append((package, room, mission, request_id, review, authorize()))
+        return {"request_id": request_id, "phase": "quiesce", "config_committed": False}
+
+    monkeypatch.setattr(mission_edit, "recompose_mission", recompose)
+    actions = owner_actions.OwnerActions(adapter.root, package=adapter.package)
+    request = {"room": "example", "mission": "New mission", "request_id": str(uuid4()), "review": "review"}
+    result = OwnerMission(actions).perform("mission-recompose", reader, request)
+    assert result["phase"] == "quiesce"
+    assert calls == [(adapter.package, "example", "New mission", request["request_id"], "review", result["authority"])]
 
 
 def metadata(ctx, target):

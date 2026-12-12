@@ -255,9 +255,12 @@ def main(argv=None):
     parser.add_argument("parent_pid", type=int)
     parser.add_argument("request_id")
     parser.add_argument("runtime_fd", type=int, nargs="?")
+    parser.add_argument("--mission-owner", action="store_true")
     parser.add_argument("--initialization-scope")
     parser.add_argument("--convert-sealed", action="store_true")
     args = parser.parse_args(argv)
+    if args.mission_owner and (args.stage != "authorize" or args.convert_sealed or args.initialization_scope is not None):
+        raise UpdateError("invalid mission owner admission")
     if args.initialization_scope is not None and args.stage != "authorize":
         raise UpdateError("initialization consent is accepted only at operator authorization")
     if args.convert_sealed and (args.stage != "authorize" or args.initialization_scope is not None):
@@ -313,7 +316,16 @@ def main(argv=None):
             if scope is not None:
                 print(json.dumps(_authorize_initialization(store, scope, package)))
                 return 0
-            require_operator_context(store.root)
+            if args.mission_owner:
+                # The same verified foreground caller or enrolled owner process as the other
+                # owner actions. The parent separately binds the exact grant before reservation.
+                from types import SimpleNamespace
+                from .plane.owner_service import admitted_action, check_action_process
+                def check(caller):
+                    check_action_process(caller.root, caller.package)
+                admitted_action(check)(SimpleNamespace(root=store.root, package=package))
+            else:
+                require_operator_context(store.root)
             snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
             placement = snapshot.get("supervision")
             if placement is None:

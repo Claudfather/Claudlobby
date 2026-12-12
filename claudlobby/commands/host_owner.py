@@ -36,6 +36,7 @@ _ACTION_LABELS = {
     "message": ("ordinary messages", "ordinary-message", "ALLOW", "REVOKE-MESSAGES"),
     "nudge": ("task nudges", "task-nudge", "ALLOW-NUDGES", "REVOKE-NUDGES"),
     "feedback": ("task feedback", "task-feedback", "ALLOW-FEEDBACK", "REVOKE-FEEDBACK"),
+    "mission": ("engineer mission edits", "mission-edit", "ALLOW-MISSION", "REVOKE-MISSION"),
     "permission": ("permission decisions", "permission-decision", "ALLOW-PERMISSIONS", "REVOKE-PERMISSIONS"),
 }
 
@@ -368,6 +369,9 @@ def _allow_action(args, paths, store, terminal, action):
         terminal.write("Allow task-linked comments as this actor to this fleet's configured lead.\n"
                        "Comments may concern open or completed work.\n"
                        "This grants no ordinary messages, nudges, task state changes or permission decisions.\n")
+    elif action == "mission":
+        terminal.write("Allow this actor to edit the engineer mission and recompose through the host updater.\n"
+                       "Recomposition can pause and restore enrolled bots across this host.\n")
     else:
         terminal.write("Allow this actor to approve, decline and revoke exact task permission requests.\n"
                        "Requests can concern merges, deployments, spending or deletion.\n"
@@ -380,7 +384,7 @@ def _allow_action(args, paths, store, terminal, action):
                             expected_release=preview.get("release")) as release:
         ctx = _approved_action_context(args, paths, store, preview, release)
         allow = {"message": store.allow_messages, "nudge": store.allow_nudges,
-                 "feedback": store.allow_feedback, "permission": store.allow_permissions}[action]
+                 "feedback": store.allow_feedback, "permission": store.allow_permissions, "mission": store.allow_mission}[action]
         grant = allow(expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
                                     actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     return CommandOutput({"state": "allowed", "grant": asdict(grant)},
@@ -394,6 +398,7 @@ def _revoke_action(args, store, terminal, action):
         "nudge": (store.current_nudge_grant, store.revoke_nudges),
         "feedback": (store.current_feedback_grant, store.revoke_feedback),
         "permission": (store.current_permission_grant, store.revoke_permissions),
+        "mission": (store.current_mission_grant, store.revoke_mission),
     }[action]
     grant = current(expected_owner=owner, fleet_uid=args.fleet_uid)
     _describe(terminal, owner)
@@ -794,13 +799,16 @@ def dispatch(args):
                 lines.append("Nudge grant: " + json.dumps(asdict(nudge), ensure_ascii=True))
             for feedback in feedbacks:
                 lines.append("Feedback grant: " + json.dumps(asdict(feedback), ensure_ascii=True))
+            for grant_row in status.mission_grants:
+                lines.append("Mission grant: " + json.dumps(asdict(grant_row), ensure_ascii=True))
             for permission in status.permission_grants:
                 lines.append("Permission grant: " + json.dumps(asdict(permission), ensure_ascii=True))
             return CommandOutput({"state": state, "owner": asdict(grant) if grant else None,
                                   "message_grants": [asdict(message) for message in messages],
                                   "nudge_grants": [asdict(nudge) for nudge in nudges],
                                   "feedback_grants": [asdict(feedback) for feedback in feedbacks],
-                                  "permission_grants": [asdict(p) for p in status.permission_grants]},
+                                  "permission_grants": [asdict(p) for p in status.permission_grants],
+                                  "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
             if args.owner_action in {"allow-workspace-connector", "revoke-workspace-connector"}:
@@ -826,8 +834,9 @@ def dispatch(args):
                 with _grant_errors("actions"):
                     return _allow_actions(args, paths, store, terminal)
             if args.owner_action in {"allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
-                                     "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions"}:
-                action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "permissions": "permission"}[
+                                     "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions",
+                                     "allow-mission", "revoke-mission"}:
+                action = {"messages": "message", "nudges": "nudge", "feedback": "feedback", "permissions": "permission", "mission": "mission"}[
                     args.owner_action.split("-", 1)[1]]
                 with _grant_errors(action):
                     if args.owner_action.startswith("allow-"):

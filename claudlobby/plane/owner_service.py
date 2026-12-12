@@ -102,6 +102,12 @@ def check_action_process(root, package):
         raise AccessDenied('generated_context_refused')
 
 
+def enrolled_action_process(root, package):
+    """Confirm the current invocation proved the enrolled owner service."""
+    context = _action_context(root, package)
+    return _ACTION_PROCESS.get() == context and all(value for _, value in context[3])
+
+
 def action_runtime_identity(package):
     """Retain current Git provenance; transitional sealed callers keep their binding."""
     from ..runtime_admission import RuntimeIdentity

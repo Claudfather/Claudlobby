@@ -217,6 +217,7 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
   }
   const unknown = () => new Error('Action outcome unknown. Check the original receipt.');
   async function ownerAction(path, body, timeout = actionTimeout) {
+    const mission = path.startsWith('mission-');
     // A request may have reached delivery even when its reply or session is lost.
     // Throw on uncertainty so ActionState keeps the original saved request ID.
     if (disposed || mode !== 'ready') throw unknown();
@@ -233,12 +234,13 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       // the current cookie without pause/resume, which would reload context.
       // Context failures are already fenced by the controller room epoch.
       // A mutation/receipt refusal may invalidate only its original scope.
-      if (path !== 'context') {
+      if (path !== 'context' && !mission) {
         onActionPause(body.scope, body.kind || 'message', body.target?.recipient);
         mount?.onActionPause(body.scope, body.kind || 'message', body.target?.recipient);
       }
       await checkActionSession(gen);
       if (disposed || gen !== generation || mode !== 'ready') throw unknown();
+      if (mission) throw new Error('Mission approval is missing or changed. Reopen Team settings after approval.');
       if (path === 'context') throw new ActionContextDenied();
       if (path === 'send' && result.data?.effect === 'not_started') {
         const refusal = new Error('This submission was refused before delivery; your draft is kept.');
@@ -254,9 +256,21 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
     }
     if (path === 'context' && result.status === 409 && result.data?.state === 'pending'
         && result.data?.code === 'messages_pending' && !('kind' in body)) throw new ActionContextPending();
+    if (mission && result.status === 409 && result.data?.state === 'review_required') {
+      throw new Error(result.data.message);
+    }
+    if (path === 'mission-status' && result.status === 404 && result.data?.code === 'mission_operation_unknown') {
+      const missing = new Error('The host has no receipt for this operation yet.');
+      missing.code = result.data.code;
+      throw missing;
+    }
     if (result.status !== 200) throw unknown();
     recoveryUsed = false;
     return result.data;
+  }
+  function missionOperation(room, {action, ...fields}) {
+    if (!['read', 'preview', 'recompose', 'status'].includes(action)) throw unknown();
+    return ownerAction('mission-' + action, {...fields, room}, action === 'recompose' ? 45000 : actionTimeout);
   }
   async function checkActionSession(gen) {
     if (actionChecking?.gen === gen) return actionChecking.promise;
@@ -457,11 +471,12 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       return true;
     },
   });
-  return { jget, createEventSource, mountSessionControls, interactionContext, nudgeContext, feedbackContext, permissionContext, prepareAction, sendAction, actionReceipt, readHandle, sessionControls };
+  return { jget, createEventSource, mountSessionControls, missionOperation, interactionContext, nudgeContext, feedbackContext, permissionContext, prepareAction, sendAction, actionReceipt, readHandle, sessionControls };
 }
 
 const owner = createOwnerTransport();
 export const jget = owner.jget;
+export const missionOperation = owner.missionOperation;
 export const createEventSource = owner.createEventSource;
 export const mountSessionControls = owner.mountSessionControls;
 export const interactionContext = owner.interactionContext;

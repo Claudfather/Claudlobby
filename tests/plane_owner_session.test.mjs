@@ -95,6 +95,18 @@ test('owner mount checks current session and exposes explicit renewal without cl
   h.controls.dispose();
 });
 
+test('owner mission status distinguishes a missing receipt from a transport failure', async () => {
+  const h = harness([ready,
+    {status: 404, data: {state: 'unknown', code: 'mission_operation_unknown'}},
+    {status: 503, data: {state: 'unavailable'}},
+  ]);
+  await h.controls.ready;
+  const status = () => h.api.missionOperation('example', {action: 'status', request_id: 'example-request'});
+  await assert.rejects(status(), {code: 'mission_operation_unknown'});
+  await assert.rejects(status(), error => error.code !== 'mission_operation_unknown');
+  h.controls.dispose();
+});
+
 test('renewal fences delayed old-cookie403 and old SSE events, then reconnects and refreshes', async () => {
   const late = deferred(), renewed = deferred();
   const h = harness([ready, () => late.promise, () => renewed.promise]); await h.controls.ready;
