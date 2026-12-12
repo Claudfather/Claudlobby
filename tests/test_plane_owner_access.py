@@ -71,7 +71,12 @@ def test_mission_requires_its_own_revocable_fleet_grant(access):
     allow_messages(store, owner)
     with pytest.raises(AccessDenied, match="mission_not_allowed"):
         store.authorize_mission(session.token, OWNER, **scope)
+    # The old five-column grant stays narrow until explicit local approval.
+    legacy = store._allow_action("mission", owner, FLEET, ACTOR, ALIAS)
+    assert not store.authorize_mission(session.token, OWNER, **scope).all_missions
     grant = store.allow_mission(**binding)
+    assert grant.all_missions and grant.generation != legacy.generation
+    assert store.allow_mission(**binding) == grant
     assert store.authorize_mission(session.token, OWNER, **scope) == grant
     with pytest.raises(AccessDenied):
         store.authorize_mission(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=OTHER_FLEET)

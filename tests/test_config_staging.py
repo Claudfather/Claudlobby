@@ -649,6 +649,32 @@ def test_a_skill_tier_the_install_cannot_translate_refuses_the_plan(staging_case
         config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
 
 
+@pytest.mark.parametrize("literal", ["Shared words. ", "", None])
+def test_team_mission_requires_every_template_to_render_the_edit(staging_case, literal):
+    from claudlobby.active_config import publish_current_config
+    from claudlobby.mission_edit import MissionError, preview_mission
+
+    case = staging_case
+    if literal is not None:
+        _write(case.paths.overlay_templates / "claude.md.j2",
+               literal + "{% if fleet.mission %}Shared words{% endif %}"
+               "{% if bot.bot_id != 'primary-worker' %}{{ fleet.mission }}{% endif %}")
+    else:
+        path = case.paths.fleet_yaml
+        path.write_text(path.read_text().replace("fleet:\n", "fleet:\n  mission: >\n    Shared words\n"))
+    revision = case.package.source_revision
+    baseline = config_staging.render_git_configuration([case.paths], revision=revision)
+    installation = case.package.installation
+    publish_current_config(snapshot_from_plan(baseline, installation, revision),
+                           installation=installation, expected_previous=None)
+    if literal is not None:
+        with pytest.raises(MissionError, match="does not render"):
+            preview_mission(case.package, "primary", "Shared words", target="team")
+    else:
+        preview = preview_mission(case.package, "primary", "Shared words", target="team")
+        assert preview["changed"] and not preview["instruction_restart"]
+
+
 @pytest.mark.parametrize(("initial_mask", "edit_mask", "other_edit"), [
     (0o077, 0o022, None), (0o022, 0o077, None),
     (0o077, 0o022, "overlay"), (0o077, 0o022, "overlay_mode"), (0o077, 0o022, "unit"),
@@ -700,6 +726,8 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
     if other_edit == "overlay":
         _write(manager_role, "# Local edit\nUnpublished manager instruction.\n")
         assert preview_mission(case.package, "primary", mission)["new"] == mission
+        with pytest.raises(MissionError, match="unpublished instruction changes"):
+            preview_mission(case.package, "primary", mission, target="team")
     elif other_edit == "overlay_mode":
         (case.root / "library/skills/stage-skill/scripts/run.sh").chmod(0o700)
     elif other_edit == "unit":

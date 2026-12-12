@@ -5,16 +5,14 @@ from .. import mission_edit
 from ..activation_identity import read_current_identity_bindings
 from ..active_config import resolve_active_context
 from ..operation_context import bind_task_context
+from .mission_request import FIELDS, valid_request
 from .owner_access import AccessDenied
 from .owner_action_authorization import ConnectedActionAuthorization, scope_binding
 from .owner_action_binding import check_owner_binding
-from .owner_actions import _exact, _opaque, _text
+from .owner_actions import _opaque, _text
 from .owner_service import (admitted_action, check_action_process, enrolled_action_process,
                             ssh_mission_recompose_process)
 from .owner_source import inspect_source
-
-FIELDS = {"mission-read": (), "mission-preview": ("mission",),
-          "mission-recompose": ("mission", "request_id", "review"), "mission-status": ("request_id",)}
 
 
 class OwnerMission:
@@ -41,18 +39,25 @@ class OwnerMission:
             workspace = binding["binding"]
             receipt_identity.append([workspace["issuer"], workspace["subject"], workspace["workspace_id"]])
         return {"authority": _opaque([asdict(grant), binding]),
-                "receipt_scope": _opaque(receipt_identity)}
+                "receipt_scope": _opaque(receipt_identity)}, grant.all_missions
 
     @admitted_action
     def perform(self, action, reader, payload):
-        _exact(payload, {"room", *FIELDS[action]})
+        if not valid_request(action, payload):
+            raise AccessDenied("invalid_action_body")
         room = payload["room"]
         _text(room)
-        scope = self._scope(reader, room)
+        scope, all_missions = self._scope(reader, room)
+        options = {}
+        if "target" in payload:
+            if not all_missions and payload["target"] != mission_edit.ENGINEER:
+                raise AccessDenied("mission_not_allowed")
+            options["target"] = payload["target"]
         if action == "mission-read":
-            value = mission_edit.read_mission(self.package, room)
+            value = mission_edit.read_mission(self.package, room, include_targets=all_missions, **options)
         elif action == "mission-preview":
-            value = mission_edit.preview_mission(self.package, room, payload["mission"], authority=scope["authority"])
+            value = mission_edit.preview_mission(self.package, room, payload["mission"],
+                                                  authority=scope["authority"], **options)
             # A team grant can name only that team's bots.
             bots = value["restart_bots"]
             value["restart_bots"] = [bot for bot in bots if bot.startswith(room + "/")]
@@ -65,13 +70,16 @@ class OwnerMission:
                     "Recompose requires the enrolled Plane owner service or a connected SSH session. "
                     "To use the CLI, stop this foreground server, then preview and recompose from the host.")
             value = mission_edit.recompose_mission(self.package, room, payload["mission"], payload["request_id"],
-                payload["review"], authorize=lambda: self._scope(reader, room)["authority"], guard=self.access.mission_reservation)
+                payload["review"], authorize=lambda: self._scope(reader, room)[0]["authority"],
+                guard=self.access.mission_reservation, **options)
         else:
             value = mission_edit.mission_status(self.package, room, payload["request_id"])
+            if not all_missions and value.get("target", mission_edit.ENGINEER) != mission_edit.ENGINEER:
+                raise AccessDenied("mission_not_allowed")
         return {"room": room, **scope, **value}
 
     @admitted_action
     def admit_response(self, reader, result):
-        scope = self._scope(reader, result["room"])
+        scope, _ = self._scope(reader, result["room"])
         if any(result[key] != value for key, value in scope.items()):
             raise AccessDenied("mission_grant_changed")

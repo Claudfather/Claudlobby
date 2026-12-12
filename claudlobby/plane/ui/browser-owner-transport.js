@@ -57,7 +57,13 @@ function ordinaryMessage(operation,input) {
     &&(operation!=='action-send'||messageText(input.body,2000)&&!pythonBlank.test(input.body));
 }
 function validInput(operation, input) {
-  const allowed = fields[operation], read = operation.startsWith('read-');
+  const read = operation.startsWith('read-');
+  let allowed = fields[operation];
+  if (allowed && operation.startsWith('action-mission-') && Object.hasOwn(input ?? {}, 'target')) {
+    if (operation === 'action-mission-status' || typeof input.target !== 'string'
+        || !/^(?:team|bot:[A-Za-z0-9_-]+)$/.test(input.target)) return false;
+    allowed = [...allowed, 'target'];
+  }
   if (!allowed || !input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(k => !allowed.includes(k)) || (!read && !keys(input,allowed))
     || operation === 'read-task' && !Object.hasOwn(input,'task_id')) return false;

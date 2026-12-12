@@ -4,8 +4,9 @@ import {mountMissionForm} from '../claudlobby/plane/ui/mission-form.js';
 
 function fixture(request) {
   const elements = new Map(), saved = new Map(), closeEvents = [];
-  const document = {getElementById(id) {
+  const document = {createElement: () => ({}), getElementById(id) {
     if (!elements.has(id)) elements.set(id, {value:'', hidden:false, open:false,
+      replaceChildren(...children) { this.children = children; },
       showModal() { this.open = true; },
       close() { this.open = false; closeEvents.push(() => this.onclose()); },
       addEventListener(name, fn) { this['on' + name] = fn; }});
@@ -123,4 +124,124 @@ test('after regrant and a refused second submission, reopen the accepted operati
     Date.now = clock;
     delete globalThis.localStorage;
   }
+});
+
+test('a custom roster edits one mission at a time and reopens the correct receipt', async t => {
+  t.after(() => delete globalThis.localStorage);
+  const calls = [], targets = ['team', 'bot:team', 'bot:sample-lead'];
+  let saved = 'Check the draft';
+  const {el, form, deliverClose} = fixture(async (room, payload) => {
+    calls.push(payload);
+    const {action, request_id, mission} = payload;
+    const target = action === 'status' ? 'bot:sample-lead' : payload.target ?? 'team';
+    const base = {room, target, authority:'scope', receipt_scope:'owner'};
+    if (action === 'read') return {...base, targets, mission: target === 'team' ? 'Shared goal' : saved};
+    if (action === 'preview') return {...base, old:saved, new:mission, changed:true,
+      request_id:'sample-operation', review:'sample-review', restart_bots:[], instruction_restart:[]};
+    if (action === 'recompose') saved = mission;
+    return {...base, request_id, phase:'done', config_committed:true};
+  });
+  form.select('sample');
+  const menu = el('mission-target');
+  await el('team-settings').onclick();
+  assert.equal(el('mission-picker').hidden, false);
+  assert.deepEqual(menu.children.map(o => o.textContent), ['Whole team', 'team', 'sample-lead']);
+  assert.equal(el('mission-field').value, 'Shared goal');
+  el('mission-field').value = 'Replace this preview';
+  await el('mission-preview').onclick();
+  menu.value = 'bot:sample-lead';
+  await menu.onchange();
+  assert.equal(el('mission-apply').hidden, true);
+  assert.equal(el('mission-field').value, saved);
+  el('mission-field').value = 'Review the sample';
+  await el('mission-preview').onclick();
+  await el('mission-apply').onclick();
+  assert.deepEqual(calls.at(-1), {action:'recompose', mission:saved, target:menu.value,
+    request_id:'sample-operation', review:'sample-review'});
+  menu.value = 'team';
+  await menu.onchange();
+  assert.equal(el('mission-status').hidden, true);
+  assert.equal(el('mission-field').value, 'Shared goal');
+  el('mission-close').onclick();
+  deliverClose();
+  await el('team-settings').onclick();
+  assert.equal(menu.value, 'bot:sample-lead');
+  assert.equal(el('mission-field').value, saved);
+  assert.deepEqual(calls.slice(-2), [{action:'status', request_id:'sample-operation'},
+    {action:'read', target:'bot:sample-lead'}]);
+  assert.match(el('mission-state').textContent, /Configuration published/);
+});
+
+test('reopening falls back across missions when the last submission was refused', async t => {
+  const clock = Date.now;
+  let time = 0;
+  Date.now = () => ++time;
+  t.after(() => { Date.now = clock; delete globalThis.localStorage; });
+  const {el, form, deliverClose} = fixture(async (room, {action, target = 'team', request_id, mission}) => {
+    const base = {room, target, receipt_scope:'owner', authority:'scope'};
+    if (action === 'read') return {...base, targets:['team', 'bot:sample'], mission:target};
+    if (action === 'preview') return {...base, request_id:target, new:mission, changed:true,
+      restart_bots:[], instruction_restart:[], review:'review'};
+    if (request_id === 'team') {
+      if (action === 'recompose') throw new Error('Another update is pending.');
+      throw Object.assign(new Error('Not submitted'), {code:'mission_operation_unknown'});
+    }
+    return {...base, target:'bot:sample', request_id, phase:'quiesce'};
+  });
+  form.select('sample');
+  await el('team-settings').onclick();
+  for (const value of ['bot:sample', 'team']) {
+    el('mission-target').value = value;
+    await el('mission-target').onchange();
+    el('mission-field').value = 'New goal';
+    await el('mission-preview').onclick();
+    await el('mission-apply').onclick();
+  }
+  el('mission-close').onclick();
+  deliverClose();
+  await el('team-settings').onclick();
+  assert.equal(el('mission-target').value, 'bot:sample');
+  assert.match(el('mission-state').textContent, /quiesce/);
+});
+
+test('a full approval opens on the shared mission in one read and recovers from a failed member read', async t => {
+  t.after(() => delete globalThis.localStorage);
+  let calls = 0;
+  const {el, form} = fixture(async (room, payload) => {
+    ++calls;
+    const base = {room, authority:'scope', receipt_scope:'owner',
+      targets:['team', 'bot:engineer'], target:'bot:engineer', mission:'Personal goal'};
+    if (calls === 1) return {...base, team_mission:'Shared goal'};
+    assert.equal(payload.target, 'bot:engineer');
+    if (calls === 2) throw new Error('Read unavailable');
+    return base;
+  });
+  form.select('sample');
+  await el('team-settings').onclick();
+  const menu = el('mission-target');
+  assert.equal(calls, 1);
+  assert.equal(menu.value, 'team');
+  assert.equal(el('mission-field').value, 'Shared goal');
+  menu.value = 'bot:engineer';
+  await menu.onchange();
+  assert.equal(menu.value, '');
+  assert.equal(el('mission-field').disabled, true);
+  menu.value = 'bot:engineer';
+  await menu.onchange();
+  assert.equal(el('mission-field').value, 'Personal goal');
+});
+
+test('a room change during a read cannot repopulate a dismissed editor', async t => {
+  t.after(() => delete globalThis.localStorage);
+  let resolve;
+  const {el, form} = fixture(() => new Promise(done => { resolve = done; }));
+  form.select('first');
+  const opening = el('team-settings').onclick();
+  resolve({room:'first', authority:'scope', receipt_scope:'owner', mission:'Previous goal',
+    targets:['team', 'bot:sample'], target:'team'});
+  queueMicrotask(() => form.select('second'));
+  await opening;
+  assert.equal(el('mission-field').value, '');
+  assert.equal(el('mission-field').disabled, true);
+  assert.equal(el('mission-picker').hidden, true);
 });

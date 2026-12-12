@@ -2761,7 +2761,9 @@ test('browser mission operations preserve the reviewed request on the selected h
   await h.bridge.ready;
   const room = 'sample', mission = 'Review sample output', request_id = id(41), review = 'e'.repeat(64);
   for (const [action, fields] of [['read', {}], ['preview', {mission}],
-    ['recompose', {mission, request_id, review}], ['status', {request_id}]]) {
+    ['recompose', {mission, request_id, review}], ['status', {request_id}],
+    ['read', {target:'team'}], ['preview', {mission, target:'bot:sample-lead'}],
+    ['recompose', {mission, request_id, review, target:'bot:sample-lead'}]]) {
     const input = {room, ...fields};
     const pending = h.host('/api/owner/connected/actions/mission-' + action, input);
     await flush();
@@ -2774,6 +2776,8 @@ test('browser mission operations preserve the reviewed request on the selected h
     assert.deepEqual(await (await pending).json(), {});
   }
   await assert.rejects(h.host('/api/owner/connected/actions/mission-read', {room, mission}));
+  await assert.rejects(h.host('/api/owner/connected/actions/mission-read', {room, target:'other'}));
+  await assert.rejects(h.host('/api/owner/connected/actions/mission-status', {room, request_id, target:'team'}));
 });
 const ordinaryMetadata=()=>({request_id:id(81),kind:'message',scope:{workspace:'workspace',host:'host_'+'a'.repeat(32),fleet:'team',viewer:'original viewer'},target:{recipient:'actor_'+'c'.repeat(32),task_id:null},submitted_at:'2026-11-15T20:30:00.123Z'});
 test('browser ordinary message facade preserves exact original metadata, finite bounds and unknown receipts',async t=>{

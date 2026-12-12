@@ -167,7 +167,9 @@ class OwnerPermissionGrant(FleetActionGrant):
 
 @dataclass(frozen=True)
 class OwnerMissionGrant(FleetActionGrant):
-    """Recompose the selected team's engineer mission."""
+    """Existing grants authorize only the engineer until explicitly broadened."""
+
+    all_missions: bool = False
 
 
 # Fixed internal namespaces. No request or caller chooses a table or grant type.
@@ -475,6 +477,10 @@ class OwnerAccess:
                       OwnerAccess._legacy_generation(conn, row) if action == "message" else None)
         if not isinstance(generation, str) or not _GENERATION.fullmatch(generation):
             raise AccessUnavailable(f"owner {action} grant generation is invalid")
+        if action == "mission" and "all_missions" in row.keys():
+            if row["all_missions"] not in (0, 1):
+                raise AccessUnavailable("owner mission grant scope is invalid")
+            return OwnerMissionGrant(owner, fleet_uid, actor_uid, actor_alias, generation, bool(row["all_missions"]))
         return grant_type(owner, fleet_uid, actor_uid, actor_alias, generation)
 
     def current_grant(self) -> OwnerGrant | None:
@@ -681,7 +687,8 @@ class OwnerAccess:
             if row["actor_uid"] != actor_uid or row["actor_alias"] != actor_alias:
                 raise AccessDenied(f"{action}_binding_changed")
         else:
-            conn.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?)",
+            conn.execute(f"INSERT INTO {table} (owner_revision, fleet_uid, actor_uid, actor_alias, generation) "
+                         "VALUES (?, ?, ?, ?, ?)",
                 (owner.revision, fleet_uid, actor_uid, actor_alias, secrets.token_hex(32)))
         return self._action_grant(conn, owner, fleet_uid, action)
 
@@ -780,7 +787,18 @@ class OwnerAccess:
         return self._connection(write=True)
 
     def allow_mission(self, *, expected_owner, fleet_uid, actor_uid, actor_alias):
-        return self._allow_action("mission", expected_owner, fleet_uid, actor_uid, actor_alias)
+        """Approve team and member missions, rotating legacy grants on explicit renewal."""
+        with self._connection(write=True) as conn:
+            grant = self._allow_action_in(conn, "mission", expected_owner, fleet_uid, actor_uid, actor_alias)
+            if grant.all_missions:
+                return grant
+            if "all_missions" not in {row["name"] for row in conn.execute("PRAGMA table_info(mission_grants)")}:
+                conn.execute("ALTER TABLE mission_grants ADD COLUMN all_missions INTEGER NOT NULL "
+                             "DEFAULT 0 CHECK (all_missions IN (0, 1))")
+            conn.execute("UPDATE mission_grants SET all_missions = 1, generation = ? "
+                         "WHERE owner_revision = ? AND fleet_uid = ?",
+                         (secrets.token_hex(32), grant.owner.revision, grant.fleet_uid))
+            return self._action_grant(conn, grant.owner, grant.fleet_uid, "mission")
 
     def current_mission_grant(self, *, expected_owner, fleet_uid):
         return self._current_action("mission", expected_owner, fleet_uid)

@@ -144,6 +144,14 @@ def test_mission_stdio_compiles_only_the_selected_operation():
         method, path, query, body, _ = operation_request("action-mission-" + action, fields, "A" * 43, None)
         assert method == "POST" and path == "/api/owner/connected/actions/mission-" + action
         assert query == b"" and json.loads(body) == fields
+        for target in ("team", "bot:sample-lead", "unknown", None):
+            selected = {**fields, "target": target}
+            if action == "status" or target in ("unknown", None):
+                with pytest.raises(ValueError):
+                    operation_request("action-mission-" + action, selected, "A" * 43, None)
+            else:
+                result = operation_request("action-mission-" + action, selected, "A" * 43, None)
+                assert json.loads(result[3]) == selected
         with pytest.raises(ValueError):
             operation_request("action-mission-" + action, {**fields, "actor": "sample"}, "A" * 43, None)
 
