@@ -352,6 +352,14 @@ def _presence_rows(conn, fleet_name: str, rows: dict | None = None) -> list[dict
     return [dict(row, alias=prefix + key) for key, row in rows.items()]
 
 
+def presence_by_alias(fleet: str, rows: dict, live: dict[str, str], now: datetime):
+    """Project one heartbeat read and live observations with identical case folding."""
+    panes = [{"fleet": fleet.lower(), "bot": bot.lower(), "status": status}
+             for bot, status in live.items()]
+    return {pz.alias.lower(): pz for pz in derive_presence(
+        _presence_rows(None, fleet, rows), panes, now=now)}
+
+
 def _latest_heartbeats(conn, fleet_name: str,
                        rows: dict | None = None) -> dict[str, tuple[datetime, str]]:
     """``{bot name (lower-cased): (instant, BUSY|IDLE|UNKNOWN)}`` — the digest
@@ -478,18 +486,8 @@ def collect_fleet_status(
             first_calls = _newest_first_calls(plane.pr.fleet_events(
                 plane.conn, plane.fleet, since=(now - _FIRST_CALL_WINDOW).isoformat(),
                 event_type="compaction_first_call"))
-            # #1615: STATE comes from the SAME verdict TMUX does, so one row can
-            # no longer carry two different "idle"s. derive_presence is the one
-            # definition (plane/presence.py); liveness is this command's own
-            # tmux scan, which is its live half.
-            # case-folded on BOTH halves: derive_presence unions the two
-            # alias sets, so a manifest spelling that differs from the
-            # recorded one mints a second, heartbeat-less verdict.
-            _live = [{"fleet": plane.fleet.lower(), "bot": b.lower(),
-                      "status": "up" if b in tmux_sessions else "down"}
-                     for b in bots]
-            presence = {pz.alias.lower(): pz for pz in derive_presence(
-                _presence_rows(plane.conn, plane.fleet, newest), _live, now=now)}
+            live = {b: "up" if b in tmux_sessions else "down" for b in bots}
+            presence = presence_by_alias(plane.fleet, newest, live, now)
             plane_fleet = plane.fleet
         except Exception as exc:                 # a schema the reader cannot use: say so, never blank
             plane_unreachable = f"the plane could not answer: {exc}"

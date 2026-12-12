@@ -313,11 +313,17 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
         if state is not None:
             drifted.append({"path": str(source), "state": state})
             continue
-        result.append(UnitDeclaration(source, item["scope"], Path(item["working_directory"]), "",
-                                     tuple(sorted(item["environment"].items())), item["fleet"], item["bot"], item["service"]))
+        result.append(unit_declaration(item))
     if drifted:
         raise UnitDriftError(drifted)
     return tuple(result)
+
+
+def unit_declaration(item: dict) -> UnitDeclaration:
+    """Project validated unit metadata. The caller still needs file evidence."""
+    return UnitDeclaration(Path(item["source"]), item["scope"], Path(item["working_directory"]), "",
+                           tuple(sorted(item["environment"].items())), item["fleet"],
+                           item["bot"], item["service"])
 
 
 def staged_git_declarations(snapshot, rendered, platform):
@@ -343,7 +349,5 @@ def staged_git_declarations(snapshot, rendered, platform):
         if after is None or any(after.get(key) != item[key] for key in ("sha256", "mode")):
             raise PlanError("staged native definition differs from candidate metadata")
         content = rendered.blob(item["sha256"])
-        declaration = UnitDeclaration(source, item["scope"], Path(item["working_directory"]), "",
-                                      tuple(sorted(item["environment"].items())), item["fleet"], item["bot"], item["service"])
-        result.append((declaration, item, content))
+        result.append((unit_declaration(item), item, content))
     return tuple(result)

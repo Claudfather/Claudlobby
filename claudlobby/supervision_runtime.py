@@ -16,6 +16,7 @@ import re
 import socket
 import stat
 import subprocess
+from time import monotonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -75,7 +76,8 @@ def unit_start_budget(file: Path, content: bytes) -> int:
     return 30 + delay
 
 
-def assert_private_endpoint_quiet(socket_path: Path, *, target: str) -> str:
+def assert_private_endpoint_quiet(socket_path: Path, *, target: str,
+                                  deadline: float | None = None) -> str:
     """Prove only this owned endpoint absent/refused; never signal or unlink it."""
     socket_path = Path(socket_path)
     if not socket_path.is_absolute():
@@ -89,8 +91,11 @@ def assert_private_endpoint_quiet(socket_path: Path, *, target: str) -> str:
     else:
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
             raise RuntimeEvidenceError("quiescence", target, "socket witness is foreign or not a socket")
+        timeout = 0.5 if deadline is None else min(0.5, deadline - monotonic())
+        if timeout <= 0:
+            raise RuntimeEvidenceError("quiescence", target, "socket observation expired")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-            probe.settimeout(0.5)
+            probe.settimeout(timeout)
             try:
                 probe.connect(str(socket_path))
             except ConnectionRefusedError:
@@ -104,7 +109,8 @@ def assert_private_endpoint_quiet(socket_path: Path, *, target: str) -> str:
 
 def assert_quiescent(adapter: Adapter, *, installed_file: Path, target: str,
                      socket_path: Path | None = None, known_pids: tuple[int, ...] = (),
-                     known_cgroup: str = "", settle_s: int = 0) -> RuntimeEvidence:
+                     known_cgroup: str = "", settle_s: int = 0,
+                     socket_deadline: float | None = None) -> RuntimeEvidence:
     """Observe only the named unit and pre-stop witnesses; never a host-wide proof.
 
     A missing/refused owned Unix socket and absent known PIDs are evidence.
@@ -133,7 +139,7 @@ def assert_quiescent(adapter: Adapter, *, installed_file: Path, target: str,
         except OSError as exc:
             raise RuntimeEvidenceError("quiescence", target, "PID observation unavailable") from exc
         raise RuntimeEvidenceError("quiescence", target, f"known process {pid} remains")
-    socket_state = (assert_private_endpoint_quiet(socket_path, target=target)
+    socket_state = (assert_private_endpoint_quiet(socket_path, target=target, deadline=socket_deadline)
                     if socket_path is not None else "not-supplied")
     return RuntimeEvidence("quiescent", target, {
         "native": observed, "known_pids": list(known_pids), "known_cgroup": known_cgroup,
