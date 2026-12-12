@@ -80,17 +80,47 @@ def compare(directory, expected):
     return measured
 
 
+def authored_profile(directory, *, stage):
+    """Measure the three authored inputs installed for this Claude control."""
+    names = {"backend.py", "fleet.yaml", "library"}
+    if not stat.S_ISDIR(directory.lstat().st_mode):
+        raise ValueError("expected a physical canary profile directory")
+    if stage and {path.name for path in directory.iterdir()} != names:
+        raise ValueError("stage must contain exactly backend.py, fleet.yaml and library")
+    rows = []
+    for name in sorted(names):
+        path = directory / name
+        mode = path.lstat().st_mode
+        if name == "library":
+            if not stat.S_ISDIR(mode):
+                raise ValueError("expected a physical canary overlay library")
+            sha = staged_identity(path)["sha256"]
+        else:
+            if not stat.S_ISREG(mode):
+                raise ValueError("expected a regular canary profile file")
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        rows.append([name, stat.S_IMODE(mode), sha])
+    scope = "authored-claude-control"
+    packed = json.dumps([scope, 1, rows], separators=(",", ":")).encode()
+    return {"scope": scope, "schema": 1, "sha256": hashlib.sha256(packed).hexdigest()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("measure").add_argument("directory", type=Path)
+    sub.add_parser("profile").add_argument("directory", type=Path)
     check = sub.add_parser("compare")
     check.add_argument("directory", type=Path)
     check.add_argument("approved_sha256")
     args = parser.parse_args()
     try:
-        output = (compare(args.directory, args.approved_sha256) if args.action == "compare"
-                  else staged_identity(args.directory))
+        if args.action == "profile":
+            output = authored_profile(args.directory, stage=True)
+        elif args.action == "compare":
+            output = compare(args.directory, args.approved_sha256)
+        else:
+            output = staged_identity(args.directory)
         print(json.dumps(output, sort_keys=True))
         return 0
     except (OSError, ValueError, RuntimeError) as exc:

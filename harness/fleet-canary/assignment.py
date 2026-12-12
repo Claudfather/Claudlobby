@@ -21,6 +21,7 @@ import uuid
 
 from backend import observer_binding
 from installed import FIXTURE, inventory, read_expected, require
+from staged_inputs import authored_profile
 from witness import service_health, session_binding, worker_evidence
 
 
@@ -133,12 +134,16 @@ def check_dedicated_account(bot, account, settings):
                 "provider account settings differ from the canary profile")
 
 
-def current(install, root, revision, fingerprint, expected):
+def current(install, root, revision, fingerprint, expected, profile_sha256):
     require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision) and re.fullmatch("[0-9a-f]{64}", fingerprint),
             "full Git revision and committed fingerprint required")
     for path in (install, root):
         require(path.is_absolute() and path == path.resolve(strict=True), "explicit physical paths required")
     require(not (root.is_relative_to(install) or install.is_relative_to(root)), "overlapping roots")
+    profile = root / "local/canary"
+    require(profile == profile.resolve(strict=True), "redirected authored fleet profile")
+    require(authored_profile(profile, stage=False)["sha256"] == profile_sha256,
+            "installed authored profile differs from the staged profile")
     require(json.loads((install / "installation.json").read_bytes()) == {"schema": 1, "data_root": str(root)},
             "stable CLI is bound to a different installation")
     snapshot = json.loads((root / "state/config.json").read_bytes())
@@ -229,7 +234,8 @@ def binding(sessions, args, observer):
     return {"installation": str(args.installation), "root": str(args.root),
             "revision": args.revision, "committed_fingerprint": args.fingerprint,
             "challenge": args.challenge, "sessions": sessions, "observer": observer,
-            "inventory_sha256": args.inventory_sha256, "manager_prompt": manager_prompt(args.challenge)}
+            "inventory_sha256": args.inventory_sha256, "authored_profile_sha256": args.profile_sha256,
+            "manager_prompt": manager_prompt(args.challenge)}
 
 
 def begin(cli, sessions, args):
@@ -347,7 +353,8 @@ def observe(cli, bots, sessions, args):
     bound = retained_trial(sessions, args, final=True)
     summary, proof = read_assignment(cli, args)
     result = worker_evidence(bots / "worker", args.backend_state, args.challenge, summary, bound | proof, args.expected["bots"])
-    _, _, final_sessions = current(args.installation, args.root, args.revision, args.fingerprint, args.expected)
+    _, _, final_sessions = current(args.installation, args.root, args.revision, args.fingerprint,
+                                   args.expected, args.profile_sha256)
     require(bound == retained_trial(final_sessions, args, final=True), "trial changed during observation")
     result.update({key: proof[key] for key in ("task_id", "assignment_id", "message_id", "report_message_id", "event_ids")})
     return result
@@ -360,6 +367,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--fingerprint", required=True)
+    parser.add_argument("--profile-sha256", required=True, help="digest from staged_inputs.py profile")
     parser.add_argument("--challenge", required=True)
     parser.add_argument("--assignment")
     parser.add_argument("--backend-state", type=Path)
@@ -369,7 +377,8 @@ def main():
     try:
         require(re.fullmatch("[a-f0-9]{32}", args.challenge), "invalid challenge")
         args.expected, args.inventory_sha256 = read_expected()
-        cli, bots, sessions = current(args.installation, args.root, args.revision, args.fingerprint, args.expected)
+        cli, bots, sessions = current(args.installation, args.root, args.revision, args.fingerprint,
+                                      args.expected, args.profile_sha256)
         if args.action == "begin":
             result = begin(cli, sessions, args)
         elif args.action == "delivery-prompt":
@@ -377,10 +386,11 @@ def main():
         else:
             result = observe(cli, bots, sessions, args)
             result.update(revision=args.revision, committed_fingerprint=args.fingerprint,
+                          authored_profile_sha256=args.profile_sha256, inventory_sha256=args.inventory_sha256,
                           challenge_sha256=hashlib.sha256(args.challenge.encode()).hexdigest())
         print(json.dumps(result, sort_keys=True))
         return 1 if result.get("unverified") else 0
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"Canary assignment incomplete: {exc}", file=sys.stderr)
         return 1
 

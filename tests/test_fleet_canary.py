@@ -271,6 +271,41 @@ def test_stage_refuses_unresolved_or_external_link(tmp_path):
         staged_identity(stage)
 
 
+def test_assignment_checks_the_independently_staged_profile(tmp_path):
+    from assignment import current
+    from installed import FIXTURE
+    from staged_inputs import authored_profile
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    shutil.copy2(FIXTURE / "fleet.yaml.example", stage / "fleet.yaml")
+    shutil.copy2(HARNESS / "backend.py", stage / "backend.py")
+    shutil.copytree(FIXTURE / "library", stage / "library")
+    approved = authored_profile(stage, stage=True)
+    root, install = tmp_path / "data", tmp_path / "installation"
+    install.mkdir()
+    deployed = root / "local/canary"
+    shutil.copytree(stage, deployed)
+    (deployed / ".env").symlink_to(tmp_path / "private")
+    assert authored_profile(deployed, stage=False) == approved
+    with pytest.raises(ValueError, match="exactly"):
+        authored_profile(deployed, stage=True)
+
+    # The installed overlay can change without changing a marker or a request ID.
+    snippet = deployed / "library/expertise/canary.md"
+    snippet.write_bytes(snippet.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="differs from the staged profile"):
+        current(install, root, "a" * 40, "b" * 64, {}, approved["sha256"])
+    shutil.copy2(stage / "library/expertise/canary.md", snippet)
+    tool = deployed / "backend.py"
+    tool.chmod(tool.stat().st_mode ^ stat.S_IXUSR)
+    assert authored_profile(deployed, stage=False) != approved
+    tool.unlink()
+    tool.symlink_to(stage / "backend.py")
+    with pytest.raises(ValueError, match="regular"):
+        authored_profile(deployed, stage=False)
+
+
 def test_handoff_freezes_effects_without_exporting_credentials(tmp_path):
     from backend import Witness, handoff
 
@@ -311,11 +346,16 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     sessions = {"manager": {"process": "1:42"}, "worker": {"process": "2:56"}}
     observer = {"owner": 42, "endpoint": "test-endpoint"}
     args.inventory_sha256 = "f" * 64
+    args.profile_sha256 = "e" * 64
     trial.write_text(json.dumps(assignment.binding(sessions, args, observer)))
     with pytest.raises(ValueError, match="retained trial differs"):
         assignment.observe(None, None, sessions, args)
     args.approved_trial_sha256 = sha256(trial.read_bytes()).hexdigest()
     monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: observer)
+    args.profile_sha256 = "0" * 64
+    with pytest.raises(ValueError, match="changed candidate"):
+        assignment.observe(None, None, sessions, args)
+    args.profile_sha256 = "e" * 64
     with pytest.raises(ValueError, match="changed candidate"):
         assignment.observe(None, None, sessions | {"worker": {"process": "3:56"}}, args)
     monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: {"owner": 44, "endpoint": "other"})
@@ -344,9 +384,11 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
         "scope": "partial-assignment-and-equipment", "unverified": ["worker/mcp__canary-stdio__restricted"],
         "task_id": "wi_canary", "backend_effects": 5})
     monkeypatch.setattr(sys, "argv", ["assignment.py", "observe", "--root", "/data", "--installation", "/install",
-                                     "--revision", "a" * 40, "--fingerprint", "b" * 64, "--challenge", "c" * 32])
+                                     "--revision", "a" * 40, "--fingerprint", "b" * 64,
+                                     "--profile-sha256", "e" * 64, "--challenge", "c" * 32])
     assert assignment.main() == 1
     observed = json.loads(capsys.readouterr().out)
+    assert observed["authored_profile_sha256"] == "e" * 64 and len(observed["inventory_sha256"]) == 64
     assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
 
 
