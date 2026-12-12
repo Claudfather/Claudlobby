@@ -866,7 +866,7 @@ defaults:
   projects:
     - name: first-project                # [a-z][a-z0-9-]{0,39}; the copy's folder and the project key
       origin:
-        local: /home/me/claudfather-projects/first-project.git   # a shared bare repository
+        local: /home/you/claudfather-projects/first-project.git   # a shared bare repository
       merge: ask                         # the only setting: the owner approves each merge
 ```
 
