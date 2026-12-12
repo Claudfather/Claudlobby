@@ -23,9 +23,11 @@ def result(cli, env, *args):
     if run.returncode and args[-2:] == ("fleet", "reconcile"):
         # Read the actual CLI error. Pytest can truncate its rendering of
         # subprocess stdout in an assertion, including the distinguishing cause.
-        failure = json.loads(run.stdout)
-        cause = (failure.get("data") or {}).get("cause", "")
-        if "declared launchd activity changed during inventory" in cause:
+        try:
+            cause = json.loads(run.stdout)["data"]["cause"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            cause = None  # keep exit status and stderr for a launcher failure
+        if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
             raise ChangingInventory(cause)
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)

@@ -199,3 +199,7 @@ def test_only_reconcile_can_retry_inventory_transition(monkeypatch):
     failure["data"]["cause"] = "unavailable"
     with pytest.raises(AssertionError):
         result("cli", {}, "fleet", "reconcile")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+        [], 1, "", "launcher failed"))
+    with pytest.raises(AssertionError, match="launcher failed"):
+        result("cli", {}, "fleet", "reconcile")
