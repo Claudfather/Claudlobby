@@ -60,13 +60,23 @@ def _planning_now(root):
         return False
 
 
-def _clear(installation):
+def _clear(access, installation):
     """Clearing, first thing: an addition that stopped before it was finalized, behind the operator
-    gate. Returns the update record that stands; ``busy`` while another update holds the lock."""
+    gate. Returns the update record that stands; ``busy`` while another update holds the lock.
+
+    Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
+    record's own: no other start can be between its record and its row while the lock is held, so a
+    row the record does not name was never handed to the updater."""
     from ..git_update import UpdateBusyError, UpdateStore, clear_unfinalized_addition
     try:
         with UpdateStore(installation) as store:
-            return clear_unfinalized_addition(store)
+            record = clear_unfinalized_addition(store)
+            if os.path.lexists(access.path):
+                with access._connection(write=True) as conn:
+                    if "team_starts" in _names(conn):
+                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id IS NOT ?",
+                                     (None if record is None else record.get("request_id"),))
+            return record
     except UpdateBusyError:
         raise AccessDenied("busy") from None
 
@@ -74,8 +84,7 @@ def _clear(installation):
 def _admitted(access, package, record):
     """The facts both entry points require, refused in the team run's order: started (``not_started``),
     Claude linked (``not_linked``), no team (``team_exists``), no update in the way (``busy``), and no
-    team approval of today's guide. Admitted, it marks every start left ``prepared`` cleared, and
-    returns the owner's revision and the workspace binding's snapshot."""
+    team approval of today's guide. Returns the owner's revision and the workspace binding's snapshot."""
     from .owner_connected import OwnerConnected
     from .owner_source import STARTED, start_state
     from .provider_signin import SigninRefused, environment_linked, team_retained
@@ -95,10 +104,6 @@ def _admitted(access, package, record):
     with access._connection(write=True) as conn:
         if team_retained(access, conn):
             raise AccessDenied("use_full_guide")
-        if "team_starts" in _names(conn):
-            # Started with no team added and the record done: no start left prepared was ever handed
-            # to the updater, so each was cleared, by this entry or any other.
-            conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared'")
         owner = access._grant(conn)
         if owner is None or not owner.active:
             raise AccessDenied("setup_denied")
@@ -175,7 +180,7 @@ def plan_team(access, goal):
     source = first_team_source()
     package = managed_setup(root)
     with _planning(root):
-        _admitted(access, package, _clear(package.installation))
+        _admitted(access, package, _clear(access, package.installation))
         folder = _project()
         content, inputs = _inputs(access, package, goal, folder)
         team = composed_team(root, package, content)
@@ -206,7 +211,7 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
     """
     from ..commands import operator_context
     from ..commands.host_owner_setup import start_finish
-    from ..git_update import AdditionLapsed, UpdateBusyError, start_addition
+    from ..git_update import AdditionLapsed, UpdateBusyError, UpdateError, start_addition
     from ..paths import Paths
     from .owner_setup import _uuid, managed_setup, messages_shape
     from .starter_team import first_team_source
@@ -222,7 +227,7 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
     plan = json.loads(row["payload"]) if row is not None and row["created_at"] <= now < row["expires_at"] else None
     if plan is None or plan["fingerprint"] != plan_fingerprint or plan["goal"] != goal:
         raise AccessDenied("preview_lapsed")
-    owner_revision, binding = _admitted(access, package, _clear(package.installation))
+    owner_revision, binding = _admitted(access, package, _clear(access, package.installation))
     project = _project()
     content, inputs = _inputs(access, package, goal, project)
     if _fingerprint(inputs) != plan["fingerprint"]:  # the inputs bind the team file's sha256 too
@@ -248,7 +253,10 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
     except BaseException as exc:
         if request:
             _cleared(access, package.installation, request[0])
-        refusal = {ProjectTaken: "project_exists", AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy"}
+        # Any other refusal of the addition (a pending update lost to another device, a team file
+        # already there) is an update in the way: ``busy``. Listed last, so the specific ones win.
+        refusal = {ProjectTaken: "project_exists", AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy",
+                   UpdateError: "busy"}
         code = next((code for kind, code in refusal.items() if isinstance(exc, kind)), None)
         if code is not None:
             raise AccessDenied(code) from None

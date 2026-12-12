@@ -9,6 +9,7 @@ and the computer's own waiter is recorded instead of started.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from types import SimpleNamespace
 from uuid import uuid4
@@ -351,3 +352,116 @@ def test_the_computer_run_keeps_a_computer_whose_team_was_added(tmp_path, monkey
     with pytest.raises(StdioRefused, match="already_linked"):
         guide.run_computer(SimpleNamespace(update_record=None, link_claude=True), computer.computer.paths(),
                            computer.access, consent=object(), profile=computer.computer.profile)
+
+
+def _edit_row(computer, request_id, **changes):
+    """Rewrite fields of the start's own row, as a changed row would read at the finish."""
+    with sqlite3.connect(computer.access.path) as conn:
+        payload = json.loads(conn.execute("SELECT payload FROM team_starts WHERE request_id=?", (request_id,)).fetchone()[0])
+        payload.update(changes)
+        conn.execute("UPDATE team_starts SET payload=? WHERE request_id=?", (json.dumps(payload), request_id))
+
+
+def _swept_under_the_lock(computer, monkeypatch):
+    """Record, for each statement that clears start rows, whether the update lock was held."""
+    from contextlib import contextmanager
+    seen, real = [], computer.access._connection
+
+    @contextmanager
+    def watched(**kwargs):
+        with real(**kwargs) as conn:
+            def trace(sql):
+                if sql.startswith("UPDATE team_starts SET state='cleared'"):
+                    try:
+                        with updater.UpdateStore(computer.case.installation):
+                            seen.append(False)
+                    except updater.UpdateBusyError:
+                        seen.append(True)
+            conn.set_trace_callback(trace)
+            yield conn
+    monkeypatch.setattr(computer.access, "_connection", watched)
+    return seen
+
+
+def test_a_second_entry_never_clears_a_start_in_flight(tmp_path, monkeypatch):
+    """Rows are swept to cleared under the update lock, and never the standing record's own: a second
+    device's entry leaves a finalized start alone, so it still reads team_added after its update."""
+    computer = Started(tmp_path, monkeypatch)
+    case = computer.case
+    plan_id = _stopped(computer, monkeypatch, "after finalizing")
+    record = read_update(case.installation)
+    assert computer.rows() == [(record["request_id"], "prepared")]
+    seen = _swept_under_the_lock(computer, monkeypatch)
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.plan()
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.start()
+    assert seen and all(seen)
+    assert computer.rows() == [(record["request_id"], "prepared")]
+    updater.apply_or_continue(case.installation)
+    done = case.run_job()
+    assert computer.state() == "team_added"
+    later = {**{key: value for key, value in done.items() if key != "addition_scope"}, "request_id": str(uuid4())}
+    assert team_start.team_added(computer.root, case.installation, later) is True
+    assert computer.finish(_ids(done, plan_id))["messages"]["state"] == "allowed"
+
+
+def test_a_start_that_raises_a_plain_update_error_refuses_busy(tmp_path, monkeypatch):
+    """An UpdateError the addition raises that has no code of its own (here a team file already there)
+    refuses busy, and the addition is cleared."""
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    stray = computer.root / "local/web-app"
+    stray.mkdir(parents=True)
+    (stray / "fleet.yaml").write_text("stray\n")
+    with pytest.raises(AccessDenied, match="busy"):
+        computer.start(plan)
+    assert read_update(computer.case.installation)["phase"] == "done"
+    assert [state for _rid, state in computer.rows()] in ([], ["cleared"])
+    assert (stray / "fleet.yaml").read_text() == "stray\n"
+
+
+def test_a_finish_will_not_send_a_goal_the_team_file_does_not_carry(tmp_path, monkeypatch):
+    """The row's goal must be the goal written in the frozen team file: a changed row sends nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    _edit_row(computer, ids["request_id"], goal=GOAL + " and more")
+    result = computer.finish(ids, unattended=True)
+    assert result["messages"]["goal"]["state"] == "not_sent"
+    assert computer.card.sent == []
+
+
+def test_a_finish_refuses_an_update_that_carries_another_team_file(tmp_path, monkeypatch):
+    """The update's scope must be exactly the row's team file and digest: a changed row applies nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    _edit_row(computer, ids["request_id"], sha256="0" * 64)
+    with pytest.raises(CommandFailure):
+        computer.finish(ids, unattended=True)
+    assert computer.card.registered == [] and computer.card.sent == []
+
+
+@pytest.mark.parametrize("changed", ["binding_snapshot", "owner_revision"])
+def test_a_finish_after_the_owner_or_workspace_changed_applies_nothing(tmp_path, monkeypatch, changed):
+    """The card was approved under one owner and one workspace binding: a finish that finds others
+    registers nothing and sends nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    with sqlite3.connect(computer.access.path) as conn:
+        value = json.loads(conn.execute("SELECT payload FROM team_starts").fetchone()[0])[changed]
+    _edit_row(computer, ids["request_id"], **{changed: (value + 1 if changed == "owner_revision" else "other")})
+    result = computer.finish(ids, unattended=True)
+    assert result["messages"]["state"] == "stale"
+    assert computer.card.registered == [] and computer.card.sent == []
+
+
+def test_today_s_guide_checks_the_session_before_naming_the_team_run(tmp_path, monkeypatch):
+    """A caller with no connected session is refused by the session check, not told use_team_run."""
+    computer = Started(tmp_path, monkeypatch)
+    engine = SetupEngine(computer.access)
+    with pytest.raises(Exception) as refused:
+        engine.preview(SimpleNamespace(token="x", principal="x"), "00000000-0000-4000-8000-000000000001", GOAL)
+    assert getattr(refused.value, "code", None) != "use_team_run"
