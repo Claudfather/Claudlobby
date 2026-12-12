@@ -15,6 +15,33 @@ So any change to how a bot behaves at runtime is validated by an empirical loop,
 
 The first three are cheap and deterministic. The fourth is the one that matters and the one teams skip — so claudlobby ships a harness for it.
 
+## Disposable two-bot runtime
+
+From a prepared disposable export with private HOME and TMPDIR, run
+`.venv/bin/python -m pytest -m harness tests/scenarios`. This needs tmux and a real
+user manager (a graphical launchd login or a running systemd user manager).
+The scenarios exercise an offline provider, the real supervisor and a private
+Plane recorder. They cover cold readiness, the first and second pulse of a
+static worker and a deliberate stop across a pulse. Keep using the existing
+instruments for all other cases, including real provider and bridge checks.
+
+For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
+selector. Keep the launching Python environment available until teardown.
+The result names the private CLI, data root, HOME, TMPDIR, fleet and ID.
+Run the returned CLI with that HOME and TMPDIR and `--json --root ROOT --fleet
+canary fleet reconcile` in a clean environment. Both sessions should be
+`ready`. This fixture has no messaging channels and schedules no periodic
+jobs. A warning about the absent escalation destination is expected.
+
+Always run `claudlobby canary down ID` with the original CLI, including after a
+failed test. `claudlobby canary list` recovers IDs after an interruption.
+If the export is gone, prepare a fresh export of the same revision and
+repeat `down` there with the same ID. The fixture retains its core Python
+dependencies and still requires the host Python installation.
+The directory marker, recorded configuration, labels and native placement
+must agree. A refusal leaves the remaining evidence in place for inspection.
+Do not repurpose the fixture or remove its files by hand.
+
 ## `harness/validate-bot-change.sh` — the Observe step, runnable
 
 For the observability / trust-loop behaviors, this harness *is* the Observe step. It:
