@@ -30,6 +30,7 @@ from .known_values import (
     VALID_PERMISSION_MODES,
     closest_match,
 )
+from .host_directory import validate_host_label
 from .path_audit import ExternalDecl, parse_external_decls
 
 log = logging.getLogger(__name__)
@@ -1137,8 +1138,14 @@ class FleetConfig:
     # Workstream registry bounds (P5). Always present (defaults apply when the
     # fleet omits the block) so the composer can emit WORKSTREAM_* unconditionally.
     workstreams: WorkstreamsConfig = field(default_factory=WorkstreamsConfig)
+    # Names alone travel in the manifest. Routes belong to the initiating account.
+    external_hosts: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.external_hosts, list):
+            raise ValueError("fleet.external_hosts must be a list of host labels")
+        if len({validate_host_label(name) for name in self.external_hosts}) != len(self.external_hosts):
+            raise ValueError("fleet.external_hosts must contain distinct host labels")
         if not isinstance(self.manager, str) or not self.manager.strip():
             raise ValueError("fleet.manager is required and must be a local bot ID")
         if self.manager not in self.bots:
@@ -2974,5 +2981,6 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         )
         or None,
         workstreams=_coerce_workstreams(fleet.get("workstreams")),
+        external_hosts=fleet.get("external_hosts", []),
     )
     return fleet_cfg, merged_defaults

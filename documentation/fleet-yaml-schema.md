@@ -11,6 +11,7 @@ fleet:
   service_prefix: <reverse-domain>      # e.g. "com.example.claudlobby" — used for service unit names
   telegram_group_chat_id: "<chat-id>"   # default group; bots can override per-bot
   human_telegram_id: "<user-id>"        # OPTIONAL — human's Telegram ID for DM allowlisting
+  external_hosts: [mini]                # OPTIONAL — labels for the fleet's offline host list
 
   mission: <one paragraph>              # OPTIONAL — fleet-level goal anchor, composed into EVERY bot
   mission_file: <relative-path>         # OPTIONAL — fuller charter (managers compose it in full); REQUIRES mission
@@ -141,6 +142,21 @@ fleet:
 Cosmetic + service-unit naming + default Telegram chat. Bots may override `chat_id` per-bot.
 
 The fleet chat is also where fleet timers' alerts go. It is stamped into their units, and the runtime sends **as a bot in it** (#1771): a declared channel bot whose own chat IS the fleet chat (a bot that overrides `chat_id` is not in it). Of those, the fleet manager sends when its channel state dir holds the `.env` its token is read from; otherwise the first other one by name that holds one does, and the job's log names it and says why the manager did not (#3127). `claudlobby config validate` warns (`alert-sender`) when the configuration leaves the manager out, and doctor's `fleet-yaml` rung names that warning. A declared `fleet_pulse` pair moves only fleet-pulse's alerts and those of `fleet notify` and a failed message write (see the `fleet_pulse` block), so it does not quiet that warning for the other timers. When no bot is in the fleet chat, those alerts are **refused** and `claudlobby config validate` warns — a chat paired with a token that cannot reach it is what silenced one fleet's alerts for two months.
+
+### `fleet.external_hosts`
+
+Optional list of distinct host labels, empty by default. For example, add
+`external_hosts: [mini]` under `fleet`. Each label starts with a lowercase
+ASCII letter, continues with lowercase letters, digits or internal hyphens,
+and has at most 63 characters. The selector `local` is reserved.
+
+After publication, `claudlobby --fleet <fleet> host list` includes `mini`.
+An operator can resolve that label with `external_hosts: {mini: {ssh: team-mini}}`
+in their own [host directory](key-commands.md#known-hosts). Without an entry,
+the operator sees `unconfigured`. Generated bots and timers see only the local
+selector and their fleet's referenced labels. Syncing the manifest through
+Claudron shares names alone. A reference grants no access, imports no bots
+and changes no jobs, services, startup behavior or permissions.
 
 ### `fleet.accounts`
 

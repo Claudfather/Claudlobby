@@ -4,6 +4,7 @@ from importlib import import_module
 
 from . import lazy
 from ..command_result import execute
+from . import lazy
 
 
 def _dispatch(args):
@@ -124,6 +125,9 @@ def _route(sub, name, command, help):
 def register_release_subparsers(sub):
     host = sub.add_parser("host", help="Host release diagnosis and explicit first activation")
     hosts = host.add_subparsers(dest="host_command", required=True)
+    listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
+    listing.add_argument("--json", action="store_true", help="One schema-1 result object")
+    listing.set_defaults(func=lazy(".host_list"), public_command="host.list")
     backup = hosts.add_parser("backup", help="Create, inspect or restore an owner-managed private recovery bundle")
     backups = backup.add_subparsers(dest="backup_command", required=True)
     for action in ("create", "inspect", "restore"):
