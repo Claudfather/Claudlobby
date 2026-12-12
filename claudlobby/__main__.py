@@ -86,7 +86,7 @@ def _run(argv: list[str] | None) -> int:
     )
     parser.add_argument(
         "--host", dest="operator_host", action=SingleSelector, metavar="HOST",
-        help="Run inventory on one approved SSH alias (default local)",
+        help="Inspect or message one approved SSH alias (default local)",
     )
     parser.add_argument(
         "--fleet", action=SingleSelector,
@@ -127,7 +127,9 @@ def _run(argv: list[str] | None) -> int:
         from .command_result import execute
         from .commands.remote import dispatch
         return execute(getattr(args, "public_command", args.cmd), lambda: dispatch(args),
-                       json_output=getattr(args, "json", False))
+                       json_output=getattr(args, "json", False),
+                       request_id=(lambda: args.request_id) if getattr(args, "public_command", None)
+                       == "message.send" else None)
     return args.func(args)
 
 

@@ -120,3 +120,42 @@ The alias selects one installation, whose launcher supplies its own data root.
 The workstation needs the CLI and SSH access. No remote roster is copied.
 A missing or incompatible destination fails the command. There is no fallback
 to another machine. Omit `--host` or use `--host local` to inspect this machine.
+
+## Send a message and recover it
+
+```bash
+claudlobby --host mini --fleet support message send --to lead --text "Review the draft"
+claudlobby --host mini --fleet support message send --to lead --file ./note.txt --request-id UUID
+claudlobby request pending
+claudlobby --host mini --fleet support request show UUID
+```
+
+Omit `--host mini` for a local send. Remote sends require an explicit fleet.
+The initiating client reads the file. Only its text travels to the selected
+installation. In a terminal, check the sender, host identity and recipient,
+then type `yes` to allocate a request ID. Automation, including agents in a
+terminal, should replace `UUID` with a stable, lowercase hyphenated UUID for
+each intent. A repeat of a pending ID requires an existing matching receipt.
+An operator cannot use `--retry-uncertain` for a new attempt. Generated bots still need
+an explicit ID and can only use local operations.
+
+**Delivery policy change.** Operator sends require a private recovery reference
+on the initiating account and a durable request reservation at the destination.
+A storage failure before reservation prevents transport. A later failure can
+leave delivery unknown. An attempted transmission alone is insufficient proof.
+Look for a received message with a delivered integrity verdict.
+
+After a disconnect, run `claudlobby request pending` from the original account.
+It prints a complete inspection command per unresolved send. Local recovery
+uses the original installation launcher. This list stores
+no body or delivery history. Inspecting the original never resends. The
+reference is retired after verified success reaches the output stream. For
+another distinct send to a recipient with an unresolved reference, provide
+a new explicit UUID. Avoid automatic retries on a missing reply.
+
+If an alias has changed, restore its original SSH route, account and stable
+launcher, then run `host add` again and verify the original identity. Never
+redirect an unresolved request to a replacement installation. If recovery
+is impossible, run `claudlobby request pending --dismiss REF` with the full
+reference shown in the list. Confirm the original identity and timestamp.
+Dismissal removes only this account’s pointer. The outcome remains unknown.

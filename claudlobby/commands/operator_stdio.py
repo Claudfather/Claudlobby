@@ -49,6 +49,12 @@ def _read(fd):
 def _invoke(root, command, params, identity):
     if command == "identity":
         return {}
+    if command == "request.show":
+        from .request_read import remote_show
+        return remote_show(root, identity=identity, **params)
+    if command == "message.send":
+        from .operator_messages import receive
+        return receive(root, params, identity)
     if command in ("bot.list", "fleet.list"):
         from .directory_read import local_data
         return local_data(command, root, params["fleet"], running=params.get("running", False))

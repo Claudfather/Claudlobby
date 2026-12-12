@@ -58,6 +58,12 @@ def test_task_request_shows_recorded_and_independent_proof_even_when_plane_disap
     assert view["transmissions"] == [] and _counts(root) == before
     assert tuple(sorted(str(path) for path in directory.rglob("*"))) == before_paths
 
+    from claudlobby.commands.request_read import remote_show
+    from claudlobby.command_result import CommandFailure
+    with pytest.raises(CommandFailure) as refused:
+        remote_show(root, "example", request_id, {"host_uid": view["host_uid"], "operator": "human:operator"})
+    assert refused.value.error.code == "conflict"
+
     db_file(root).rename(root / "plane-offline")
     offline = _call(capsys, root, "request", "show", request_id)["data"]["request"]
     assert offline["stages"][0]["recorded_status"] == "committed"
@@ -132,3 +138,76 @@ def test_git_request_read_uses_committed_provenance_without_historical_selection
     assert shown["data"]["source_revision"] == package.source_revision
     assert shown["data"]["config_fingerprint"] == snapshot["fingerprint"]
     assert _counts(root) == before
+
+
+@pytest.mark.parametrize("received", [True, False])
+def test_operator_recovers_only_the_bound_message(active, monkeypatch, capsys, received):
+    from dataclasses import replace
+    from claudlobby import message_observation, message_operations, operation_context
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands.request_read import remote_show
+    from claudlobby.message_queries import MessageUnavailableError
+    from tests.test_message_write_cli import _human
+    from tests.test_plane_owner_messages import native_receiver
+
+    root, host = active
+    _human(monkeypatch, host.installation)
+    monkeypatch.setattr(message_operations, "read_recipient_box", lambda *a, **k: None)
+    calls = native_receiver(monkeypatch, received=received)
+    request_id = str(uuid4())
+    sent = _call(capsys, root, "--fleet", "example", "message", "send", "--to", "worker",
+                 "--text", "private fixture text", "--request-id", request_id,
+                 expected=0 if received else 5)
+    before = _counts(root)
+    local = _call(capsys, root, "--fleet", "example", "request", "show", request_id)["data"]
+    actor = "human:operator"
+    peer = "bot:example/worker"
+    identity = {"operator": actor, "host_uid": local["request"]["host_uid"],
+                "launcher": str(host.installation.cli)}
+    summary = remote_show(root, "example", request_id, identity, recipient=peer)
+    assert summary == local["message"] == remote_show(root, "example", request_id, identity)
+    assert summary == {
+        "fleet": "example", "request_id": request_id, "message_id": sent["data"]["message_id"],
+        "sender": actor, "recipient": peer, "recording": "committed", "transport": "submitted",
+        "receipt_observation": "received" if received else "no_history",
+        "integrity_verdict": "delivered" if received else "unconfirmed", "confirmed": received,
+    }
+    assert str(root) not in json.dumps(local)
+    assert "private fixture text" not in json.dumps(local)
+    for change in ({"operator": "human:other"}, {"host_uid": "different"}):
+        with pytest.raises(CommandFailure):
+            remote_show(root, "example", request_id, {**identity, **change})
+    with pytest.raises(CommandFailure):
+        remote_show(root, "example", request_id[:8], identity)
+    with pytest.raises(CommandFailure):
+        remote_show(root, "example", request_id, identity, recipient="bot:example/manager")
+    with monkeypatch.context() as other:
+        other.setattr(operation_context, "_local_operator_alias", lambda: "human:other")
+        assert "message" not in _call(capsys, root, "request", "show", request_id)["data"]
+        with pytest.raises(CommandFailure):
+            remote_show(root, "example", request_id, identity)
+
+    from claudlobby import message_context
+    current = message_context.resolve_message_route
+    with monkeypatch.context() as moved:
+        def reroute(*args, **kwargs):
+            route = current(*args, **kwargs)
+            return replace(route, peer_destination=replace(route.peer_destination, socket="changed"))
+        moved.setattr(message_context, "resolve_message_route", reroute)
+        with pytest.raises(CommandFailure):
+            remote_show(root, "example", request_id, identity)
+    original = message_observation.receipt
+    with monkeypatch.context() as stale:
+        def mismatched(*args, **kwargs):
+            return replace(original(*args, **kwargs), message_id="another-message")
+        stale.setattr(message_observation, "receipt", mismatched)
+        with pytest.raises(CommandFailure):
+            remote_show(root, "example", request_id, identity)
+
+    def unavailable(*args, **kwargs):
+        raise MessageUnavailableError("offline")
+    monkeypatch.setattr(message_observation, "receipt", unavailable)
+    assert remote_show(root, "example", request_id, identity) == {
+        **summary, "receipt_observation": "unavailable", "integrity_verdict": "unknown",
+        "confirmed": False}
+    assert len(calls) == 1 and _counts(root) == before

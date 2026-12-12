@@ -31,7 +31,7 @@ from .operation_context import _valid_human_alias, is_generated_caller
 from .plane.ids import ID_PATTERNS
 
 
-OPERATIONS = ("identity", "fleet.list", "bot.list")
+OPERATIONS = ("identity", "fleet.list", "bot.list", "message.send", "request.show")
 INPUT_LIMIT = 512 * 1024
 OUTPUT_LIMIT = 1024 * 1024
 REPLY_SECONDS = 10
@@ -153,6 +153,8 @@ def _save(binding, before, hosts):
         fcntl.flock(fd, fcntl.LOCK_EX)
         if before != (_contents(path), _contents(approval, private=True)):
             raise CommandFailure("conflict", "host directory changed during review; review again")
+        from .pending_requests import check_rebind
+        check_rebind(binding.host, binding.fingerprint)
         if hosts.get(binding.host) != binding.target:
             hosts[binding.host] = binding.target
             entries = {name: {k: v for k, v in asdict(route).items() if v is not None}
@@ -219,7 +221,7 @@ def _pump(process, payload, deadline):
     return process.wait(timeout=max(0, deadline - time.monotonic())), bytes(reply)
 
 
-def _ssh(target, payload):
+def _ssh(target, payload, extra_wait=0):
     # OpenSSH gives its final argument to the remote shell. Only the validated
     # launcher can vary there. Selectors, identity and all inputs go over stdin.
     argv = ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
@@ -230,7 +232,7 @@ def _ssh(target, payload):
         with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL) as process:
             try:
-                return _pump(process, memoryview(payload), time.monotonic() + REPLY_SECONDS)
+                return _pump(process, memoryview(payload), time.monotonic() + REPLY_SECONDS + extra_wait)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -241,6 +243,9 @@ def _ssh(target, payload):
 
 
 def validate_params(command, params):
+    if command in ("message.send", "request.show"):
+        from .commands.operator_messages import validate
+        return validate(command, params)
     if isinstance(params, dict):
         if command == "identity" and not params:
             return
@@ -261,7 +266,12 @@ def _exchange(target, command, params, expected):
     payload = _wire(request)
     if len(payload) > INPUT_LIMIT:
         raise CommandFailure("invalid_argument", "operator request exceeds input limit")
-    status, raw = _ssh(target, payload)
+    if command == "message.send":
+        # The receiving installation waits for independent receiver evidence.
+        from .application_messages import _RECEIPT_WAIT_S
+        status, raw = _ssh(target, payload, _RECEIPT_WAIT_S)
+    else:
+        status, raw = _ssh(target, payload)
     if status in (126, 127, 255) or not raw:
         raise CommandFailure("unavailable", "remote launcher unavailable",
                              hint="verify SSH access and use host add --cli with the stable launcher path")
@@ -363,6 +373,8 @@ def remote_operation(host, command, params, *, binding=None):
         raise CommandFailure("conflict", "reviewed host binding changed")
     reply = _exchange(selected.target, command, params, selected.identity)
     data = reply["data"]
+    if command in ('request.show', 'message.send'):
+        return data
     _validate_directory(command, params, data)
     for item in data["items"]:
         item["host"] = host

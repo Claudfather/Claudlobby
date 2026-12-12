@@ -113,21 +113,21 @@ def _answer_human(selected, origin, parent, body, *, request_id, current) -> Com
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
-                          require_durable_request=False) -> CommandOutput:
+                          require_durable_request=False, replay_only=False) -> CommandOutput:
     """CLI presentation over the shared admitted message workflow."""
     from ..application_messages import deliver_bound_message as deliver
 
     result = deliver(route, body=body, report=report, request_id=request_id,
                      kind=kind, parent_message_id=parent_message_id,
                      retry_uncertain=retry_uncertain, caller_context=caller_context,
-                     require_durable_request=require_durable_request)
+                     require_durable_request=require_durable_request, replay_only=replay_only)
     data = result.data
     return CommandOutput(data, release_id=result.release_id,
                          lines=(f"{data['message_id']}\trecording={data['recording']}\t"
                                 "delivery=received",))
 
 
-def dispatch(args) -> CommandOutput:
+def dispatch(args, *, expected_identity=None) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
@@ -151,7 +151,12 @@ def dispatch(args) -> CommandOutput:
     try:
         if args.seed:
             raise CommandFailure("conflict", "seed configuration has no message mutations")
-        request_id = canonical_request_id(args.request_id)
+        from ..operation_context import is_generated_caller
+        from . import operator_messages
+        sending = args.public_command == "message.send"
+        operator_send = sending and not is_generated_caller()
+        request_id = (operator_messages.check_id(args) if operator_send else
+                      canonical_request_id(args.request_id))
         is_report = args.public_command == "fleet.reports.submit"
         body = report = None
         if is_report:
@@ -169,10 +174,30 @@ def dispatch(args) -> CommandOutput:
             raise CommandFailure("conflict", "unlinked reports go to the caller's own fleet manager")
         if origin is not None and origin.bot_id is None:
             raise CommandFailure("release_mismatch", "generated caller lacks a bot identity")
+        if origin is None and is_generated_caller():
+            raise CommandFailure("conflict", "a timer cannot act as a human")
+        if expected_identity is not None and not operator_send:
+            raise CommandFailure("conflict", "remote message requires an operator")
+        pointer = None
+        replay_only = args.replay_only if expected_identity is not None else False
+        if operator_send and expected_identity is None:
+            from ..operation_context import _local_operator_alias, _host_uid
+            from ..message_context import _parts
+            fleet, bot = _parts(args.to, selected.fleet.name)
+            uid = _host_uid(selected.paths.root)
+            pointer, replay_only = operator_messages.prepare(
+                args, host="local", binding=uid, host_uid=uid, operator=_local_operator_alias(),
+                fleet=selected.fleet.name, recipient=f"bot:{fleet}/{bot}",
+                launcher=str(selected.paths.package.installation.cli))
+            request_id = pointer.request_id
         bound_release = _bound_release(selected.paths.package, generated=origin is not None)
         with mutation_admission(selected.paths.root, identity=RuntimeIdentity.current(),
                                 expected_release=bound_release) as release:
             release_id = runtime_release_id(release)
+            if expected_identity is not None:
+                from .operator_stdio import current_identity
+                if current_identity(selected.paths.root) != expected_identity:
+                    raise CommandFailure("conflict", "destination changed during admission")
             human_ctx = (resolve_task_mutation_context(root=selected.paths.root,
                          fleet=selected.fleet.name, package=selected.paths.package)
                          if origin is None else None)
@@ -213,11 +238,21 @@ def dispatch(args) -> CommandOutput:
                     or route.peer_fleet_uid != parent.sender.fleet_uid):
                 raise CommandFailure("conflict", "reply route differs from recorded parent participants",
                                      release_id=release_id)
-            return deliver_bound_message(
-                route, body=body, report=report, request_id=request_id,
-                kind=args.kind if args.public_command == "message.send" else "chat",
-                parent_message_id=parent_message_id,
-                retry_uncertain=args.retry_uncertain, caller_context=human_ctx)
+            if pointer and (route.host_uid, route.caller.alias, route.peer.alias) != (
+                    pointer.host_uid, pointer.operator, pointer.recipient):
+                raise CommandFailure("conflict", "message destination changed during admission")
+            if expected_identity and (route.host_uid != expected_identity["host_uid"]
+                                      or route.caller.alias != expected_identity["operator"]):
+                raise CommandFailure("conflict", "operator binding differs from the message route")
+
+            def deliver():
+                return deliver_bound_message(
+                    route, body=body, report=report, request_id=request_id,
+                    kind=args.kind if sending else "chat", parent_message_id=parent_message_id,
+                    retry_uncertain=args.retry_uncertain, caller_context=human_ctx,
+                    require_durable_request=operator_send, replay_only=replay_only)
+
+            return operator_messages.submit(pointer, deliver) if pointer else deliver()
     except CommandFailure:
         raise
     except ReportPayloadError as exc:

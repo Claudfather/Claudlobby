@@ -234,14 +234,15 @@ def test_expected_grant_cannot_change_during_owner_operation(gateway, monkeypatc
 
     if boundary == "inspect":
         adapter.send(reader, **options, text="Original message")
-        original = owner_messages.receipt
+        from claudlobby import message_observation
+        original = message_observation.receipt
 
         def read(*a, **k):
             result = original(*a, **k)
             regrant()
             return result
 
-        monkeypatch.setattr(owner_messages, "receipt", read)
+        monkeypatch.setattr(message_observation, "receipt", read)
     elif boundary == "before_bind":
         original = adapter._bind
 
