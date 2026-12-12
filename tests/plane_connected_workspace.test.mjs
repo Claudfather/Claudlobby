@@ -622,6 +622,34 @@ test('enrollment resources join admission rollback, including partial streams, a
 });
 
 
+test('connected mission results carry the receipt scope for the selected computer and team', async () => {
+  const h = harness();
+  try {
+    await h.api.checkAccount();
+    await flush();
+    await h.api.act(0, 'connect');
+    await h.api.act(1, 'connect');
+    await h.api.jget('/api/overview');
+    for (const [index, key] of [sourceA, sourceB].entries()) {
+      const result = {room:'team', authority:'a'.repeat(64), receipt_scope:(index ? 'c' : 'b').repeat(64),
+        mission:'Review samples ' + index};
+      const path = refs[index].endpoint_origin + '/api/owner/connected/actions/mission-read';
+      h.overrides.set(path, init => {
+        assert.deepEqual(JSON.parse(init.body), {room:'team'});
+        return reply(200, result);
+      });
+      assert.deepEqual(await h.api.missionOperation(key + ' / team', {action:'read'}),
+        {...result, room:key + ' / team'});
+      h.overrides.set(path.replace('mission-read', 'mission-status'), () =>
+        reply(404, {state:'unknown', code:'mission_operation_unknown'}));
+      await assert.rejects(h.api.missionOperation(key + ' / team', {action:'status', request_id:id(42)}),
+        {code:'mission_operation_unknown'});
+    }
+  } finally {
+    h.api.dispose();
+  }
+});
+
 test('connected message, nudge and feedback use canonical pending bookkeeping and raw HTTP at one source boundary',async()=>{
   const h=harness({count:1});await h.api.checkAccount();await flush();await h.api.act(0,'connect');await h.api.jget('/api/overview');
   const room=sourceA+' / team',values=new Map(),storage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v)},state=new ActionState(storage);
@@ -2726,6 +2754,26 @@ test('browser bridge waits for Preview 95 s (past the listener\'s 90 s), Launch 
     waits[operation]=timers.at(-1).delay;
   }
   assert.deepEqual(waits,{context:15000,preview:95000,launch:45000});
+});
+test('browser mission operations preserve the reviewed request on the selected host', async t => {
+  const h = await bridgeHarness(t);
+  h.admit();
+  await h.bridge.ready;
+  const room = 'sample', mission = 'Review sample output', request_id = id(41), review = 'e'.repeat(64);
+  for (const [action, fields] of [['read', {}], ['preview', {mission}],
+    ['recompose', {mission, request_id, review}], ['status', {request_id}]]) {
+    const input = {room, ...fields};
+    const pending = h.host('/api/owner/connected/actions/mission-' + action, input);
+    await flush();
+    const frame = h.frames.filter(frame => frame.type === 'request').at(-1);
+    assert.equal(frame.request.operation, 'action-mission-' + action);
+    assert.deepEqual(frame.request.input, input);
+    h.send('headers', {id:frame.id, status:200, headers:{'content-type':'application/json'}});
+    h.send('chunk', {id:frame.id, data:'e30='});
+    h.send('end', {id:frame.id});
+    assert.deepEqual(await (await pending).json(), {});
+  }
+  await assert.rejects(h.host('/api/owner/connected/actions/mission-read', {room, mission}));
 });
 const ordinaryMetadata=()=>({request_id:id(81),kind:'message',scope:{workspace:'workspace',host:'host_'+'a'.repeat(32),fleet:'team',viewer:'original viewer'},target:{recipient:'actor_'+'c'.repeat(32),task_id:null},submitted_at:'2026-11-15T20:30:00.123Z'});
 test('browser ordinary message facade preserves exact original metadata, finite bounds and unknown receipts',async t=>{
@@ -6083,7 +6131,7 @@ test('invalid workspace entry still omits every action capability',()=>{
   try {
     assert.equal(h.api.readOnlyWorkspaceEntry,true);
     assert.equal(h.api.taskReturnScope(`${sourceA} / team`),null);
-    for (const action of ['interactionContext','nudgeContext','feedbackContext','permissionContext','prepareAction','sendAction','actionReceipt'])
+    for (const action of ['interactionContext','nudgeContext','feedbackContext','permissionContext','missionOperation','prepareAction','sendAction','actionReceipt'])
       assert.equal(h.api[action],undefined);
   } finally {h.api.dispose();}
 });

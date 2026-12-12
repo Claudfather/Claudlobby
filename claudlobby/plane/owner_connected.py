@@ -10,7 +10,7 @@ import json
 import math
 import secrets
 
-from .owner_access import AccessDenied, AccessUnavailable, OwnerGrant, SESSION_SECONDS, MAX_SESSIONS, MAX_PENDING, _canonical_uid, _digest
+from .owner_access import ACTION_DENIALS, AccessDenied, AccessUnavailable, OwnerGrant, SESSION_SECONDS, MAX_SESSIONS, MAX_PENDING, _canonical_uid, _digest
 from .owner_workspace import WorkspaceBinding
 from .owner_connector import OwnerConnector, WorkspaceMemberPeer, is_connector_peer
 from .session_assertion import MEMBER_READ_PURPOSE, PURPOSE, ExpectedSessionAssertion, SessionAttestation
@@ -261,7 +261,7 @@ class OwnerConnected:
         """
         if is_connector_peer(principal):
             raise AccessDenied("connected_connector_denied")
-        if kind not in ("message", "nudge", "feedback", "permission"):
+        if kind not in ACTION_DENIALS:
             raise AccessDenied("unsupported_owner_action")
         fleet_uid = _canonical_uid(fleet_uid, "fleet", action=kind)
         with self.access._connection() as conn:

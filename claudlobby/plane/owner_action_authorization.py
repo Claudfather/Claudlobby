@@ -49,6 +49,12 @@ class ConnectedActionAuthorization:
     def authorize_feedback(self, token, principal, **target):
         return self._action("feedback", token, principal, **target)
 
+    def mission_reservation(self):
+        return self.access.mission_reservation()
+
+    def authorize_mission(self, token, principal, **target):
+        return self._action("mission", token, principal, **target)
+
     def authorize_permission(self, token, principal, **target):
         return self._action("permission", token, principal, **target)
 

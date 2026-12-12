@@ -103,6 +103,14 @@ export function createSourceActionInterface({key, owner, snapshot, stamp, onPaus
   return Object.freeze({
     interactionContext:fleet => context(fleet,'message'),nudgeContext:fleet => context(fleet,'nudge'),feedbackContext:fleet => context(fleet,'feedback'),
     permissionContext,
+    async missionOperation(fleet, request) {
+      const before = stamp();
+      if (snapshot().state !== 'ready') throw unknown();
+      const result = await owner.missionOperation(fleet, request);
+      if (before !== stamp() || snapshot().state !== 'ready' || result?.room !== fleet
+          || !/^[0-9a-f]{64}$/.test(result.authority) || !/^[0-9a-f]{64}$/.test(result.receipt_scope)) throw unknown();
+      return {...result, room:room(fleet)};
+    },
     prepareAction:value => operation('prepareAction',value),sendAction:value => operation('sendAction',value),actionReceipt:value => operation('actionReceipt',value),
     invalidate() { contexts.clear(); contextRequests.clear(); },
     pause(rawScope,kind,recipient) {

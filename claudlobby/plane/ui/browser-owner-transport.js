@@ -11,6 +11,8 @@ const nonce = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const unavailable = () => new Error('Browser owner transport unavailable. Reopen this workspace; inspect the original receipt for uncertain operations.');
 const fields = {
   'action-context':['room'], 'action-send':['request_id','kind','scope','target','submitted_at','body'],
+  'action-mission-read':['room'], 'action-mission-preview':['room','mission'],
+  'action-mission-recompose':['room','mission','request_id','review'], 'action-mission-status':['room','request_id'],
   'action-receipt':['request_id','kind','scope','target','submitted_at'],
   pair:[], 'workspace-challenge':[], 'workspace-stage':['nonce','assertion'],
   'session-challenge':[], 'session-issue':['nonce','assertion'], 'session-status':[], 'session-renew':[], 'session-logout':[],
@@ -59,6 +61,10 @@ function validInput(operation, input) {
   if (!allowed || !input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(k => !allowed.includes(k)) || (!read && !keys(input,allowed))
     || operation === 'read-task' && !Object.hasOwn(input,'task_id')) return false;
+  if (operation.startsWith('action-mission-')) {
+    return messageText(input.room,240) && (!('mission' in input) || messageText(input.mission,2000))
+      && (!('review' in input) || nonce(input.review)) && (!('request_id' in input) || uuid(input.request_id));
+  }
   if(operation.startsWith('action-'))return ordinaryMessage(operation,input);
   for (const [key,value] of Object.entries(input)) {
     if (typeof value !== 'string' || !value.isWellFormed() || value.includes('\0') || encoder.encode(value).length > 32768) return false;
@@ -89,7 +95,7 @@ function translate(url, options, target) {
   if (url.pathname === '/api/owner/bootstrap/pair') operation = 'pair';
   else if (/^\/api\/owner\/workspace\/(challenge|stage)$/.test(url.pathname)) operation = 'workspace-' + url.pathname.split('/').at(-1);
   else if (/^\/api\/owner\/connected\/(challenge|issue|status|renew|logout)$/.test(url.pathname)) operation = 'session-' + url.pathname.split('/').at(-1);
-  else if (/^\/api\/owner\/connected\/actions\/(context|send|receipt)$/.test(url.pathname)) operation = 'action-' + url.pathname.split('/').at(-1);
+  else if (/^\/api\/owner\/connected\/actions\/(context|send|receipt|mission-(?:read|preview|recompose|status))$/.test(url.pathname)) operation = 'action-' + url.pathname.split('/').at(-1);
   else if (url.pathname.startsWith('/api/owner/connected/setup/')) operation = 'setup-' + url.pathname.slice('/api/owner/connected/setup/'.length);
   else if (url.pathname.startsWith('/api/owner/connected/read/')) {
     const suffix = url.pathname.slice('/api/owner/connected/read/'.length);
@@ -259,7 +265,7 @@ export function createBrowserOwnerTransport({documentContext, window = globalThi
         limit:stream?Infinity:request.operation==='action-context'?2*1024*1024:request.operation.startsWith('action-')?32768:request.operation.startsWith('read-')?8*1024*1024:request.operation === 'setup-instructions'?524288:request.operation.startsWith('setup-')?131072:16384};
       active.abort=()=>{if(requests.has(id)) fail(active,true);};requests.set(id,active);
       active.signal?.addEventListener('abort',active.abort,{once:true});
-      active.timer=setTimeout(()=>fail(active,true),['setup-launch','setup-instructions','action-send'].includes(request.operation)?45000:request.operation === 'setup-preview'?95000:request.operation === 'pair'||request.operation.startsWith('workspace-')?35000:15000);
+      active.timer=setTimeout(()=>fail(active,true),['setup-launch','setup-instructions','action-send','action-mission-recompose'].includes(request.operation)?45000:request.operation === 'setup-preview'?95000:request.operation === 'pair'||request.operation.startsWith('workspace-')?35000:15000);
       try {post('request',{id,request,credit:4});} catch {dispose();}
     });
   }

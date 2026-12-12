@@ -25,6 +25,7 @@ export const checkTaskReturnScope = connected?.checkTaskReturnScope;
 export const interactionContext = connected?.interactionContext;
 export const nudgeContext = connected?.nudgeContext;
 export const feedbackContext = connected?.feedbackContext;
+export const missionOperation = connected?.missionOperation;
 export const permissionContext = connected?.permissionContext;
 export const prepareAction = connected?.prepareAction;
 export const sendAction = connected?.sendAction;
