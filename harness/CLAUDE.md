@@ -15,6 +15,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `freshbox-boot-gate.sh` — boots a bot on a fresh config dir; checks composed permissions hold
 - `naked-bot-observe.py` — records what a bot gets from a fleet that declares nothing
 - `boot-strand-sampler.sh` — real-boot sampler for startup prompts left unsubmitted
+- `reliability_baseline.py` — summarize a saved uptime read and canary observations with missing coverage
 - `boot-strand-summary.py` — statistics for `boot-strand-sampler.sh`
 - `send-size-probe.sh` — how much of a large pane send reaches the reader
 - `rehearse-env-cascade.sh` — canary for the `.env` tier cascade on a throwaway bot
