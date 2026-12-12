@@ -31,7 +31,7 @@ import time
 import uuid
 
 # Separate leaf pin only: leaf -> digest -> entry -> core revision -> carrier.
-LEAF_SHA256 = "9e14dab8fbca75809b31fd803d67107fcf5f4c5c46eed8e5a5609ff73148a15f"
+LEAF_SHA256 = "13b58e8ec822d1f7f9116a3984081ca6227b95d63d54a59f29db366d27231daa"
 STORE = Path("/var/lib/claudlobby-browser-system/v1")
 OWNER = 0
 PAYLOAD_LIMIT = 81920

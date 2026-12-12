@@ -394,9 +394,10 @@ def test_ingress_existing_exact_route_is_observed_without_another_post(tmp_path,
     assert result["state"] == "completed" and result["effect"] == "none_existing_exact_route"
 
 
-def gh_fixture(module, monkeypatch, sources_have_gh):
+def gh_fixture(module, monkeypatch, gh="missing", required_ok=True):
+    """gh: missing (no candidate), flaky (fails once, then resolves) or present (resolves)."""
     installed = {name: {"version": "1", "architecture": "amd64"} for name in ("git", "python3-venv", "ca-certificates", "tmux", "jq")}
-    monkeypatch.setattr(module, "package_health", lambda: installed)
+    monkeypatch.setattr(module, "package_health", lambda: installed if required_ok else {})
     asked = []
     def native(argv, effect=False):
         assert not effect
@@ -405,35 +406,67 @@ def gh_fixture(module, monkeypatch, sources_have_gh):
         if argv == ["/usr/bin/dpkg", "--print-foreign-architectures"]: return ""
         if argv == ["/usr/bin/apt-config", "dump"]: return 'APT::Architecture "amd64";\n'
         if argv == ["/usr/bin/apt-mark", "showhold"]: return ""
-        asked.append(argv[argv.index("--") + 1:])
-        if not sources_have_gh: raise module.Refusal("native_inspection_failed")
+        if argv[:2] == ["/usr/bin/apt-cache", "policy"]:
+            asked.append(argv[-1:])
+            return "gh:\n  Installed: (none)\n  Candidate: " + ("(none)" if gh == "missing" else "2.45.0") + "\n"
+        names = argv[argv.index("--") + 1:]
+        asked.append(names)
+        if gh == "missing" and "gh" in names or gh == "flaky" and len(asked) == 1: raise module.Refusal("native_inspection_failed")
+        if "gh" not in names: raise module.Refusal("native_inspection_failed")
         return "Inst gh (2.45.0-1ubuntu0.3 Ubuntu:24.04/noble [amd64])\n"
     monkeypatch.setattr(module, "native", native)
     return asked
 
 
 def test_gh_is_a_system_tools_seed_from_ubuntus_own_sources(monkeypatch):
-    module = payload(); asked = gh_fixture(module, monkeypatch, True)
+    module = payload(); asked = gh_fixture(module, monkeypatch, "present")
     result = module.package_plan()
     assert asked == [["gh"]] and result["seeds"] == ["gh"] and module.DROPPED == []
     assert [row["package"] for row in result["actions"]] == ["gh"]
 
 
-def test_a_computer_whose_sources_lack_gh_sets_up_without_it_and_the_card_says_so(monkeypatch):
-    module = payload(); asked = gh_fixture(module, monkeypatch, False)
+def test_a_computer_whose_sources_lack_gh_sets_up_without_it(monkeypatch):
+    module = payload(); asked = gh_fixture(module, monkeypatch, "missing")
     result = module.package_plan()
     # Nothing else was missing, so there is nothing left to install and no refusal.
-    assert asked == [["gh"]] and result["seeds"] == [] and result["actions"] == [] and module.DROPPED == ["gh"]
+    assert result["seeds"] == [] and result["actions"] == [] and module.DROPPED == ["gh"]
+    assert asked == [["gh"], ["gh"], ["gh"]]  # the list, apt's policy, then gh alone
     assert set(result) == {"seeds", "actions", "architecture", "config_digest", "hooks"}
-    assert module.GH_LINE in module.DISCLOSURE and module.GH_DROPPED_LINE not in module.DISCLOSURE
+
+
+def test_a_passing_failure_never_silently_drops_gh(monkeypatch):
+    module = payload(); gh_fixture(module, monkeypatch, "flaky")
+    # The first simulate fails, but apt shows gh has a candidate: refuse, never drop.
+    with pytest.raises(module.Refusal) as refused:
+        module.package_plan()
+    assert refused.value.code == "native_inspection_failed" and module.DROPPED == []
 
 
 def test_a_missing_required_package_still_refuses_the_whole_step(monkeypatch):
-    module = payload(); gh_fixture(module, monkeypatch, False)
-    monkeypatch.setattr(module, "package_health", lambda: {})
+    module = payload(); gh_fixture(module, monkeypatch, "missing", required_ok=False)
     with pytest.raises(module.Refusal) as refused:
         module.package_plan()
-    assert refused.value.code == "native_inspection_failed"
+    assert refused.value.code == "native_inspection_failed" and module.DROPPED == []
+
+
+def test_the_card_says_what_gh_does_on_this_computer(monkeypatch):
+    module = payload()
+    def disclosure(seeds, dropped):
+        monkeypatch.setattr(module, "binding", lambda selected, api: {"selection": selected})
+        monkeypatch.setattr(module, "manager_plan", lambda selected: {"linger": False})
+        monkeypatch.setattr(module, "relay_plan", lambda selected: {})
+        def package_plan():
+            module.DROPPED.extend(dropped)
+            return {"seeds": seeds, "actions": [], "architecture": "amd64", "config_digest": "d" * 64, "hooks": []}
+        monkeypatch.setattr(module, "package_plan", package_plan)
+        plan = module.inspect_plan("system", dict(selection(), account="fixture"), None)
+        return plan["disclosure"], plan["packages"]["seeds"]
+    text, seeds = disclosure(["gh"], [])
+    assert module.GH_LINE in text and "gh" in seeds
+    text, seeds = disclosure([], ["gh"])
+    assert module.GH_DROPPED_LINE in text and module.GH_LINE not in text and "gh" not in seeds
+    text, seeds = disclosure([], [])
+    assert module.GH_PRESENT_LINE in text and module.GH_LINE not in text
 
 
 def test_index_refresh_proposal_binds_and_discloses_configured_update_hooks(tmp_path, monkeypatch):
@@ -1364,7 +1397,7 @@ def test_an_absent_team_account_gets_a_create_proposal(computer):
     assert list(proposal["login"]) == ["account", "uid", "gid", "home", "shell", "state"]
     assert proposal["login"] == {"account": "claudlobby", "uid": 1002, "gid": 1002, "home": TEAM_HOME,
                                  "shell": "/bin/bash", "state": "create"}
-    assert proposal["disclosure"] == " ".join((module.DISCLOSURE, module.TEAM_DISCLOSURE, module.RELAY_DISCLOSURE,
+    assert proposal["disclosure"] == " ".join((module.DISCLOSURE.replace(module.GH_LINE, module.GH_PRESENT_LINE), module.TEAM_DISCLOSURE, module.RELAY_DISCLOSURE,
                                                module.SETTLED_DISCLOSURE))
     assert "Setup never removes this account." in proposal["disclosure"]
     assert "serve-config" in computer.daemon.reads and computer.effects == []

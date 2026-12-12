@@ -60,6 +60,7 @@ SHA = re.compile(r"[0-9a-f]{64}")
 TOKEN = re.compile(r"[A-Za-z0-9.+:~_-]+")
 TERMINAL = {"completed", "failed_partial", "conflict"}
 GH_LINE = "Installs GitHub's tool (gh), so your team can use GitHub later. No account needed."
+GH_PRESENT_LINE = "GitHub's tool (gh) is already installed on this computer."
 GH_DROPPED_LINE = ("GitHub's tool (gh) is not in this computer's package sources, so setup goes on without it. "
     "Linking GitHub later will say the tool is missing.")
 DISCLOSURE = (GH_LINE + " Native apt resolves, downloads, verifies and installs the exact listed transaction. "
@@ -636,13 +637,24 @@ def package_plan():
     try:
         rows = simulate(seeds)
     except Refusal as refusal:
-        # apt could not resolve the list. If an optional package is the cause, drop it and
-        # try again; a list that still fails refuses exactly as before.
+        # Drop an optional package only when apt proves it has no candidate here: the rest of
+        # the list resolves, apt's policy gives the package no candidate and a lone install
+        # of it fails. Any other failure (a lock, a timeout, another package) refuses as before.
         optional = [name for name in seeds if name in OPTIONAL]
         if refusal.code != "native_inspection_failed" or not optional:
             raise
-        seeds = [name for name in seeds if name not in OPTIONAL]
-        rows = simulate(seeds)
+        rest = [name for name in seeds if name not in OPTIONAL]
+        rows = simulate(rest)
+        for name in optional:
+            policy = native(["/usr/bin/apt-cache", "policy", "--", name])
+            require(not re.search(r"^\s*Candidate: (?!\(none\))\S", policy, re.M), refusal.code)
+            try:
+                simulate([name])
+            except Refusal as lone:
+                require(lone.code == "native_inspection_failed", lone.code)
+            else:
+                raise refusal
+        seeds = rest
         DROPPED.extend(optional)
     require(len(rows) <= 64 and set(seeds) <= {row["package"] for row in rows}, "unsupported_package_plan")
     holds = set(native(["/usr/bin/apt-mark", "showhold"]).split())
@@ -1285,6 +1297,8 @@ def inspect_plan(kind, selection, api):
     plan["disclosure"] += " " + RELAY_DISCLOSURE + " " + SETTLED_DISCLOSURE
     if DROPPED:
         plan["disclosure"] = plan["disclosure"].replace(GH_LINE, GH_DROPPED_LINE)
+    elif "gh" not in plan["packages"]["seeds"]:
+        plan["disclosure"] = plan["disclosure"].replace(GH_LINE, GH_PRESENT_LINE)
     return plan
 
 
