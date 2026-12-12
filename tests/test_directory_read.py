@@ -184,6 +184,39 @@ def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_pat
     assert directory.observe_bots(selected)["items"][0]["activity"] == "stale"
 
 
+@pytest.mark.parametrize("ready", [True, False])
+def test_partial_inventory_survives_filter_and_matches_text(published, monkeypatch, capsys, ready):
+    import json
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    root, snapshot, native = published
+    monkeypatch.setattr(context, "get_resources", lambda: snapshot.contexts[0].paths.package)
+    def failed_probe(timeout):
+        return subprocess.CompletedProcess([], -9, "", "")
+
+    native.observations["worker"] = failed_probe
+    if not ready:
+        native.observations["manager"] = failed_probe
+    args = ["--root", str(root), "bot", "list", "--running"]
+    assert main(args + ["--json"]) == 6
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["command"] == "bot.list" and result["error"]["code"] == "unavailable"
+    data = result["data"]
+    assert data["directory_version"] == 1 and data["source"] == "committed"
+    assert data["coverage"] == dict(ready=int(ready), absent=0, unknown=2-int(ready), declared=2)
+    assert [row["bot_id"] for row in data["items"]] == (["manager"] if ready else [])
+    assert main(args) == 6
+    captured = capsys.readouterr()
+    rows = [line for line in captured.out.splitlines() if line.startswith("local  ")]
+    assert len(rows) == int(ready)
+    if ready:
+        assert rows[0].startswith("local  example  manager  manager  ready  ")
+    assert f"{2-int(ready)} of 2" in captured.err
+    assert main(args[:-1] + ["--json"]) == 6
+    assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2
+
+
 def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
     def unreadable(*args):
         raise RecursionError

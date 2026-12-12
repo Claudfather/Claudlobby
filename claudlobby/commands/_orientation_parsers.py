@@ -92,15 +92,20 @@ def _fleet_move_dispatch(args):
 
 def register_orientation_subparsers(sub):
     for domain, verbs in (("context", ("show",)),
-                          ("bot", ("list", "show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
+                          ("bot", ("show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
                           ("fleet", ("show",)),
                           ("project", ("list", "show"))):
         group = sub.add_parser(domain, help=f"Read {domain} declarations and available evidence")
         children = group.add_subparsers(dest=f"{domain}_command", required=True)
-        if domain == "fleet":
-            listing = children.add_parser("list", help="List fleets published on this host")
+        if domain in {"fleet", "bot"}:
+            help_text = ("List fleets published on this host" if domain == "fleet" else
+                         "List published bots and current sessions. For authored bots use config bots.")
+            listing = children.add_parser("list", help=help_text)
             listing.add_argument("--json", action="store_true")
-            listing.set_defaults(func=lazy(".directory_read"), public_command="fleet.list")
+            if domain == "bot":
+                listing.add_argument("--running", action="store_true", help="Show ready sessions only")
+            listing.set_defaults(func=lazy(".directory_read"), public_command=f"{domain}.list", running=False)
+        if domain == "fleet":
             notify = children.add_parser("notify", help="Notify this fleet through configured alert channels")
             notify.add_argument("--level", required=True, choices=("alert", "notice"))
             notify.add_argument("--event", required=True, metavar="EVENT")
@@ -233,7 +238,7 @@ def register_orientation_subparsers(sub):
             route.add_argument("--json", action="store_true", help="One schema-1 result object")
             route.set_defaults(func=_bot_runtime_dispatch if domain == "bot" and verb in {"start", "stop", "restart", "handoff", "interrupt", "compact"}
                                else _dispatch, public_command=f"{domain}.{verb}")
-            if domain == "bot" and verb != "list":
+            if domain == "bot":
                 route.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
                 if verb == "restart":
                     route.add_argument("--ceiling", type=int, metavar="SECONDS",

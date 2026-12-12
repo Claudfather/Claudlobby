@@ -292,19 +292,16 @@ def _project(context, project):
                            "checks_observed": "unknown", "executed_by_this_command": False}}
 
 
-def _roster(context, data, lines):
-    data.update(items=[_bot(context, name) for name in sorted(context.fleet.bots)], next_cursor=None)
-    lines.extend(f"{item['bot_id']}  {item['role']}  session not probed" for item in data["items"])
-    return CommandOutput(data, lines=tuple(lines))
-
-
 def dispatch(args) -> CommandOutput:
     context = _context(args)
     command = args.public_command
     fleet = context.fleet
     if command == "config.bots":
         # Authored inputs are useful even before the first publication.
-        return _roster(context, {"fleet": fleet.name}, [f"Fleet {fleet.name}"])
+        items = [_bot(context, name) for name in sorted(fleet.bots)]
+        lines = [f"Fleet {fleet.name}"]
+        lines.extend(f"{item['bot_id']}  {item['role']}  session not probed" for item in items)
+        return CommandOutput({"fleet": fleet.name, "items": items, "next_cursor": None}, lines=tuple(lines))
     data = {"context": _base(context)}
     lines = [f"Fleet {fleet.name}; manager {fleet.manager}; data {context.paths.root}."]
     release = data["context"]["release"]
@@ -323,8 +320,6 @@ def dispatch(args) -> CommandOutput:
             lines.append(f"Declared mission: {fleet.mission}")
         if fleet.mission_file:
             lines.append(f"Mission pointer: {fleet.mission_file}")
-    elif command == "bot.list":
-        return _roster(context, data, lines)
     elif command in {"bot.show", "bot.capabilities"}:
         data["bot"] = _bot(context, context.bot_id, capabilities=command == "bot.capabilities")
         lines.append(f"{context.bot_id}: {data['bot']['role']}; runtime permission enforcement unknown.")
