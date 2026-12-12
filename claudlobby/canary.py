@@ -31,6 +31,25 @@ class CanaryError(RuntimeError):
     pass
 
 
+class _Refusal(CanaryError):
+    def __init__(self, operation, response):
+        self.code = response["error"]["code"]
+        self.data = response["data"]
+        self.command = response["command"]
+        self.message = response["error"]["message"]
+        super().__init__(f"{operation} refused: {self.message}")
+
+    def transient_recorder_inventory(self):
+        # Only the pre-effect operator check emits this exact cause. An
+        # uncertain stop instead reports member outcomes. Never replay it.
+        cause = self.data.get("cause")
+        return (self.command == "host.supervision.stop" and self.code == "unavailable"
+                and isinstance(cause, str) and self.data == {"cause": cause}
+                and self.message == f"operator ancestry could not be verified: {cause}"
+                and re.fullmatch(r"incomplete enrollment inventory: [\w.@+-]+\.plist: "
+                                 r"loaded ownership remained unobservable", cause) is not None)
+
+
 def _prefix():
     return f"clc-{os.getuid()}-"
 
@@ -139,7 +158,7 @@ class Canary:
         except ValueError as exc:
             raise CanaryError(f"{operation} did not return a result") from exc
         if result.returncode or response.get("ok") is not True:
-            raise CanaryError(f"{operation} refused: {response['error']['message']}")
+            raise _Refusal(operation, response)
         return response["data"]
 
 
@@ -259,8 +278,16 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
             _check_node(source, original)
             state = adapter.read("svc_inventory_state", file, target).strip()
         if state.endswith(" loaded active"):
-            canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
-            return
+            for attempt in range(3):
+                _check_node(file, saved)
+                _check_node(source, original)
+                try:
+                    canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
+                    return
+                except _Refusal as exc:
+                    if native.manager != "Darwin" or attempt == 2 or not exc.transient_recorder_inventory():
+                        raise
+                    time.sleep(1 + attempt)
         unloaded = native.manager == "Darwin" and state == "unchanged unloaded inactive"
         if not unloaded and not state.endswith((" loaded inactive", " loaded failed")):
             raise CanaryError("recorder native state is unknown")
@@ -322,7 +349,20 @@ def _teardown(canary, adapter):
             if not file.exists() and not file.is_symlink():
                 continue
             if bot:
-                canary.command("--fleet", FLEET, "bot", "stop", bot)
+                try:
+                    canary.command("--fleet", FLEET, "bot", "stop", bot)
+                except _Refusal as exc:
+                    # A late inventory failure can follow de-enrollment. Never
+                    # reissue a stop with unknown effects. Demand fresh proof
+                    # on this exact target before touching another consumer.
+                    if (exc.command != "bot.stop" or exc.code != "unavailable"
+                            or exc.data.get("native_outcome") != "unknown"
+                            or exc.data.get("target") != target):
+                        raise
+                    assert_native_absent(adapter, manager=native.manager, domain=native.domain,
+                                         target=target, installed_file=file, search_directories=native.search)
+                    assert_quiescent(adapter, installed_file=file, target=target,
+                                     socket_path=endpoint, settle_s=10)
             else:
                 _stop_recorder(canary, adapter, native, file, target, endpoint)
         # A direct private-CLI start takes a shared runtime lock. Exclude
