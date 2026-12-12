@@ -5,6 +5,8 @@
 // (CLAUDE_TEXT and claude-signin.js's link endings) are final as of 2026-11-26: the owner delegated their words.
 import { createClaudeSignin, SIGNIN_PROGRESS, linkEnding, LINK_ENDING_BUTTONS, LINK_CLOSING } from "./claude-signin.js";
 import { createTeamChart, TEAM_TEXT } from "./team-chart.js";
+import { createTeamStart, stateKind, TEAM_STATUS, TEAM_RUN_REASONS } from "./team-start.js";
+export { TEAM_RUN_REASONS };
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
 const has = (value, fields) => value && typeof value === 'object' && !Array.isArray(value) && fields.every(key => Object.hasOwn(value, key));
@@ -41,7 +43,8 @@ const refusal = error => [400,401,403,409].includes(error?.status);
 const NAMED = Object.freeze(['provider','bots','helper']);
 const NAME = /^[A-Za-z0-9]+(?:[ -][A-Za-z0-9]+)*$/;
 const words = text => text.toLowerCase().split(/[ -]/);
-const STATUSES = Object.freeze(['linked','notLinked','none','asleep','later','oneTeam','starter'].map(key => words(PART_TEXT[key])));
+const STATUSES = Object.freeze([...['linked','notLinked','none','asleep','later','oneTeam','starter'].map(key => PART_TEXT[key]),
+  ...Object.values(TEAM_STATUS)].map(words));
 const saysStatus = name => { const w = words(name);
   return STATUSES.some(status => w.some((_, i) => status.every((word, j) => w[i+j] === word))); };
 export function partNames(value) {
@@ -55,6 +58,17 @@ const signinPart = value => has(value, ['generation','phase','attempt_id','state
   && uuid(value.generation) && ['approved','waiting','ended'].includes(value.phase) && (value.attempt_id === null || uuid(value.attempt_id))
   && (value.state === null || typeof value.state === 'string') && (value.reason === null || typeof value.reason === 'string')
   && [value.code_sent, value.retryable, value.unconfirmed].every(flag => typeof flag === 'boolean');
+// The parts read's team.start (team_start.py team_state): null from a core that has none. Its state is core's name,
+// shown as an unknown state when this view does not know it; a value it cannot read at all is an unknown state too,
+// never a reason to drop the rest of the answer.
+function teamStart(team) {
+  if (!Object.hasOwn(team, 'start')) return null;
+  const s = team.start, text = (value, max) => typeof value === 'string' && value.length <= max ? value : null;
+  if (!has(s, ['state']) || !text(s.state, 60)) return Object.freeze({state:'unreadable', request_id:null, line:null, goal:null});
+  return Object.freeze({state:s.state, request_id:uuid(s.request_id) ? s.request_id : null, line:text(s.line, 2000),
+    goal:has(s.goal, ['state']) && text(s.goal.state, 60)
+      ? Object.freeze({state:s.goal.state, reason:text(s.goal.reason, 60)}) : null});
+}
 // The parts read's answer (owner_setup.py SetupEngine.state). Later versions add keys inside a part, so only the
 // keys read here are required; a state this view does not know makes the whole answer unusable, never half drawn.
 function answer(value) {
@@ -69,7 +83,7 @@ function answer(value) {
   // approval's sign-in, null when there is none (provider.signin, owner_setup.py), copied to the keys read here.
   const signin = value.provider.signin;
   return Object.freeze({computer:value.computer, provider:value.provider.state, teams:value.teams, helper:value.helper.state,
-    team:value.team.state, link:value.provider.link ?? null, signin:signin ? Object.freeze({generation:signin.generation,
+    team:value.team.state, start:teamStart(value.team), link:value.provider.link ?? null, signin:signin ? Object.freeze({generation:signin.generation,
       phase:signin.phase, attempt_id:signin.attempt_id, state:signin.state, reason:signin.reason, code_sent:signin.code_sent,
       retryable:signin.retryable, unconfirmed:signin.unconfirmed}) : null});
 }
@@ -85,18 +99,22 @@ function answer(value) {
 // The Claude part (section "The Claude part" of the plan). mode: the browser carrier's frame mode ('setup', 'saved' or
 // 'workspace', connected-workspace.js frameMode), null for a view opened straight from the computer. The setup frame and
 // the workspace page can run what the view asks (pageRuns), the only places Link Claude can be asked. request(run) asks
-// that page, with run 'link' or 'update', and says whether it was sent; the view only ever calls it from a press.
-// runEnded(message) takes the page's answer.
+// that page, with run 'link', 'update' or 'team' (with the goal, or none to send the goal of a team that runs), and says
+// whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
+// The Bots step (team-start.js) offers Link Claude, then the goal and Start team, only on the workspace page, and only
+// for a computer whose core can start a team there: its link marker and its team.start. teamKey: where the step keeps
+// the goal's draft in this browser's storage for this computer (null: nowhere).
 export function createWorkspaceParts({client, name, names = null, key, hold = () => false, onChange = () => {},
-  mode = null, request = () => false, now = () => Date.now()/1000, visible = () => true,
+  mode = null, request = () => false, teamKey = null, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
   // The saved return never acts on setup; it and the workspace page also read parts on a setup-only session (the page
   // routes on the answer).
   const pageRuns = mode === 'setup' || mode === 'workspace', savedEntry = mode === 'saved', workspacePage = mode === 'workspace';
   let current = null, readFor = null, reading = null, disposed = false, mount = null, last = client.snapshot();
-  // The starter team (team-chart.js), under the Bots row while the computer has no team; made with the view.
-  let chart = null;
+  // The starter team (team-chart.js), under the Bots row while the computer has no team, inside the Bots step
+  // (team-start.js); both made with the view.
+  let chart = null, team = null;
   let queued = null, wake = null, forceQueued = false; // the one fresh read promised to requests made while a read is in flight, its resolver, and whether one of them was a focus refresh
   let held = false; // a read for a ready connection was kept back by hold()
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
@@ -131,7 +149,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       || passing(before.state) && state.state === 'ready' && (state.read_profile?.host_uid ?? null) === current?.host;
     if (current && renewal && current.epoch === before.epoch) { current = {...current, epoch:state.epoch}; readFor = state.epoch; }
     else {
-      if (state.epoch !== before.epoch) noOffer = linkNotHere = false; // a new connection: the page is asked again
+      if (state.epoch !== before.epoch) { noOffer = linkNotHere = false; team?.connectionChanged(); } // a new connection: the page is asked again
       if (current && (current.epoch !== state.epoch || !acceptsParts(state.state))) { current = null; dropSignin(); }
     }
     if (!state.readOnly && acceptsParts(state.state) && readFor !== state.epoch) void read();
@@ -272,6 +290,12 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   // The page's answer to this view's request (the entry checked who sent it and its exact keys).
   async function runEnded(message) {
     if (disposed || !message) return false;
+    if (message.run === 'team') {
+      // A team run: its line, then one fresh read, which says where the start stands. Refused (other): nothing ran.
+      team?.runEnded(message);
+      if (!(message.outcome === 'refused' && message.reason === 'other')) await read();
+      return true;
+    }
     if (message.run !== 'link') {
       // An update answer: stopped means the page showed its offer; refused (other) means it has none to show, so the
       // button that asked for it goes (N12's line stays).
@@ -301,6 +325,11 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     return true;
   }
   const canLink = () => pageRuns && !linkNotHere;
+  // The Bots step (team-start.js): a started computer with no team and no Launch or team approval, on the workspace
+  // page, for a core that can start a team there. It offers Link Claude itself (the Claude part then offers none) and,
+  // once Claude is linked, the goal and Start team.
+  const botsStep = () => current.teams === 0 && current.team === 'none' && stateKind(current.start) === 'none';
+  const startsHere = () => workspacePage && current.link === 'available' && !!current.start;
   function pressLink() {
     if (!canLink() || busy || waiting || settling) return; // a second press of a double-click asks nothing more
     notice = null;
@@ -319,10 +348,12 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       row.dataset.part = part; mark.setAttribute('aria-hidden','true'); row.append(mark,label,status); list.append(row);
       rows[part] = {row,label,status};
     }
-    chart?.dispose();
+    chart?.dispose(); team?.dispose();
     chart = createTeamChart({document, client, variant:'parts', accepts:acceptsParts, enabled:wantsTeam, onChange:() => { if (!disposed) onChange(); }});
     chart.root.className += ' part-team';
-    rows.bots.row.append(chart.root);
+    team = createTeamStart({storageKey:teamKey, request:goal => request('team', goal), onLink:pressLink, copyText, now,
+      stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
+    rows.bots.row.append(team.build(document, chart.root));
     // The Claude part, inside the provider row: one line, at most one button, and the lifted sign-in step.
     const claudeBox = make('div','part-claude'), line = make('p','part-claude-line'), actions = make('div','setup-actions'),
       button = make('button','pill setup-primary part-claude-button'), stop = make('button','pill ghost part-claude-button',CLAUDE_TEXT.stop),
@@ -358,12 +389,19 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     set('computer', computer, 'linked', PART_TEXT.linked);
     const linked = current.provider === 'linked' || sg?.module.state() === 'connected'; // the step's own answer counts before a read says it
     set('provider', names?.provider ?? PART_TEXT.provider, linked ? 'linked' : current.provider, linked ? PART_TEXT.linked : PART_TEXT.notLinked);
-    const starter = wantsTeam() && !!chart?.shown();
-    set('bots', names?.bots ?? PART_TEXT.bots, current.teams ? 'teams' : starter ? 'starter' : 'none',
-      current.teams === 1 ? PART_TEXT.oneTeam : current.teams ? '' : starter ? PART_TEXT.starter : PART_TEXT.none);
+    // The Bots step shows even where the starter team read is refused.
+    const step = botsStep(), here = startsHere(), claude = claudeView();
+    const kind = stateKind(current.start), starting = current.teams === 0 && kind !== 'none' ? TEAM_STATUS[kind] : null;
+    const starter = wantsTeam() && !!chart?.shown(), named = starter || step && here;
+    set('bots', names?.bots ?? PART_TEXT.bots, starting ? kind : current.teams ? 'teams' : named ? 'starter' : 'none',
+      starting ?? (current.teams === 1 ? PART_TEXT.oneTeam : current.teams ? '' : named ? PART_TEXT.starter : PART_TEXT.none));
     if (chart && !starter) chart.root.hidden = true;
+    // Once Claude is linked the starter team folds to one line (Show opens it), so the goal sits near the top.
+    chart?.collapse(linked && step && here);
     root.dataset.teams = String(current.teams);
-    renderClaude();
+    team?.render({start:current.start, teams:current.teams, step, offerLink:!!claude.bots, linked, canRun:here, live:ready(),
+      chart:starter, linkDisabled:busy || waiting || !!settling});
+    renderClaude(claude);
     // The helper has no name in core: drawn only when the embedding page names it.
     rows.helper.row.hidden = !names?.helper;
     if (names?.helper) set('helper', names.helper, current.helper, current.helper === 'later' ? PART_TEXT.later : PART_TEXT.asleep);
@@ -406,10 +444,12 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (c.link === null) return pageRuns ? (noOffer ? {line:CLAUDE_TEXT.update} : {line:CLAUDE_TEXT.update, button:'update'}) : {line:CLAUDE_TEXT.elsewhere};
     if (!pageRuns) return {line:CLAUDE_TEXT.elsewhere};
     if (linkNotHere) return {};
-    return waiting || settling ? waitingView : {button:'link'};
+    if (waiting || settling) return waitingView;
+    return botsStep() && startsHere() ? {bots:true} : {button:'link'}; // bots: the Bots step offers Link Claude instead
   }
-  function renderClaude() {
-    const {box,line,button,stop,step} = mount.claude, view = claudeView();
+  // view: claudeView()'s answer for this render.
+  function renderClaude(view) {
+    const {box,line,button,stop,step} = mount.claude;
     const text = view.line ?? '';
     if (line.textContent !== text) line.textContent = text;
     line.hidden = !text;
@@ -442,6 +482,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // The computer says a Launch it dispatched has not finished cleanly (in progress, or needing attention). Not tied to
     // started(): a first team's Launch runs on a computer that reads not_started until its configuration is committed,
     // and the panel must not say "nothing runs yet" there either. It only hides that line and holds the panel.
-    launchUnfinished:() => live() && current.team === 'launch_unfinished', get root() { return mount?.root ?? null; },
-    dispose() { dropSignin(); clearTimeout(stopTimer); stopTimer = null; disposed = true; current = null; chart?.dispose(); chart = null; mount = null; }});
+    // A team start the computer reports (team.start) is not such a Launch: the parts show it.
+    launchUnfinished:() => live() && current.team === 'launch_unfinished' && stateKind(current.start) === 'none',
+    get root() { return mount?.root ?? null; },
+    dispose() { dropSignin(); clearTimeout(stopTimer); stopTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
+      team?.dispose(); team = null; mount = null; }});
 }

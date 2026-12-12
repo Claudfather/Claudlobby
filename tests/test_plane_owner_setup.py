@@ -4495,6 +4495,21 @@ def test_link_begin_refused_after_unused_window(link_signin,monkeypatch):
     assert engine.signin_begin(link.reader,link.approval.generation,attempt)['attempt_id']==attempt
 
 
+def test_link_signin_part_leaves_after_the_whole_approval(link_signin,monkeypatch):
+    """Past the approval's whole allowance nothing more can begin under it: with no attempt running the parts
+    read drops its sign-in, so the view offers Link Claude again instead of a check that can only be refused."""
+    from claudlobby.plane import provider_signin
+    from claudlobby.plane.provider_signin import LINK_SECONDS
+    link=link_signin; engine=link.engine; gen=link.approval.generation
+    _put_row(link.access,gen,'needs_attention','timeout')
+    _age(link,LINK_SECONDS-1)  # one second inside it
+    assert engine.state(link.reader)['provider']['signin']['phase']=='ended'
+    _age(link,1)
+    assert 'signin' not in engine.state(link.reader)['provider'], 'its whole allowance has passed'
+    monkeypatch.setattr(provider_signin,'signin_running',lambda root,*args:True)
+    assert engine.state(link.reader)['provider']['signin']['generation']==gen, 'an attempt still running keeps it'
+
+
 def test_link_cap_per_generation(link_signin):
     from claudlobby.plane.provider_signin import MAX_ATTEMPTS
     link=link_signin; engine=link.engine; gen=link.approval.generation
