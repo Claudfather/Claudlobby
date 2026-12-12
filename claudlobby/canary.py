@@ -23,7 +23,7 @@ import time
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
 from .resources import get_resources
-from .supervision_inventory import Adapter, _catalog
+from .supervision_inventory import Adapter, InventoryError, _catalog
 from .supervision_runtime import assert_native_absent, assert_quiescent
 
 
@@ -231,19 +231,28 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
     from .job_operations import _check_node, _owner_lock_node, _pin_node
     from .plane.daemon import lock_path
 
-    state = adapter.read("svc_inventory_state", file, target).strip()
-    if state.endswith(" loaded active"):
-        canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
-        return
-    unloaded = native.manager == "Darwin" and state == "unchanged unloaded inactive"
-    if not unloaded and not state.endswith((" loaded inactive", " loaded failed")):
-        raise CanaryError("recorder native state is unknown")
     source = canary.install.data_root / "runtime/_host/timers" / file.name
     with ExitStack() as pins:
         saved = _pin_node(file, pins)
         original = _pin_node(source, pins)
         if original[1].content != saved[1].content:
             raise CanaryError("recorder definition differs from publication")
+        try:
+            state = adapter.read("svc_inventory_state", file, target).strip()
+        except InventoryError:
+            # Linux can have the committed file but still report not-found
+            # after a crash between copy and daemon-reload. Refresh once.
+            if native.manager != "Linux" or adapter.read("svc_job_reload") != "reloaded\n":
+                raise
+            _check_node(file, saved)
+            _check_node(source, original)
+            state = adapter.read("svc_inventory_state", file, target).strip()
+        if state.endswith(" loaded active"):
+            canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
+            return
+        unloaded = native.manager == "Darwin" and state == "unchanged unloaded inactive"
+        if not unloaded and not state.endswith((" loaded inactive", " loaded failed")):
+            raise CanaryError("recorder native state is unknown")
         # Hold the same lock as the daemon through native stop and removal.
         lock = lock_path(endpoint)
         if lock.parent.resolve() != lock.parent:

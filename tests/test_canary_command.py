@@ -224,6 +224,10 @@ def test_interrupted_recorder_enrollment(private, manager, state, refusal):
 
 def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, monkeypatch):
     import socket
+    import threading
+    import time
+    from claudlobby.plane.daemon import PlaneDaemon
+    from tests.test_plane_dispatch_in import _arrival, _received_row
     from pathlib import Path
 
     base = scratch_plane_env.socket_dir().resolve()
@@ -247,19 +251,77 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
         bots = [unit for unit in snapshot["units"] if unit["scope"] == "bot"]
         assert len(bots) == 4
         manager = {"PLANE_SOCKET": str(foreign), "PLANE_EMIT_DISABLED": "1"}
-        for unit in bots:
-            env = {**manager, **unit["environment"]}
-            assert env["PLANE_EMIT_DISABLED"] == "0"
-            assert env["PLANE_SOCKET"] == fixture.describe()["socket"]
-            assert Path(env["HOME"]) == base / "home"
-            # Replay the provider's real submit hooks with manager defaults.
-            cwd = Path(unit["working_directory"])
-            settings = json.loads((cwd / ".claude/settings.local.json").read_text())
-            payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",
-                                      cwd=str(cwd), prompt="fixture input"))
-            for group in settings["hooks"]["UserPromptSubmit"]:
-                for hook in group["hooks"]:
-                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
-                                   env=env, cwd=cwd, text=True, timeout=15, check=True)
+        root = fixture.install.data_root
+        sock = Path(fixture.describe()["socket"])
+        daemon = PlaneDaemon(root, socket_override=sock)
+        thread = threading.Thread(target=lambda: daemon.serve(install_signals=False), daemon=True)
+        thread.start()
+        probes = ["msg_" + secrets.token_hex(16) for _ in bots]
+        try:
+            deadline = time.monotonic() + 10
+            while not sock.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert sock.is_socket()
+            for unit, msgid in zip(bots, probes):
+                env = {**manager, **unit["environment"]}
+                assert env["PLANE_EMIT_DISABLED"] == "0"
+                assert env["PLANE_SOCKET"] == fixture.describe()["socket"]
+                assert Path(env["HOME"]) == base / "home"
+                # Replay the provider's real submit hooks with manager defaults.
+                cwd = Path(unit["working_directory"])
+                settings = json.loads((cwd / ".claude/settings.local.json").read_text())
+                env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
+                payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",
+                                          cwd=str(cwd), prompt=_arrival("fixture input", msgid)))
+                for group in settings["hooks"]["UserPromptSubmit"]:
+                    for hook in group["hooks"]:
+                        subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
+                                       env=env, cwd=cwd, text=True, timeout=15, check=True)
+            assert {row["msg_id"] for row in _received_row(root)} == set(probes)
+        finally:
+            daemon.stop()
+            thread.join(timeout=10)
         with pytest.raises(BlockingIOError):
             sentinel.accept()
+
+
+def test_linux_recorder_copy_before_reload_reobserves_pinned_unit(private, monkeypatch):
+    """Exercise the real adapter's refusal when not-found still has a file."""
+    from tests.conftest import _write_exec
+
+    native = canary.Native("Linux", "", private.base, (private.base,))
+    _, file, target, endpoint = tuple(native.files(private))[-1]
+    source = private.install.data_root / "runtime/_host/timers" / file.name
+    source.parent.mkdir(parents=True)
+    endpoint.parent.mkdir(parents=True)
+    source.write_text("expected")
+    file.write_text("expected")
+    _write_exec(private.base / "uname", "#!/bin/bash\necho Linux\n")
+    _write_exec(private.base / "systemctl", """#!/bin/bash
+set -eu
+case "$2" in
+    daemon-reload) echo reload >> "$TEST_BASE/calls" ;;
+    show)
+        if [ ! -e "$TEST_BASE/calls" ]; then
+            load=not-found
+            path=
+        else
+            load=loaded
+            path="$TEST_BASE/$4"
+        fi
+        printf 'Id=%s\\nLoadState=%s\\nActiveState=inactive\\nSubState=dead\\n' "$4" "$load"
+        printf 'UnitFileState=disabled\\nFragmentPath=%s\\nControlGroup=\\nMainPID=0\\nControlPID=0\\n' "$path"
+        ;;
+    *) exit 1 ;;
+esac
+""")
+    monkeypatch.setenv("TEST_BASE", str(private.base))
+    monkeypatch.setenv("PATH", str(private.base) + ":/usr/bin:/bin")
+    adapter = canary.Adapter()
+    with pytest.raises(canary.InventoryError):
+        adapter.read("svc_inventory_state", file, target)
+    # The reloaded unit has an unsupported child policy. Retain it.
+    with pytest.raises(canary.InventoryError, match="svc_job_stop_exact"):
+        canary._stop_recorder(private, adapter, native, file, target, endpoint)
+    assert (private.base / "calls").read_text() == "reload\n"
+    assert file.read_text() == "expected"
