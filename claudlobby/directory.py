@@ -34,8 +34,7 @@ def published_directory(root, fleet=None) -> PublishedDirectory:
     try:
         snapshot = read_current_config(paths.root, installation=package.installation,
                                        revision=package.source_revision)
-        stamp = RuntimeReadStamp("git", source_revision=snapshot["revision"],
-                                 config_fingerprint=snapshot["fingerprint"])
+        stamp = RuntimeReadStamp.from_snapshot(snapshot)
         selected = fleet
         if is_generated_caller():
             selected = directory_context(root=paths.root, fleet=fleet, package=package).fleet.name
