@@ -829,10 +829,11 @@ def shell_tools():
 # before System tools (tests/fixtures/ubuntu-24.04-server-tools.json); "darwin" ones run
 # only on a Mac; "user" ones core or the provider installs in user space; "refuses":
 # the feature stops with a message without it; "hardware": only on hardware that ships
-# it, and the probe skips it elsewhere.
+# it, and the probe skips it elsewhere; "operator": only on an operator's own
+# workstation, to reach another installation (--host), never by the set-up computer.
 TOOLS = {
     **{name: "base" for name in (
-        "/bin/bash", "/bin/ps", "awk", "base64", "basename", "bash", "busctl", "cat", "chmod", "cksum", "cmp", "comm",
+        "/bin/bash", "/bin/ps", "awk", "basename", "bash", "busctl", "cat", "chmod", "cksum", "cmp", "comm",
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
@@ -842,6 +843,7 @@ TOOLS = {
     **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
     "bwrap": "refuses", "xdg-open": "refuses",
     "vcgencmd": "hardware",
+    "ssh": "operator",
 }
 # Each caller of a card-optional tool, and the test that runs it without the tool.
 WITHOUT = {"gh": {
@@ -852,6 +854,9 @@ WITHOUT = {"gh": {
     "claudlobby/delivery.py": "tests/test_linux_root_contract.py::test_the_delivery_check_without_gh_says_it_could_not_list",
     "claudlobby/review_queries.py": "tests/test_linux_root_contract.py::test_pr_outcomes_without_gh_read_unknown",
 }}
+# Each "operator" tool and the files that run it: the client side of an operator's
+# --host command. Without it that command says SSH is unavailable.
+OPERATOR = {"ssh": {"claudlobby/remote_operator.py"}}
 # Each required seed that no tool names, and where core uses it.
 CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
              "ca-certificates": ("claudlobby/bootstrap.py", '"https://github.com/')}
@@ -886,8 +891,8 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
     "claudlobby/_runtime_scripts/lib-common.sh": [
-        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$ask", "$bin", "$claude_bin",
-        "$notify_fn", "$p", "$profile", "$py", "$python"],
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin", "$notify_fn",
+        "$p", "$profile", "$py", "$python"],
     "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
     "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
     "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
@@ -955,6 +960,15 @@ def test_each_caller_of_an_optional_tool_has_a_test_without_it(runtime_tools):
         for node in callers.values():
             path, name = node.split("::")
             assert re.search(rf"(?m)^\s*def {name}\(", (ROOT / path).read_text()), node
+
+
+def test_operator_tools_run_only_from_the_operators_own_commands(runtime_tools):
+    """An operator tool the set-up computer's own core started running would need a
+    class for that computer instead."""
+    tools, _, _ = runtime_tools
+    assert {tool for tool, kind in TOOLS.items() if kind == "operator"} == set(OPERATOR)
+    for tool, files in OPERATOR.items():
+        assert tools[tool] == files, f"{tool} now also runs from {sorted(tools[tool] - files)}: classify it again"
 
 
 def test_the_commands_the_scan_cannot_read_are_exactly_these(runtime_tools):
