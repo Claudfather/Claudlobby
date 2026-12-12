@@ -73,6 +73,51 @@ receipt files along with other local authority. Restored event rows alone cannot
 authorize work: make a fresh request and obtain a new operator decision. Restoring
 the database also does not restore host login credentials or browser grants.
 
+## Merging into a local git project
+
+`claudlobby project merge` is the one door to a local git project's `main`
+(`fleet.yaml` `projects`, a shared bare repository on this computer outside the
+data root). It is an effect adapter for this owner: it writes the scope itself
+and checks it immediately before the merge. Only the fleet's manager (the
+team's lead) may request or make a merge (`not_the_lead`), even while another
+bot holds the task's assignment.
+
+`claudlobby --json project merge --request PROJECT --task TASK_ID --branch B --commit SHA --reason TEXT --request-id UUID`
+needs a full commit id that is the tip of `B` in the shared repository. It
+saves the scope, reason and task under the bot's `data/permission-requests/`
+and records a request through `task permission request`, with this scope:
+
+```json
+{
+  "action": "merge",
+  "target": "<project>: branch <B> at <SHA>",
+  "constraints": "into main on this computer; history kept"
+}
+```
+
+`claudlobby --json project merge PROJECT --branch B --commit SHA --permission PERMISSION_ID --request-id UUID`
+rebuilds the same scope and runs the same check as `task permission check`:
+a pending, declined, revoked or stale permission, or another bot's, refuses
+with no change. It then fast-forwards `main` to the commit when it can, and
+otherwise writes a merge commit with both parents. `main` moves by
+compare-and-swap, so a conflict (`merge_conflict`) or a `main` another merge
+moved first (`main_moved`) changes nothing. It never force-pushes, never
+rewrites history and never merges into anything but `main`. It records
+`project_merged` (task, permission, branch, commit, `main` before and after,
+the commit's subject) under its request receipt. A retry with the same UUID
+after a lost response reports the merge instead of merging twice; it records an
+earlier update only for this exact branch, commit and approved permission, and
+only while `main` still holds it (`not_merged` otherwise).
+
+A new shared repository refuses every push to `main`, non-fast-forward pushes
+and branch deletions, and keeps a reflog of every update; setup sets these again
+when it reuses an untouched one. Bots share one operating-system account, so
+these are accident guards, not a security boundary. The same holds for each
+bot's deny rules: no bot may edit the shared repository, name it in a shell
+command, or run the git commands that move `main` or turn off its push guard,
+and only the lead may run `project merge`. A GitHub origin is not
+merged by this command yet.
+
 ## Host-authorized browser decisions
 
 The existing direct-owner and connected-workspace action endpoints accept the

@@ -89,3 +89,4 @@ projects.yaml
 missions/*.md
 
 !/examples/teams/local-project/fleet.yaml
+!/examples/teams/project-team/fleet.yaml

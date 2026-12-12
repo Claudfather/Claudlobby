@@ -385,7 +385,7 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     # A private local revision lets the real bundle consumer validate its wheel identity.
     _run(["git", "init", "--quiet"], source)
     _run(["git", "add", "."], source)
-    assert {"examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"} <= set(_run(["git", "ls-files"], source).splitlines())
+    assert {"examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml", "examples/teams/project-team/fleet.yaml"} <= set(_run(["git", "ls-files"], source).splitlines())
     _run(["git", "-c", "user.name=Build fixture", "-c", "user.email=fixture@example.invalid",
           "commit", "--quiet", "-m", "Record isolated package fixture"], source)
     ignored = ("voices/local/operator.md", "library/skills/printify/config.json",
@@ -433,7 +433,8 @@ def test_installed_resources_match_direct_and_sdist_wheels(tmp_path):
     assert "claudlobby/_resources/library/voices/vito-corleone.md" in payload
     assert not any(name.startswith("claudlobby/_resources/voices/") for name in payload)
     for name in ("fleet.yaml.seed", "fleet.yaml.example", "projects.yaml.seed", ".env.seed.example",
-                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml"):
+                 "missions/fleet.md.seed", "examples/teams/revenue-web-app/fleet.yaml", "examples/teams/local-project/fleet.yaml",
+                 "examples/teams/project-team/fleet.yaml"):
         assert payload["claudlobby/_resources/seeds/" + name][0] == (source / name).read_bytes()
         source_inputs.add(source / name)
     assert payload["claudlobby/system.yaml"][0] == (source / "claudlobby/system.yaml").read_bytes()
@@ -559,7 +560,7 @@ assert not local_fleet.plugins.required
 assert all(not bot.mcp and (bot.scope is None or not bot.scope.repos) and bot.mounts == {'project': str(project)} for bot in local_fleet.bots.values())
 """], tmp_path)
     template_help = _run([cli, "fleet", "setup", "--help"], tmp_path)
-    assert "--template {revenue-web-app,local-project}" in template_help and "--repository OWNER/REPO" in template_help
+    assert "--template {revenue-web-app,local-project,project-team}" in template_help and "--repository OWNER/REPO" in template_help
 
     data, outside = tmp_path / "data", tmp_path / "outside"
     data.mkdir()

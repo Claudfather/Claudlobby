@@ -192,7 +192,7 @@ _OPERATIONS = frozenset(
     "task.admit task.assign task.withdraw task.reassign task.escalate task.nudge task.recheck task.feedback task.move "
     "assignment.deliver assignment.reschedule assignment.accept assignment.progress assignment.block assignment.return "
     "assignment.complete assignment.fail message.send message.reply fleet.reports.submit fleet.reports.ack "
-    "checkin.record workstream.open workstream.progress workstream.renew workstream.block "
+    "checkin.record project.merge workstream.open workstream.progress workstream.renew workstream.block "
     "workstream.unblock workstream.close workstream.prune workstream.backfill".split())
 _STATUSES = {"recording": {"prepared", "unknown", "committed", "unrecorded"},
              "delivery": {"prepared", "unknown", "received", "submitted", "failed"},

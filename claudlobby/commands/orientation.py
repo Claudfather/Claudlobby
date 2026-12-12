@@ -276,10 +276,15 @@ def _bot(context, bot_id, *, capabilities=False):
 
 def _project(context, project):
     source = ("derived_from_bot_mounts" if project.directory is not None
+              else "derived_from_bot_projects" if project.git is not None
               else "derived_from_bot_scope" if context.fleet.projects_derived
               else "projects_yaml_or_loader_default")
+    # A git project (fleet.yaml `projects`) also names its shared repository,
+    # its merge setting and where each bot keeps its own copy.
+    git = ({} if project.git is None else
+           {"origin": project.git.origin, "merge": project.git.merge, "copy": f"projects/{project.git.name}"})
     return {"key": project.key, "title": project.title, "repos": sorted(project.repos),
-            "directory": project.directory, "mission_file": project.mission_file,
+            "directory": project.directory, **git, "mission_file": project.mission_file,
             "mission_base": str(context.paths.fleet_config_dir),
             "validation": {"tier": project.validation.tier, "source": source,
                            "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived
