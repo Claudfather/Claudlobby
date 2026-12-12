@@ -436,6 +436,7 @@ def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installe
         source / "claudlobby/group_read.py": (0o640, 0o640),
         source / "claudlobby/read_only.py": (0o444, 0o444),
         source / "claudlobby/other_write.py": (0o606, 0o604),
+        source / "claudlobby/write_only.py": (0o266, 0o266),  # Its owner cannot read it: left alone.
         source / "claudlobby/added": (0o777, 0o755),
         source / "claudlobby/added/run.sh": (0o775, 0o755),
         environment: (0o700, 0o700),
@@ -444,9 +445,10 @@ def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installe
         environment / "pyvenv.cfg": (0o664, 0o600),
         environment / "lib": (0o755, 0o700),
         environment / "lib/module.py": (0o644, 0o600),
+        environment / "share": (0o1775, 0o700),
     }
     files = {"config", "installation.py", "unchanged.py", "group_read.py", "read_only.py",
-             "other_write.py", "run.sh", "pip", "pyvenv.cfg", "module.py"}
+             "other_write.py", "write_only.py", "run.sh", "pip", "pyvenv.cfg", "module.py"}
     for path in modes:
         if path.name in files:
             path.write_text("fixture\n")

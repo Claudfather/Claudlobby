@@ -548,12 +548,13 @@ def restore_private_modes(installation):
     brings this repair also repairs what its own older job wrote.
 
     The source loses write for group and other. The environment loses every group and
-    other bit: the installer makes it wholly private, and the guide requires its
-    directories private. Only this account's directories and regular files change, a
-    bit is never added, and no symbolic link is followed.
+    other bit, and any setuid, setgid or sticky bit: the installer makes it wholly
+    private, and the guide requires its directories exactly 0700. Only this account's
+    directories and regular files change, a bit is never added, and no symbolic link is
+    followed. A file its owner cannot read is left as it is: nothing reads it.
     """
     _drop_mode_bits(installation.source, 0o022)
-    _drop_mode_bits(installation.environment, 0o077)
+    _drop_mode_bits(installation.environment, 0o7077)
 
 
 def _drop_mode_bits(top, mask):
@@ -577,7 +578,7 @@ def _drop_mode_bits(top, mask):
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or not info.st_mode & mask:
                     continue
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError):
                 continue
             try:
                 opened = os.fstat(fd)
