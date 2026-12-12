@@ -3191,8 +3191,8 @@ EOF
     # any payload, so judging on the region made `not-substring` fire on every
     # not-held frame and swallow the empty-box case underneath it. Chrome that
     # is ALWAYS present cannot discriminate anything; only the line the payload
-    # would occupy can. The full per-line record is still emitted, so a frame
-    # this rule reads wrongly is still recoverable from the trace.
+    # would occupy can. The trace retains the raw frame for an independent
+    # reading when this rule gets it wrong.
     if [ -z "$first" ]; then printf 'empty-box'
     elif [ "${#first}" -lt "$floor" ]; then printf 'below-floor'
     else printf 'not-substring'; fi

@@ -102,6 +102,9 @@ echo "== the hot path stores RAW frames, so the analysis really is offline =="
 # -- it more than doubled the very interval under investigation. The tick must
 # therefore write bytes and nothing else; if a tick file is ever anything but a
 # byte-identical copy of the frame, the cost has crept back onto the hot path.
+assert_eq "the first tick records its index and box" "$(printf '1\t%s' "$_PANE_BOX_DRAWN")" \
+    "$(head -1 "$TRACE_DIR/ticks.tsv")"
+assert_eq "the trace retains the probe for replay" "hello world payload" "$(cat "$TRACE_DIR/payload")"
 first_pane=$(cat "$TRACE_DIR/tick-1.pane" 2>/dev/null || printf 'MISSING')
 expected_pane=$(cat "$FIXTURES/input-clean-submit.txt")
 assert_eq "tick-1.pane is the frame verbatim, not a derived record" \
