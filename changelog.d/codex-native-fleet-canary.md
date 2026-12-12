@@ -1,1 +1,3 @@
-Add a two-bot Claude control fixture and runnable checks for installed equipment, staged input digests and a challenged assignment with independent MCP receipts.
+### Added — check a Claude fleet's installed equipment and assignment evidence
+
+Operators can compare two canary bots with an independent inventory and join a challenged assignment to native sessions and harmless service receipts. Unresolved permission checks are reported with the observed results and hold the trial.
