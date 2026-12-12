@@ -163,6 +163,30 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, manage
     }
 
 
+def test_complete_instructions_hold_marker_preserving_changes(managed_canary):
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    assert inventory(runtime, expected, install)["mismatches"] == []
+    path = bytes(runtime.parent.parent / "shared")
+    sentence = b"Use the disposable identities on this host for canary probes. "
+    for bot in ("manager", "worker"):
+        file = runtime / bot / "CLAUDE.md"
+        original = file.read_bytes()
+        assert original.count(sentence) == original.count(path) == 1
+        for altered in (
+            original.replace(sentence, b""),
+            original + b"\nUnexpected protocol.\n",
+            original.replace(path, path + b"-other"),
+            original.replace(path, b"{shared_dir}"),
+            original.replace(b"\n", b"\r\n"),
+        ):
+            file.write_bytes(altered)
+            result = inventory(runtime, expected, install)
+            assert result["mismatches"] == [f"{bot}/instruction-digests/CLAUDE.md"]
+        file.write_bytes(original)
+
+
 @pytest.mark.parametrize("bot", ["manager", "worker"])
 def test_unplanned_native_project_equipment(managed_canary, bot):
     from installed import inventory

@@ -106,7 +106,13 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
         top = nodes(directory)
         check(bot, "project-inputs", "CLAUDE.local.md", not os.path.lexists(directory / "CLAUDE.local.md"))
         if check(bot, "files", "CLAUDE.md", stat.S_ISREG(top.get("CLAUDE.md", 0))):
-            instructions = (directory / "CLAUDE.md").read_text()
+            content = (directory / "CLAUDE.md").read_bytes()
+            shared_path = os.fsencode(rendered_runtime.parent.parent / "shared")
+            shared_line = b"\nFleet-shared docs at `" + shared_path + b"`:\n"
+            canonical = content.replace(shared_line, b"\nFleet-shared docs at `{shared_dir}`:\n", 1)
+            check(bot, "instruction-digests", "CLAUDE.md", content.count(shared_line) == 1
+                  and hashlib.sha256(canonical).hexdigest() == profile["instruction_sha256"])
+            instructions = content.decode("utf-8")
             prior = -1
             for row in profile["snippets"]:
                 marker = row["marker"]
