@@ -413,14 +413,14 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       return { status: result.status, json: async () => result.data };
     }
     if (!valid(true)) throw new Error();
-    const actionPath = /^\/api\/owner\/actions\/(context|prepare|send|receipt)$/.exec(url);
+    const actionPath = /^\/api\/owner\/actions\/(context|prepare|send|receipt|mission-(?:read|preview|recompose|status))$/.exec(url);
     if (actionPath) {
       if (readOnly()) return { status: 403, json: async () => ({ state: 'denied' }) };
       if (options.method !== 'POST') throw new Error();
       actionRequests++;
       try {
         const result = await http(ref.endpoint_origin + '/api/owner/connected/actions/' + actionPath[1],
-          {method:'POST',body:JSON.parse(options.body),signal:options.signal,timeout:actionPath[1] === 'send' ? 45000 : 15000,limit:actionPath[1] === 'context' ? 2097152 : 32768});
+          {method:'POST',body:JSON.parse(options.body),signal:options.signal,timeout:['send','mission-recompose'].includes(actionPath[1]) ? 45000 : 15000,limit:actionPath[1] === 'context' ? 2097152 : 32768});
         return {status:result.status,json:async () => result.data};
       } finally { actionRequests--; scheduleContinuity(); }
     }

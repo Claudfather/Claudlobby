@@ -41,6 +41,9 @@ _FIELDS = {
     'setup-launch': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'setup-receipt': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'action-context': ('room',), 'action-send': ('request_id', 'kind', 'scope', 'target', 'submitted_at', 'body'),
+    'action-mission-read': ('room',), 'action-mission-preview': ('room', 'mission'),
+    'action-mission-recompose': ('room', 'mission', 'request_id', 'review'),
+    'action-mission-status': ('room', 'request_id'),
     'action-receipt': ('request_id', 'kind', 'scope', 'target', 'submitted_at'),
     'read-summary': (), 'read-overview': (), 'read-fleets': (), 'read-trust': (),
     'read-channel': ('fleet', 'limit'), 'read-tasks': ('fleet', 'cursor'),
@@ -49,6 +52,8 @@ _FIELDS = {
     'read-equipment': ('alias',), 'read-search': ('q', 'fleet', 'limit'),
     'read-grid': ('fleet', 'focus'), 'read-stream': ('cursor', 'once'),
 }
+# Structured action DTOs; every other operation, mission edits included, carries plain strings.
+_ACTION_DTO = frozenset({'action-context', 'action-send', 'action-receipt'})
 # The provider sign-in attempt lives in one process: its worker thread, PTY child,
 # URL and code hand-off are ProviderSignin instance state, and the retained record
 # admits one current attempt (another ID only after an ending it reports as
@@ -88,7 +93,7 @@ def operation_request(operation, payload, token, last_event_id):
             or re.fullmatch(r'0|[1-9][0-9]{0,15}', last_event_id) is None):
         raise ValueError('invalid owner stream cursor')
     for key, value in payload.items():
-        if operation.startswith('action-'):
+        if operation in _ACTION_DTO:
             continue  # Canonical action DTO validation remains in its policy handler.
         if not isinstance(value, str) or '\0' in value:
             raise ValueError('invalid owner input')
@@ -100,7 +105,7 @@ def operation_request(operation, payload, token, last_event_id):
             raise ValueError('invalid owner nonce')
         if key == 'assertion' and re.fullmatch(r'[\x20-\x7e]{1,8192}', value) is None:
             raise ValueError('invalid owner assertion')
-        if key == 'config_fingerprint' and re.fullmatch('[a-f0-9]{64}', value) is None:
+        if key in {'config_fingerprint', 'review'} and re.fullmatch('[a-f0-9]{64}', value) is None:
             raise ValueError('invalid owner fingerprint')
         if key == 'source_revision' and re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', value) is None:
             raise ValueError('invalid owner revision')
@@ -108,14 +113,17 @@ def operation_request(operation, payload, token, last_event_id):
             raise ValueError('invalid owner task')
         if key == 'bot' and re.fullmatch('[a-z][a-z0-9-]{0,39}', value) is None:
             raise ValueError('invalid owner bot')
-        if key == 'goal' and len(value) > 2000 or key == 'code' and not 1 <= len(value) <= 2305:
+        if (key == 'goal' and len(value) > 2000 or key == 'mission' and not 1 <= len(value) <= 2000
+                or key == 'code' and not 1 <= len(value) <= 2305):
             raise ValueError('invalid owner text')
+        if key == 'room' and not 1 <= len(value) <= 240:
+            raise ValueError('invalid room')
         if key == 'limit' or key == 'cursor' and operation == 'read-stream':
             if re.fullmatch(r'0|[1-9][0-9]{0,15}', value) is None:
                 raise ValueError('invalid owner decimal')
         if key == 'once' and value not in {'0', '1'}:
             raise ValueError('invalid stream mode')
-    if operation.startswith('action-'):
+    if operation in _ACTION_DTO:
         if operation == 'action-context':
             if not isinstance(payload['room'], str) or not 1 <= len(payload['room']) <= 240:
                 raise ValueError('invalid room')
@@ -373,6 +381,8 @@ async def run_operation(channel, app, operation, payload, token, last_event_id, 
     ``emit_end=False`` and emits it only after the application lifespan has also
     shut down successfully.
     """
+    from ..plane.owner_service import owner_api_operation
+
     scope, body = _scope(operation, payload, token, last_event_id, origin)
     ack = asyncio.Queue(maxsize=1)
     cancelled, stop = asyncio.Event(), asyncio.Event()
@@ -461,7 +471,8 @@ async def run_operation(channel, app, operation, payload, token, last_event_id, 
         # This single look completes before the control reader owns the channel.
         if not await asyncio.to_thread(_pending_cancel, channel, carrier):
             reader = asyncio.create_task(controls())
-            request = asyncio.create_task(app(scope, receive, send))
+            with owner_api_operation(operation):
+                request = asyncio.create_task(app(scope, receive, send))
             cancellation = asyncio.create_task(cancelled.wait())
             try:
                 done, _ = await asyncio.wait({request, cancellation},

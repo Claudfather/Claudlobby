@@ -1199,6 +1199,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     taskReturnScope,checkTaskReturnScope,
     ...(!entryRequested && {interactionContext:room => actionContext(room,'interactionContext'),
     nudgeContext:room => actionContext(room,'nudgeContext'),feedbackContext:room => actionContext(room,'feedbackContext'),
+    missionOperation:(room,request) => actionContext(room,'missionOperation',request),
     permissionContext:(room,task) => actionContext(room,'permissionContext',task),
     prepareAction:value => actionOperation('prepareAction',value),sendAction:value => actionOperation('sendAction',value),actionReceipt:value => actionOperation('actionReceipt',value)}),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }});
