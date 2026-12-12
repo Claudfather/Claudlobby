@@ -125,7 +125,7 @@ def _render(paths, prefix, base):
 
 def prepare(base, prefix, resources, placement):
     from .activation_identity import scan_registry, identity_bindings_from_registry
-    from .active_config import snapshot_from_plan, publish_current_config
+    from .active_config import snapshot_from_plan
     from .paths import Paths
     from .plane.db import db_path
     from .plane.ids import ensure_host_uid
@@ -150,7 +150,5 @@ def prepare(base, prefix, resources, placement):
     ensure_host_uid(root / "state")
     rows = scan_registry(rendered, package=selected)
     identities = identity_bindings_from_registry(rendered, rows, package=selected)
-    snapshot = snapshot_from_plan(rendered, installation, selected.source_revision,
-                                  identities=identities, supervision=placement)
-    publish_current_config(snapshot, installation=installation, expected_previous=None)
-    return snapshot
+    return snapshot_from_plan(rendered, installation, selected.source_revision,
+                              identities=identities, supervision=placement)

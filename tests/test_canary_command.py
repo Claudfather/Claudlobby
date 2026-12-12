@@ -79,6 +79,9 @@ def test_wrong_roster_retains_root_and_stops_nothing(private, monkeypatch):
     from claudlobby import active_config
 
     private.mark("b" * 64)
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    (state / "config.json").write_text("{}")
     native = canary.Native("Darwin", "gui/1", private.base, (private.base,))
     monkeypatch.setattr(canary.Native, "observe", lambda _: native)
     record = dict(fingerprint="b" * 64, supervision=native.placement(),
@@ -100,3 +103,39 @@ def test_error_before_enrollment_rolls_back_private_directory(private, monkeypat
         canary.up()
     assert not private.base.exists()
     assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_publication_interruption_requires_native_absence(private, monkeypatch, collision):
+    private.mark("b" * 64)
+    native = canary.Native("Darwin", "gui/1", private.base, (private.base,))
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    checked = []
+
+    def check(*args, **kwargs):
+        checked.append(kwargs["target"])
+        assert kwargs["socket_path"] is not None
+        if collision:
+            raise canary.CanaryError("occupied")
+
+    monkeypatch.setattr(canary, "assert_native_absent", check)
+    monkeypatch.setattr(canary.Canary, "command", lambda *_: pytest.fail("unexpected stop"))
+    if collision:
+        with pytest.raises(canary.CanaryError, match="occupied"):
+            canary._teardown(private, None)
+        assert private.marker.exists()
+    else:
+        canary._teardown(private, None)
+        assert len(checked) == 3 and not private.base.exists()
+
+
+def test_initial_marker_failure_removes_only_the_new_empty_directory(private, monkeypatch):
+    private.base.rmdir()
+
+    def refuse(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(canary.os, "fsync", refuse)
+    with pytest.raises(OSError, match="disk full"):
+        canary.up()
+    assert not private.base.exists()

@@ -124,16 +124,13 @@ def prime_recipient(cli, env, root):
 
 def samples(fixture):
     canary = Canary(fixture["id"])
-    if not canary.check() or any(fixture[key] != value for key, value in canary.describe().items()):
+    if canary.check() is None or any(fixture[key] != value for key, value in canary.describe().items()):
         raise RuntimeError("unverified canary output")
     root = canary.install.data_root
     fleet = fixture["fleet"]
     paths = Paths(root, package=get_resources(installation=canary.install), fleet_dir=root / "local" / fleet)
     directory = paths.bot_runtime("manager")
-    env = {"HOME": fixture["home"], "TMPDIR": fixture["tmpdir"], "PATH": os.environ["PATH"],
-           "LANG": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8", "PLANE_EMIT_DISABLED": "1"}
-    if sys.platform == "linux":
-        env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    env = {**canary.environment(), "PLANE_EMIT_DISABLED": "1"}
     context = {**env, **native_environment(paths), "BOT_DIR": str(directory),
                "BOT_ID": "manager", "BOT_NAME": "manager", "FLEET_NAME": fleet}
     settings = json.loads((directory / ".claude/settings.local.json").read_text())

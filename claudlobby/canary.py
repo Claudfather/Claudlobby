@@ -17,6 +17,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 
 from .canary_fixture import BOTS, FLEET, prepare
@@ -84,12 +85,30 @@ class Canary:
         return record["publication"]
 
     def mark(self, publication=None):
-        temporary = self.base / ".new"
-        with temporary.open("x") as f:
-            json.dump({"binding": self.binding(), "publication": publication}, f)
-            f.flush()
-            os.fsync(f.fileno())
-        temporary.replace(self.marker)
+        fd, name = tempfile.mkstemp(dir=self.base, prefix=".marker-")
+        temporary = Path(name)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump({"binding": self.binding(), "publication": publication}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            temporary.replace(self.marker)
+            directory = os.open(self.base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def environment(self):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.base / "home"),
+               "TMPDIR": str(self.base / "tmp"),
+               "LANG": "en_US.UTF-8" if os.uname().sysname == "Darwin" else "C.UTF-8",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        if os.uname().sysname == "Linux":
+            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+        return env
 
     def describe(self):
         return {"id": self.id, "root": str(self.install.data_root), "cli": str(self.install.cli),
@@ -113,7 +132,7 @@ class Canary:
         if self.install.cli.resolve() != self.install.cli:
             raise CanaryError("redirected canary launcher")
         result = subprocess.run([self.install.cli, "--root", self.install.data_root, "--json", *args],
-                                cwd=self.base, text=True, capture_output=True)
+                                cwd=self.base, env=self.environment(), text=True, capture_output=True)
         operation = " ".join(args[2:4] if args[0] == "--fleet" else args[:2])
         try:
             response = json.loads(result.stdout)
@@ -129,12 +148,7 @@ def _isolated(canary):
     # Scoped to this single CLI invocation. Never import an operator's env
     # tiers, Plane routing, plugin homes or selected fleet into the fixture.
     original = dict(os.environ)
-    values = canary.describe()
-    env = {"PATH": original["PATH"], "HOME": values["home"], "TMPDIR": values["tmpdir"],
-           "LANG": "en_US.UTF-8" if os.uname().sysname == "Darwin" else "C.UTF-8",
-           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    if os.uname().sysname == "Linux":
-        env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    env = canary.environment()  # Adapter and compositor also read the process environment.
     try:
         os.environ.clear()
         os.environ.update(env)
@@ -198,6 +212,7 @@ def _start(canary, adapter, native):
         if time.monotonic() >= deadline:
             raise CanaryError("canary recorder did not confirm its installation")
         time.sleep(0.2)
+    # Sequential starts keep the two cold-start observations independent.
     starts = {}
     for bot in BOTS:
         started = time.monotonic()
@@ -212,9 +227,14 @@ def _teardown(canary, adapter):
     from .active_config import _snapshot_path, read_current_config
 
     publication = canary.check()
-    if publication is None and _snapshot_path(canary.install.data_root).exists():
+    snapshot = _snapshot_path(canary.install.data_root)
+    if publication is None and (snapshot.exists() or snapshot.is_symlink()):
         raise CanaryError("published fixture has no matching canary fingerprint")
-    if publication is not None:
+    if publication is not None and not snapshot.exists() and not snapshot.is_symlink():
+        # Interrupted after recording intent but before the atomic publication.
+        # Without a snapshot, never stop or unlink anything in the native domain.
+        Native.observe(adapter).absent(canary, adapter, before=True)
+    elif publication is not None:
         native = Native.observe(adapter)
         current = read_current_config(canary.install.data_root, installation=canary.install)
         if (publication != current["fingerprint"]
@@ -244,10 +264,18 @@ def _teardown(canary, adapter):
 
 
 def up():
+    from .active_config import publish_current_config
+
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
     canary.base.mkdir(mode=0o700)
-    canary.mark()
+    try:
+        canary.mark()
+    except BaseException:
+        # Only the directory we just created, and only while still empty.
+        if not canary.marker.exists():
+            canary.base.rmdir()
+        raise
     with canary.locked(), _isolated(canary):
         adapter = Adapter(resources)
         try:
@@ -261,7 +289,8 @@ def up():
                 raise CanaryError("unit directory belongs to another user")
             snapshot = prepare(canary.base, canary.prefix, resources, native.placement())
             native.absent(canary, adapter, before=True)
-            canary.mark(snapshot["fingerprint"])
+            publish_current_config(snapshot, installation=canary.install, expected_previous=None,
+                                   before_replace=lambda: canary.mark(snapshot["fingerprint"]))
             starts = _start(canary, adapter, native)
             return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
         except BaseException as exc:
