@@ -149,7 +149,10 @@ After a disconnect, run `claudlobby request pending` from the original account.
 It prints a complete inspection command per unresolved send. Local recovery
 uses the original installation launcher. This list stores
 no body or delivery history. Inspecting the original never resends. The
-reference is retired after verified success reaches the output stream. For
+reference is retired after verified success reaches the output stream. A
+confirmed refusal for an unpublished bot clears only a new reference. During
+a Plane outage, retained recording and transport facts can still be available.
+Check the separate recording proof and receiver verdict before assuming delivery. For
 another distinct send to a recipient with an unresolved reference, provide
 a new explicit UUID. Avoid automatic retries on a missing reply.
 

@@ -255,9 +255,8 @@ def _exchange(target, command, params, expected):
     if len(payload) > INPUT_LIMIT:
         raise CommandFailure("invalid_argument", "operator request exceeds input limit")
     if command == "message.send":
-        # The receiving installation waits for independent receiver evidence.
-        from .application_messages import _RECEIPT_WAIT_S
-        status, raw = _ssh(target, payload, _RECEIPT_WAIT_S)
+        from .application_messages import OPERATOR_SEND_BUDGET_S
+        status, raw = _ssh(target, payload, OPERATOR_SEND_BUDGET_S)
     else:
         status, raw = _ssh(target, payload)
     if status == 2 and not raw:

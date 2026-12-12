@@ -11,14 +11,6 @@ from ..request_ids import canonical_request_id
 from ..operator_protocol import recipient_alias
 
 
-def local_cleanup(host_uid, message):
-    def cleanup():
-        item = pending.lookup("local", host_uid, message["fleet"], message["request_id"])
-        if item and (item.operator, item.recipient) == (message["sender"], message["recipient"]):
-            pending.complete(item)
-    return cleanup
-
-
 def check_id(args):
     if args.retry_uncertain:
         raise CommandFailure("invalid_argument", "inspect request show instead of retrying an operator send")
@@ -41,11 +33,17 @@ def prepare(args, *, host, binding, host_uid, operator, fleet, recipient, launch
                            launcher=launcher)
 
 
-def submit(pointer, deliver):
+def submit(pointer, deliver, *, replay_only=False):
     """Keep uncertainty recoverable, including a failed output flush."""
     try:
         output = deliver()
     except CommandFailure as failure:
+        if (not replay_only and failure.error.code == "not_found"
+                and failure.data.get("transport") == "not_attempted"
+                and all(failure.data.get(key) is None for key in
+                        ("message_id", "recording", "receipt_observation", "integrity_verdict"))):
+            raise CommandFailure("not_found", "bot is not in the published fleet", data=failure.data,
+                                 after_flush=lambda: pending.complete(pointer)) from failure
         raise CommandFailure(failure.error.code, str(failure), data=failure.data,
                              release_id=failure.release_id, hint=f"Inspect {pointer.command}") from failure
     return replace(output, lines=(*output.lines, f"Request {pointer.request_id}"),
@@ -74,6 +72,8 @@ def receive(root, params, identity):
 def _validated(data, binding, params, *, sending):
     keys = {"request_id", "fleet", "sender", "recipient", "message_id", "recording",
             "transport", "receipt_observation", "integrity_verdict", "code" if sending else "confirmed"}
+    if not sending:
+        keys.add("recording_proof")
     peer = recipient_alias(params["fleet"], params["to"]) if sending else params["recipient"]
     if (data.keys() != keys or data["sender"] != binding.operator
             or data["fleet"] != params["fleet"] or data["request_id"] != params["request_id"]
@@ -105,7 +105,7 @@ def remote(args):
         params = {"request_id": request_id, "fleet": fleet, "recipient": pointer.recipient if pointer else None}
         reply = remote_operation(host, "request.show", params, binding=binding)
         message = _validated(reply, binding, params, sending=False)
-        lines = ("{request_id}  {sender} -> {recipient}  recording={recording}  transport={transport}  "
+        lines = ("{request_id}  {sender} -> {recipient}  recording={recording}  proof={recording_proof}  transport={transport}  "
                  "receipt={receipt_observation}  integrity={integrity_verdict}".format(**message),)
         cleanup = (lambda: pending.complete(pointer)) if pointer and message["confirmed"] else None
         return CommandOutput({"host": host, "fleet": fleet, "message": message}, lines=lines,
@@ -137,4 +137,4 @@ def remote(args):
         return CommandOutput({"host": host, **data, "delivery": "received"},
                              lines=(f"{host}  {recipient}  delivery=received",))
 
-    return submit(pointer, deliver)
+    return submit(pointer, deliver, replay_only=replay_only)

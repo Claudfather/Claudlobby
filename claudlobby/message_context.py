@@ -90,6 +90,22 @@ def _transport(context: Context, bot_id: str) -> TransportDestination:
                                 spec.bot_dir.name, Path(spec.environment["TMUX_TMPDIR"]))
 
 
+def matches_retained_operator_route(destination, bindings, view):
+    """Check a same-fleet historical target without granting authority to act."""
+    route = view.route
+    fleet = destination.fleet
+    if (not isinstance(route, MessageRouteBinding) or route.caller_fleet_uid is not None
+            or route.peer_fleet_uid != bindings["fleet_uid"]
+            or route.manager_uid != bindings["manager_uid"]
+            or route.manager_alias != f"bot:{fleet.name}/{fleet.manager}"):
+        return False
+    bot = route.recipient_alias.split("/")[-1]
+    return (bot in fleet.bots and route.recipient_alias == f"bot:{fleet.name}/{bot}"
+            and bindings["bots"][bot] == view.recipient_uid
+            and route.peer_destination == _native_destination(_transport(destination, bot))
+            and route.manager_destination == _native_destination(_transport(destination, fleet.manager)))
+
+
 def _current_selection(paths):
     stamp = runtime_read_stamp(paths.root, package=paths.package)
     if stamp is None:

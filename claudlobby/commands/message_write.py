@@ -180,10 +180,17 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
             raise CommandFailure("conflict", "remote message requires an operator")
         pointer = None
         replay_only = args.replay_only if expected_identity is not None else False
-        if operator_send and expected_identity is None:
-            from ..operation_context import _local_operator_alias, _host_uid
+        if operator_send:
+            from ..active_config import resolve_active_context
             from ..message_context import _parts
             fleet, bot = _parts(args.to, selected.fleet.name)
+            peer = selected if fleet == selected.fleet.name else resolve_active_context(
+                root=selected.paths.root, fleet=fleet, package=selected.paths.package)
+            if bot not in peer.fleet.bots:
+                raise CommandFailure("not_found", "bot is not in the published fleet",
+                                     data={"transport": "not_attempted"})
+        if operator_send and expected_identity is None:
+            from ..operation_context import _local_operator_alias, _host_uid
             uid = _host_uid(selected.paths.root)
             pointer, replay_only = operator_messages.prepare(
                 args, host="local", binding=uid, host_uid=uid, operator=_local_operator_alias(),
@@ -252,7 +259,7 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
                     retry_uncertain=args.retry_uncertain, caller_context=human_ctx,
                     require_durable_request=operator_send, replay_only=replay_only)
 
-            return operator_messages.submit(pointer, deliver) if pointer else deliver()
+            return operator_messages.submit(pointer, deliver, replay_only=replay_only) if pointer else deliver()
     except CommandFailure:
         raise
     except ReportPayloadError as exc:

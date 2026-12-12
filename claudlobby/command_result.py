@@ -118,8 +118,10 @@ class CommandFailure(Exception):
     def __init__(self, code: str, message: str, *,
                  hint: str | ReferenceHint | PrefixHint | None = None,
                  retryable: bool = False, data: dict | None = None,
-                 release_id: str | None = None, partial_lines: tuple[str, ...] = ()):
+                 release_id: str | None = None, partial_lines: tuple[str, ...] = (),
+                 after_flush: Callable[[], None] | None = None):
         self.partial_lines = partial_lines
+        self.after_flush = after_flush
         if code not in _EXITS:
             raise ValueError("unknown public error code")
         self.error = CommandError(code, message, retryable, hint)
@@ -194,6 +196,7 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
         result = CommandResult(True, command, request_id, output.release_id, output.data, None)
     except CommandFailure as exc:
         lines = exc.partial_lines
+        after_flush = exc.after_flush
         result = CommandResult(False, command, request_id, exc.release_id, exc.data, exc.error)
     except (ImportError, OSError) as exc:
         component = "application dependencies" if isinstance(exc, ImportError) else "host data access"
@@ -210,8 +213,10 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
         # Interactive confirmation can allocate an ID during the operation.
         result = replace(result, request_id=request_id())
     status = emit(result, json_output=json_output, lines=lines)
-    if status == 0 and after_flush is not None:
+    if after_flush is not None:
         sys.stdout.flush()
+        if status != 0 and not json_output:
+            sys.stderr.flush()
         try:
             after_flush()
         except (OSError, CommandFailure):

@@ -29,7 +29,7 @@ def _lines(view) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def _operator_message(destination, view, identity, recipient):
+def _operator_message(destination, view, identity, recipient, bindings):
     """An OS actor can inspect their own sends without creating an identity."""
     from ..message_context import MessageContextError, resolve_message_route
     from ..message_observation import MessageScopeMismatch, observe_message
@@ -48,7 +48,19 @@ def _operator_message(destination, view, identity, recipient):
                                              or identity["operator"] != alias
                                              or view.route.peer_fleet_uid != view.fleet_uid)):
             raise MessageScopeMismatch
-        ctx = bind_task_context(destination, operator_alias=alias)
+        from ..operation_context import OperationContextUnavailableError, _host_uid
+        try:
+            ctx = bind_task_context(destination, operator_alias=alias)
+        except OperationContextUnavailableError:
+            # No registry means no current actor UID proof. Only project the
+            # retained facts after checking the OS alias and published targets.
+            from ..message_context import matches_retained_operator_route
+            from ..message_observation import MessageObservation, unavailable_proof
+            if (_host_uid(destination.paths.root) != view.host_uid
+                    or not matches_retained_operator_route(destination, bindings, view)):
+                raise MessageScopeMismatch
+            proof = unavailable_proof(destination.paths.root, view)
+            return MessageObservation(view, proof).summary(destination.fleet.name)
         route = resolve_message_route(peer.removeprefix("bot:"), root=ctx.root,
                                       fleet=destination.fleet.name, package=destination.paths.package,
                                       caller_context=ctx)
@@ -117,7 +129,13 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
         if view.host_uid != bindings["host_uid"] or view.fleet_uid != bindings["fleet_uid"]:
             raise CommandFailure("conflict", "retained request belongs to another active host or fleet",
                                  release_id=release_id)
-        message = _operator_message(destination, view, identity, recipient)
+        pointer = None
+        if identity is None and view.operation == "message.send" and _origin is None:
+            from ..operation_context import is_generated_caller
+            if not is_generated_caller():
+                from ..pending_requests import lookup
+                pointer = lookup("local", view.host_uid, destination.fleet.name, view.request_id)
+        message = _operator_message(destination, view, identity, recipient, bindings)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active request selection changed during read")
         if identity is not None:
@@ -128,12 +146,13 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
             data["message"] = message
             # Native paths from the frozen route stay private.
             data["request"].pop("route", None)
-            lines += ("{sender} -> {recipient}  recording={recording}  transport={transport}  "
+            lines += ("{sender} -> {recipient}  recording={recording}  proof={recording_proof}  transport={transport}  "
                       "receipt={receipt_observation}  integrity={integrity_verdict}".format(**message),)
-            if message["confirmed"]:
-                from .operator_messages import local_cleanup
+            if (message["confirmed"] and pointer and pointer.operator == message["sender"]
+                    and pointer.recipient == message["recipient"]):
+                from ..pending_requests import complete
                 return CommandOutput(data, release_id=release_id, lines=lines,
-                                     after_flush=local_cleanup(view.host_uid, message))
+                                     after_flush=lambda: complete(pointer))
         return CommandOutput(data, release_id=release_id, lines=lines)
     except CommandFailure:
         raise

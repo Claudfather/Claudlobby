@@ -168,7 +168,7 @@ def test_operator_recovers_only_the_bound_message(active, monkeypatch, capsys, r
     assert summary == local["message"] == remote_show(root, "example", request_id, identity)
     assert summary == {
         "fleet": "example", "request_id": request_id, "message_id": sent["data"]["message_id"],
-        "sender": actor, "recipient": peer, "recording": "committed", "transport": "submitted",
+        "sender": actor, "recipient": peer, "recording": "committed", "recording_proof": "committed", "transport": "submitted",
         "receipt_observation": "received" if received else "no_history",
         "integrity_verdict": "delivered" if received else "unconfirmed", "confirmed": received,
     }
@@ -210,4 +210,17 @@ def test_operator_recovers_only_the_bound_message(active, monkeypatch, capsys, r
     assert remote_show(root, "example", request_id, identity) == {
         **summary, "receipt_observation": "unavailable", "integrity_verdict": "unknown",
         "confirmed": False}
+    with monkeypatch.context() as offline:
+        from claudlobby import operation_context, request_queries
+
+        def no_plane(*args, **kwargs):
+            raise sqlite3.OperationalError("offline")
+
+        offline.setattr(operation_context, "connect_ro", no_plane)
+        offline.setattr(request_queries, "connect_ro", no_plane)
+        retained = remote_show(root, "example", request_id, identity, recipient=peer)
+        assert retained == {**summary, "recording_proof": "unknown", "receipt_observation": "unavailable",
+                            "integrity_verdict": "unknown", "confirmed": False}
+        with pytest.raises(CommandFailure):
+            remote_show(root, "example", request_id, identity, recipient="bot:example/manager")
     assert len(calls) == 1 and _counts(root) == before

@@ -28,6 +28,7 @@ class MessageObservation:
             "request_id": request.request_id, "fleet": fleet, "message_id": request.message_id,
             "sender": request.route.caller_alias, "recipient": request.route.recipient_alias,
             "recording": stage.recorded_status if stage else "unknown",
+            "recording_proof": stage.proof.status if stage and stage.proof else "unknown",
             "transport": attempt.transport.status if attempt and attempt.transport else "unknown",
             "receipt_observation": proof.receipt_observation,
             "integrity_verdict": proof.integrity_verdict,
@@ -51,12 +52,7 @@ def observe_message(ctx: TaskOperationContext, retained: RequestView, recipient:
     except (MessageNotFoundError, MessageUnavailableError):
         # Native effects can outlive communication recording. Keep the original
         # request and its known transmission history even without receiver proof.
-        observed = ReceiptObservation(
-            message_id=retained.message_id, root=str(ctx.root), sender=None,
-            destination=None, receipt_observation="unavailable",
-            integrity_verdict="unknown", exit_code=MessageUnavailableError.exit_code,
-            code=MessageUnavailableError.code,
-            reason="Receiver proof unavailable; retained request does not prove delivery")
+        observed = unavailable_proof(ctx.root, retained)
     if (observed.message_id != retained.message_id
             or observed.sender is not None and (observed.sender.uid != ctx.caller.uid
                                                 or observed.sender.alias != ctx.caller.alias)
@@ -65,3 +61,12 @@ def observe_message(ctx: TaskOperationContext, retained: RequestView, recipient:
                                                      or observed.destination.fleet_uid != peer_fleet_uid)):
         raise MessageScopeMismatch
     return MessageObservation(retained, observed)
+
+
+def unavailable_proof(root, retained):
+    return ReceiptObservation(
+        message_id=retained.message_id, root=str(root), sender=None,
+        destination=None, receipt_observation="unavailable",
+        integrity_verdict="unknown", exit_code=MessageUnavailableError.exit_code,
+        code=MessageUnavailableError.code,
+        reason="Receiver proof unavailable; retained request does not prove delivery")

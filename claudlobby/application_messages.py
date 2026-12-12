@@ -13,6 +13,9 @@ from .application_result import ApplicationOutcome
 from .command_result import CommandFailure
 
 _RECEIPT_WAIT_S = 10
+# Allow the box read (5s), compaction (60s), native send (30s), receipt,
+# two repair attempts (15s + 12s each) and recording overhead on the host.
+OPERATOR_SEND_BUDGET_S = 5 + 60 + 30 + _RECEIPT_WAIT_S + 2 * (15 + 12) + 20
 
 
 def _data(route, outcome, *, parent_message_id=None) -> dict:

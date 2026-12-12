@@ -274,3 +274,65 @@ def test_generated_request_read_does_not_consult_account_pointers(active, monkey
     monkeypatch.setattr(pending_requests, "check_local_identity", lambda *a: pytest.fail("private account"))
     _run(capsys, ["--root", str(root), "--host", "local", "--fleet", "example",
                   "request", "show", str(uuid4())], 3)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_unknown_recipient_does_not_leave_a_new_pending_send(machines, capsys, remote):
+    root, _, sent = machines
+    args = _send(root, remote, str(uuid4()))
+    args[args.index("--to") + 1] = "unpublished"
+    assert _run(capsys, args, 3)["data"]["transport"] == "not_attempted"
+    assert not sent and not pending_requests._all()
+
+
+def test_preflight_refusal_does_not_retire_an_older_unknown_send(machines, capsys, monkeypatch):
+    root, _, sent = machines
+    args = _send(root, True, str(uuid4()))
+    args[args.index("--to") + 1] = "unpublished"
+    with monkeypatch.context() as patch:
+        patch.setattr(remote_operator, "_ssh", lambda *args: (255, b""))
+        _run(capsys, args, 5)
+    original, = pending_requests._all()
+    _run(capsys, args, 3)
+    assert pending_requests._all() == [original] and not sent
+
+
+def test_send_allows_compaction_native_and_repair_time(machines, capsys, monkeypatch):
+    root, _, sent = machines
+    exchange = remote_operator._ssh
+
+    def staged(target, payload, extra_wait=0):
+        # A healthy destination may need every stage before it confirms.
+        for seconds in (5, 60, 30, 10, 15, 12, 15, 12):
+            extra_wait -= seconds
+            if extra_wait < 0:
+                raise TimeoutError
+        return exchange(target, payload)
+
+    monkeypatch.setattr(remote_operator, "_ssh", staged)
+    assert _run(capsys, _send(root, True, str(uuid4())))["data"]["delivery"] == "received"
+    assert len(sent) == 1
+
+
+def test_recovery_cannot_retire_a_replaced_pointer(machines, active, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from claudlobby.commands import request_read
+
+    root, _, sent = machines
+    request_id = str(uuid4())
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.stdout, "flush", lambda: (_ for _ in ()).throw(BrokenPipeError()))
+        with pytest.raises(BrokenPipeError):
+            main(_send(root, False, request_id))
+    capsys.readouterr()
+    original, = pending_requests._all()
+    result = request_read.dispatch(SimpleNamespace(
+        root=root, fleet="example", request_id=request_id, seed=False, operator_host="local"))
+    assert result.data["message"]["confirmed"]
+    assert pending_requests.complete(original)
+    fields = asdict(original)
+    fields.pop("created_at")
+    replacement, replay = pending_requests.reserve(**fields, implicit=False)
+    assert not replay and replacement != original
+    result.after_flush()
+    assert pending_requests._all() == [replacement] and len(sent) == 1
