@@ -323,6 +323,28 @@ with socket.socket() as allowed, socket.socket() as denied:
     assert not legacy_marker.exists()
 
     connected = render("--page", page, "--", node, client.name, denied)
+    if connected.returncode == EX_REFUSED and "No usable sandbox!" in connected.stderr:
+        # Distinguish an independently unusable host sandbox from a regression in
+        # the managed launcher. Run stock Chromium in a separate offline namespace,
+        # with its own profile and the keeper's no-new-privileges condition.
+        control = ["setpriv", "--no-new-privs", bwrap, "--die-with-parent", "--unshare-user",
+                   "--unshare-net", "--unshare-pid", "--new-session", "--clearenv",
+                   "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/dev/shm", "--tmpfs", "/tmp",
+                   "--dir", "/tmp/home", "--chdir", "/tmp", "--setenv", "HOME", "/tmp/home",
+                   "--setenv", "PATH", "/usr/bin:/bin"]
+        for path in ("/usr", "/bin", "/lib", "/lib64", "/opt/google/chrome", "/etc/fonts",
+                     "/etc/chromium", "/etc/chromium.d"):
+            control.extend(["--ro-bind-try", path, path])
+        control.extend(["--", "/usr/bin/chromium", "--headless", "--dump-dom",
+                        "--user-data-dir=/tmp/profile", "about:blank"])
+        baseline = subprocess.run(control, env=rs.env, capture_output=True, text=True, timeout=30)
+        assert baseline.returncode != 0 and "No usable sandbox!" in baseline.stderr, (
+            f"standalone Chromium did not confirm the same restriction: {baseline.stderr}")
+        record = _record(rs)
+        assert (record["state"], record["ended"], record["exit"]) == ("released", "not-started", EX_REFUSED)
+        assert record["stop"]["line"] == "reach"
+        assert page_server.seen == [] and denied_server.seen == []
+        pytest.skip("stock Chromium cannot sandbox here; the wrapper's pre-start refusal was verified")
     assert connected.returncode == 0, connected.stderr
     assert "/declared" in page_server.seen
     assert denied_server.seen == []
