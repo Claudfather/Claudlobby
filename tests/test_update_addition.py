@@ -206,9 +206,20 @@ def _torn_checkout(store, **kwargs):
 
 
 _real_render = updater.prepare_candidate_render
+_real_git = updater._git
 
 
-@pytest.mark.parametrize("step", ["recorded", "temporary", "file", "render", "torn checkout"])
+def _adding_dies(installation, *args, **kwargs):
+    """A hard stop during `git worktree add`: Git leaves the checkout locked "initializing", which a
+    single `--force` does not remove."""
+    result = _real_git(installation, *args, **kwargs)
+    if args[:2] == ("worktree", "add"):
+        _real_git(installation, "worktree", "lock", "--reason", "initializing", args[3])
+        _interrupt()
+    return result
+
+
+@pytest.mark.parametrize("step", ["recorded", "temporary", "file", "render", "torn checkout", "locked checkout"])
 def test_a_start_stopped_before_its_consent_is_frozen_is_cleared_by_the_next_entry(tmp_path, monkeypatch, step):
     """A start stopped at any point before it finalizes leaves an unfinalized addition, which nothing
     consented to: a plain `continue` clears it and finds nothing to do, and updates and starts go on."""
@@ -219,6 +230,11 @@ def test_a_start_stopped_before_its_consent_is_frozen_is_cleared_by_the_next_ent
         record = _stopped(case, monkeypatch, "_write_team_file", instead=_torn_temporary)
     elif step == "torn checkout":
         record = _stopped(case, monkeypatch, "prepare_candidate_render", instead=_torn_checkout)
+    elif step == "locked checkout":
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_git", _adding_dies)
+            record = _stopped(case, monkeypatch)
+        assert (Path(record["candidate_source"]) / ".git").exists()
     else:
         record = _stopped(case, monkeypatch, {"file": "_write_team_file", "render": "prepare_candidate_render"}[step])
     assert updater.unfinalized_addition(record) and len(case.dispatches) == 1

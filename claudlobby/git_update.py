@@ -1753,13 +1753,14 @@ def _clear_team_file(path, digest, request_id):
 
 def _discard_candidate_checkout(store, record):
     """An unfinalized addition's own checkout, which nothing consented to: removed by force, since a
-    hard stop may have left it part made. One Git cannot remove stays under this request id, which
-    nothing reuses."""
+    hard stop may have left it part made. A stop during ``git worktree add`` leaves it locked
+    ("initializing"), which only a doubled ``--force`` removes. One Git cannot remove stays under this
+    request id, which nothing reuses."""
     source = _plain(store.work / ("candidate-" + record["request_id"]))
     if record["candidate_source"] != str(source):
         raise UpdateError("candidate cleanup ownership differs; files retained")
     if source.exists():
-        _git(store.installation, "worktree", "remove", "--force", str(source), check=False)
+        _git(store.installation, "worktree", "remove", "--force", "--force", str(source), check=False)
 
 
 def clear_unfinalized_addition(store, *, admitted=False):
