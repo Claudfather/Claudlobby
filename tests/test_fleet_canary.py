@@ -305,7 +305,7 @@ def test_assignment_checks_the_independently_staged_profile(tmp_path):
     snippet = deployed / "library/expertise/canary.md"
     snippet.write_bytes(snippet.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="differs from the staged profile"):
-        current(install, root, "a" * 40, "b" * 64, {}, approved["sha256"])
+        current(install, root, "a" * 40, "b" * 64, {}, approved["sha256"], "9" * 64)
     shutil.copy2(stage / "library/expertise/canary.md", snippet)
     tool = deployed / "backend.py"
     tool.chmod(tool.stat().st_mode ^ stat.S_IXUSR)
