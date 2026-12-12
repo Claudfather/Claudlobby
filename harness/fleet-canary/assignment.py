@@ -113,6 +113,7 @@ source, root, revision = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, str(source))
 sys.path.insert(1, sys.argv[4])
 from assignment import published_profile
+from provider_image import provider_sha256
 import claudlobby
 if Path(claudlobby.__file__).resolve() != source / "claudlobby/__init__.py":
     raise ValueError("unexpected installation package")
@@ -138,7 +139,12 @@ for name in ("manager", "worker"):
     if receipt["pending"] or receipt["process"] != evidence["process"] or (
             "provider_start" in receipt and receipt["provider_start"] != evidence["process_start"]):
         raise ValueError("native process changed")
-    live[name] = {key: evidence[key] for key in ("process", "process_start")}
+    identity = {key: evidence[key] for key in ("process", "process_start")}
+    digest = provider_sha256(int(evidence["process"].split(":")[1]))
+    after = observe(adapter, directory, "org.example.claudlobby-canary." + name, receipt["tmpdir"], process_start=True)
+    if any(after[k] != value for k, value in identity.items()):
+        raise ValueError("provider generation changed during measurement")
+    live[name] = {**identity, "provider_sha256": digest}
 print(json.dumps({"sessions": live, "publication": publication}))
 """
 
@@ -194,7 +200,7 @@ def check_dedicated_account(bot, account, settings):
                 "provider account settings differ from the canary profile")
 
 
-def current(install, root, revision, fingerprint, expected, profile_sha256):
+def current(install, root, revision, fingerprint, expected, profile_sha256, provider_sha256):
     require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision) and re.fullmatch("[0-9a-f]{64}", fingerprint),
             "full Git revision and committed fingerprint required")
     for path in (install, root):
@@ -232,7 +238,8 @@ def current(install, root, revision, fingerprint, expected, profile_sha256):
         receipt = session_binding(bots / name)
         check_dedicated_account(bots / name, Path(receipt["account"]), expected["account_settings"])
         require(receipt["process"] == live[name]["process"], name + " native process changed during observation")
-        sessions[name] = dict(receipt, process_start=live[name]["process_start"])
+        require(live[name]["provider_sha256"] == provider_sha256, name + " provider differs from the staged binary")
+        sessions[name] = dict(receipt, process_start=live[name]["process_start"], provider_sha256=provider_sha256)
     checked = inventory(bots, expected, install)
     require(not checked["mismatches"], "installed canary inventory differs")
     return cli, bots, sessions, observed["publication"]
@@ -416,7 +423,7 @@ def observe(cli, bots, sessions, args):
     summary, proof = read_assignment(cli, args)
     result = worker_evidence(bots / "worker", args.backend_state, args.challenge, summary, bound | proof, args.expected["bots"])
     _, _, final_sessions, final_publication = current(args.installation, args.root, args.revision, args.fingerprint,
-                                                      args.expected, args.profile_sha256)
+                                                      args.expected, args.profile_sha256, args.provider_sha256)
     require(final_publication == bound["publication"], "update request or render changed during observation")
     require(bound == retained_trial(final_sessions, args, final=True), "trial changed during observation")
     result.update({key: proof[key] for key in ("task_id", "assignment_id", "message_id", "report_message_id", "event_ids")})
@@ -431,6 +438,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--fingerprint", required=True)
     parser.add_argument("--profile-sha256", required=True, help="digest from staged_inputs.py profile")
+    parser.add_argument("--provider-sha256", required=True, help="SHA-256 of the staged native Claude executable")
     parser.add_argument("--challenge", required=True)
     parser.add_argument("--assignment")
     parser.add_argument("--backend-state", type=Path)
@@ -440,9 +448,10 @@ def main():
     try:
         require(re.fullmatch("[a-f0-9]{32}", args.challenge), "invalid challenge")
         require(re.fullmatch("[a-f0-9]{64}", args.profile_sha256), "full staged profile SHA-256 required")
+        require(re.fullmatch("[a-f0-9]{64}", args.provider_sha256), "full staged provider SHA-256 required")
         args.expected, args.inventory_sha256 = read_expected()
         cli, bots, sessions, args.publication = current(args.installation, args.root, args.revision, args.fingerprint,
-                                                        args.expected, args.profile_sha256)
+                                                        args.expected, args.profile_sha256, args.provider_sha256)
         if args.action == "begin":
             result = begin(cli, sessions, args)
         elif args.action == "delivery-prompt":
@@ -450,7 +459,8 @@ def main():
         else:
             result = observe(cli, bots, sessions, args)
             result.update(revision=args.revision, committed_fingerprint=args.fingerprint,
-                          authored_profile_sha256=args.profile_sha256, inventory_sha256=args.inventory_sha256,
+                          provider_sha256=args.provider_sha256, authored_profile_sha256=args.profile_sha256,
+                          inventory_sha256=args.inventory_sha256,
                           render_fingerprint=args.publication["render_fingerprint"],
                           update_request_sha256=hashlib.sha256(args.publication["request_id"].encode()).hexdigest(),
                           challenge_sha256=hashlib.sha256(args.challenge.encode()).hexdigest())

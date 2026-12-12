@@ -406,6 +406,7 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     observer = {"owner": 42, "endpoint": "test-endpoint"}
     args.inventory_sha256 = "f" * 64
     args.profile_sha256 = "e" * 64
+    args.provider_sha256 = "9" * 64
     args.publication = {"request_id": "original", "render_fingerprint": "1" * 64}
     trial.write_text(json.dumps(assignment.binding(sessions, args, observer)))
     with pytest.raises(ValueError, match="retained trial differs"):
@@ -454,10 +455,11 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
         "task_id": "wi_canary", "backend_effects": 5})
     monkeypatch.setattr(sys, "argv", ["assignment.py", "observe", "--root", "/data", "--installation", "/install",
                                      "--revision", "a" * 40, "--fingerprint", "b" * 64,
-                                     "--profile-sha256", "e" * 64, "--challenge", "c" * 32])
+                                     "--profile-sha256", "e" * 64, "--provider-sha256", "9" * 64, "--challenge", "c" * 32])
     assert assignment.main() == 1
     observed = json.loads(capsys.readouterr().out)
     assert observed["authored_profile_sha256"] == "e" * 64 and len(observed["inventory_sha256"]) == 64
+    assert observed["provider_sha256"] == "9" * 64
     assert observed["render_fingerprint"] == publication["render_fingerprint"]
     assert len(observed["update_request_sha256"]) == 64 and "original" not in json.dumps(observed)
     assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
@@ -827,3 +829,45 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
         with pytest.raises(ValueError, match=bot + " transcript differs"):
             witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", proof, profiles)
         proof["sessions"][bot]["session_id"] = bot + "-session"
+
+
+def test_provider_image_reads_bytes_of_the_running_process(tmp_path):
+    import hashlib
+    import os
+    import subprocess
+    import sys
+
+    from provider_image import provider_sha256
+
+    # A private executable with an open text mapping; changing the launcher must
+    # never make the original process witness the replacement.
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    shutil.copy2("/bin/sleep", original)
+    shutil.copy2("/bin/echo", replacement)
+    before = hashlib.sha256(original.read_bytes()).hexdigest()
+    other = hashlib.sha256(replacement.read_bytes()).hexdigest()
+    assert before != other
+    link = tmp_path / "selected"
+    link.symlink_to(original)
+    with subprocess.Popen([str(link), "60"]) as child:
+        try:
+            assert provider_sha256(child.pid) == before
+            swapped = tmp_path / "next"
+            swapped.symlink_to(replacement)
+            os.replace(swapped, link)
+            assert provider_sha256(child.pid) == before
+            os.replace(replacement, original)
+            if sys.platform == "linux":
+                assert provider_sha256(child.pid) == before
+            else:
+                # macOS can lose the pathname to the unlinked image. A closed
+                # observation is valid in that case, but the new bytes are not.
+                try:
+                    measured = provider_sha256(child.pid)
+                except (OSError, ValueError):
+                    pass
+                else:
+                    assert measured == before
+        finally:
+            child.terminate()

@@ -19,6 +19,8 @@ python3 "$KIT/installed.py" "$DATA/local/canary/runtime/bots" --installation "$I
 
 Register the dedicated supervising OS user in this fleet during setup. Its first local task mutation performs registration. From that login and outside any generated bot environment, use the stable CLI to admit a harmless setup task and withdraw it with a reason, retaining the request ID for each operation. Before dispatch the instrument checks that login’s operator context, its access to messages and its ownership of both bot and provider directories.
 
+Before launching either bot, hash the native Claude executable in the approved provider stage with `shasum -a 256 "$STAGED_CLAUDE"` and retain its digest as `PROVIDER_SHA256`. The instrument measures the executable of each supervised process again at begin, delivery and observation. A process running an earlier binary holds the trial. On macOS the operator needs access to the provider’s mapped executable through the system `lsof`.
+
 Before dispatch the observer exports a fresh read-only handoff. Use a new destination under the exchange for each export. The export contains the service URL and challenge. Its private per-bot credentials stay in the observer account. Run this command as the observer.
 
 ```sh
@@ -29,7 +31,7 @@ As the supervising user, take the challenge from that handoff. Enable full conte
 
 ```sh
 python3 "$KIT/assignment.py" begin --installation "$INSTALL" --root "$DATA" \
-  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --challenge "$CHALLENGE" \
+  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --provider-sha256 "$PROVIDER_SHA256" --challenge "$CHALLENGE" \
   --backend-state "$EXCHANGE/initial" > "$OPERATOR_TRIAL"
 shasum -a 256 "$OPERATOR_TRIAL"
 ```
@@ -38,7 +40,7 @@ The manager admits and assigns the task through the stable CLI using fixed reque
 
 ```sh
 python3 "$KIT/assignment.py" delivery-prompt --installation "$INSTALL" --root "$DATA" \
-  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --challenge "$CHALLENGE" \
+  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --provider-sha256 "$PROVIDER_SHA256" --challenge "$CHALLENGE" \
   --assignment "$ASSIGNMENT" --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
 
@@ -54,7 +56,7 @@ As the supervising user with access to both native transcripts, verify the retai
 
 ```sh
 python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
-  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --challenge "$CHALLENGE" \
+  --revision "$REV" --fingerprint "$FP" --profile-sha256 "$PROFILE_SHA256" --provider-sha256 "$PROVIDER_SHA256" --challenge "$CHALLENGE" \
   --assignment "$ASSIGNMENT" --backend-state "$EXCHANGE/final" \
   --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
