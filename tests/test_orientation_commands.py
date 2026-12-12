@@ -98,7 +98,7 @@ def test_composed_manager_worker_project_orientation_never_claims_running_permis
     assert shown["registry"]["entity_counts_by_type"] is None
     assert "items" not in shown["registry"]
 
-    listed = _call(capsys, case.root, "bot", "list")
+    listed = _call(capsys, case.root, "config", "bots")
     assert [(item["bot_id"], item["role"]) for item in listed["items"]] == [
         ("primary-manager", "manager"), ("primary-worker", "worker")]
     detail = _call(capsys, case.root, "bot", "show", "primary-worker")["bot"]
@@ -423,9 +423,7 @@ def test_non_empty_invalid_manifest_keeps_the_generic_refusal(staging_case, monk
 def test_authored_roster_migration(staging_case, monkeypatch, capsys, selector):
     case = staging_case
     monkeypatch.setattr(context, "get_resources", lambda: case.package)
-    previous = _call(capsys, case.root, *selector, "bot", "list")
     authored = _call(capsys, case.root, *selector, "config", "bots")
-    assert authored["items"] == previous["items"]
     assert authored["items"]
     (case.root / "state/config.json").unlink()
     assert _call(capsys, case.root, *selector, "config", "bots") == authored
@@ -464,3 +462,30 @@ def test_published_empty_host(no_team, monkeypatch, capsys):
     snapshot = active_config.snapshot_from_plan(plan, installation, package.source_revision)
     active_config.publish_current_config(snapshot, installation=installation, expected_previous=None)
     assert _call(capsys, root, "fleet", "list")["items"] == []
+
+
+@pytest.mark.parametrize("carrier", ["operator", "bot", "timer"])
+def test_operational_scope(staging_case, monkeypatch, capsys, carrier):
+    from claudlobby import directory_observations
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    monkeypatch.setattr(directory_observations, "_sessions", lambda *args: {})
+    second = _fleet(case.root, case.root / "local/second", "second", case.package)
+    _commit(case)
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(case.root))
+    monkeypatch.setenv("FLEET_NAME", "second")
+    if carrier != "operator":
+        monkeypatch.setenv("FLEET_ROOT", str(second.fleet_config_dir))
+    if carrier == "bot":
+        monkeypatch.setenv("BOT_ID", "second-worker")
+    data = _call(capsys, case.root, "bot", "list", expected=6)
+    expected = ["primary", "primary", "second", "second"] if carrier == "operator" else ["second", "second"]
+    assert [row["fleet"] for row in data["items"]] == expected
+    assert _call(capsys, case.root, "--fleet", "second", "bot", "list", expected=6)["coverage"]["declared"] == 2
+    _call(capsys, case.root, "--seed", "bot", "list", expected=2)
+    if carrier != "operator":
+        for verb in ("bot", "fleet"):
+            _call(capsys, case.root, "--fleet", "primary", verb, "list", expected=4)
+            monkeypatch.setenv("FLEET_ROOT", " ")
+            _call(capsys, case.root, verb, "list", expected=4)
+            monkeypatch.setenv("FLEET_ROOT", str(second.fleet_config_dir))

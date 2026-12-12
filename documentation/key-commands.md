@@ -9,12 +9,20 @@ The command list moved from the root `CLAUDE.md` ("Key Commands"), which keeps t
 | Which fleets are deployed here? | `claudlobby fleet list` |
 | Which bots are declared in a fleet? | `claudlobby --fleet F config bots` |
 | Which bots will the seed provide? | `claudlobby --seed config bots` |
+| Which sessions are ready, absent or unknown? | `claudlobby bot list` |
+| Which sessions are ready in one fleet? | `claudlobby --fleet F bot list --running` |
 
-Move authored roster scripts from `--fleet F bot list` to `--fleet F config bots`
-now. Both still return the same authored items in this release. A later breaking
-release changes `bot list` to show operational sessions. Check external scripts
-and grants before upgrading. Fleet inventory reads the published configuration,
-so pending edits and other manifests in the vault do not affect it.
+**Breaking change.** Move scripts reading authored rosters from `--fleet F bot list`
+to `--fleet F config bots`. Check grants and external scripts before upgrading.
+Require `data.directory_version == 1` for operational consumers using `--json`.
+The published snapshot excludes pending edits and unrelated vault manifests.
+
+Operators see all published fleets even with a default fleet in the environment.
+Use an explicit `--fleet` to narrow the list. Generated callers stay in their own
+fleet. A ready session does not prove message delivery. Activity comes from the
+latest heartbeat. When a session cannot be observed, exit 6 preserves available
+rows and reports the unknown count, even when `--running` hides those rows.
+Coverage always counts the whole selected roster.
 
 ## Command reference
 

@@ -116,7 +116,8 @@ class CommandFailure(Exception):
     def __init__(self, code: str, message: str, *,
                  hint: str | ReferenceHint | PrefixHint | None = None,
                  retryable: bool = False, data: dict | None = None,
-                 release_id: str | None = None):
+                 release_id: str | None = None, partial_lines: tuple[str, ...] = ()):
+        self.partial_lines = partial_lines
         if code not in _EXITS:
             raise ValueError("unknown public error code")
         self.error = CommandError(code, message, retryable, hint)
@@ -147,6 +148,8 @@ def emit(result: CommandResult, *, json_output: bool, lines: tuple[str, ...] = (
     if json_output:
         print(json.dumps(asdict(result), sort_keys=True, separators=(",", ":")))
     elif result.error:
+        if lines:
+            print("\n".join(lines))
         print(result.error.message, file=sys.stderr)
         if result.error.hint:
             hint = result.error.hint
@@ -186,6 +189,7 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
         lines = output.lines
         result = CommandResult(True, command, request_id, output.release_id, output.data, None)
     except CommandFailure as exc:
+        lines = exc.partial_lines
         result = CommandResult(False, command, request_id, exc.release_id, exc.data, exc.error)
     except (ImportError, OSError) as exc:
         component = "application dependencies" if isinstance(exc, ImportError) else "host data access"
