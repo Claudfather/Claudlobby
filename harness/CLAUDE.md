@@ -5,6 +5,8 @@ real-boot samplers, A/B evaluations and their analysis. None runs in production;
 the public CLI and `claudlobby/_runtime_scripts/`. The root `CLAUDE.md` points here; this file is
 the index and the rules.
 
+The [fleet equipment canary](fleet-canary/README.md) measures installed equipment, staged inputs and a challenged assignment on the isolated Claude control.
+
 ## Index
 
 - `validate-bot-change.sh` — end-to-end harness for bot behavior changes (throwaway bot + tmux); writes and starts user units under `$HOME` and leaves empty ones: give it a scratch HOME, as CI does

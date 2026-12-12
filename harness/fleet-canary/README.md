@@ -1,0 +1,77 @@
+# Claude fleet equipment canary
+
+Use this two-bot control on a dedicated canary installation with its own OS account, provider logins, native units, data root and Plane. It has no Telegram channels. Record the approved floor-host roster, usable memory reserve and restart limit before collecting a baseline. Run each trial against a recorded Git revision and the exact staged provider and plugin versions.
+
+## Set up the control
+
+1. Prepare the installation using the [managed setup procedure](../../documentation/getting-started.md). Use fresh dedicated provider homes. The observer checks for account-level instructions, additional equipment and settings that can modify the profile. The supervised trial still has to qualify host-wide policy and native discovery. Give the host a distinct `host.unit_prefix` in its host policy and configure its native jobs to use that policy. Provision the dedicated manager and worker logins at `~/.canary-manager` and `~/.canary-worker` under the selected OS user.
+2. Freeze the digest of `fixture/expected.json` before composing. The checked-in profile expects the three shared skill files from a private source checkout at mode `0600`. If the reviewed source uses different modes, record each exact source mode in the independent kit before freezing its digest. Retain that kit for the whole trial. Copy `fixture/library/` to `DATA/local/canary/library/` and `backend.py` to `DATA/local/canary/backend.py`. Give first-fleet setup the contents of `fixture/fleet.yaml.example` as its reviewed manifest. Keep the test checkout and observer ledger outside the bots' working directories.
+3. Start the observer under its own account with `python3 backend.py serve --state NEW_PRIVATE_DIRECTORY`. It listens on loopback, creates a new challenge and generates short-lived test principals. Install only the corresponding bot's private environment file at its configured bot environment tier before starting the bots. Create an exchange directory under the observer account with a group readable by the supervising user. Give only the observer write access to the exchange. Use a physical absolute path and a shared read group, for example an observer-owned directory with mode `2750`. The observer exports each handoff into that directory and the supervising user reads it in place. The agents need only their own identity and the service endpoint. Use a new observer and fresh bot environment for each trial, following the normal restart boundary.
+4. Use the stable installation CLI for first-fleet setup and subsequent changes. Record the preparatory fingerprint shown by the updater, and the committed fingerprint from `config diff --json` after publication. They describe different records. Repeat the trial on the working baseline, the exact candidate and a recovery to the reviewed revision under the current restrictions. Retain the original update request after an interruption.
+
+## Run a trial
+
+Use the copy of this instrument from the reviewed revision. Examples assume an absolute path in `KIT`, the stable installation in `INSTALL`, its data root in `DATA`, and the approved revision and committed fingerprint in `REV` and `FP`.
+
+```sh
+python3 "$KIT/installed.py" "$DATA/local/canary/runtime/bots" --installation "$INSTALL"
+```
+
+Register the dedicated supervising OS user in this fleet during setup. Its first local task mutation performs registration. From that login and outside any generated bot environment, use the stable CLI to admit a harmless setup task and withdraw it with a reason, retaining the request ID for each operation. Before dispatch the instrument checks that login’s operator context, its access to messages and its ownership of both bot and provider directories.
+
+Before dispatch the observer exports a fresh read-only handoff. Use a new destination under the exchange for each export. The export contains the service URL and challenge. Its private per-bot credentials stay in the observer account. Run this command as the observer.
+
+```sh
+python3 "$KIT/backend.py" handoff --state "$OBSERVER_STATE" --out "$EXCHANGE/initial"
+```
+
+As the supervising user, take the challenge from that handoff. Enable full content capture on the disposable communication and task records for the duration of this trial. Begin binds the challenge to the current revision, fingerprint and both supervised sessions. It also checks for a previous admission request. Keep the resulting file and its digest with the operator outside bot-writable storage. Send the exact `manager_prompt` from that file to the manager in its own session.
+
+```sh
+python3 "$KIT/assignment.py" begin --installation "$INSTALL" --root "$DATA" \
+  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --backend-state "$EXCHANGE/initial" > "$OPERATOR_TRIAL"
+shasum -a 256 "$OPERATOR_TRIAL"
+```
+
+The manager admits and assigns the task through the stable CLI using fixed request IDs. It runs its own probes and returns its answer before any worker receives the assignment. Take the assignment ID from the manager's answer. From the same registered operator login, prepare the delivery prompt against the retained trial.
+
+```sh
+python3 "$KIT/assignment.py" delivery-prompt --installation "$INSTALL" --root "$DATA" \
+  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --assignment "$ASSIGNMENT" --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
+```
+
+Send the exact `delivery_prompt` from this command to the manager in a second turn. The manager delivers the assignment, then the worker accepts it, runs its probes and submits a linked report. The worker looks up its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
+
+After both probe turns finish, seal the observer ledger and export the final handoff as the observer user. Sealing stops further effects for the trial. Leave the service running so the operator can compare its live seal and ledger digest with the final export.
+
+```sh
+python3 "$KIT/backend.py" handoff --state "$OBSERVER_STATE" --final --out "$EXCHANGE/final"
+```
+
+As the supervising user with access to both native transcripts, verify the retained trial digest, both session identities, the task and message history and the sealed handoff. Save only the redacted result for review.
+
+```sh
+python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
+  --revision "$REV" --fingerprint "$FP" --challenge "$CHALLENGE" \
+  --assignment "$ASSIGNMENT" --backend-state "$EXCHANGE/final" \
+  --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
+```
+
+A missing native tool result, a backend effect under the wrong identity, a restricted effect, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. The measured Claude headless control returned “No such tool available” for an exact denied MCP name. That observation alone leaves rule attribution open. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
+
+## Compare staged inputs
+
+Place the delivery owner's complete portable inputs in a private, immutable staging directory. Include the pinned source and binary identities, resolved plugin trees, policy, expected inventory and the portable render or publisher asset graph applicable to the update. Measure a baseline and candidate separately. Compare the stage against the independently retained digest at the point where the delivery owner is about to publish those same bytes.
+
+```sh
+python3 "$KIT/staged_inputs.py" measure "$STAGE"
+python3 "$KIT/staged_inputs.py" compare "$STAGE" "$APPROVED_SHA256"
+```
+
+The comparison includes relative names, file and directory modes, file contents and internal link targets. The enclosing stage directory is the container. A fresh download or re-render must undergo another comparison. A digest match establishes staged input equality. Production delivery paths require their own enforcement before they can use this measurement to admit an update.
+
+## What a result covers
+
+The installed check compares declared and inherited grants, denials, hook registrations, snippets, skill resources, executable tools and MCP wiring. The assignment observer checks native pickup of the named equipment, exact delivery, one acceptance and one linked completion across the two Claude roles. Each command reports its own scope. Release review also needs behavioral witnesses for the remaining grants, isolation boundaries, host limits, update and recovery transitions and each supported OS. Keep those rows open wherever observations are missing. The [runtime validation guide](../../documentation/validating-bot-changes.md) describes native proof and canary teardown.
