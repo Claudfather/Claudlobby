@@ -489,3 +489,10 @@ def test_operational_scope(staging_case, monkeypatch, capsys, carrier):
             monkeypatch.setenv("FLEET_ROOT", " ")
             _call(capsys, case.root, verb, "list", expected=4)
             monkeypatch.setenv("FLEET_ROOT", str(second.fleet_config_dir))
+
+
+@pytest.mark.parametrize("marker", ["BOT_SERVICE", "CLAUDLOBBY_TIMER_CONTEXT"])
+def test_incomplete_carrier_cannot_list_published_fleets(staging_case, monkeypatch, capsys, marker):
+    monkeypatch.setattr(context, "get_resources", lambda: staging_case.package)
+    monkeypatch.setenv(marker, "incomplete")
+    assert "items" not in _call(capsys, staging_case.root, "fleet", "list", expected=4)

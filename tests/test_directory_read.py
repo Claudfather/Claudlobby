@@ -199,3 +199,13 @@ def test_partial_inventory_survives_filter_and_matches_text(published, monkeypat
     assert f"{2-int(ready)} of 2" in captured.err
     assert main(args[:-1] + ["--json"]) == 6
     assert len(json.loads(capsys.readouterr().out)["data"]["items"]) == 2
+
+
+def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
+    def unreadable(*args):
+        raise RecursionError
+
+    monkeypatch.setattr(directory, "_latest_heartbeats", unreadable)
+    result = directory.observe_bots(published[1])
+    assert result["coverage"]["ready"]
+    assert all(row["last_heartbeat"] is None for row in result["items"])

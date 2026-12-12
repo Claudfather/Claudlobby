@@ -963,16 +963,17 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
     if snapshot != current.snapshot:
         raise BotLifecycleError("committed bot configuration changed before operation")
     catalog = _catalog(adapter.read("svc_inventory_catalog"))
-    declarations = current_git_declarations(snapshot, catalog[0])
-    return _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations)
+    return _bind_committed_target(root, snapshot, destination, bot, adapter, catalog)
 
 
-def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations):
+def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations=None):
     """Bind an exact bot using an already validated snapshot and native catalog."""
     manager, domain, directories, _, _ = catalog
     placement = snapshot.get("supervision")
     if placement is not None and placement["manager"] != manager:
         raise BotLifecycleError("committed native manager differs from this host")
+    if declarations is None:
+        declarations = current_git_declarations(snapshot, manager)
     matches = [item for item in snapshot["units"] if item["platform"] == manager
                and item["scope"] == "bot" and item["fleet"] == destination.fleet.name
                and item["bot"] == bot and item["enroll"]]

@@ -2129,3 +2129,13 @@ def test_a_fresh_self_restart_needs_a_recent_handoff_before_and_after_the_idle_w
                                              running=True, restart=True, fresh=True, _self_child=True)
     assert renewed.handoff == "fresh_session" and worker.native.actions == ["start"]
     assert native_session.read(bot_dir)["session_id"] != original["session_id"]
+
+
+def test_manager_mismatch_precedes_drifted_unit(git_bot_binding):
+    case = git_bot_binding
+    case.snapshot["supervision"]["manager"] = "Darwin"
+    current = replace(case.current, snapshot=deepcopy(case.snapshot))
+    source = next(unit["source"] for unit in case.snapshot["units"] if unit["platform"] == "Linux")
+    Path(source).write_text("changed")
+    with pytest.raises(bot_operations.BotLifecycleError, match="committed native manager differs"):
+        bot_operations._current_bot_binding(case.root, current, case.destination, "lead", case.adapter)
