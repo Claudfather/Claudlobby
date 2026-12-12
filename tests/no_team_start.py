@@ -16,6 +16,7 @@ from copy import deepcopy
 from dataclasses import replace
 import hashlib
 from pathlib import Path
+import shlex
 import shutil
 import sys
 import time
@@ -128,7 +129,12 @@ class Native:
         elif function == "svc_activation_bot_ready":
             output = "session-ready"
         elif function == "svc_bot_session_observe":
-            output = "ready"
+            # The socket-only probe sees no tmux server in this stand-in.
+            if len(args) == 3:
+                output = "absent"
+            else:
+                _, _, _, installed, target = args
+                output = "ready" if self.state(installed, target).endswith(" active") else "absent"
         return SimpleNamespace(returncode=0, stdout=output, stderr="")
 
 
@@ -330,6 +336,12 @@ class Case:
                         for key, value in zip(
                             ("UnitFileState", "LoadState", "ActiveState"), state.split()
                         )
+                    ]
+                    + [
+                        [
+                            "Environment",
+                            shlex.join(f"{key}={value}" for key, value in declaration.environment),
+                        ]
                     ],
                 }
             )
@@ -348,9 +360,12 @@ class Case:
         runtime_fd=None,
         initialization=None,
         convert_sealed=False,
+        mission_owner=False,
     ):
         """One application stage, as update_entry.main runs it, in this process."""
         store._assert_locked()
+        if mission_owner:
+            assert stage == "authorize" and initialization is None and not convert_sealed
         record = store.load()
         self.trace.append(stage)
         if stage == "authorize":
