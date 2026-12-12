@@ -285,7 +285,8 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
             sentinel.accept()
 
 
-def test_linux_recorder_copy_before_reload_reobserves_pinned_unit(private, monkeypatch):
+@pytest.mark.parametrize("observation", ["missing", "foreign", "unavailable", "bound", "malformed"])
+def test_linux_recorder_copy_before_reload_reobserves_pinned_unit(private, monkeypatch, observation):
     """Exercise the real adapter's refusal when not-found still has a file."""
     from tests.conftest import _write_exec
 
@@ -302,9 +303,25 @@ set -eu
 case "$2" in
     daemon-reload) echo reload >> "$TEST_BASE/calls" ;;
     show)
+        if [ "$OBSERVATION" = unavailable ]; then exit 1; fi
+        case "$3" in
+            *FragmentPath,WorkingDirectory*)
+                load=not-found
+                path=
+                env=
+                case "$OBSERVATION" in
+                    foreign) load=loaded; path=/other/unit.service ;;
+                    bound) env=OTHER=1 ;;
+                    malformed) echo Id=duplicate ;;
+                esac
+                printf 'Id=%s\nLoadState=%s\nActiveState=inactive\nUnitFileState=\nFragmentPath=%s\n' "$4" "$load" "$path"
+                printf 'WorkingDirectory=\nEnvironment=%s\nDropInPaths=\nNeedDaemonReload=no\nTriggers=\nTriggeredBy=\n' "$env"
+                exit 0 ;;
+        esac
         if [ ! -e "$TEST_BASE/calls" ]; then
             load=not-found
             path=
+            if [ "$OBSERVATION" = foreign ]; then load=loaded; path=/other/unit.service; fi
         else
             load=loaded
             path="$TEST_BASE/$4"
@@ -315,11 +332,18 @@ case "$2" in
     *) exit 1 ;;
 esac
 """)
+    monkeypatch.setenv("OBSERVATION", observation)
     monkeypatch.setenv("TEST_BASE", str(private.base))
     monkeypatch.setenv("PATH", str(private.base) + ":/usr/bin:/bin")
     adapter = canary.Adapter()
     with pytest.raises(canary.InventoryError):
         adapter.read("svc_inventory_state", file, target)
+    if observation != "missing":
+        with pytest.raises(canary.InventoryError):
+            canary._stop_recorder(private, adapter, native, file, target, endpoint)
+        assert not (private.base / "calls").exists()
+        assert file.read_text() == "expected"
+        return
     # The reloaded unit has an unsupported child policy. Retain it.
     with pytest.raises(canary.InventoryError, match="svc_job_stop_exact"):
         canary._stop_recorder(private, adapter, native, file, target, endpoint)
