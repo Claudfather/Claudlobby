@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import sys
 
-from .git_update import (UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
+from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _plain, unconsented_candidate)
 from .installation import read_installation
 
@@ -230,9 +230,19 @@ def _render_candidate(store, record, package):
     The list of teams may be empty: a start record, and any later update of a
     computer whose committed configuration lists no team.
     """
+    from .config_plan import ConfigInputChanged
     from .config_staging import render_git_configuration
+    options = {}
+    if record.get("mission_edit"):
+        from .mission_edit import reviewed_declaration
+        options["declaration_edit"] = reviewed_declaration(package, record)
     paths = _render_paths(store, record, package)
-    rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package)
+    try:
+        rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
+    except ConfigInputChanged as exc:
+        if not record.get("mission_edit") or not unconsented_candidate(record):
+            raise
+        raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
     store.save(record)
 

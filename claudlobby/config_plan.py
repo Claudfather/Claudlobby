@@ -23,6 +23,10 @@ class PlanError(ValueError):
     """Incomplete, stale or changed configuration proposal."""
 
 
+class ConfigInputChanged(PlanError):
+    """An observed input or publication destination differs from its frozen state."""
+
+
 def _json(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
@@ -117,6 +121,12 @@ class _FrozenConfiguration:
         while node["kind"] == "symlink":
             node = node["content"]
         digest = item["sha256"]
+        if isinstance(self, RenderedConfiguration) and self.effects.get("authored_edit") == str(path):
+            change = next((change for change in self.changes if change.target == str(path)), None)
+            if (change is None or change.before != recorded["state"]
+                    or node["kind"] != "file" or change.after.get("sha256") != digest):
+                raise PlanError("staged declaration differs from its reviewed input")
+            return path, self.content(change)
         if digest is None and not required and node["kind"] == "absent":
             return path, None
         if node["kind"] != "file" or digest != node["sha256"]:
@@ -131,10 +141,10 @@ class _FrozenConfiguration:
         """
         for path, recorded in self.inputs.items():
             if path_state(Path(path), source=recorded["follow_links"]) != recorded["state"]:
-                raise PlanError(f"configuration input changed: {path}; create a new plan")
+                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan")
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
-                raise PlanError(f"generated destination changed: {change.target}; create a new plan")
+                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan")
 
 
 @dataclass(frozen=True)
@@ -208,7 +218,7 @@ class ConfigPlanBuilder:
         target = str(_absolute(path))
         state = {"follow_links": follow_links, "state": path_state(path, source=follow_links)}
         if target in self.inputs and self.inputs[target] != state:
-            raise PlanError(f"input changed during rendering: {target}")
+            raise ConfigInputChanged(f"input changed during rendering: {target}")
         self.inputs[target] = state
 
     def input_snapshot(self, path: Path) -> tuple[bytes | None, str | None]:
@@ -228,9 +238,21 @@ class ConfigPlanBuilder:
         content = path.read_bytes()
         digest = _digest(content)
         if digest != recorded["sha256"]:
-            raise PlanError(f"configuration input changed while freezing: {path}")
+            raise ConfigInputChanged(f"configuration input changed while freezing: {path}")
         self.contents[digest] = content
         return content, digest
+
+    def edit_declaration(self, path: Path, original: bytes, content: bytes) -> str:
+        """Stage one reviewed manifest edit with the other publication bytes."""
+        recorded = self.inputs[str(_absolute(path))]["state"]
+        node = recorded["node"]
+        if node["kind"] != "file" or node["sha256"] != _digest(original):
+            raise ConfigInputChanged("the reviewed declaration changed during rendering")
+        self.file(path, content, mode=node["mode"])
+        change = self.changes[str(path)]
+        if change.before != recorded:
+            raise ConfigInputChanged("the reviewed declaration changed during rendering")
+        return change.after["sha256"]
 
     def input_content(self, path: Path) -> str | None:
         """Retain one optional authored file and return its content digest."""

@@ -404,6 +404,77 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     assert result["config_committed"] and not result["maintenance"]
 
 
+@pytest.mark.parametrize("snapshot_committed", [False, True])
+def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeypatch, snapshot_committed):
+    import sys
+    from claudlobby import active_config, config_install
+    from claudlobby.config_plan import ConfigPlanBuilder
+
+    root = tmp_path.resolve()
+    manifest = root / "fleet.yaml"
+    original, reviewed = b"old authored mission\n", b"reviewed authored mission\n"
+    later = b"another authored edit\n"
+    manifest.write_bytes(original)
+    builder = ConfigPlanBuilder(root, ("sample",), effects={"authored_edit": str(manifest)})
+    before, _ = builder.input_snapshot(manifest)
+    builder.edit_declaration(manifest, before, reviewed)
+    plan = builder.freeze("a" * 40)
+
+    previous, candidate = {"fingerprint": "previous"}, {"fingerprint": "candidate"}
+    data = record()
+    data.update(phase="environment", maintenance=True, git_complete=True,
+                dependencies={"environment_complete": True}, host_interpreter=sys.executable,
+                target=plan.revision, config_fingerprint=plan.fingerprint, candidate_config=candidate,
+                mission_edit={"fleet": "sample"})
+    store = Store(data)
+    store.root = root
+    store.installation = SimpleNamespace(data_root=root)
+    store.work = root / "state/update-work"
+    monkeypatch.setattr(active_config, "_validate_snapshot", lambda *_: None)
+    monkeypatch.setattr(operation, "_schema", lambda *_: 14)
+    monkeypatch.setattr(operation, "_head", lambda *_: plan.revision)
+    monkeypatch.setattr(operation, "install_launcher", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(operation, "install_updater", lambda *_args, **_kwargs: None)
+    active_config.publish_current_config(previous, installation=store.installation, expected_previous=None)
+    config_install.prepare_publication(plan, store)
+
+    save = store.save
+
+    def interrupt_after_commit(value):
+        if value["phase"] == "restore":
+            raise InterruptedError("after effective commit")
+        save(value)
+
+    def interrupt_before_commit(*_args, **_kwargs):
+        raise InterruptedError("before effective commit")
+
+    with monkeypatch.context() as patch:
+        if snapshot_committed:
+            patch.setattr(store, "save", interrupt_after_commit)
+        else:
+            patch.setattr(operation, "install_updater", interrupt_before_commit)
+        with pytest.raises(InterruptedError, match="effective commit"):
+            operation.publish_operation(store)
+
+    pending = store.load()
+    assert pending["phase"] == "commit" and pending["maintenance"]
+    assert manifest.read_bytes() == reviewed
+    manifest.write_bytes(later)
+
+    if not snapshot_committed:
+        with pytest.raises(config_install.ConfigInstallError, match="restore the reviewed publication"):
+            operation.publish_operation(store)
+        assert manifest.read_bytes() == later and store.load() == pending
+        assert active_config.read_current_config(root, installation=store.installation) == previous
+        manifest.write_bytes(reviewed)  # The operator restored the reviewed bytes.
+
+    result = operation.publish_operation(store)
+    assert result["phase"] == "restore" and result["request_id"] == pending["request_id"]
+    assert result["config_committed"] and not result["maintenance"]
+    assert active_config.read_current_config(root, installation=store.installation) == candidate
+    assert manifest.read_bytes() == (later if snapshot_committed else reviewed)
+
+
 def test_failed_consumer_keeps_committed_configuration_and_other_consumers_restore(monkeypatch):
     data = record()
     data.update(phase="restore", config_committed=True)
@@ -804,7 +875,8 @@ def test_initialize_publication_finishes_files_schema_ids_before_current_commit(
     monkeypatch.setattr(operation, "_initialize_identities", identities)
     monkeypatch.setattr(operation, "install_launcher", lambda *_args, **_kwargs: events.append("launcher"))
     monkeypatch.setattr(operation, "install_updater", lambda *_args, **_kwargs: events.append("updater"))
-    def commit(snapshot, *, installation, expected_previous):
+    def commit(snapshot, *, installation, expected_previous, before_replace):
+        assert before_replace is None
         assert expected_previous is None and snapshot["identities"] == {"actual": "registry IDs"}
         assert store.load()["maintenance"] is True
         events.append("config")

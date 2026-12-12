@@ -19,10 +19,11 @@ from pathlib import Path
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
                                   preflight_registry_scan, scan_registry)
-from .config_install import prepare_publication, apply_publication
-from .config_plan import read_rendered
+from .config_install import prepare_publication, apply_publication, verify_authored_publication
+from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import UpdateError, _git, _head, _sync, assert_conversion_retired
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync,
+                         assert_conversion_retired, unconsented_candidate)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -223,7 +224,12 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             return _operation(store)
     elif initialize and existing is not None:
         raise UpdateError("initialization refuses prior update recovery evidence")
-    rendered.check_inputs()
+    try:
+        rendered.check_inputs()
+    except ConfigInputChanged as exc:
+        if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
+            raise
+        raise MissionConflict(str(exc)) from exc
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
@@ -269,6 +275,9 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError("native install directory differs from committed placement")
     candidate = snapshot_from_plan(rendered, store.installation, rendered.revision,
                                    identities=identities, supervision=placement)
+    if existing and existing.get("mission_edit"):
+        from .mission_edit import check_candidate
+        check_candidate(current, candidate, rendered, existing["mission_edit"])
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
     if current is not None and current["identities"] != candidate["identities"]:
         raise UpdateError("identity changes require an explicit configuration scope")
@@ -574,8 +583,9 @@ def publish_operation(store):
     interpreter = Path(record["host_interpreter"])
     install_launcher(store.installation, interpreter=interpreter)
     install_updater(store.installation, interpreter=interpreter)
+    verify = (lambda: verify_authored_publication(rendered, store)) if record.get("mission_edit") else None
     publish_current_config(record["candidate_config"], installation=store.installation,
-                           expected_previous=record["previous_config"])
+                           expected_previous=record["previous_config"], before_replace=verify)
     record = store.load()
     record.update(phase="restore", maintenance=False, config_committed=True)
     store.save(record)

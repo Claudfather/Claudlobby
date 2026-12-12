@@ -1335,7 +1335,7 @@ def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
     return ["--root", str(installation.data_root), *arguments]
 
 
-def _update_route(argv: list[str]) -> bool:
+def _update_route(argv: list[str]) -> str | None:
     iterator = iter(argv)
     for argument in iterator:
         option = _global_option(argument)
@@ -1345,9 +1345,13 @@ def _update_route(argv: list[str]) -> bool:
         elif option in {"--json", "--seed", "-v", "--verbose"} and "=" not in argument:
             continue
         else:
-            return (argument == "host" and next(iterator, None) == "update"
-                    and next(iterator, None) not in {"runtime", "siblings"})
-    return False
+            if (argument == "host" and next(iterator, None) == "update"
+                    and next(iterator, None) not in {"runtime", "siblings"}):
+                return "host"
+            if argument == "config" and next(iterator, None) == "mission" and next(iterator, None) == "status":
+                return "mission"
+            break
+    return None
 
 
 def _check_maintenance(installation: Installation, *, native=False) -> None:

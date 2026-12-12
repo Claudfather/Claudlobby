@@ -3373,3 +3373,139 @@ def test_a_launch_still_dispatches_its_own_prepared_team(update, monkeypatch):
         RuntimeError("past the refusal"))))
     with pytest.raises(RuntimeError, match="past the refusal"):
         updater.apply_or_continue(installation, expected_request_id=REQUEST)
+
+
+def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollover(update):
+    installation, revision, other, _ = update
+    from uuid import uuid4
+
+    request_id = str(uuid4())
+    mission = {"fleet": "example", "authority": "operator", "mission": "Example mission",
+               **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    install_updater(installation, interpreter=interpreter)
+
+    def status(fleet, request):
+        return subprocess.run(
+            [str(installation.cli), "--fleet", fleet, "config", "mission", "status",
+             "--request-id", request, "--json"],
+            env=constructed_env(), cwd=installation.data_root, capture_output=True, text=True, timeout=10)
+
+    with UpdateStore(installation) as store:
+        store.prepare_target(revision, request_id=request_id, mission_edit=mission)
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+        quiet(store)
+        result = status("example", request_id)
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["command"] == "config.mission.status"
+        assert payload["request_id"] == request_id
+        assert payload["data"] == {
+            "request_id": request_id, "fleet": "example", "phase": "git",
+            "config_committed": False, "dispatch": None, "failed_stage": None, "health_errors": 0}
+        for fleet, request in [("other-fleet", request_id), ("example", str(uuid4())), ("example", "invalid")]:
+            result = status(fleet, request)
+            assert result.returncode == 4
+            payload = json.loads(result.stdout)
+            assert payload["data"] == {} and payload["error"]["code"] == "conflict"
+        done = store.load()
+        done.update(phase="done", config_committed=True, maintenance=False)
+        store.save(done)
+        store.prepare(other, config_fingerprint=SHA, scope={}, request_id=str(uuid4()))
+    shutil.rmtree(installation.source)
+    result = status("example", request_id)
+    assert result.returncode == 0, result.stderr
+    archived = json.loads(result.stdout)["data"]
+    assert archived["phase"] == "done" and archived["config_committed"] is True
+    assert "review" not in archived and "mission" not in archived
+
+
+@pytest.mark.parametrize("drift_after_render", [False, True])
+def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(update, monkeypatch, drift_after_render):
+    from uuid import uuid4
+
+    from claudlobby import git_update as updater, update_entry, update_operation
+    from claudlobby.config_plan import ConfigPlanBuilder, read_rendered
+
+    installation, revision, other, _ = update
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    environment_python = installation.environment / "bin/python"
+    environment_python.parent.mkdir(parents=True)
+    environment_python.symlink_to(interpreter)
+    request_id = str(uuid4())
+    mission = {"fleet": "example", "authority": "operator", "mission": "Example mission",
+               **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
+    root = installation.data_root
+    manager_voice = root / "local/manager.md"
+    manager_voice.parent.mkdir()
+    manager_voice.write_text("unpublished manager change\n")
+    manifest = root / "fleet.yaml"
+    manifest.write_text("original declaration\n")
+    stages = []
+
+    def candidate(store, *, interpreter):
+        record = store.load()
+        builder = ConfigPlanBuilder(root, effects={})
+        builder.input(manager_voice)
+        record["candidate_render"] = builder.freeze(record["target"]).fingerprint
+        store.save(record)
+
+    def run_stage(store, stage, command, **kwargs):
+        stages.append(stage)
+        if stage == "authorize":
+            return subprocess.CompletedProcess(command, 0, json.dumps({"directory": str(root), "revision": revision}), "")
+        current = store.load()
+        if stage == "prepare":
+            if current.get("mission_edit"):
+                if not drift_after_render:
+                    return subprocess.CompletedProcess(
+                        command, updater._MISSION_CONFLICT_EXIT, "", "other generated settings changed")
+                rendered = read_rendered(root, current["candidate_render"])
+                manager_voice.write_text("saved after the render\n")
+                try:
+                    update_operation.prepare_operation(
+                        store, rendered, None, root, interpreter, current["request_id"])
+                except updater.MissionConflict as exc:
+                    return subprocess.CompletedProcess(command, updater._MISSION_CONFLICT_EXIT, "", str(exc))
+                pytest.fail("the stale render reached native preparation")
+            final = store.finalize_prepare(config_fingerprint=current["candidate_render"], scope={})
+            final["phase"] = "quiesce"
+            store.save(final)
+        else:
+            assert stage == "retire-render"
+            if current["phase"] == "prepare":
+                update_entry._retire_unconsented_render(store)
+            else:
+                update_entry._retire_completed_render(store)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(updater, "_run_stage", run_stage)
+    monkeypatch.setattr(updater, "prepare_candidate_render", candidate)
+    with UpdateStore(installation) as store:
+        with pytest.raises(updater.MissionConflict, match="Review the local edits"):
+            updater._prepare_update_locked(store, target=revision, reserve_mission=lambda: {
+                "request_id": request_id, "mission_edit": mission})
+        assert stages == ["authorize", "prepare", "retire-render"]
+        refused = store.load()
+        assert refused["phase"] == "done" and refused["mission_refused"] is True
+        assert refused["finalized"] is False and refused["maintenance"] is False
+        assert "job_dispatch" not in refused and "consumers" not in refused
+        assert refused["health_errors"] == {} and not updater.healthy_done(refused)
+        visible = json.loads(updater.browser_status(refused))["update"]
+        assert visible["stage_error"] == {"stage": "prepare"} and visible["health_errors"] == {}
+        assert not (store.work / "render").exists()
+        ret = updater._prepare_update_locked(store, expected_request_id=request_id)
+        assert ret == refused and updater.mission_receipt(installation, "example", request_id)["phase"] == "refused"
+
+        new = updater._prepare_update_locked(store, target=other)
+        assert new["phase"] == "quiesce" and new["request_id"] != request_id
+        assert new["target"] == other and "mission_edit" not in new
+        assert stages[-3:] == ["authorize", "retire-render", "prepare"]
+    archived = updater.mission_receipt(installation, "example", request_id)
+    assert archived["phase"] == "refused" and archived["config_committed"] is False
+    assert archived["failed_stage"] == "prepare"
+    expected_voice = "saved after the render\n" if drift_after_render else "unpublished manager change\n"
+    assert manager_voice.read_text() == expected_voice
+    assert manifest.read_text() == "original declaration\n"

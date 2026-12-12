@@ -199,6 +199,10 @@ def _prepare_rows(plan):
             "target": str(target), "before": change.before,
             "after": after, "ensure": change.after["kind"] == "directory",
             "parent": str(target.parent.resolve()), "status": "pending"}
+        if str(target) == plan.effects.get("authored_edit"):
+            if change.before["node"]["kind"] != "file" or after["kind"] != "file":
+                raise ConfigInstallError("a reviewed declaration must replace an ordinary file")
+            rows[str(target)]["authored"] = True
         if rows[str(target)]["ensure"] and change.before["node"]["kind"] != "absent":
             raise ConfigInstallError("an ensured directory must have been absent in the plan")
         if not unchanged:
@@ -244,6 +248,8 @@ def _workspace(row: dict) -> Path | None:
     allowed = {"next": work["desired"], "previous": work["original"]}
     for child in path.iterdir():
         actual = path_state(child)["node"]
+        if row.get("authored") and row["status"] == "installing" and child.name == "previous":
+            continue  # A concurrent save may have reached the private before-image.
         if (child.name not in allowed
                 or not (_remaining(actual, allowed[child.name]) if work.get("cleaning")
                         else actual == allowed[child.name])):
@@ -263,7 +269,8 @@ def _check_rows(journal: dict) -> None:
             work = row["work"]
             valid = (_matches(row, work["original"]) or _matches(row, work["desired"])
                      or (_matches(row, {"kind": "absent"})
-                         and path_state(workspace / "previous")["node"] == work["original"]))
+                         and (row.get("authored")
+                              or path_state(workspace / "previous")["node"] == work["original"])))
         else:
             raise ConfigInstallError("unsupported publication progress")
         if not valid:
@@ -317,6 +324,40 @@ def _begin(directory: Path, journal: dict, row: dict) -> None:
     _save(directory, journal)  # intent durable BEFORE any live rename
 
 
+def _publish_authored(row, workspace):
+    """Move the actual before-image aside, then publish without replacing a local save."""
+    target = Path(row["target"])
+    original, desired = row["work"]["original"], row["work"]["desired"]
+    previous, replacement = workspace / "previous", workspace / "next"
+    found = path_state(previous)["node"]
+    if found["kind"] == "absent" or (found == original and _matches(row, original)):
+        if not _matches(row, original):
+            raise ConfigInstallError(f"reviewed declaration changed at {target}")
+        previous.unlink(missing_ok=True)
+        _replace(target, previous)
+        found = path_state(previous)["node"]
+    if found != original:
+        # The reviewed path changed before the move. Restore only if it is still
+        # empty, and keep the displaced bytes if a further save already won.
+        try:
+            os.link(previous, target, follow_symlinks=False)
+        except FileExistsError as exc:
+            raise ConfigInstallError(
+                f"reviewed declaration changed at {target}; retained at {previous}") from exc
+        _sync(target.parent)
+        previous.unlink()
+        _sync(workspace)
+        raise ConfigInstallError(f"reviewed declaration changed at {target}; local edit restored")
+    if _matches(row, desired):
+        return  # The same no-clobber publication survived an interruption.
+    try:
+        os.link(replacement, target)
+    except FileExistsError as exc:
+        raise ConfigInstallError(f"reviewed declaration changed at {target}") from exc
+    if not _matches(row, desired):
+        raise ConfigInstallError(f"reviewed declaration changed during publication at {target}")
+
+
 def _finish(directory: Path, journal: dict, row: dict) -> None:
     workspace = _workspace(row)
     target = Path(row["target"])
@@ -325,7 +366,9 @@ def _finish(directory: Path, journal: dict, row: dict) -> None:
     at_desired = _matches(row, desired)
     if row["ensure"] and row["status"] == "installing":
         at_desired = at_desired and _ensured(row)
-    if not at_desired:
+    if row.get("authored"):
+        _publish_authored(row, workspace)
+    elif not at_desired:
         if _matches(row, original):
             if original["kind"] == "directory" or desired["kind"] in ("directory", "absent"):
                 if original["kind"] != "absent":
@@ -419,7 +462,12 @@ def _publication(plan: RenderedConfiguration, store, *, required: bool):
     actual = {row["target"]: row for row in journal["rows"]}
     if len(actual) != len(journal["rows"]) or not set(expected).issubset(actual):
         raise ConfigInstallError("configuration publication coverage changed")
+    authored = plan.effects.get("authored_edit")
+    if authored is not None and (authored not in expected or journal["rows"][0]["target"] != authored):
+        raise ConfigInstallError("configuration publication must check the authored declaration first")
     for target, row in actual.items():
+        if bool(row.get("authored")) != (target == authored):
+            raise ConfigInstallError("configuration publication changed which path is authored")
         if target in expected:
             change = expected[target]
             if row["before"] != change.before or row["after"] != _desired(change.after):
@@ -446,9 +494,11 @@ def prepare_publication(plan: RenderedConfiguration, store) -> str:
         return existing["status"]
     plan.check_inputs()
     rows, contents = _prepare_rows(plan)
+    authored = plan.effects.get("authored_edit")
+    ordered = sorted(rows, key=lambda path: (path != authored, path))
     journal = {"schema": 2, "directory": str(directory), "fingerprint": plan.fingerprint,
                "status": "prepared", "blobs": sorted(contents),
-               "rows": [rows[name] for name in sorted(rows)], "_plan": plan, "_persist": persist}
+               "rows": [rows[path] for path in ordered], "_plan": plan, "_persist": persist}
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     blobs = directory / "blobs"
     if blobs.resolve() != blobs:
@@ -478,5 +528,24 @@ def apply_publication(plan: RenderedConfiguration, store) -> str:
     directory, journal, _ = _publication(plan, store, required=True)
     if journal["status"] not in {"prepared", "applying", "applied"}:
         raise ConfigInstallError("configuration publication cannot resume from this state")
+    if journal["status"] == "prepared" and plan.effects.get("authored_edit"):
+        plan.check_inputs()  # Local edits after quiescence must also refuse before publication.
     _apply(directory, journal)
     return journal["status"]
+
+
+def verify_authored_publication(plan: RenderedConfiguration, store) -> None:
+    """Re-observe the claimed declaration before committing effective configuration."""
+    try:
+        if not plan.effects.get("authored_edit"):
+            raise ConfigInstallError("reviewed declaration is missing from the render")
+        _, journal, _ = _publication(plan, store, required=True)
+        row = journal["rows"][0]  # _publication binds the authored row to the first position.
+        if journal["status"] != "applied" or row["status"] != "applied":
+            raise ConfigInstallError("reviewed declaration has not been published")
+        if not _matches(row, row["after"]):
+            raise ConfigInstallError(f"reviewed declaration changed at {row['target']}")
+    except (PlanError, OSError) as exc:
+        raise ConfigInstallError(
+            f"{exc}. Preserve any local edits, restore the reviewed publication, "
+            "then continue the original update.") from exc

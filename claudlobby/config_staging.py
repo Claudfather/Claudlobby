@@ -14,8 +14,9 @@ import tempfile
 
 from . import claudron_compat
 from . import composer as compose
+from .active_config import read_current_config
 from .config import host_override_path, host_unit_name, load_fleet_snapshot
-from .config_plan import ConfigPlanBuilder, PlanError, RenderedConfiguration
+from .config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, RenderedConfiguration
 from .config_units import job_units, unit_family
 from .context import Context
 from .paths import Paths, _iter_fleet_dirs
@@ -46,6 +47,20 @@ def _snapshot(source: Path) -> dict[str, tuple[bytes, int]]:
     return files
 
 
+def _with_committed_mode(name, item, previous):
+    # Temporary generated files and fresh Git checkouts inherit the caller's
+    # umask. Editing a mission does not authorize changing their published modes.
+    return (item[0], previous[name]["mode"]) if name in previous else item
+
+
+def _stage_timers(builder, generated, destination, committed_trees, **scope):
+    previous = committed_trees.get(str(destination), {})
+    files = {name: _with_committed_mode(name, item, previous)
+             for name, item in _snapshot(generated).items()}
+    builder.effects["units"].extend(job_units(files, destination=destination, **scope))
+    builder.tree(destination, files)
+
+
 def _inputs(builder: ConfigPlanBuilder, paths: Paths) -> None:
     for path in (paths.fleet_yaml, paths.projects_yaml, paths.overlay_library,
                  paths.legacy_overlay_voices, paths.overlay_templates):
@@ -70,14 +85,15 @@ def _access(builder, bot, fleet) -> Path | None:
     return target
 
 
-def _bot(builder, context, bot, delay, cascade, log) -> None:
+def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committed_trees) -> None:
     paths, fleet = context.paths, context.fleet
     directory = paths.bot_runtime(bot.bot_id)
     paths.assert_writable(directory)
     for relative in ("", ".claude", ".cli", ".cli/bin", "memory", "projects",
                      "data", "data/events", "logs", "mounts"):
         builder.directory(directory / relative)
-    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade)
+    rendered = compose.render_bot_files(bot, fleet, paths, boot_delay_s=delay, cascade=cascade,
+                                        manifest_sha256=manifest_sha256)
     unit_name = f"{fleet.service_prefix}.{bot.bot_id}"
     family = {name: (rendered[name].content.encode(), rendered[name].mode)
               for name in (unit_name + ".service", unit_name + ".plist")}
@@ -102,6 +118,15 @@ def _bot(builder, context, bot, delay, cascade, log) -> None:
         bot, fleet, paths, is_manager=bot.bot_id in fleet.manager_bots())
     sources = compose.resolve_skill_sources(paths, skills, log)
     frozen = {}
+    skill_tree = directory / ".claude/skills"
+    previous_skills = committed_trees.get(str(skill_tree), {})
+
+    def stage_skill(name, source, item):
+        if (previous_skills and source.is_relative_to(paths.package.library)
+                and source.resolve().is_relative_to(paths.package.library.resolve())):
+            item = _with_committed_mode(name, item, previous_skills)
+        frozen[name] = item
+
     for leaf, source in sources.items():
         builder.input(source)
         snapshot = _snapshot(source)
@@ -118,13 +143,14 @@ def _bot(builder, context, bot, delay, cascade, log) -> None:
                 raise PlanError(f"bot {bot.bot_id!r}: {exc}") from exc
             if handed != text:
                 snapshot["SKILL.md"] = (handed.encode("utf-8"), mode)
-        frozen.update({f"{leaf}/{name}": item for name, item in snapshot.items()})
+        for name, item in snapshot.items():
+            stage_skill(f"{leaf}/{name}", source / name, item)
     # Each shared partial sits beside the copied skills, as in library/skills/,
     # so a skill's ../_<name>.md link resolves in the bot's copy too.
     for name, partial in paths.skill_partials().items():
         content, _digest = builder.input_snapshot(partial)
-        frozen[name] = (content, partial.stat().st_mode & 0o777)
-    builder.tree(directory / ".claude/skills", frozen)
+        stage_skill(name, partial, (content, partial.stat().st_mode & 0o777))
+    builder.tree(skill_tree, frozen)
 
     mounts = directory / "mounts"
     if mounts.exists():
@@ -142,7 +168,7 @@ def _bot(builder, context, bot, delay, cascade, log) -> None:
 
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
-                             validation_warning=None) -> RenderedConfiguration:
+                             validation_warning=None, declaration_edit=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
@@ -160,14 +186,17 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
     return _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
-                                 validation_warning=validation_warning).freeze(revision)
+                                 validation_warning=validation_warning, declaration_edit=declaration_edit).freeze(revision)
 
 
-def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning):
+def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit):
     """Render the managed Git candidate using final runtime paths."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
     manifests = {paths.fleet_yaml.resolve() for paths in fleet_paths}
+    edited_path = declaration_edit[0] if declaration_edit is not None else None
+    if edited_path is not None and edited_path not in manifests:
+        raise PlanError("reviewed declaration is outside the original fleet scope")
     if len(manifests) != len(fleet_paths):
         raise PlanError("duplicate fleet declaration in host plan")
     # Local declarations are host-owned. Vault discovery alone does not establish
@@ -189,7 +218,15 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         _inputs(builder, paths)
         fleet_content, fleet_digest = builder.input_snapshot(paths.fleet_yaml)
         projects_content, projects_digest = builder.input_snapshot(paths.projects_yaml)
-        if fleet_content is None:
+        if paths.fleet_yaml == edited_path:
+            _, original, replacement = declaration_edit
+            if fleet_content != original:
+                raise ConfigInputChanged("the reviewed declaration changed during rendering")
+            fleet_digest = builder.edit_declaration(edited_path, original, replacement)
+            fleet_content = replacement
+        elif fleet_content is None:
+            if edited_path is not None:
+                raise ConfigInputChanged("a published team declaration disappeared during rendering")
             raise PlanError(f"fleet.yaml not found at {paths.fleet_yaml}")
         fleet, defaults = load_fleet_snapshot(paths.fleet_yaml, fleet_content, projects_content)
         if paths.fleet_name is not None and fleet.name != paths.fleet_name:
@@ -235,6 +272,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         "coverage": "declared fleets; activation must reconcile enrolled consumers",
         "units": [],
     }
+    committed_trees = {}
+    if edited_path is not None:
+        builder.effects["authored_edit"] = str(edited_path)
+        current = read_current_config(root, installation=package.installation, revision=package.source_revision)
+        committed_trees = {row["target"]: row["state"]["files"] for row in current["owned_outputs"]
+                           if row["state"]["kind"] == "tree"}
     managers_total = sum(len(c.fleet.manager_bots()) for c in contexts)
     managers_before = workers_before = 0
     with tempfile.TemporaryDirectory(prefix="claudlobby-render-") as temporary:
@@ -242,10 +285,12 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         for index, context in enumerate(contexts):
             fleet, paths = context.fleet, context.paths
             cascade = compose._bot_conf_cascade(paths, fleet, None)
+            manifest_sha256 = source_digests[fleet.name]["fleet"]
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
-                _bot(builder, context, bot, delay, cascade, log)
+                _bot(builder, context, bot, delay, cascade, log,
+                     manifest_sha256=manifest_sha256, committed_trees=committed_trees)
             managers_before += len(fleet.manager_bots())
             workers_before += len(fleet.bots) - len(fleet.manager_bots())
             try:
@@ -255,15 +300,13 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             except compose.FleetTimerCompositionError as exc:
                 raise PlanError(f"cannot stage {fleet.name} fleet timers: {exc}") from exc
             paths.assert_writable(paths.runtime_fleet / "timers")
-            files = _snapshot(timers)
-            builder.effects["units"].extend(job_units(
-                files, destination=paths.runtime_fleet / "timers", scope="fleet",
-                fleet=fleet.name))
-            builder.tree(paths.runtime_fleet / "timers", files)
+            _stage_timers(builder, timers, paths.runtime_fleet / "timers", committed_trees,
+                          scope="fleet", fleet=fleet.name)
             if paths.shared_docs:
                 for name in ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks"):
                     builder.directory(paths.assert_writable(paths.shared_docs / name))
             provenance = compose.manifest_provenance(fleet, paths)
+            provenance["files"]["fleet.yaml"]["sha256"] = manifest_sha256
             builder.file(paths.runtime / "composed.json",
                          (json.dumps(provenance, sort_keys=True, indent=2) + "\n").encode())
         host = scratch / "host"
@@ -271,14 +314,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         paths = contexts[0].paths if contexts else Paths(root, package=package)
         timers = compose.compose_host_timers(paths, output_dir=host)
         paths.assert_writable(root / "runtime/_host/timers")
-        files = _snapshot(timers)
-        builder.effects["units"].extend(job_units(
-            files, destination=root / "runtime/_host/timers", scope="host",
-            # This is the declared host ingest service, not a pattern over
-            # installed unit names. It must survive until the controlled drain.
-            resident_phases={host_unit_name(name): phase
-                             for name, phase in RESIDENT_UNIT_PHASES.items()}))
-        builder.tree(root / "runtime/_host/timers", files)
+        _stage_timers(builder, timers, root / "runtime/_host/timers", committed_trees,
+                      scope="host", resident_phases={host_unit_name(name): phase
+                                                     for name, phase in RESIDENT_UNIT_PHASES.items()})
         for render in (compose.compose_host_bot_handles, compose.compose_host_mention_allowlist):
             result = render(paths, output_dir=host, manifests=sorted(manifests))
             paths.assert_writable(root / "runtime/_host" / result.name)
