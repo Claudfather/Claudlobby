@@ -125,7 +125,11 @@ def assert_watchdog_samples(fleet, ticks, restarts):
 
 
 def wait_for_session(fleet, state, deadline):
-    while True:
+    # Loss is a setup condition. Allow an in-flight observation to finish,
+    # but never start another poll past its budget. Readiness is a timed
+    # recovery claim and must be confirmed before its deadline.
+    worker = None
+    while time.monotonic() < deadline:
         try:
             worker = roster(fleet)["worker"]
         except ChangingInventory:
@@ -134,8 +138,8 @@ def wait_for_session(fleet, state, deadline):
                 raise
             time.sleep(1)
             continue
-        assert time.monotonic() < deadline, worker
-        if worker["session"] == state:
+        if state == "ready" and worker["session"] == state:
+            assert time.monotonic() < deadline, worker
             return worker
         # Linux keeps the oneshot active/exited after tmux dies. An
         # indeterminate observation alone is never proof of loss. The
@@ -145,6 +149,7 @@ def wait_for_session(fleet, state, deadline):
                  and worker["session"] == "unknown" and worker["state"] == "indeterminate"))):
             return worker
         time.sleep(1)
+    raise AssertionError(f"worker did not reach {state} before polling ended. Last read {worker}")
 
 
 def sweep_after_loss(fleet):

@@ -203,3 +203,29 @@ def test_only_reconcile_can_retry_inventory_transition(monkeypatch):
         [], 1, "", "launcher failed"))
     with pytest.raises(AssertionError, match="launcher failed"):
         result("cli", {}, "fleet", "reconcile")
+
+
+@pytest.mark.parametrize("expected,observed", [
+    ("lost", "absent"), ("lost", "ready"), ("ready", "ready"),
+])
+def test_slow_inventory_can_confirm_loss_but_never_extend_recovery(monkeypatch, expected, observed):
+    from types import SimpleNamespace
+    from tests.scenarios import test_canary as scenario
+
+    now = 0
+    reads = 0
+
+    def fleet(*args):
+        nonlocal now, reads
+        assert args == ("fleet", "reconcile")
+        reads += 1
+        now = 46
+        return {"bots": [{"bot": "worker", "session": observed, "native_active": "active"}]}
+
+    monkeypatch.setattr(scenario, "time", SimpleNamespace(monotonic=lambda: now, sleep=lambda _: None))
+    if observed == "absent":
+        assert scenario.wait_for_session(fleet, expected, 45)["session"] == "absent"
+    else:
+        with pytest.raises(AssertionError):
+            scenario.wait_for_session(fleet, expected, 45)
+    assert reads == 1
