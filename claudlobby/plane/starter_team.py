@@ -17,6 +17,8 @@ from . import team_words
 
 TEMPLATE = "local-project"
 FLEET = "web-app"
+#: The first team's project folder, under the home folder.
+PROJECT = "claudfather-projects/first-team"
 #: Composed where the goal will go; the instructions view says so.
 GOAL_PLACEHOLDER = "the first goal you give your team"
 #: The most the instructions answer may be, measured on its serialized JSON body (exactly what the
@@ -37,22 +39,45 @@ class StarterRefused(ValueError):
         super().__init__(code)
 
 
+def first_team_source():
+    """The one place that names the first team: its template, its fleet and its project folder (under
+    the home folder). The guide, the computer run's folders, this read and the team start all read it."""
+    return {"template": TEMPLATE, "fleet": FLEET, "project": PROJECT}
+
+
 def folders():
     """(project, Claude profile): the fixed local profile's folders, as the typed guide sets them for every
     browser guide (owner_setup_consent.py ``FixedOwnerProfile``). Neither need exist yet."""
-    from ..commands.owner_setup_consent import BROWSER_FAMILY, FIRST_TEAM_PROJECT, PROVIDER_PROFILE
+    from ..commands.owner_setup_consent import BROWSER_FAMILY, PROVIDER_PROFILE
     home = Path.home()
-    return home / FIRST_TEAM_PROJECT, home / BROWSER_FAMILY / PROVIDER_PROFILE
+    return home / first_team_source()["project"], home / BROWSER_FAMILY / PROVIDER_PROFILE
 
 
-def _load(root, package):
+def compose(goal, package):
+    """The first team's file for ``goal``, exactly as a team start writes it. Writes nothing."""
     from ..commands.setup import _template_content
+    project, account = folders()
+    return _template_content(TEMPLATE, FLEET, None, goal, project_directory=str(project),
+                             account_directory=str(account), package=package)
+
+
+def written_goal(content, package):
+    """The goal exactly as a composed team file carries it, or None when its mission has another shape."""
+    import yaml
+    template = yaml.safe_load((package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml").read_bytes())
+    mission = (yaml.safe_load(content) or {}).get("fleet", {}).get("mission")
+    prefix, suffix = "Approved goal: ", ". " + template["fleet"]["mission"]
+    if not isinstance(mission, str) or not mission.startswith(prefix) or not mission.endswith(suffix):
+        return None
+    return mission[len(prefix):-len(suffix)]
+
+
+def _load(root, package, content=None):
     from ..config import load_fleet_snapshot
     from ..paths import Paths
 
-    project, account = folders()
-    content = _template_content(TEMPLATE, FLEET, None, GOAL_PLACEHOLDER, project_directory=str(project),
-                                account_directory=str(account), package=package)
+    if content is None:
+        content = compose(GOAL_PLACEHOLDER, package)
     source = package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml"
     fleet, _ = load_fleet_snapshot(source, content, None)
     # Production composes with the fleet's own folder under local/; it need not exist, and nothing is made.
@@ -137,8 +162,14 @@ def starter_team(root, package):
         return _team(root, package)
 
 
-def _team(root, package):
-    fleet, paths, revision = _load(root, package)
+def composed_team(root, package, content):
+    """The ``team`` answer's shape for exact team-file bytes (a team start's card). Reads only."""
+    with _COMPOSE:
+        return _team(root, package, content)
+
+
+def _team(root, package, content=None):
+    fleet, paths, revision = _load(root, package, content)
     check, managers = _checker(fleet, paths), fleet.manager_bots()
     manager = next((bot for bot in fleet.bots if bot in managers), None)
     members = []

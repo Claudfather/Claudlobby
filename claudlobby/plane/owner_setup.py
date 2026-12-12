@@ -208,6 +208,63 @@ def managed_setup(root, grant=None, *, current=True):
     return package
 
 
+def state_lease_path(root, name):
+    """A lease file in ``state/``, as state/provider-signin is: the owner storage directory admits only its own files."""
+    state = Path(root) / "state"
+    if state.resolve() != state.absolute():
+        raise AccessUnavailable("setup state directory is not a plain directory")
+    return state / name
+
+
+@contextmanager
+def private_lease(path, busy=AccessUnavailable):
+    """Held by one process for exactly as long as it runs a step (Preview, a team plan); ``busy()`` is
+    raised when another holds it.
+
+    An advisory flock on a private file that is never removed: the operating system releases it when
+    the holder closes it or dies, so a crash leaves no marker that reads as running. flock belongs to
+    the open file, so a second open in the same process sees it held too. A read's probe
+    (``lease_held``) holds it only for an instant, so a starting step tries for a moment before
+    calling it busy.
+    """
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise AccessUnavailable("a setup lease is not a private regular file")
+        for attempt in range(50):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if attempt == 49: raise busy() from None
+                time.sleep(0.01)
+        yield
+    finally:
+        os.close(fd)  # Closing releases the lock.
+
+
+def lease_held(path):
+    """True while a process holds the lease at ``path``, False when none does, None when it cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None  # Absent (nothing took it on this root yet) or unreadable: unknown, never "gone".
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        return False
+    finally:
+        os.close(fd)
+
+
 def launch_unfinished(installation):
     """Whether a team preparation a Launch dispatched has not finished cleanly. Reads only.
 
@@ -442,56 +499,19 @@ class OwnerSetup:
 
     @property
     def _lease_path(self):
-        # In state/, as state/provider-signin is: the owner storage directory admits only its own files.
-        state = Path(self.access.root) / "state"
-        if state.resolve() != state.absolute():
-            raise AccessUnavailable("setup state directory is not a plain directory")
-        return state / "setup-preview.lock"
+        return state_lease_path(self.access.root, "setup-preview.lock")
 
-    @contextmanager
     def preview_lease(self):
-        """Held, by whichever process runs Preview, for exactly as long as it runs.
-
-        An advisory flock on a private file that is never removed: the operating system releases it when
-        the holder closes it or dies, so a crash leaves no marker that reads as running. flock belongs to
-        the open file, so a second open in the same process sees it held too. A context read's probe
-        holds it only for an instant, so a starting Preview tries for a moment before calling it busy.
-        """
-        fd = os.open(self._lease_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-        try:
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
-                    or stat.S_IMODE(info.st_mode) != 0o600):
-                raise AccessUnavailable("setup preview lease is not a private regular file")
-            for attempt in range(50):
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
-                except BlockingIOError:
-                    if attempt == 49: raise AccessUnavailable() from None
-                    time.sleep(0.01)
-            yield
-        finally:
-            os.close(fd)  # Closing releases the lock.
+        """Held, by whichever process runs Preview, for exactly as long as it runs (``private_lease``)."""
+        return private_lease(self._lease_path)
 
     def preview_running(self):
         """True while a process holds the preview lease, False when none does, None when it cannot be read."""
         try:
-            fd = os.open(self._lease_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        except (OSError, AccessUnavailable):
-            return None  # Absent (no Preview took it on this root yet) or unreadable: unknown, never "gone".
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
-                return None
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            except OSError:
-                return None
-            return False
-        finally:
-            os.close(fd)
+            path = self._lease_path
+        except AccessUnavailable:
+            return None
+        return lease_held(path)
 
     def _scope(self, grant):
         return {"directory":grant.install_directory,
@@ -788,13 +808,15 @@ class SetupEngine:
         """
         from ..active_config import read_current_config
         from ..config_plan import PlanError
-        from .owner_source import start_state
+        from .owner_source import STARTED, start_state
         from .provider_signin import _TEAM_TABLES, SigninRefused, _names, environment_linked, team_retained
+        from .team_start import team_state
         self.store.session(reader)
-        installation=managed_setup(self.root).installation
+        package=managed_setup(self.root)
+        installation=package.installation
         try: fleets=read_current_config(self.root,installation=installation)["fleets"]; teams=len(fleets)
         except (PlanError,OSError,ValueError,KeyError,TypeError): fleets,teams=None,0  # unread: says nothing of a team
-        here=start_state(self.root,installation)=="started"
+        here=start_state(self.root,installation) in STARTED
         started=here or teams>0
         link="not_here"
         if here and _linux():
@@ -816,8 +838,11 @@ class SetupEngine:
                                   and retained.grant.fleet not in fleets)
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
         team="launch_unfinished" if unfinished else "approved" if approved else "none"
-        return {"version":1,"computer":"started" if started else "not_started",
-            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},"team":{"state":team},
+        try: start=team_state(self.store.access,installation)
+        except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
+        return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
+            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
+            "team":{"state":team,"start":start},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
 
     def _starter_shown(self, installation):
@@ -998,7 +1023,16 @@ class SetupEngine:
                 from ..commands.setup import _account_directory
                 _account_directory(grant.account_directory)
 
+    def _guided_here(self,reader):
+        """Today's guide never prepares a team on a computer the newer setup started: after the session
+        check, ``use_team_run`` there (``started`` or ``team_added``), before any lock or effect."""
+        from .owner_source import STARTED, start_state
+        self.store.session(reader)
+        if start_state(self.root,managed_setup(self.root).installation) in STARTED:
+            raise AccessDenied("use_team_run")
+
     def preview(self,reader,generation,goal):
+        self._guided_here(reader)
         if not self._effects_lock.acquire(blocking=False): raise AccessUnavailable()
         try:
             with self.store.preview_lease():
@@ -1028,6 +1062,7 @@ class SetupEngine:
         return {**plan,"goal":goal} if grant.messages is not None else plan
 
     def launch(self,reader,generation,request_id,config_fingerprint,source_revision):
+        self._guided_here(reader)
         if not self._effects_lock.acquire(blocking=False): raise AccessUnavailable()
         try:
             from ..git_update import apply_or_continue

@@ -132,6 +132,19 @@ local accounts; not expected from the setup page, which always runs as one). Eac
 install they end as `installed_workspace_binding_required` and
 `installed_workspace_native_owner_required`.
 
+### A team start
+
+Core adds the first team to a started computer
+([first-team setup](../first-team-setup.md#a-first-team-on-a-started-computer)).
+The team, the goal as its file carries it, the project folder and the card all
+come from core's plan. The website never composes a team or rewrites a goal: it
+shows the card core returns, and the start names that plan, its fingerprint, the
+same goal and the sender's name. Nothing on the website reaches the team start
+yet; the run that carries it follows. Until then the parts read's `team.start`
+and `revision` let a page say where a start stands
+([owner-connected-read](owner-connected-read.md)), and today's guide answers
+`use_team_run` on a started computer.
+
 ### The Claude part and the two run messages
 
 A started computer's parts view draws one Claude part in its provider row. It

@@ -3912,8 +3912,10 @@ def test_link_approval_cannot_preview_or_launch(link_signin,team_tables):
         assert engine.signin.link.authorize(link.reader)==link.approval
     before=link.access.path.read_bytes()
     request={'generation':generation,'request_id':str(uuid4()),'config_fingerprint':'c'*64,'source_revision':link.approval.source_revision}
-    for call in (lambda:engine.preview(link.reader,generation,'Improve checkout tests'),lambda:engine.launch(link.reader,**request),
-                 lambda:engine.receipt(link.reader,**request),lambda:engine.context(link.reader)):
+    # The computer is started: today's guide sends Preview and Launch to the team run before any effect.
+    for call in (lambda:engine.preview(link.reader,generation,'Improve checkout tests'),lambda:engine.launch(link.reader,**request)):
+        with pytest.raises(AccessDenied,match='use_team_run'): call()
+    for call in (lambda:engine.receipt(link.reader,**request),lambda:engine.context(link.reader)):
         with pytest.raises((AccessDenied,AccessUnavailable)) as raised: call()
         # No team tables: the team admission cannot read them. With them: it finds no team approval.
         assert (raised.value.code=='setup_not_allowed' if team_tables else raised.type is AccessUnavailable),raised.value

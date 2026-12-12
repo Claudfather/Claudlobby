@@ -336,7 +336,7 @@ def test_state_says_when_a_dispatched_launch_has_not_finished(setup_http,monkeyp
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
-    assert answer.json()['team']=={"state":team} and answer.json()['computer']=='started'
+    assert answer.json()['team']=={"state":team,"start":{"state":"none"}} and answer.json()['computer']=='started'
     assert 'home' not in answer.text and 'shop' not in answer.text
 
 
@@ -454,12 +454,17 @@ def _wire(value):
 
 
 def _today(answer):
-    """The parts read's bytes without the marker: exactly today's answer. The marker must be there."""
-    link=answer.json()['provider']['link']
+    """The parts read's bytes without the keys added since (the link marker, the installed revision and the
+    team start): exactly today's answer. Each must be there."""
+    body=answer.json()
+    link=body['provider']['link']
     assert link in ('available','not_here')
-    marker=b',"link":'+_wire(link)
-    assert answer.content.count(marker)==1
-    return answer.content.replace(marker,b'')
+    assert isinstance(body['revision'],str) and body['team']['start']=={"state":"none"}
+    content=answer.content
+    for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start'])):
+        assert content.count(marker)==1
+        content=content.replace(marker,b'')
+    return content
 
 
 def _today_provider(answer):
@@ -525,7 +530,7 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
-    assert answer.json()['team']=={"state":team}
+    assert answer.json()['team']=={"state":team,"start":{"state":"none"}}  # no team start here
     assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
     assert answer.json()['teams']==len(next((value for key,value in fleets.items() if key in case),{}))
 
