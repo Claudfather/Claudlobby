@@ -57,8 +57,7 @@ def test_the_stdlib_open_sql_is_byte_identical_to_the_package():
 
 
 def test_the_delivery_verdict_twin_is_byte_identical():
-    # plane-lookup.py --received --verdict must give the same verdict the plane
-    # view does (#1876); a drifted copy would pass a receiver the view fails.
+    # The manager check-in and the plane view must agree on delivery.
     assert _stdlib_readers().DELIVERY_SQL == queries.DELIVERY_STATUS_SQL
 
 

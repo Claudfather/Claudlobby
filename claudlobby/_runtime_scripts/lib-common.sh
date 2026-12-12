@@ -24,7 +24,6 @@
 #   ts_iso             — portable ISO 8601 timestamp
 #   date_relative      — portable relative date arithmetic
 #   stat_mtime         — portable file mtime (epoch seconds)
-#   sed_i              — portable in-place sed
 #   df_pcent           — portable disk usage percentage
 #   proc_rss_kb        — portable RSS (KB) of a pid + its direct children
 #   json_escape        — JSON-string escaping incl. control chars (#530)
@@ -32,7 +31,6 @@
 #   debounce_clear     — clear a debounce marker for re-firing
 #   resolve_bots_dir   — fleet-aware runtime/bots path resolution
 #   switch_is_on       — THE opt-out gate (polarity in one place; loud no-op)
-#   walk_back_uncomposed_host_units — disable host units nothing composes now
 #
 # Context supplied by stateful callers:
 #   CLAUDLOBBY_ROOT — explicit mutable host data root (never the package dir)
@@ -942,20 +940,6 @@ clone_project_copies() {
 
 # --- Task identity -------------------------------------------------------------
 
-# mint_task_id
-# THE task-id mint, shared by every work-admission entry point (dispatch-task,
-# and later the runner/manager admission paths). Format t-<epochsecs>-<4hex> —
-# pinned grammar ^t-[0-9]+-[0-9a-f]{4}$: collision-safe without coordination,
-# mintable offline, greppable in panes and ledgers, and survives
-# sanitize_tmux_input untouched (plain [a-z0-9-]). The ledger row that records
-# the id is the SSOT; the id is echoed through [BOTCOMMAND] -> [BOTREPORT].
-# No fallback branch: /dev/urandom is POSIX-guaranteed on target platforms,
-# and under set -e a pipeline failure would abort the caller loudly anyway
-# (a fallback line after a failed assignment is unreachable under -e).
-mint_task_id() {
-    printf 't-%s-%s\n' "$(date +%s)" "$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
-}
-
 # --- observable-plane door helpers (gauntlet consolidation) -------------------
 # The five plane doors carried five hand-rolled copies of one dual-write
 # scaffold — arming predicate (drifting on loud-vs-silent skip), id mint (four
@@ -998,7 +982,7 @@ plane_armed() {
     return 0
 }
 
-# plane_mint_id <prefix> — THE plane id mint (mint_task_id sibling):
+# plane_mint_id <prefix> — THE plane id mint:
 # <prefix>_<32 hex>, matching the anchored ids.py patterns. Four private
 # copies meant one bad edit (byte count, locale-sensitive tr) could make a
 # single door fail ingest validation on every event, disclosed only on
@@ -1253,26 +1237,6 @@ _wire_frag() {
     [ -n "${PLANE_WIRE_SHA256:-}" ] && [ -n "${PLANE_WIRE_BYTES:-}" ] || return 0
     printf ',"wire_sha256":"%s","wire_bytes":%s' \
         "$PLANE_WIRE_SHA256" "$PLANE_WIRE_BYTES"
-}
-
-# plane_peer_fleet <session> — fleet name for stamping a plane alias of the
-# bot owning <session>: its OWN bot.conf first (#1372 F7 — path parsing
-# misattributed nested vault layouts), then the path component before
-# /runtime/bots, then the callers own FLEET_NAME. Resolution goes through
-# bot_dir_for_session (the ONE session -> dir owner). Prints a name; rc 0
-# always — a resolution failure degrades to same-fleet, the pre-fix reading.
-plane_peer_fleet() {
-    local session="$1" dir="" f=""
-    dir="$(bot_dir_for_session "$session" 2>/dev/null || true)"
-    if [ -n "$dir" ] && [ -d "$dir" ]; then
-        f="$(bot_conf_get "$dir" FLEET_NAME "" 2>/dev/null || true)"
-        if [ -z "$f" ]; then
-            case "$dir" in
-                */runtime/bots/*) f="$(basename "${dir%/runtime/bots/*}")" ;;
-            esac
-        fi
-    fi
-    printf '%s' "${f:-${FLEET_NAME:-}}"
 }
 
 # epoch_to_iso_utc <epoch> — THE epoch->ISO-8601-UTC conversion (three prior
@@ -2527,8 +2491,8 @@ emit_fleet_event() {
     fi
     # The fleet: a session's FLEET_NAME, else the timer units' CLAUDLOBBY_FLEET
     # (the composer stamps that one; resolve_bots_dir reads the same pair),
-    # else — for a bot-anchored call — the bot's OWN bot.conf (plane_peer_fleet's
-    # rule: a hand-run pre-stop hook carries the bot dir and nothing else).
+    # else — for a bot-anchored call — the bot's own bot.conf.
+    # A hand-run pre-stop hook carries the bot dir and nothing else.
     local _fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}" _kind _subj
     if [ -z "$_fleet" ] && [ -n "$bot_dir" ] && [ -d "$bot_dir" ] && [ "$bot_id" != "fleet" ]; then
         _fleet="$(bot_conf_get "$bot_dir" FLEET_NAME "" 2>/dev/null || true)"
@@ -3246,57 +3210,12 @@ EOF
 # the strand suppressed and implicated timing, when the instrument caused it.
 #
 # So the tick does the cheapest thing that loses no information: dump the raw
-# frame. Every derived field -- stripped lines, lengths, floor, substring
-# verdicts, the candidate -- is reconstructed afterwards by pane_trace_render,
-# from the same bytes, using the same functions. No forks, no subshells, no
-# command substitution: those are what cost the 202ms.
+# frame. Derive any fields offline from those bytes. No forks, no subshells,
+# no command substitution: those are what cost the 202ms.
 _pane_verify_trace() {
     [ -n "${PANE_VERIFY_TRACE:-}" ] || return 0
     printf '%s' "$3" > "$PANE_VERIFY_TRACE/tick-$1.pane" 2>/dev/null
     printf '%s\t%s\n' "$1" "$2" >> "$PANE_VERIFY_TRACE/ticks.tsv" 2>/dev/null
-    return 0
-}
-
-# pane_trace_render <trace_dir>
-# Turn a captured trace into per-tick JSONL on stdout. OFFLINE -- runs after the
-# send has finished, so its cost cannot reach the window it describes.
-#
-# It reuses _pane_trace_candidate and _pane_strip_chrome rather than
-# reimplementing them, so the rendered explanation cannot drift from the
-# predicate it is explaining.
-pane_trace_render() {
-    local dir="$1" payload tick box pane region floor line stripped
-    [ -d "$dir" ] || return 1
-    payload=$(cat "$dir/payload" 2>/dev/null || printf '')
-    [ -f "$dir/ticks.tsv" ] || return 0
-    while IFS=$(printf '\t') read -r tick box; do
-        [ -n "$tick" ] || continue
-        pane=$(cat "$dir/tick-$tick.pane" 2>/dev/null || printf '')
-        local cand held present nlines=0 lines_json="" sep="" ge sub
-        cand=$(_pane_trace_candidate "$pane" "$payload")
-        [ "$cand" = "held" ] && held=true || held=false
-        region=$(pane_input_region "$pane")
-        [ -n "$region" ] && present=true || present=false
-        floor=$_PANE_MIN_VISIBLE_MATCH
-        [ "${#payload}" -lt "$floor" ] && floor=${#payload}
-        if [ -n "$region" ]; then
-            while IFS= read -r line; do
-                nlines=$((nlines + 1))
-                stripped=$(_pane_strip_chrome "$line")
-                [ "${#stripped}" -ge "$floor" ] && ge=true || ge=false
-                sub=false
-                case "$payload" in *"$stripped"*) [ -n "$stripped" ] && sub=true ;; esac
-                lines_json="${lines_json}${sep}{\"stripped\":\"$(json_escape "$stripped")\",\"len\":${#stripped},\"ge_floor\":$ge,\"substr\":$sub}"
-                sep=","
-            done <<EOF
-$region
-EOF
-        fi
-        printf '{"tick":%s,"box":"%s","held":%s,"candidate":"%s","region_present":%s,"region_lines":%s,"payload_len":%s,"floor":%s,"lines":[%s],"pane_b64":"%s"}\n' \
-            "$tick" "$(json_escape "$box")" "$held" "$cand" "$present" "$nlines" \
-            "${#payload}" "$floor" "$lines_json" \
-            "$(printf '%s' "$pane" | base64 | tr -d '\n')"
-    done < "$dir/ticks.tsv"
     return 0
 }
 
@@ -4109,63 +4028,6 @@ _pane_send_verified_locked() {
     return 3
 }
 
-# Seconds pane_await_receipt waits for a receipt, per phase; 0 turns it off
-# (0.0 and 00 too: the switch is read as a number, not a string).
-# Measured on the Pi's plane, 2026-09-20..24: of 247 idle dispatches with a
-# receipt, 193 had it land BEFORE the sender's own pane_submitted row and 237
-# within 10s of it; the ones past 20s were held boxes a human rescued.
-_PANE_RECEIPT_WAIT_DEFAULT=10
-
-# _pane_receipt_enter <socket> <session> <send_retry data>
-# pane_await_receipt's one repair Enter, recorded as send_retry first. Run only
-# under the recipient's send lock (#2036), by pane_await_receipt below.
-_pane_receipt_enter() {
-    # #3301: no Enter into a pane in a tmux mode, or one that cannot be read; the
-    # wait that follows still ends in its own send_miss when no receipt comes.
-    _pane_leave_mode "$1" "$2" >/dev/null || return 0
-    emit_fleet_event send_retry dispatch "$3"
-    bot_tmux "$1" send-keys -t "$2" Enter 2>/dev/null || true
-}
-
-# pane_await_receipt <socket> <session> <msg_id>
-# A tracked send was SUBMITTED only once the receiver's UserPromptSubmit hook
-# (plane-dispatch-in.sh) has recorded its `received` row: the one signal a held
-# input box cannot fake. pane_send_verified reads the pane, and a payload held
-# in the box, its Enter turned into a newline, read clean there (#1099, #1236).
-# So: wait for the receipt; none -> ONE more Enter (send_retry) and wait again;
-# still none -> send_miss, loudly, rc 1. Never a loop, never the payload again.
-# No verdict and nothing pressed when the plane cannot answer or the receiver
-# has never recorded a receipt (its hook is not armed); --quiet keeps the
-# lookup from explaining the second, so a clean dispatch stays silent but for
-# the plane shim. For a send into an IDLE
-# pane only: a busy one queues the prompt, whose receipt lands when the turn
-# ends, if at all. So a receiver found BUSY when its receipt is missing (a turn
-# that began after the door's idle probe, or during the wait) is not a held box
-# either: nothing pressed, no verdict, checked before the Enter and the miss.
-pane_await_receipt() {
-    local socket="$1" session="$2" msg="$3" rc=0 data off='^0*\.?0*$'
-    local wait="${PANE_RECEIPT_WAIT_S:-$_PANE_RECEIPT_WAIT_DEFAULT}"
-    if [[ "$wait" =~ $off ]]; then return 0; fi
-    local ask=(python3 -S -E "$_LIB_COMMON_DIR/plane-lookup.py" --root "${CLAUDLOBBY_ROOT:-}"
-        --received "$msg" --destination "$session" --wait "$wait" --quiet)
-    "${ask[@]}" || rc=$?
-    [ "$rc" -eq 1 ] || return 0
-    if bot_is_busy "$socket" "$session"; then return 0; fi
-    printf -v data '{"session":"%s","msg_id":"%s","reason":"no-receipt"}' "$(json_escape "$session")" "$msg"
-    # #2036: this Enter is a keystroke into the pane like any other, so it takes
-    # the recipient's send lock. Pressed between another sender's chunks, it
-    # would submit that payload half-typed. The receipt wait bounds the lock
-    # wait; refused, the Enter is recorded and skipped, and the wait below goes on.
-    _pane_with_send_lock enter "$wait" "$socket" "$session" \
-        _pane_receipt_enter "$socket" "$session" "$data" || true
-    rc=0; "${ask[@]}" || rc=$?
-    [ "$rc" -eq 1 ] || return 0
-    if bot_is_busy "$socket" "$session"; then return 0; fi
-    emit_fleet_event send_miss dispatch "$data"
-    printf 'pane_send: no receipt from %s for %s after one more Enter -- held unsubmitted in its box, or queued behind a turn the busy check did not see\n' "$session" "$msg" >&2
-    return 1
-}
-
 # Base idle-detection regex — single source of truth for keepalive.sh
 # classify_pane and fleet-pulse pane_is_idle. Operators extend at runtime
 # via KEEPALIVE_IDLE_PATTERNS (appended by both consumers).
@@ -4906,7 +4768,7 @@ EOF
 _SESSION_RESUME_COMMAND_DEFAULT='/claudna:session resume --auto'
 _SESSION_HANDOFF_COMMAND_DEFAULT='/claudna:session handoff --auto'
 
-# _plugin_installed <plugin> — is a plugin resolvable in this config dir?
+# _session_plugin_paths <plugin> [config dir] — list the matching plugin paths.
 # Both layouts are checked because the cache is keyed by MARKETPLACE and the
 # plugin lives under it (measured: cache/Claudfather/claudna), while the
 # unpacked skills live under marketplaces/.
@@ -4916,12 +4778,6 @@ _session_plugin_paths() {
         if [ -d "$d" ]; then printf '%s\n' "$d"; found=0; fi
     done
     return "$found"
-}
-
-_plugin_installed() {
-    local paths
-    paths="$(_session_plugin_paths "$1" || true)"
-    [ -n "$paths" ]
 }
 
 # session_command_status <command> [bot_dir] — echo one status token. Serves
@@ -5031,17 +4887,6 @@ startup_inject() {
     fi
 }
 
-# --- Portable sed -i ---------------------------------------------------------
-
-sed_i() {
-    # Portable in-place sed. Usage: sed_i 's/foo/bar/g' file.txt
-    if [ "$_OS" = "Darwin" ]; then
-        sed -i "" "$@"
-    else
-        sed -i "$@"
-    fi
-}
-
 # --- Portable host facets (shared by fleet-memory-check + the plane probe) ---
 
 # avail_ram_mb — available RAM in MB, cross-platform. One definition (moved
@@ -5141,23 +4986,6 @@ resolve_bots_dir() {
         printf '%s' "$fleet_dir/runtime/bots"
     else
         printf '%s' "$CLAUDLOBBY_ROOT/runtime/bots"
-    fi
-}
-
-# fleet_runtime_dir
-# Directory for fleet-scoped runtime state (the brief cursors, the workstreams lock):
-# overlay local/<fleet>/runtime, else root runtime/fleet. The bash twin of
-# Paths.fleet_state — the one home for this overlay-vs-root rule.
-# Usage: DIR=$(fleet_runtime_dir [fleet-name])
-fleet_runtime_dir() {
-    require_data_root || return $?
-    local fleet="${1:-${CLAUDLOBBY_FLEET:-${FLEET_NAME:-}}}"
-    local fleet_dir
-    if [ -n "$fleet" ]; then
-        fleet_dir=$(resolve_fleet_dir "$fleet") || fleet_dir="$CLAUDLOBBY_ROOT/local/$fleet"
-        printf '%s' "$fleet_dir/runtime"
-    else
-        printf '%s' "$CLAUDLOBBY_ROOT/runtime/fleet"
     fi
 }
 
@@ -5996,22 +5824,6 @@ plugin_ensure() {
     return 0
 }
 
-# fleet_service_prefix <fleet.yaml-path>
-# Emit the fleet's service_prefix (composer default "claudlobby" when unset).
-# Mirrors claudlobby's documented schema — `service_prefix:` at 2-space indent
-# under `fleet:` — the same assumption parse_fleet_bots codifies. Reading
-# fleet.yaml directly (instead of a composed bot.conf) is what lets timer
-# enrollment run on a cold host before any bot output exists.
-fleet_service_prefix() {
-    local fleet_yaml="$1" val=""
-    if [ -f "$fleet_yaml" ]; then
-        val=$(sed -n 's/^  service_prefix:[[:space:]]*//p' "$fleet_yaml" | head -1)
-        val=${val%%#*}
-        val=$(printf '%s' "$val" | tr -d '\042\047' | sed 's/[[:space:]]*$//')
-    fi
-    printf '%s' "${val:-claudlobby}"
-}
-
 # bot_unit_present <bot-name> <bot_dir>
 # True when the bot's host service unit exists (systemd unit file / launchd
 # plist), under BOT_SERVICE from bot.conf or the bare bot name (pre-generate
@@ -6617,74 +6429,6 @@ switch_is_on() {
     printf '%s: OFF here (%s=0)%s -- unset it, or set 1, to restore the default\n' \
         "$door" "$var" "${consequence:+ -- $consequence}" >&2
     return 1
-}
-
-# walk_back_uncomposed_host_units <composed-timers-dir> [--dry-run]
-# Dormancy that WALKS BACK (chunk N fold, F4). Compose-time dormancy stops a
-# host job from being enrolled in future; it cannot reach a unit a previous
-# release already installed. So every INSTALLED claudlobby-* unit with no
-# composed counterpart is disabled and removed here, saying so -- the host
-# that ran the installer before this chunk keeps `claudlobby-update-siblings`
-# enrolled and running while the switch table calls it off, which is the
-# opacity the whole rule exists to end.
-#
-# What "should not be enrolled" IS "installed and no longer composed", so no
-# manifest is read: a manifest describing units that were not composed is a
-# second mechanism that can only disagree with the first.
-#
-# REFUSES on an empty composed dir. A generate that emitted nothing is an
-# unreachable instrument, not evidence that every host job is dormant, and
-# acting on it would tear down a healthy host (source_state's rule: absence of
-# evidence is not evidence of absence).
-walk_back_uncomposed_host_units() {
-    local dir="${1:?composed timers dir required}" dry="${2:-}"
-    local installed_dir f base composed=0 n=0
-    [ -n "${_OS:-}" ] || detect_os
-
-    for f in "$dir"/claudlobby-*.timer "$dir"/claudlobby-*.service "$dir"/claudlobby-*.plist; do
-        if [ -e "$f" ]; then composed=1; break; fi
-    done
-    if [ "$composed" != 1 ]; then
-        printf 'walk-back: no composed host units in %s -- refusing to walk anything back (an empty compose is not evidence of dormancy)\n' "$dir" >&2
-        return 0
-    fi
-
-    _wb_still_composed() {  # <base> -- any composed unit file for it
-        [ -e "$dir/$1.timer" ] || [ -e "$dir/$1.service" ] || [ -e "$dir/$1.plist" ]
-    }
-
-    if [ "${_OS:-}" = "Linux" ]; then
-        installed_dir="$HOME/.config/systemd/user"
-        for f in "$installed_dir"/claudlobby-*.timer "$installed_dir"/claudlobby-*.service; do
-            [ -e "$f" ] || continue
-            base="$(basename "$f")"; base="${base%.*}"
-            _wb_still_composed "$base" && continue
-            printf 'walk-back: %s is installed but no longer composed (opt-in or removed) -- disabling\n' "$base"
-            if [ "$dry" = "--dry-run" ]; then continue; fi
-            systemctl --user disable --now "$base.timer" >/dev/null 2>&1 || true
-            systemctl --user disable --now "$base.service" >/dev/null 2>&1 || true
-            rm -f "$installed_dir/$base.timer" "$installed_dir/$base.service"
-            n=$((n + 1))
-        done
-        if [ "$n" -gt 0 ] && [ "$dry" != "--dry-run" ]; then
-            systemctl --user daemon-reload >/dev/null 2>&1 || true
-        fi
-    else
-        installed_dir="$HOME/Library/LaunchAgents"
-        for f in "$installed_dir"/claudlobby-*.plist; do
-            [ -e "$f" ] || continue
-            base="$(basename "$f" .plist)"
-            _wb_still_composed "$base" && continue
-            printf 'walk-back: %s is installed but no longer composed (opt-in or removed) -- unloading\n' "$base"
-            if [ "$dry" = "--dry-run" ]; then continue; fi
-            launchctl bootout "gui/$(id -u)/$base" >/dev/null 2>&1 \
-                || launchctl unload -w "$f" >/dev/null 2>&1 || true
-            rm -f "$f"
-            n=$((n + 1))
-        done
-    fi
-    unset -f _wb_still_composed
-    return 0
 }
 
 # --- Script error events ------------------------------------------------------

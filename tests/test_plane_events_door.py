@@ -318,7 +318,7 @@ def test_the_loss_counter_ages_rows_out_and_keeps_the_recent_ones(tmp_path, *, s
 
 def test_a_bot_anchored_door_with_no_fleet_in_its_environment_reads_the_bots_own_conf(tmp_path, *, scratch_plane_env):
     """A hand-run pre-stop hook carries the bot dir and nothing else: the fleet
-    comes from the bot's own bot.conf (plane_peer_fleet's rule), so the row is
+    comes from the bot's own bot.conf, so the row is
     anchored on the bot — measured on the data flip, where nine such hooks
     wrote into a frozen file instead."""
     root, paths, _, _ = _scene(tmp_path)

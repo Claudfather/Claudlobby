@@ -708,8 +708,7 @@ class Paths:
         """Directory for fleet-scoped runtime state (the brief cursors,
         the workstreams lock): the fleet's own ``runtime/`` in overlay mode, the
         shared ``runtime/fleet/`` in root mode. The single home for that
-        overlay-vs-root rule on the Python side (bash twin: ``fleet_runtime_dir``
-        in lib-common.sh)."""
+        overlay-vs-root rule."""
         return self.runtime if self.fleet_dir else self.runtime_fleet
 
     @property
