@@ -321,6 +321,9 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
         require(all(row["bot"] == bot and row["transport"] == server["transport"]
                     and operations.get(row["operation"]) == "allow" for row in expected),
                 bot + " unexpected backend identity or operation: " + alias)
+        require(re.fullmatch("[a-f0-9]{64}", server["catalog_sha256"])
+                and all(row.get("catalog_sha256") == server["catalog_sha256"] for row in expected),
+                bot + " missing or changed service catalog: " + alias)
         effects, attempted = set(), set()
         for call in calls:
             if not call.name.startswith(prefix):
