@@ -122,6 +122,13 @@ class Native:
                 if self.state(args[0], args[1]).endswith(" inactive")
                 else "unknown"
             )
+        # A team's bots (an addition): the lifecycle's readiness fence, then a ready session.
+        elif function == "svc_activation_bot_fence":
+            output = "30\tfixture-fence"
+        elif function == "svc_activation_bot_ready":
+            output = "session-ready"
+        elif function == "svc_bot_session_observe":
+            output = "ready"
         return SimpleNamespace(returncode=0, stdout=output, stderr="")
 
 

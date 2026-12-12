@@ -1362,7 +1362,7 @@ def _record(home, revision, kind="update", **changes):
         record["initialization_scope"] = {"directory": str(home / "native"), "manifests": (
             [] if kind == "start" else [str(home / "authored-team/fleet.yaml")])}
     if kind == "addition":
-        record["addition_scope"] = {"manifests": [str(home / "authored-team/fleet.yaml")]}
+        record["addition_scope"] = {"manifests": {str(home / "authored-team/fleet.yaml"): "0" * 64}}
     record["maintenance"] = record["phase"] in {"git", "environment", "publish", "commit"}
     updater._write(installation.data_root / "state/update.json",
                    json.dumps(record, sort_keys=True, separators=(",", ":")).encode())

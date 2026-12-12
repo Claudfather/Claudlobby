@@ -214,6 +214,9 @@ def _render_paths(store, record, package):
     else:
         current = read_current_config(store.root, installation=store.installation)
         manifests = [item['manifest'] for item in current['fleets'].values()]
+        # An addition renders the committed teams and its own new team files, and nothing else:
+        # any other team file under local/ is still refused by the render.
+        manifests += list((record.get("addition_scope") or {}).get("manifests", {}))
     paths = [Paths(store.root, package=package, fleet_dir=(None if Path(manifest).parent == store.root
               else Path(manifest).parent)) for manifest in manifests]
     if any(str(paths_item.fleet_yaml) != manifest for paths_item, manifest in zip(paths, manifests)):

@@ -38,11 +38,12 @@ def update(tmp_path):
     return installation, before, target, commit
 
 
-def prepare(store, target, *, consumers=None, initialization=None):
+def prepare(store, target, *, consumers=None, initialization=None, addition=None):
     from claudlobby.git_update import _digest
     request = "00000000-0000-4000-8000-000000000001"
-    if initialization is not None:
-        store.prepare_target(target, request_id=request, initialization_scope=initialization)
+    if initialization is not None or addition is not None:
+        store.prepare_target(target, request_id=request, initialization_scope=initialization,
+                             addition_scope=addition)
     scope = {"example.service": SHA}
     if consumers is not None:
         consumers = deepcopy(consumers)
@@ -3267,10 +3268,10 @@ def _held_record(installation, target, kind, *, dispatched=False):
         if kind in {"start", "first_team"}:
             initialization = {"directory": str(installation.data_root.parent / "native"),
                               "manifests": [] if kind == "start" else [str(installation.data_root / "fleet.yaml")]}
-        record = prepare(store, target, initialization=initialization)
+        addition = ({"manifests": {str(installation.data_root / "local/team/fleet.yaml"): "0" * 64}}
+                    if kind == "addition" else None)
+        record = prepare(store, target, initialization=initialization, addition=addition)
         record["phase"] = "quiesce"
-        if kind == "addition":
-            record["addition_scope"] = {"manifests": [str(installation.data_root / "local/team/fleet.yaml")]}
         if dispatched:
             record["job_dispatch"] = {"state": "pending", "attempt": 1}
         store.save(record)
