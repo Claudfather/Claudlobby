@@ -12,8 +12,12 @@ import yaml
 
 from .active_config import read_current_config
 from .config import load_fleet_snapshot
-from .git_update import (ENGINEER, MissionConflict, UpdateError, UpdateStore, _canonical_request_id, _digest, _dispatch_locked, _plain, _prepare_update_locked,
-                         _run_dispatched, mission_receipt as _receipt, public_mission_outcome, valid_mission_target)
+from .git_update import (
+    ENGINEER, MissionConflict, UpdateError, UpdateStore, _canonical_request_id, _digest,
+    _dispatch_locked, _plain, _prepare_update_locked, _run_dispatched,
+    mission_receipt as _receipt, mission_target, mission_target_fields, public_mission_outcome,
+    valid_mission_target,
+)
 from .paths import Paths
 
 
@@ -40,8 +44,7 @@ def _member(target):
     return None if target == "team" else target.removeprefix("bot:")
 
 
-def _mission(team, target):
-    member = _member(target)
+def _mission(team, member):
     if member is None:
         return team.mission or ""
     if member not in team.bots:
@@ -51,12 +54,15 @@ def _mission(team, target):
 
 def replace_mission(content, mission, target=ENGINEER):
     """Splice only the named scalar and prove the parsed result changed only that field."""
+    return _splice_mission(content, mission, _member(target))
+
+
+def _splice_mission(content, mission, member):
     if (not isinstance(mission, str) or not mission.strip() or len(mission) > 2000
             or not mission.isprintable() or len(mission.splitlines()) != 1):
         raise MissionError("Enter a single paragraph of up to 2000 printable characters.")
     try:
         text = content.decode()
-        member = _member(target)
         keys = ("fleet",) if member is None else ("fleet", "bots", member)
         node = yaml.compose(text, Loader=yaml.SafeLoader)
         # Copy only the selected branch so a shared YAML alias cannot change a sibling.
@@ -120,20 +126,14 @@ def _authored(path):
     raise MissionError("The team declaration is unavailable.")
 
 
-def read_mission(package, fleet, target=None, *, include_targets=True):
+def read_mission(package, fleet, target=None):
     snapshot, path = _selected(package, fleet)
     team = _load(path, _authored(path), snapshot["fleets"][fleet]["projects"])
     if team.name != fleet:
         raise MissionError("The selected team declaration changed.")
-    if not include_targets:
-        return {"mission": _mission(team, ENGINEER)}
     targets = ["team", *("bot:" + name for name in sorted(team.bots))]
     selected = target if target is not None else (ENGINEER if ENGINEER in targets else "team")
-    value = {"mission": _mission(team, selected), "target": selected, "targets": targets}
-    if target is None and selected != "team":
-        # The original client reads the engineer, the picker opens on the shared mission.
-        value["team_mission"] = team.mission or ""
-    return value
+    return {"mission": _mission(team, _member(selected)), "target": selected, "targets": targets}
 
 
 def _id(value):
@@ -163,51 +163,71 @@ def _review_inputs(package, fleet):
     return snapshot, path, content
 
 
+def _renders_mission(proposed, mission, probe, name, paths):
+    if probe is None:
+        return mission in proposed
+    from .composer import compose_claude_md
+
+    marker, team = probe
+    marked = compose_claude_md(team.bots[name], team, paths)
+    if len(marked) != len(proposed) or marked == proposed:
+        return False
+    # Only substitute where the two renders differ. Literal copies of the probe
+    # elsewhere in the template (especially for short missions) stay untouched.
+    index = 0
+    while index < len(marked):
+        if marked[index] == proposed[index]:
+            index += 1
+        elif marked.startswith(marker, index) and proposed.startswith(mission, index):
+            index += len(marker)
+        else:
+            return False
+    return True
+
+
 def _review(package, fleet, mission, request_id, authority, target):
     from .composer import compose_claude_md
 
     snapshot, path, content = _review_inputs(package, fleet)
     item = snapshot["fleets"][fleet]
     current_team = _load(path, content, item["projects"])
-    old = _mission(current_team, target)
-    updated = replace_mission(content, mission, target)
+    member = _member(target)
+    old = _mission(current_team, member)
+    updated = _splice_mission(content, mission, member)
     new = _load(path, updated, item["projects"])
+    if new.name != fleet:
+        raise MissionError("The selected team declaration changed.")
     root = package.installation.data_root
     paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
     published = {row["target"]: row["state"] for row in snapshot["owned_outputs"]}
     hashes, affected = {}, []
-    member = _member(target)
     changed = old != mission
     recipients = sorted(current_team.bots) if member is None else [member]
     # A custom template can show the proposed words without reading this field.
     # Verify its substitution with a distinct in-memory value, never published.
     probe = None
     if (paths.overlay_templates / "claude.md.j2").is_file():
-        marker = str(uuid4())
-        probe = _load(path, replace_mission(content, marker, target), item["projects"])
+        # Same length, distinct first character, stable across case transformations.
+        marker = ("^" if mission.startswith("~") else "~") * len(mission)
+        probe = (marker, _load(path, _splice_mission(content, marker, member), item["projects"]))
     for name in recipients:
         prior = compose_claude_md(current_team.bots[name], current_team, paths)
         output = str(paths.bot_runtime(name) / "CLAUDE.md")
         if _digest(prior.encode()) != published.get(output, {}).get("sha256"):
             raise MissionError("The team has unpublished instruction changes. Review those before recomposing.")
         proposed = compose_claude_md(new.bots[name], new, paths)
-        if new.name != fleet or mission not in proposed:
+        if not _renders_mission(proposed, mission, probe, name, paths):
             raise MissionError("The selected template does not render the proposed mission.")
-        if probe is not None:
-            marked = compose_claude_md(probe.bots[name], probe, paths)
-            if marker not in marked or marked.replace(marker, mission) != proposed:
-                raise MissionError("The selected template does not render the proposed mission.")
         hashes[name] = _digest(proposed.encode())
         if prior != proposed:
             affected.append(f"{fleet}/{name}")
     restart = sorted({f"{unit['fleet']}/{unit['bot']}" for unit in snapshot["units"]
                       if unit["scope"] == "bot" and unit["enroll"]}) if changed else []
-    selector = {} if target == ENGINEER else {"target": target}
     intent = {"target": target, "fleet": fleet, "snapshot": snapshot["fingerprint"], "mission": mission,
               "source": _digest(content), "proposed": _digest(updated),
               "instructions": _instruction_digest(hashes), "authority": authority}
     review = _digest(json.dumps([request_id, intent], sort_keys=True).encode())
-    return ({**selector, "old": old, "new": mission, "changed": changed, "restart_bots": restart,
+    return ({**mission_target_fields(target), "old": old, "new": mission, "changed": changed, "restart_bots": restart,
              "instruction_restart": affected,
              "request_id": request_id, "review": review}, {**intent, "review": review})
 
@@ -232,7 +252,7 @@ def recompose_mission(package, fleet, mission, request_id, review, *, target=ENG
         authority = authorize()
         existing = _receipt(installation, fleet, request_id)
         if existing is not None:
-            if (existing.get("target", ENGINEER) != target or existing["review"] != review or not isinstance(mission, str)
+            if (mission_target(existing) != target or existing["review"] != review or not isinstance(mission, str)
                     or existing.get("mission_digest") != _digest(mission.encode())):
                 raise MissionError("The operation identifier belongs to another preview.")
             return public_mission_outcome(existing)
@@ -293,7 +313,7 @@ def reviewed_declaration(package, record):
         raise MissionConflict("the reviewed declaration disappeared before recompose") from exc
     if _digest(content) != edit["source"]:
         raise MissionConflict("the reviewed declaration changed before recompose")
-    updated = replace_mission(content, edit["mission"], edit.get("target", ENGINEER))
+    updated = replace_mission(content, edit["mission"], mission_target(edit))
     if _digest(updated) != edit["proposed"]:
         raise MissionConflict("the mission differs from its approved declaration")
     return path, content, updated
@@ -301,11 +321,14 @@ def reviewed_declaration(package, record):
 
 def check_candidate(current, candidate, rendered, edit):
     """A one-field grant cannot publish other pending settings, tools or permissions."""
+    from .config_install import change_effect
+    from .config_plan import ConfigChange
+
     fleet = edit["fleet"]
     expected = dict(current["fleets"])
     original = expected[fleet]
-    target = edit.get("target", ENGINEER)
-    proposed = replace_mission(original["fleet"].encode(), edit["mission"], target)
+    member = _member(mission_target(edit))
+    proposed = _splice_mission(original["fleet"].encode(), edit["mission"], member)
     expected[fleet] = {**original, "fleet": proposed.decode()}
     if (current["fingerprint"] != edit["snapshot"] or expected != candidate["fleets"]
             or _digest(expected[fleet]["fleet"].encode()) != edit["proposed"]
@@ -320,7 +343,6 @@ def check_candidate(current, candidate, rendered, edit):
     retained = {target for target, state in previous.items() if state["kind"] != "directory"}
     if retained != {change.target for change in changes if change.after["kind"] != "directory"}:
         raise MissionConflict("configuration output ownership changed; recompose refused")
-    member = _member(target)
     dirs = {name.removeprefix(fleet + "/"): Path(paths[0])
             for name, paths in rendered.effects["bot_paths"].items() if name.startswith(fleet + "/")}
     instructions = {str(path / "CLAUDE.md"): name for name, path in dirs.items()
@@ -333,6 +355,9 @@ def check_candidate(current, candidate, rendered, edit):
         if change.after["kind"] == "directory" and change.target not in previous:
             raise MissionConflict("new runtime directories require a separate update")
         old = previous[change.target]
+        # Compare the frozen destination to the last publication, including managed trees.
+        if old["kind"] != "directory" and change_effect(ConfigChange(change.target, change.before, old)) != "unchanged":
+            raise MissionConflict("published files have local changes; recompose refused")
         if change.target in instructions:
             hashes[instructions[change.target]] = change.after["sha256"]
             if change.after != {**old, "sha256": change.after["sha256"]}:

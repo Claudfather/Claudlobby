@@ -63,7 +63,9 @@ test('default and synthetic transports do not mount session controls or probe ow
     const ownerURL = moduleURL(source);
     const readUI = name => readFile(new URL('../claudlobby/plane/ui/' + name, import.meta.url), 'utf8');
     const actionsURL = moduleURL((await readUI('connected-actions.js')).replace('"./action-state.js"',JSON.stringify(new URL('../claudlobby/plane/ui/action-state.js',import.meta.url).href)));
-    const carrierURL = moduleURL((await readUI('connected-read-client.js')).replace('"./owner-api-client.js"', JSON.stringify(ownerURL)).replace('"./connected-actions.js"',JSON.stringify(actionsURL)));
+    const carrierURL = moduleURL((await readUI('connected-read-client.js')).replace('"./owner-api-client.js"', JSON.stringify(ownerURL))
+      .replace('"./connected-actions.js"', JSON.stringify(actionsURL))
+      .replace('"./browser-owner-transport.js"', JSON.stringify(new URL('../claudlobby/plane/ui/browser-owner-transport.js', import.meta.url).href)));
     const adapterURL = moduleURL((await readUI('two-source-read.js')).replace('"./owner-api-client.js"', JSON.stringify(ownerURL)));
     const enrollmentURL = moduleURL(await readUI('workspace-enrollment.js'));
     const local = name => JSON.stringify(new URL('../claudlobby/plane/ui/' + name, import.meta.url).href);
@@ -92,6 +94,15 @@ test('owner mount checks current session and exposes explicit renewal without cl
   assert.match(h.node('status').textContent, /renew before it expires/);
   assert.equal(h.resumed, 1);
   assert.equal(h.timers.size, 0);
+  h.controls.dispose();
+});
+
+test('only a denied mission read identifies an older approval candidate', async () => {
+  const h = harness([ready, {status:403, data:{state:'denied'}}, ready, {status:503, data:{state:'unavailable'}}]);
+  await h.controls.ready;
+  const read = () => h.api.missionOperation('example', {action:'read', target:'team'});
+  await assert.rejects(read(), {code:'mission_read_denied'});
+  await assert.rejects(read(), error => error.code !== 'mission_read_denied');
   h.controls.dispose();
 });
 

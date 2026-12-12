@@ -95,12 +95,15 @@ Read-only workspace entries retain read-only access. A connected publisher must 
 matching Plane assets and support all four mission operations in its selected transport.
 
 For connected clients, keep `action-mission-read`, `action-mission-preview`,
-`action-mission-recompose` and `action-mission-status`. A full grant adds `targets` and the
-selected `target` to the read result. Send the same `target` (`team` or `bot:MEMBER_NAME`)
-on read, preview and recompose. A member named `team` is distinct from the shared mission.
-An initial read without a selector also returns `team_mission` when the selected member is
-the engineer. This lets the editor show the shared mission without another round trip.
-Status takes only the room and original request ID.
+`action-mission-recompose` and `action-mission-status`. Open the picker with a read targeting
+`team`. A full grant returns the shared mission and available `targets`. Send the same
+`target` (`team` or `bot:MEMBER_NAME`) on read, preview and recompose. A member named
+`team` is distinct from the shared mission. An owner read without a selector keeps the
+original engineer response. If initial discovery is denied, the form tries that legacy
+read for owners with an older grant. It never retries a write with a different target.
+Status takes only the room and original request ID. Connected transports should allow
+up to 2 MiB for mission read and preview responses, which can include the whole roster
+or an existing long mission. The request and receipt limits stay at 32 KiB.
 
 ### While an update runs
 

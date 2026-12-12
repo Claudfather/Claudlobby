@@ -40,10 +40,21 @@ class UpdateError(ValueError):
 
 # Older mission records describe only the engineer. Keep their on-disk shape.
 ENGINEER = "bot:engineer"
+_MISSION_TARGET = re.compile(r"team|bot:[A-Za-z0-9_-]+")
 
 
 def valid_mission_target(target):
-    return isinstance(target, str) and re.fullmatch(r"team|bot:[A-Za-z0-9_-]+", target) is not None
+    return isinstance(target, str) and _MISSION_TARGET.fullmatch(target) is not None
+
+
+def mission_target(record):
+    """Only an omitted selector means the original engineer operation."""
+    return record.get("target", ENGINEER)
+
+
+def mission_target_fields(target):
+    """Keep the original preview and receipt shape for engineer clients."""
+    return {} if target == ENGINEER else {"target": target}
 
 
 class MissionConflict(UpdateError):
@@ -461,7 +472,7 @@ def _validate(installation, record):
         uuid.UUID(record["request_id"])
         mission = record.get("mission_edit")
         if mission is not None and (
-                type(mission) is not dict or not valid_mission_target(mission.get("target", ENGINEER))
+                type(mission) is not dict or not valid_mission_target(mission_target(mission))
                 or set(mission) - {"target"} != {"fleet", "snapshot", "mission", "source",
                     "proposed", "instructions", "authority", "review"}
                 or not all(_SHA.fullmatch(mission[key]) for key in ("source", "proposed", "instructions",
@@ -556,7 +567,7 @@ def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
     edit = record["mission_edit"]
     return {"request_id": record["request_id"], "fleet": edit["fleet"],
-            **({"target": edit["target"]} if edit.get("target", ENGINEER) != ENGINEER else {}),
+            **mission_target_fields(mission_target(edit)),
             "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
             "mission_digest": _digest(edit["mission"].encode()),
             "config_committed": record.get("config_committed", False),

@@ -107,17 +107,39 @@ def test_mission_carrier_binds_real_grant_generation_and_selected_team(connected
     room = {"room": "example"}
     binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
                    actor_alias=ctx.caller.alias)
-    monkeypatch.setattr(mission_edit, "read_mission", lambda package, fleet, **options: {"mission": "Review samples"})
+    from tests.test_plane_owner_access import legacy_mission_grant
+
+    def read(package, fleet, *, target):
+        return {"mission": "Review samples", "target": target or "bot:engineer", "targets": ["team", "bot:engineer"]}
+
+    monkeypatch.setattr(mission_edit, "read_mission", read)
     allow(fixture, "message")
     assert post(fixture, "mission-read", room).status_code == 403
-    access._allow_action("mission", owner, ctx.fleet_uid, ctx.caller.uid, ctx.caller.alias)
-    assert post(fixture, "mission-read", room).status_code == 200
+    legacy_mission_grant(access, owner, ctx.fleet_uid, ctx.caller.uid, ctx.caller.alias)
+    legacy = post(fixture, "mission-read", room)
+    assert legacy.status_code == 200
+    assert set(legacy.json()) == {"room", "mission", "authority", "receipt_scope"}
     assert post(fixture, "mission-read", {**room, "target": "team"}).status_code == 403
     assert post(fixture, "mission-read", {**room, "target": "bot:sample"}).status_code == 403
-    grant = access.allow_mission(**binding)
+    with monkeypatch.context() as receipts:
+        team_request = str(uuid4())
+
+        def retained(package, fleet, request_id):
+            selector = {"target": "team"} if request_id == team_request else {}
+            return {"request_id": request_id, "phase": "done", **selector}
+
+        receipts.setattr(mission_edit, "mission_status", retained)
+        shared = {**room, "request_id": team_request}
+        assert post(fixture, "mission-status", shared).status_code == 403
+        assert post(fixture, "mission-status", {**room, "request_id": str(uuid4())}).status_code == 200
+        grant = access.allow_mission(**binding)
+        assert post(fixture, "mission-status", shared).json()["target"] == "team"
     first = post(fixture, "mission-read", room)
     assert first.status_code == 200, first.text
     assert first.json()["room"] == "example" and first.json()["mission"] == "Review samples"
+    assert first.json().keys() == legacy.json().keys()
+    shared = post(fixture, "mission-read", {**room, "target": "team"})
+    assert shared.json()["targets"] == ["team", "bot:engineer"]
     assert post(fixture, "mission-read", {**room, "target": "sample"}).status_code == 403
     direct = access.open_session(fixture[-1][0])
     assert post(fixture, "mission-read", room, Authorization="Bearer " + direct.token).status_code == 403
@@ -154,11 +176,11 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     submitted = {**selector, "room": "example", "mission": "Review samples", "request_id": request_id, "review": review}
     calls = []
 
-    def recompose(package, fleet, mission, operation, digest, *, authorize, guard, **options):
+    def recompose(package, fleet, mission, operation, digest, *, authorize, guard, target):
         with guard():
             assert len(authorize()) == 64
-        calls.append((package, fleet, mission, operation, digest, options))
-        return {**options, "request_id": operation, "phase": "quiesce"}
+        calls.append((package, fleet, mission, operation, digest, target))
+        return {**selector, "request_id": operation, "phase": "quiesce"}
 
     monkeypatch.setattr(mission_edit, "recompose_mission", recompose)
     foreground = post(connected_actions, "mission-recompose", submitted)
@@ -181,7 +203,8 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     finally:
         client.settle()
     assert verified_roots == [adapter.root] * 3
-    assert calls == [(adapter.package, "example", submitted["mission"], request_id, review, selector)]
+    assert calls == [(adapter.package, "example", submitted["mission"], request_id, review,
+                      selector.get("target", "bot:engineer"))]
 
 
 def test_recompose_reports_approval_change_at_guarded_reservation(connected_actions, monkeypatch):

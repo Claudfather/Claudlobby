@@ -649,9 +649,29 @@ def test_a_skill_tier_the_install_cannot_translate_refuses_the_plan(staging_case
         config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
 
 
+def _publish_mission_snapshot(case):
+    from claudlobby.active_config import publish_current_config
+
+    revision = case.package.source_revision
+    baseline = config_staging.render_git_configuration([case.paths], revision=revision)
+    installation = case.package.installation
+    publish_current_config(snapshot_from_plan(baseline, installation, revision),
+                           installation=installation, expected_previous=None)
+
+
+@pytest.mark.parametrize("mission", ["Shared words", "Q", "~"])
+def test_short_mission_renders_among_literal_probe_characters(staging_case, mission):
+    from claudlobby.mission_edit import preview_mission
+
+    case = staging_case
+    _write(case.paths.overlay_templates / "claude.md.j2",
+           "Next: X ~ ^ {% if fleet.mission and fleet.mission|length < 25 %}{{ fleet.mission|capitalize }}{% endif %}")
+    _publish_mission_snapshot(case)
+    assert preview_mission(case.package, "primary", mission, target="team")["instruction_restart"]
+
+
 @pytest.mark.parametrize("literal", ["Shared words. ", "", None])
 def test_team_mission_requires_every_template_to_render_the_edit(staging_case, literal):
-    from claudlobby.active_config import publish_current_config
     from claudlobby.mission_edit import MissionError, preview_mission
 
     case = staging_case
@@ -662,11 +682,7 @@ def test_team_mission_requires_every_template_to_render_the_edit(staging_case, l
     else:
         path = case.paths.fleet_yaml
         path.write_text(path.read_text().replace("fleet:\n", "fleet:\n  mission: >\n    Shared words\n"))
-    revision = case.package.source_revision
-    baseline = config_staging.render_git_configuration([case.paths], revision=revision)
-    installation = case.package.installation
-    publish_current_config(snapshot_from_plan(baseline, installation, revision),
-                           installation=installation, expected_previous=None)
+    _publish_mission_snapshot(case)
     if literal is not None:
         with pytest.raises(MissionError, match="does not render"):
             preview_mission(case.package, "primary", "Shared words", target="team")
@@ -709,7 +725,16 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
         finally:
             os.umask(original_mask)
 
+    from claudlobby.config_install import _materialize, review_nodes
+
     baseline = render(initial_mask)
+    # Model the published destinations as well as the committed ownership record.
+    for destination, change in _changes(baseline).items():
+        if change.after["kind"] != "directory":
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _materialize(destination, review_nodes(change)[1], baseline.blob)
+    live = case.paths.bot_runtime("engineer") / "CLAUDE.md"
+    installed = live.read_bytes()
     installation = case.package.installation
     current = snapshot_from_plan(baseline, installation, revision)
     publish_current_config(current, installation=installation, expected_previous=None)
@@ -756,7 +781,7 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
         for directory in (case.paths.runtime_fleet / "timers", case.root / "runtime/_host/timers"):
             assert _changes(candidate)[directory].after == _changes(baseline)[directory].after
     assert path.read_bytes() == original
-    assert not (case.paths.bot_runtime("engineer") / "CLAUDE.md").exists()
+    assert live.read_bytes() == installed
     assert mission.encode() in instructions
     assert snapshot["fleets"]["primary"]["fleet"].encode() == proposed
     assert str(path) not in {row["target"] for row in snapshot["owned_outputs"]}

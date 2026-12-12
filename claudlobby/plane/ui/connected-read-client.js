@@ -1,4 +1,5 @@
 import { createOwnerTransport, ReadRequestUnavailable, MAX_SAVED_COMPUTERS } from "./owner-api-client.js";
+import { actionResponseLimit } from "./browser-owner-transport.js";
 import { createSourceActionInterface } from "./connected-actions.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -420,7 +421,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       actionRequests++;
       try {
         const result = await http(ref.endpoint_origin + '/api/owner/connected/actions/' + actionPath[1],
-          {method:'POST',body:JSON.parse(options.body),signal:options.signal,timeout:['send','mission-recompose'].includes(actionPath[1]) ? 45000 : 15000,limit:actionPath[1] === 'context' ? 2097152 : 32768});
+          {method:'POST',body:JSON.parse(options.body),signal:options.signal,timeout:['send','mission-recompose'].includes(actionPath[1]) ? 45000 : 15000,limit:actionResponseLimit(actionPath[1])});
         return {status:result.status,json:async () => result.data};
       } finally { actionRequests--; scheduleContinuity(); }
     }

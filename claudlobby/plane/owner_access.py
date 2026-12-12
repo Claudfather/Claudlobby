@@ -456,6 +456,11 @@ class OwnerAccess:
             # neither migrate nor confer any authority in this namespace.
             table, _ = _ACTION_GRANTS[action]
             conn.execute(_MESSAGE_GRANTS_SCHEMA.replace("message_grants", table))
+        if action == "mission" and "all_missions" not in {
+                row["name"] for row in conn.execute("PRAGMA table_info(mission_grants)")}:
+            # Migrating the table must not broaden another fleet's existing approval.
+            conn.execute("ALTER TABLE mission_grants ADD COLUMN all_missions INTEGER NOT NULL "
+                         "DEFAULT 0 CHECK (all_missions IN (0, 1))")
 
     @staticmethod
     def _action_grant(conn: sqlite3.Connection, owner: OwnerGrant,
@@ -690,6 +695,11 @@ class OwnerAccess:
             conn.execute(f"INSERT INTO {table} (owner_revision, fleet_uid, actor_uid, actor_alias, generation) "
                          "VALUES (?, ?, ?, ?, ?)",
                 (owner.revision, fleet_uid, actor_uid, actor_alias, secrets.token_hex(32)))
+        if action == "mission":
+            # Only explicit approval upgrades a legacy grant. A matching renewal keeps its generation.
+            conn.execute("UPDATE mission_grants SET all_missions = 1, generation = ? "
+                         "WHERE owner_revision = ? AND fleet_uid = ? AND all_missions = 0",
+                         (secrets.token_hex(32), owner.revision, fleet_uid))
         return self._action_grant(conn, owner, fleet_uid, action)
 
     def _current_action(self, action, expected_owner, fleet_uid):
@@ -787,18 +797,7 @@ class OwnerAccess:
         return self._connection(write=True)
 
     def allow_mission(self, *, expected_owner, fleet_uid, actor_uid, actor_alias):
-        """Approve team and member missions, rotating legacy grants on explicit renewal."""
-        with self._connection(write=True) as conn:
-            grant = self._allow_action_in(conn, "mission", expected_owner, fleet_uid, actor_uid, actor_alias)
-            if grant.all_missions:
-                return grant
-            if "all_missions" not in {row["name"] for row in conn.execute("PRAGMA table_info(mission_grants)")}:
-                conn.execute("ALTER TABLE mission_grants ADD COLUMN all_missions INTEGER NOT NULL "
-                             "DEFAULT 0 CHECK (all_missions IN (0, 1))")
-            conn.execute("UPDATE mission_grants SET all_missions = 1, generation = ? "
-                         "WHERE owner_revision = ? AND fleet_uid = ?",
-                         (secrets.token_hex(32), grant.owner.revision, grant.fleet_uid))
-            return self._action_grant(conn, grant.owner, grant.fleet_uid, "mission")
+        return self._allow_action("mission", expected_owner, fleet_uid, actor_uid, actor_alias)
 
     def current_mission_grant(self, *, expected_owner, fleet_uid):
         return self._current_action("mission", expected_owner, fleet_uid)

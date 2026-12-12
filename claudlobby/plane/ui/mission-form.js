@@ -5,9 +5,11 @@ export function mountMissionForm(document, request) {
   const field = byId('mission-field'), review = byId('mission-review'), state = byId('mission-state');
   const preview = byId('mission-preview'), apply = byId('mission-apply'), status = byId('mission-status');
   const picker = byId('mission-picker'), menu = byId('mission-target');
-  const legacy = 'bot:engineer';
+  const label = byId('mission-label');
+  const legacy = 'bot:engineer'; // Same omitted selector as git_update.mission_target.
+  const subjectOf = result => result.target ?? legacy;
   let target, choices;
-  let room, epoch = 0, authority, receiptScope, accepted, hasReceipts = false, busy = false;
+  let room, epoch = 0, authority, receiptScope, accepted, receipts = [], busy = false;
 
   function controls() {
     menu.disabled = busy || !authority;
@@ -15,8 +17,8 @@ export function mountMissionForm(document, request) {
     preview.disabled = field.disabled || !field.value.trim();
     apply.hidden = !accepted?.changed;
     apply.disabled = busy;
-    status.hidden = !hasReceipts;
-    status.disabled = busy;
+    status.hidden = receipts.length === 0;
+    status.disabled = busy || !authority;
   }
   function clearReview() {
     accepted = null;
@@ -29,15 +31,15 @@ export function mountMissionForm(document, request) {
     choices = [];
     picker.hidden = true;
     menu.replaceChildren();
-    hasReceipts = false;
+    receipts = [];
     busy = false;
     field.value = state.textContent = '';
     clearReview();
   }
   function storagePrefix() { return JSON.stringify(['mission-operation', room, receiptScope]) + ':'; }
-  function retainedRequests(selected = target) {
+  function retainedRequests(selected) {
     const requests = [];
-    const prefix = storagePrefix();
+    const prefix = storagePrefix(), available = new Set(choices);
     try {
       for (let index = 0; index < localStorage.length; index++) {
         const key = localStorage.key(index);
@@ -47,7 +49,7 @@ export function mountMissionForm(document, request) {
         try { entry = JSON.parse(localStorage.getItem(key)); } catch { continue; }
         // Receipts saved before the picker carried only the submission time.
         const {recorded, target: subject} = typeof entry === 'number' ? {recorded: entry, target: legacy} : entry ?? {};
-        if (requestId && Number.isFinite(recorded) && choices.includes(subject) && (!selected || selected === subject)) {
+        if (requestId && Number.isFinite(recorded) && available.has(subject) && (!selected || selected === subject)) {
           requests.push({requestId, recorded, target: subject});
         }
       }
@@ -63,7 +65,7 @@ export function mountMissionForm(document, request) {
       await call(async (action, fields, selected, receive) => {
         if (version !== epoch) throw new Error('Team changed.');
         const payload = {action, ...fields};
-        if (selected && !picker.hidden) payload.target = selected;
+        if (selected && (!picker.hidden || selected !== legacy)) payload.target = selected;
         const result = await request(selectedRoom, payload);
         if (version !== epoch) throw new Error('Team changed.');
         if (!result || result.room !== room || !result.authority || !result.receipt_scope
@@ -71,7 +73,7 @@ export function mountMissionForm(document, request) {
           authority = null;
           throw new Error('Team access changed. Reopen Team settings.');
         }
-        if (selected && (result.target ?? legacy) !== selected)
+        if (selected && subjectOf(result) !== selected)
           throw new Error('The selected mission changed. Reopen Team settings.');
         if (fields.request_id && result.request_id !== fields.request_id)
           throw new Error('The host returned a different operation.');
@@ -92,41 +94,38 @@ export function mountMissionForm(document, request) {
       + (result.failed_stage ? ' · Failed during ' + result.failed_stage : '')
       + (result.health_errors ? ' · Host health checks need attention' : '');
   }
+  function renderPicker(targets) {
+    if (targets.length === choices.length && targets.every((value, i) => choices[i] === value)) return;
+    choices = targets;
+    menu.replaceChildren(...choices.map(value => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = value === 'team' ? 'Whole team' : value.slice(4);
+      return option;
+    }));
+  }
   function read(send, selected) {
-    target = null;
-    menu.value = '';
-    hasReceipts = false;
-    field.value = '';
-    clearReview();
-    state.textContent = 'Loading the mission from the host…';
     return send('read', {}, selected, result => {
-      const current = result.target ?? legacy;
+      const current = subjectOf(result);
       const targets = result.targets ?? [legacy];
       if (!Array.isArray(targets) || !targets.includes(current))
         throw new Error('The selected mission changed. Reopen Team settings.');
+      clearReview();
       authority = result.authority;
       receiptScope = result.receipt_scope;
-      choices = targets;
-      const shared = !selected && targets.includes('team') && typeof result.team_mission === 'string';
-      target = shared ? 'team' : current;
+      target = current;
       picker.hidden = !result.targets;
-      byId('mission-label').textContent = picker.hidden ? 'Engineer mission' : 'Mission';
-      menu.replaceChildren(...choices.map(value => {
-        const option = document.createElement('option');
-        option.value = value;
-        option.textContent = value === 'team' ? 'Whole team' : value.slice(4);
-        return option;
-      }));
+      label.textContent = picker.hidden ? 'Engineer mission' : 'Mission';
+      renderPicker(targets);
       menu.value = target;
-      field.value = shared ? result.team_mission : result.mission;
+      field.value = result.mission;
       state.textContent = '';
-      hasReceipts = retainedRequests().length > 0;
     });
   }
-  async function check(send, selected = target) {
+  async function check(send) {
     const opened = epoch;
     // A locally recorded submission may have been refused before the host kept a receipt.
-    for (const {requestId, target: subject} of retainedRequests(selected)) {
+    for (const {requestId, target: subject} of receipts) {
       let result;
       try {
         result = await send('status', {request_id: requestId});
@@ -135,7 +134,7 @@ export function mountMissionForm(document, request) {
         continue;
       }
       if (opened !== epoch) return;
-      if ((result.target ?? legacy) !== subject) throw new Error('The host returned a different mission.');
+      if (subjectOf(result) !== subject) throw new Error('The host returned a different mission.');
       if (target !== subject) {
         try { await read(send, subject); }
         catch (error) {
@@ -150,18 +149,33 @@ export function mountMissionForm(document, request) {
     }
     throw new Error('The host has no receipt for the submission yet.');
   }
+  function load(selected) {
+    const opened = epoch;
+    return run(async send => {
+      target = null;
+      menu.value = field.value = '';
+      receipts = [];
+      clearReview();
+      state.textContent = 'Loading the mission from the host…';
+      try {
+        await read(send, selected ?? 'team');
+      } catch (error) {
+        // The original grant supports only an unqualified engineer read.
+        if (opened !== epoch || selected || error.code !== 'mission_read_denied') throw error;
+        await read(send, legacy);
+      }
+      if (opened !== epoch) return;
+      // On reopen, try all authorized missions. A manual selection stays on that mission.
+      receipts = retainedRequests(selected);
+      if (receipts.length) await check(send);
+    });
+  }
   button.onclick = () => {
     reset();
     dialog.showModal();
-    return run(async send => {
-      await read(send);
-      if (retainedRequests(null).length) await check(send, null);
-    });
+    return load();
   };
-  menu.onchange = () => run(async send => {
-    await read(send, menu.value);
-    if (hasReceipts) await check(send);
-  });
+  menu.onchange = () => load(menu.value);
   field.oninput = clearReview;
   preview.onclick = () => run(send => send('preview', {mission: field.value}, target, result => {
     accepted = result;
@@ -178,7 +192,7 @@ export function mountMissionForm(document, request) {
     try { localStorage.setItem(storagePrefix() + request_id,
       target === legacy ? String(recorded) : JSON.stringify({target, recorded})); }
     catch { state.textContent = 'Allow local storage to reopen this operation after closing the page.'; return; }
-    hasReceipts = true;
+    receipts = [{requestId: request_id, target}];
     clearReview();
     state.textContent = 'Requesting recompose…';
     return run(send => send('recompose', {request_id, mission, review: digest}, target, showStatus));

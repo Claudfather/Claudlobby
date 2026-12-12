@@ -30,7 +30,7 @@ from .owner_view import VerifiedReader, create_owner_app
 from .owner_source import inspect_source, SourceDenied, SourceUnavailable
 from .owner_observation import owner_pairing_state, owner_read_profile, source_refusal
 
-from .owner_mission import FIELDS as MISSION_ACTIONS
+from .mission_request import FIELDS as MISSION_ACTIONS
 from ..mission_edit import MissionError, MissionReceiptMissing
 
 COOKIE_NAME = "__Host-claudlobby-owner"

@@ -129,6 +129,11 @@ function translate(url, options, target) {
   return {targetHandle:target.targetHandle,operation,input,...(token ? {token} : {}),...(lastEventId !== null ? {lastEventId} : {})};
 }
 
+// These replies include collections or existing mission text. Requests stay at 32 KiB.
+export function actionResponseLimit(action) {
+  return ['context', 'mission-read', 'mission-preview'].includes(action) ? 2 * 1024 * 1024 : 32768;
+}
+
 export function createBrowserOwnerTransport({documentContext, window = globalThis.window,
   nativeFetch = globalThis.fetch.bind(globalThis), selection = ['browser-v1'], now = () => Date.now()/1000,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout} = {}) {
@@ -268,7 +273,7 @@ export function createBrowserOwnerTransport({documentContext, window = globalThi
     return new Promise((resolve,reject) => {
       const stream=request.operation === 'read-stream';
       const active={id,resolve,reject,stream,signal:options.signal,controller:null,chunks:[],credit:4,total:0,ended:false,
-        limit:stream?Infinity:request.operation==='action-context'?2*1024*1024:request.operation.startsWith('action-')?32768:request.operation.startsWith('read-')?8*1024*1024:request.operation === 'setup-instructions'?524288:request.operation.startsWith('setup-')?131072:16384};
+        limit:stream?Infinity:request.operation.startsWith('action-')?actionResponseLimit(request.operation.slice(7)):request.operation.startsWith('read-')?8*1024*1024:request.operation === 'setup-instructions'?524288:request.operation.startsWith('setup-')?131072:16384};
       active.abort=()=>{if(requests.has(id)) fail(active,true);};requests.set(id,active);
       active.signal?.addEventListener('abort',active.abort,{once:true});
       active.timer=setTimeout(()=>fail(active,true),['setup-launch','setup-instructions','action-send','action-mission-recompose'].includes(request.operation)?45000:request.operation === 'setup-preview'?95000:request.operation === 'pair'||request.operation.startsWith('workspace-')?35000:15000);

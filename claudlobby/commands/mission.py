@@ -14,6 +14,7 @@ def dispatch(args):
     if (not args.fleet or args.seed or package.installation is None or
             args.root and Path(args.root).resolve() != package.installation.data_root):
         raise CommandFailure("invalid_argument", "select a launched --fleet in its managed installation")
+    write_target = getattr(args, "target", None) or mission_edit.ENGINEER
     try:
         if args.action == "status":
             value = mission_edit.mission_status(package, args.fleet, args.request_id)
@@ -21,11 +22,11 @@ def dispatch(args):
             value = mission_edit.read_mission(package, args.fleet, args.target)
         elif args.action == "preview":
             value = mission_edit.preview_mission(package, args.fleet, args.mission,
-                                                 target=args.target or mission_edit.ENGINEER)
+                                                 target=write_target)
         else:
             require_operator_context(package.installation.data_root)
             value = mission_edit.recompose_mission(package, args.fleet, args.mission, args.request_id, args.review,
-                                                  target=args.target or mission_edit.ENGINEER)
+                                                  target=write_target)
     except mission_edit.MissionError as exc:
         raise CommandFailure("conflict", str(exc)) from exc
     except (OSError, ValueError, RuntimeError, YAMLError) as exc:

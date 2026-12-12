@@ -83,7 +83,8 @@ def test_enrolled_owner_mission_recompose_admits_core_operation(native_owner_gat
                                  actor_alias=ctx.caller.alias)
     calls = []
 
-    def recompose(package, room, mission, request_id, review, *, authorize, guard):
+    def recompose(package, room, mission, request_id, review, *, authorize, guard, target):
+        assert target == "bot:engineer"
         with guard():
             calls.append((package, room, mission, request_id, review, authorize()))
         return {"request_id": request_id, "phase": "quiesce", "config_committed": False}

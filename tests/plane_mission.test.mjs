@@ -30,6 +30,7 @@ test('leaving a preview makes no edit and reopening reads the original operation
   let current = 'Check the sample';
   async function request(room, payload) {
     calls.push(payload);
+    if (payload.target === 'team') throw Object.assign(new Error(), {code:'mission_read_denied'});
     const base = {room, authority:'test-grant', receipt_scope:'test-fleet-and-owner'};
     if (payload.action === 'read') return {...base, mission:current};
     if (payload.action === 'preview') return {...base, old:current, new:payload.mission,
@@ -66,7 +67,8 @@ test('leaving a preview makes no edit and reopening reads the original operation
     assert.equal(el('mission-field').disabled, true);
     assert.equal(el('mission-review').textContent, '');
     assert.equal(el('mission-apply').hidden, true);
-    assert.deepEqual(calls.map(c => c.action), ['read', 'preview']);
+    assert.deepEqual(calls, [{action:'read', target:'team'}, {action:'read'},
+      {action:'preview', mission:'Review sample reports'}]);
     await open(); await draft();
     await el('mission-apply').onclick();
     assert.deepEqual(calls.at(-1), {action:'recompose', request_id:'sample-operation',
@@ -86,7 +88,8 @@ test('leaving a preview makes no edit and reopening reads the original operation
 test('after regrant and a refused second submission, reopen the accepted operation', async () => {
   let grant = 'original-grant', previewed = 0;
   const statusRequests = [];
-  const {el, form, deliverClose} = fixture(async (room, {action, mission, request_id}) => {
+  const {el, form, deliverClose} = fixture(async (room, {action, target, mission, request_id}) => {
+    if (target) throw Object.assign(new Error(), {code:'mission_read_denied'});
     const binding = {room, authority: grant, receipt_scope: 'same-fleet-and-owner'};
     if (action === 'read') return {...binding, mission: 'Current mission'};
     if (action === 'preview') return {...binding, old: 'Current mission', new: mission,
@@ -172,7 +175,38 @@ test('a custom roster edits one mission at a time and reopens the correct receip
   assert.match(el('mission-state').textContent, /Configuration published/);
 });
 
-test('reopening falls back across missions when the last submission was refused', async t => {
+test('retry a retained member operation before its receipt or its mission is available', async t => {
+  t.after(() => delete globalThis.localStorage);
+  const member = 'bot:sample';
+  const polls = [];
+  const {el, form} = fixture(async (room, {action, request_id, target = 'team'}) => {
+    const base = {room, target, receipt_scope:'owner', authority:'scope'};
+    if (action === 'status') {
+      polls.push(request_id);
+      if (polls.length === 1) throw Object.assign(new Error(), {code:'mission_operation_unknown'});
+      return {...base, target:member, request_id, phase:polls.length === 2 ? 'quiesce' : 'done'};
+    }
+    if (target === member && polls.length === 2) throw new Error('Member unavailable');
+    return {...base, targets:['team', member], mission:target};
+  });
+  const prefix = JSON.stringify(['mission-operation', 'sample', 'owner']);
+  localStorage.setItem(prefix + ':pending', JSON.stringify({target:member, recorded:1}));
+  form.select('sample');
+  await el('team-settings').onclick();
+  const status = el('mission-status');
+  for (const message of [/no receipt/, /quiesce.*Member unavailable/]) {
+    assert.match(el('mission-state').textContent, message);
+    assert.equal(el('mission-field').value, 'team');
+    assert.equal(status.hidden || status.disabled, false);
+    await status.onclick();
+  }
+  assert.deepEqual(polls, ['pending', 'pending', 'pending']);
+  assert.equal(el('mission-target').value, member);
+  assert.match(el('mission-state').textContent, /done/);
+});
+
+test('reopen finds an older operation and checks the newest again on the next poll', async t => {
+  let queued = true;
   const clock = Date.now;
   let time = 0;
   Date.now = () => ++time;
@@ -183,8 +217,9 @@ test('reopening falls back across missions when the last submission was refused'
     if (action === 'preview') return {...base, request_id:target, new:mission, changed:true,
       restart_bots:[], instruction_restart:[], review:'review'};
     if (request_id === 'team') {
-      if (action === 'recompose') throw new Error('Another update is pending.');
-      throw Object.assign(new Error('Not submitted'), {code:'mission_operation_unknown'});
+      if (action === 'recompose') throw new Error('Response timed out.');
+      if (queued) throw Object.assign(new Error('Not submitted'), {code:'mission_operation_unknown'});
+      return {...base, request_id, phase:'done'};
     }
     return {...base, target:'bot:sample', request_id, phase:'quiesce'};
   });
@@ -202,6 +237,10 @@ test('reopening falls back across missions when the last submission was refused'
   await el('team-settings').onclick();
   assert.equal(el('mission-target').value, 'bot:sample');
   assert.match(el('mission-state').textContent, /quiesce/);
+  queued = false;
+  await el('mission-status').onclick();
+  assert.equal(el('mission-target').value, 'team');
+  assert.match(el('mission-state').textContent, /team · done/);
 });
 
 test('a full approval opens on the shared mission in one read and recovers from a failed member read', async t => {
@@ -211,9 +250,12 @@ test('a full approval opens on the shared mission in one read and recovers from 
     ++calls;
     const base = {room, authority:'scope', receipt_scope:'owner',
       targets:['team', 'bot:engineer'], target:'bot:engineer', mission:'Personal goal'};
-    if (calls === 1) return {...base, team_mission:'Shared goal'};
+    if (calls === 1) {
+      assert.deepEqual(payload, {action:'read', target:'team'});
+      return {...base, target:'team', mission:'Shared goal'};
+    }
     assert.equal(payload.target, 'bot:engineer');
-    if (calls === 2) throw new Error('Read unavailable');
+    if (calls === 2) throw Object.assign(new Error('Read unavailable'), {code:'mission_read_denied'});
     return base;
   });
   form.select('sample');

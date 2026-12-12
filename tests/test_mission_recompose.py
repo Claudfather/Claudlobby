@@ -114,7 +114,9 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
 
     assert action("read")["mission"] == "Check samples"
     if target:
-        choices = action("read", selected=None)
+        if carrier != "cli":
+            action("read", selected=None, success=False)
+        choices = action("read", selected=None if carrier == "cli" else "team")
         assert choices["target"] == "team"
         assert set(choices["targets"]) == {"team", "bot:sample-manager", "bot:sample-worker"}
     action("read", success=False, selected="bot:missing")
@@ -139,6 +141,18 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         allow(gateway, "mission")
         assert "approval changed" in action("recompose", fields, success=False)["message"]
         assert read_update(host.installation) == first and paths.fleet_yaml.read_bytes() == original
+        fresh = action("preview", {"mission": mission})
+        fields.update(request_id=fresh["request_id"], review=fresh["review"])
+    if carrier == "cli" and target == "bot:sample-manager":
+        # A mission grant must never sweep up a local change on a different member.
+        unselected = paths.bot_runtime(worker) / "CLAUDE.md"
+        local = before[worker] + b"\nLocal draft\n"
+        unselected.write_bytes(local)
+        dispatches = list(host.dispatches)
+        assert "local changes" in action("recompose", fields, success=False)["message"]
+        assert host.dispatches == dispatches and paths.fleet_yaml.read_bytes() == original
+        assert unselected.read_bytes() == local
+        unselected.write_bytes(before[worker])
         fresh = action("preview", {"mission": mission})
         fields.update(request_id=fresh["request_id"], review=fresh["review"])
     request = fields["request_id"]
