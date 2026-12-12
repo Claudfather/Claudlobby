@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -16,7 +17,8 @@ from .config_units import unit_declaration
 from .fleet_operations import observe_bound_session
 from .plane.db import open_ro
 from .status import _newest_heartbeat_rows, _latest_heartbeats, presence_by_alias
-from .supervision_inventory import Adapter, _catalog, collect_enrollment
+from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
+                                    systemd_show_blocks)
 
 if TYPE_CHECKING:
     from .directory import PublishedDirectory
@@ -37,6 +39,9 @@ def _adapter(package, deadline):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("directory observation expired")
+        # A single stalled job must leave time to retry the others separately.
+        if "svc_inventory_properties" in command:
+            timeout = min(timeout, 1.0)
         if "svc_bot_session_observe" in command:
             # A timeout kills the native process group before its EXIT trap runs.
             with TemporaryDirectory(prefix="session-") as scratch:
@@ -51,22 +56,35 @@ def _adapter(package, deadline):
 
 
 class _InventoryStart:
-    """Reuse a catalog only at the start of one target's ownership check.
+    """One directory inventory, with a fresh catalog at the end."""
 
-    Each inventory still re-reads the native manager at the end. This wrapper
-    never crosses bootstrap domains and is private to this read-only probe.
-    """
-
-    def __init__(self, adapter, initial):
+    def __init__(self, adapter, initial, filters):
         self.package = adapter.package
         self.call = adapter.call
         self._read = adapter.read
         self._initial = initial
+        self._filters = filters
+        self._properties = None
 
     def read(self, function, *args):
-        if function == "svc_inventory_catalog" and self._initial is not None:
+        if function == "svc_inventory_catalog":
+            if self._initial is None:
+                return self._read(function, *self._filters)
             initial, self._initial = self._initial, None
             return initial
+        if function == "svc_inventory_properties" and len(self._filters) > 1:
+            if self._properties is None:
+                self._properties = {}
+                text = self._read(function, *self._filters)
+                blocks = systemd_show_blocks(text)
+                if tuple(block.get("Id") for block in blocks) == self._filters:
+                    raw = (part for part in text.split("\n\n") if part.strip())
+                    self._properties = dict(zip(self._filters, raw, strict=True))
+            if args[0] not in self._properties:
+                # Reject the whole batch. The per-unit retry runs in parallel
+                # and must not repeat a stalled request serially here.
+                raise InventoryError("incomplete native properties batch")
+            return self._properties[args[0]]
         return self._read(function, *args)
 
 
@@ -80,9 +98,14 @@ def _sessions(directory, targets, deadline, pool):
         return {}
     try:
         adapter = _adapter(package, deadline)
-        initial = adapter.read("svc_inventory_catalog")
-        catalog = _catalog(initial)
         selected = {context.fleet.name for context in directory.contexts}
+        filters = tuple(Path(item["source"]).name for item in snapshot["units"]
+                        if item["scope"] == "bot" and item["fleet"] in selected
+                        and item["platform"] == "Linux" and item["enroll"])
+        initial = adapter.read("svc_inventory_catalog", *filters)
+        catalog = _catalog(initial)
+        if catalog[0] != "Linux":
+            filters = ()
         committed = {item["source"]: item for item in snapshot["units"]
                      if item["scope"] == "bot" and item["fleet"] in selected
                      and item["platform"] == catalog[0]}
@@ -90,37 +113,60 @@ def _sessions(directory, targets, deadline, pool):
     except _UNAVAILABLE:
         return {}
 
-    def probe(context, bot):
+    bindings = {}
+    for context, bot in targets:
+        if monotonic() >= deadline:
+            return {}
+        try:
+            bindings[context.fleet.name, bot] = _bind_committed_target(
+                context.paths.root, snapshot, context, bot, adapter, catalog, declarations,
+                max_unit_bytes=MAX_CONFIG_BYTES)
+        except _UNAVAILABLE:
+            continue
+
+    def enroll(group, native):
+        return collect_enrollment(
+            targets[0][0].paths.root, group, adapter=native,
+            only_names=frozenset(item.source.name for item in group),
+            stop_recorded=_stop_recorded, max_unit_bytes=MAX_CONFIG_BYTES).require_complete()
+
+    # Share only a complete, stable inventory in the same native domain.
+    # On any issue, isolate the units so healthy peers remain observable.
+    shared = None
+    group = tuple(b.declaration for b in bindings.values() if b.adapter is adapter)
+    # A loaded launchd job requires its own print call. Keep those parallel.
+    loaded = catalog[4]
+    if len(group) > 1 and (filters or not any(item.source.name in loaded for item in group)):
+        try:
+            shared = enroll(group, _InventoryStart(adapter, initial, filters))
+        except _UNAVAILABLE:
+            pass
+
+    def probe(fleet, bot, binding):
         if monotonic() >= deadline:
             return "unknown", False
         try:
-            binding = _bind_committed_target(context.paths.root, snapshot, context, bot,
-                                             adapter, catalog, declarations,
-                                             max_unit_bytes=MAX_CONFIG_BYTES)
-            if monotonic() >= deadline:
+            inventory = shared if binding.adapter is adapter else None
+            if inventory is None:
+                native = binding.adapter
+                if native is adapter:
+                    names = (binding.declaration.source.name,) if filters else ()
+                    native = _InventoryStart(adapter, initial, names)
+                inventory = enroll((binding.declaration,), native)
+            units = [u for u in inventory.units if u.declaration.source == binding.declaration.source]
+            if len(units) != 1 or monotonic() >= deadline:
                 return "unknown", False
-            # Share the host catalog and declarations, but require independent
-            # installed/effective ownership so one bad unit cannot veto a peer.
-            native = (_InventoryStart(adapter, initial)
-                      if binding.adapter is adapter else binding.adapter)
-            inventory = collect_enrollment(
-                context.paths.root, (binding.declaration,), adapter=native,
-                only_names=frozenset({binding.declaration.source.name}),
-                stop_recorded=_stop_recorded, max_unit_bytes=MAX_CONFIG_BYTES).require_complete()
-            # Inventory ownership and stability still need the committed bytes.
-            if len(inventory.units) != 1 or monotonic() >= deadline:
-                return "unknown", False
-            actual = inventory.units[0].generated
+            actual = units[0].generated
             expected = committed[binding.entry["source"]]
             if (actual.link is not None or actual.path != expected["source"]
                     or actual.resolved != actual.path or actual.sha256 != expected["sha256"]
                     or actual.mode != expected["mode"]):
                 return "unknown", False
-            # The native helper consults bot.conf. Bracket that read so late
+            # Bracket the native probe with config checks so late
             # drift cannot turn an unverified observation into a ready session.
-            binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
+            config = binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
             unit, session = observe_bound_session(
-                binding, inventory, context.fleet.name, bot, socket_deadline=deadline)
+                binding, inventory, fleet, bot, socket_deadline=deadline, verified_config=config)
             binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
             if monotonic() >= deadline:
                 return "unknown", False
@@ -128,7 +174,7 @@ def _sessions(directory, targets, deadline, pool):
         except _UNAVAILABLE:
             return "unknown", False
 
-    return {(ctx.fleet.name, bot): pool.submit(probe, ctx, bot) for ctx, bot in targets}
+    return {key: pool.submit(probe, *key, binding) for key, binding in bindings.items()}
 
 
 def _heartbeats(context, deadline):

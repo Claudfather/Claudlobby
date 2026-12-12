@@ -17,6 +17,7 @@ from pathlib import Path
 import pwd
 import re
 import sqlite3
+from typing import TYPE_CHECKING
 
 from .active_config import resolve_active_context
 from .context import Context, generated_selectors
@@ -25,8 +26,10 @@ from .plane.ids import ID_PATTERNS, derive_uid, read_host_uid
 from .plane.registry_read import current_entities
 from .plane.schema_state import require_current_schema
 from .resources import PackageResources
-from .task_operations import TaskActor, TaskOperationContext
 from .task_queries import TaskQueryError
+
+if TYPE_CHECKING:
+    from .task_operations import TaskActor, TaskOperationContext
 
 
 class OperationContextError(TaskQueryError):
@@ -107,6 +110,8 @@ def _local_entity(entities, host_uid, kind, alias, uid):
 
 
 def _fleet_identities(conn, entities, host_uid, context):
+    from .task_operations import TaskActor
+
     fleet = context.fleet
     uid = _identity(conn, "fleet", fleet.name, parent=host_uid)
     _local_entity(entities, host_uid, "fleet", fleet.name, uid)
@@ -122,6 +127,8 @@ def _fleet_identities(conn, entities, host_uid, context):
 def bind_task_context(destination: Context, *, origin: Context | None = None,
                       operator_alias: str | None = None) -> TaskOperationContext:
     """Read one snapshot of existing IDs for already resolved config contexts."""
+    from .task_operations import TaskActor, TaskOperationContext
+
     if destination.paths.seed:
         raise OperationContextError("seed configuration has no operational identity")
     if origin is not None:
@@ -173,6 +180,8 @@ def resolve_task_provenance(ctx: TaskOperationContext, alias: str | None,
     the frozen UID under its request and task locks. This read never registers
     a third party or grants the claimed actor's authority to the caller.
     """
+    from .task_operations import TaskActor
+
     canonical = canonical_task_provenance_alias(ctx, alias)
     if canonical == ctx.caller.alias:
         return ctx.caller

@@ -1719,7 +1719,7 @@ def _plane_rows(monkeypatch, *, refuse=False):
             raise OSError("the plane is unavailable")
         rows.extend(events)
         return [SimpleNamespace(status="committed") for _ in events]
-    monkeypatch.setattr(bot_operations, "emit_batch", emit, raising=False)
+    monkeypatch.setattr("claudlobby.plane.emit_api.emit_batch", emit)
     return rows
 
 

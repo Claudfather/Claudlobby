@@ -135,7 +135,16 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                 workers_only, tuple(completed), **runtime_provenance(selected))
 
 
-def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_deadline=None):
+def _plain_session(config: bytes, label: str, tmpdir: str) -> bool:
+    """Only the literal composer form can skip shell config and bridge reads."""
+    if b"TELEGRAM_BOT_HANDLE" in config or b"TMUX_SOCKET" in config or b"\0" in config:
+        return False
+    lines = config.split(b"\n")
+    return all(config.count(key + b"=") == 1 and b"export " + key + b"=" + value.encode() in lines
+               for key, value in ((b"BOT_SERVICE", label), (b"TMUX_TMPDIR", tmpdir)))
+
+
+def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_deadline=None, verified_config=None):
     """Read one exact private session from complete enrollment evidence."""
     adapter = binding.adapter
     entry = binding.entry
@@ -150,9 +159,10 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_de
     spec = binding.spec
     if spec.bot_dir != unit.declaration.working_directory:
         raise InventoryError("selected bot directory differs from native inventory")
+    tmpdir = spec.environment["TMUX_TMPDIR"]
+    mode = ("plain",) if verified_config and _plain_session(verified_config, spec.label, tmpdir) else ()
     observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
-                               spec.environment["TMUX_TMPDIR"], entry["installed"],
-                               entry["target"])
+                               tmpdir, entry["installed"], entry["target"], *mode)
     if observation.returncode or observation.stdout.strip() not in {"ready", "absent", "unknown"}:
         raise InventoryError("private bot session observation is unavailable")
     session = observation.stdout.strip()

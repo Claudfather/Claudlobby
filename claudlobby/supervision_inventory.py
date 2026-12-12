@@ -1029,6 +1029,17 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             raise InventoryError("exact inventory target is absent from generated manifest")
         expected = {name: declaration for name, declaration in expected.items()
                     if name in only_names}
+
+    def owned(path, directory, saved=None):
+        if max_unit_bytes is not None and saved is not None:
+            # Directory reads already have bounded bytes. Run the same native
+            # parser on those bytes without reopening a path in a new process.
+            from importlib import import_module
+
+            reader = import_module("._runtime_scripts.bot-unit-owner", __package__)
+            return reader.owner_status(Path(saved.path), saved.content, str(directory)) == 0
+        return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
+
     catalog = adapter.read("svc_inventory_catalog")
     manager, domain, directories, names, loaded = _catalog(catalog)
     if only_names is not None:
@@ -1067,7 +1078,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     # This deterministic name only routes validation. Exemption requires the
     # independent job owner's exact files, placement and effective native argv.
     independent_name = None
-    if installation is not None:
+    # Linux only inspects the updater among foreign names. An exact
+    # selection can contain declared names only, so it needs no updater.
+    if installation is not None and (manager != "Linux" or only_names is None):
         from .update_job import update_job_label
         independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
     independent_targets = {}
@@ -1289,12 +1302,12 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             if len(sources) > 1:
                 raise InventoryError("multiple installed definitions shadow one another")
             binding = expected[declaration.service] if declaration.service else declaration
-            if adapter.call("svc_bot_unit_owned_by", binding.source, binding.working_directory).returncode != 0:
+            if not owned(binding.source, binding.working_directory, None if declaration.service else generated):
                 raise InventoryError("generated ownership is foreign or unknown")
             for saved in sources:
                 if saved.content != generated.content and (not legacy_source or manager == "Linux"):
                     raise InventoryError("installed bytes differ from reviewed generated source")
-                if not declaration.service and adapter.call("svc_bot_unit_owned_by", saved.path, declaration.working_directory).returncode != 0:
+                if not declaration.service and not owned(saved.path, declaration.working_directory, saved):
                     raise InventoryError("installed ownership is foreign or unknown")
             if manager == "Linux" and is_unit_template(name):
                 # Its exact bytes and owner were checked above; it has no native

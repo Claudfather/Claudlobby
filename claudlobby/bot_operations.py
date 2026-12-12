@@ -35,8 +35,6 @@ from .config_plan import path_state
 from .config_units import current_git_declarations
 from .loader import parse_frontmatter
 from .operation_context import resolve_operation_scope
-from .plane.emit_api import emit_batch
-from .plane.fleet_events import fleet_event_request
 from .runtime_admission import GitCurrentRuntime, RuntimeIdentity, mutation_admission
 from .compact_request import (CompactRequestError, CompactRequestResult,
                               record_own_compaction)
@@ -954,6 +952,8 @@ class _CurrentBotBinding:
                       "sha256": hashlib.sha256(content).hexdigest()}
         if actual != self.configuration:
             raise BotLifecycleError("generated bot.conf differs from selected frozen configuration")
+        if max_bytes is not None:
+            return content
 
 
 def _current_bot_binding(root, current, destination, bot, adapter=None):
@@ -1286,6 +1286,9 @@ def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,
     when the plane did not take it. Never raises: a stop must not depend on the plane,
     and the sweep reads the local stop record, not this row. A stop whose session was
     still exiting when its wait ended says how many processes were left (#2981)."""
+    from .plane.emit_api import emit_batch
+    from .plane.fleet_events import fleet_event_request
+
     data = {"by": by, "reason": reason, "request_id": request_id, "changed": changed}
     if remaining_processes is not None:
         data["remaining_processes"] = remaining_processes

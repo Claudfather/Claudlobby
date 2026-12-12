@@ -34,9 +34,9 @@ def published(current_runtime, monkeypatch):
         if function == "svc_inventory_catalog":
             out = f"manager\tLinux\ndirectory\t{host.directory}\n"
         elif function == "svc_inventory_properties":
-            out = (f"Id={args[0]}\nLoadState=not-found\nActiveState=inactive\n"
-                   "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
-                   "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n")
+            out = "\n".join(f"Id={name}\nLoadState=not-found\nActiveState=inactive\n"
+                            "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
+                            "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n" for name in args)
         elif function == "svc_bot_unit_owned_by":
             assert Path(args[0]).parent == Path(args[1])
             out = ""
@@ -71,8 +71,11 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
         ("manager", "manager", "ready", "unknown"), ("worker", "worker", "absent", "down")]
     assert all(row["last_heartbeat"] is None for row in result["items"])
     assert not db_file(root).exists()
-    # One shared catalog, followed by an independent recheck for each unit.
-    assert sum(f == "svc_inventory_catalog" for f, _ in native.calls) == 3
+    # One stable catalog pair and one exact properties read for both bots.
+    names = ["com.example.manager.service", "com.example.worker.service"]
+    assert [sorted(a) for f, a in native.calls if f == "svc_inventory_catalog"] == [names, names]
+    assert [sorted(a) for f, a in native.calls if f == "svc_inventory_properties"] == [names]
+    assert not any(f == "svc_bot_unit_owned_by" for f, _ in native.calls)
     selected.check.assert_called_once_with()
 
 
@@ -340,3 +343,42 @@ def test_replaced_snapshot_cannot_block_the_final_stamp(current_runtime, monkeyp
     with pytest.raises(CommandFailure) as changed:
         selected.check()
     assert changed.value.error.code == "conflict"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "alias", "partial", "duplicate"])
+def test_bad_properties_batch_is_retried_individually(published, monkeypatch, failure):
+    _, selected, native = published
+    run = Adapter._run
+
+    def mixed(command, **kwargs):
+        if command[5] == "svc_inventory_properties" and len(command) == 8:
+            if failure == "timeout":
+                assert kwargs["timeout"] <= 1.0
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            result = run(command, **kwargs)
+            first, second = result.stdout.split("\n\n")
+            result.stdout = {
+                "alias": first.replace("com.example.", "com.foreign.") + "\n\n" + second,
+                "partial": first,
+                "duplicate": first + "\n\n" + first,
+            }[failure]
+            return result
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(mixed))
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=1, unknown=0)
+    assert sorted(a[0] for f, a in native.calls if f == "svc_inventory_properties" and len(a) == 1) == [
+        "com.example.manager.service", "com.example.worker.service"]
+
+
+def test_plain_pane_requires_an_unambiguous_no_bridge_binding():
+    from claudlobby.fleet_operations import _plain_session
+
+    config = b"export BOT_SERVICE=example.lead\nexport TMUX_TMPDIR=/tmp\n"
+    assert _plain_session(config, "example.lead", "/tmp")
+    assert not _plain_session(config, "other.lead", "/tmp")
+    assert not _plain_session(config, "example.lead", "/other")
+    for extra in (b"TELEGRAM_BOT_HANDLE=test", b"export TMUX_SOCKET=custom",
+                  b"BOT_SERVICE=other", b"export TMUX_TMPDIR='/tmp'", b"\0"):
+        assert not _plain_session(config + extra, "example.lead", "/tmp")
