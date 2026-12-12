@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import unicodedata
 from uuid import uuid4
 
 from ..git_update import _digest
@@ -66,17 +67,22 @@ def _clear(access, installation):
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
-    record's own: no other start can be between its record and its row while the lock is held, so a
-    row the record does not name was never handed to the updater."""
+    record's own and one whose team the committed configuration lists: that start was handed to the
+    updater and its mark was lost, and ``_handed`` reads it as handed, even once a later update's
+    record stands. Any other was never handed over."""
     from ..git_update import UpdateBusyError, UpdateStore, clear_unfinalized_addition
     try:
         with UpdateStore(installation) as store:
             record = clear_unfinalized_addition(store)
             if os.path.lexists(access.path):
+                standing = None if record is None else record.get("request_id")
+                fleets = _committed(access.root, installation)
                 with access._connection(write=True) as conn:
                     if "team_starts" in _names(conn):
-                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id IS NOT ?",
-                                     (None if record is None else record.get("request_id"),))
+                        spared = [start["request_id"] for start in _starts(conn)
+                                  if start["request_id"] == standing or start["payload"]["fleet"] in fleets]
+                        conn.execute("UPDATE team_starts SET state='cleared' WHERE state='prepared' AND request_id NOT IN "
+                                     "(" + ",".join("?" * len(spared)) + ")", spared)
             return record
     except UpdateBusyError:
         raise AccessDenied("busy") from None
@@ -166,10 +172,18 @@ def _fingerprint(inputs):
     return _digest(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
+#: Unicode categories a team run's goal never carries: line and paragraph separators, format characters,
+#: private use, unassigned and surrogate code points.
+_UNCARRIED = frozenset(("Zl", "Zp", "Cf", "Co", "Cn", "Cs"))
+
+
 def _one_paragraph(goal):
-    """The team file's goal rule, and no C1 control character either: YAML reads U+0085 as a line break."""
+    """The team file's goal rule, made stricter for a goal from the team run: no C1 control (YAML reads
+    U+0085 as a line break) and no character of ``_UNCARRIED``, except U+200D, the zero-width joiner,
+    so emoji sequences stay whole. The command line's ``--goal`` keeps the team file's rule."""
     from ..commands.setup import one_paragraph_goal
-    return one_paragraph_goal(goal) and not any(0x80 <= ord(char) <= 0x9F for char in goal)
+    return one_paragraph_goal(goal) and not any(
+        0x80 <= ord(char) <= 0x9F or char != "\u200d" and unicodedata.category(char) in _UNCARRIED for char in goal)
 
 
 def plan_team(access, goal):
@@ -224,7 +238,7 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
     with that fingerprint, that goal and unchanged inputs; then the addition's order (the update
     record, this start's row, the team file, the render checked against the plan, the project folder,
     dispatch, the row marked dispatched); then the computer's own finish. Returns the ids at once and
-    never waits for the updater.
+    never waits for the updater. Once dispatched, the start happened: nothing after it is a refusal.
 
     A plan that lapsed or changed refuses ``preview_lapsed``, as does a render that differs from it; a
     project folder taken since the plan, ``project_exists``. Either clears the addition, so nothing is
@@ -283,7 +297,10 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
             raise AccessDenied(code) from None
         raise
     record = dispatched["update"]
-    _mark(access, record["request_id"], "dispatched")
+    try:
+        _mark(access, record["request_id"], "dispatched")
+    except Exception:
+        pass  # Handed over all the same: a row left prepared reads as handed once its team is committed.
     start_finish(Paths(root, package=package), access, StartCard(access, plan_id, record["request_id"], start),
                  {"state": "launch_handoff", "generation": plan_id, "request_id": record["request_id"],
                   "config_fingerprint": record["config_fingerprint"], "source_revision": record["target"]})

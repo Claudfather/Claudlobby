@@ -189,6 +189,18 @@ def _refusal_setup(computer, refusal, monkeypatch):
     return goal
 
 
+def _replace_record(computer):
+    """A later update's record in place of the start's, as the updater leaves it (written directly: the
+    fixture's native layer cannot run an update over bot units)."""
+    record = read_update(computer.case.installation)
+    later = {**{key: value for key, value in record.items() if key != "addition_scope"},
+             "request_id": "00000000-0000-4000-8000-00000000000a"}
+    path = computer.case.installation.data_root / "state" / "update.json"
+    path.write_bytes(json.dumps(later, sort_keys=True, separators=(",", ":")).encode())
+    assert read_update(computer.case.installation) == later
+    return later
+
+
 def _last_ids(computer):
     record = read_update(computer.case.installation)
     with sqlite3.connect(computer.access.path) as conn:
@@ -217,10 +229,98 @@ def test_team_run_refusals_before_any_card(started, monkeypatch, refusal):
 
 
 @pytest.mark.parametrize("goal", [" leading space", "trailing space ", "two\nparagraphs", "a next-line\u0085break",
-                                  "a delete\x7fcharacter"])
+                                  "a delete\x7fcharacter", "a line\u2028separator", "a paragraph\u2029separator",
+                                  "a \u202edirection override", "a lone \ud800 surrogate", "private \ue000 use",
+                                  "an unassigned \u0378 code point"])
 def test_a_goal_the_team_file_cannot_carry_refuses_goal_format(started, goal):
     _refused(started, {"goal": goal}, "goal_format")
     assert _plans(started) == []
+
+
+def test_a_zero_width_joiner_keeps_an_emoji_sequence_whole(started):
+    goal = "Make a page for \U0001F469\u200d\U0001F4BB makers"
+    channel = Channel(decline=True)
+    with pytest.raises(StdioRefused, match="^declined$"):
+        _run(started, {"goal": goal}, channel)
+    assert channel.scopes[0]["goal"] == goal
+
+
+def test_the_card_s_lines_rest_on_the_template_s_own_mission(started, monkeypatch):
+    """A goal that says what a line rests on never makes that line hold: can and asks_first read the
+    template's own mission, not the one that carries the goal."""
+    from claudlobby.plane import team_words
+    monkeypatch.setattr(team_words, "CAN", (*team_words.CAN,
+        ("Follows the zebra rule.", (("mission", "follow the zebra rule"),)),
+        ("Uses version control.", (("mission", "use local version control"),))))
+    channel = Channel(decline=True)
+    with pytest.raises(StdioRefused, match="^declined$"):
+        _run(started, {"goal": "Always follow the zebra rule"}, channel)
+    can = channel.scopes[0]["team"]["can"]
+    assert "Uses version control." in can and "Follows the zebra rule." not in can
+
+
+def test_a_team_launching_or_added_refuses_before_any_plan(started):
+    """Busy while the start is in flight, team_exists once its team runs: refused before any plan, so
+    nothing is cleared or written."""
+    computer = started
+    result = _run(computer, {"goal": GOAL})
+    rows = computer.rows()
+    _refused(computer, {"goal": GOAL}, "busy")
+    computer.case.run_job()
+    _refused(computer, {"goal": GOAL}, "team_exists")
+    assert computer.rows() == rows and _plans(computer) == []
+    assert computer.team() == {"state": "goal_unsent", "request_id": result["request_id"]}
+
+
+def test_a_start_whose_mark_was_lost_stays_added(started):
+    """Handed to the updater with its row left prepared (its mark lost), then a later update's record: the
+    team run refuses team_exists before any plan, and no plan's clearing ever clears that start."""
+    from claudlobby.plane.owner_access import AccessDenied
+    computer = started
+    request_id = _goal_unsent(computer)
+    with sqlite3.connect(computer.access.path) as conn:
+        conn.execute("UPDATE team_starts SET state='prepared' WHERE request_id=?", (request_id,))
+    _replace_record(computer)
+    assert computer.state() == "team_added" and computer.rows() == [(request_id, "prepared")]
+    _refused(computer, {"goal": GOAL}, "team_exists")
+    assert computer.rows() == [(request_id, "prepared")] and _plans(computer) == []
+    # Any entry that clears (here a plan reached directly) spares it: its team is committed.
+    with pytest.raises(AccessDenied, match="^team_exists$"):
+        team_start.plan_team(computer.access, GOAL)
+    assert computer.rows() == [(request_id, "prepared")] and computer.state() == "team_added"
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+
+
+@pytest.mark.parametrize("failing", ["_mark", "_start_waiter"])
+def test_a_start_handed_to_the_updater_answers_team_starting(started, monkeypatch, failing):
+    """Once dispatched the start happened: a lost mark, or a finish that could not start, is no refusal."""
+    computer = started
+
+    def fails(*_args, **_kwargs):
+        raise sqlite3.OperationalError("synthetic")
+    monkeypatch.setattr(team_start if failing == "_mark" else guide, failing, fails)
+    result = _run(computer, {"goal": GOAL})
+    record = read_update(computer.case.installation)
+    assert result == {"state": "team_starting", "request_id": record["request_id"]}
+    assert computer.rows() == [(record["request_id"], "prepared" if failing == "_mark" else "dispatched")]
+    assert computer.team() == {"state": "launching", "request_id": record["request_id"]}
+    assert _plans(computer) == []
+
+
+@pytest.mark.parametrize("where", ["card", "check_cancel", "start"])
+def test_an_unexpected_error_before_the_start_clears_the_plan(started, monkeypatch, where):
+    computer = started
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("synthetic")
+    channel = Channel(during=boom if where == "card" else None)
+    if where == "check_cancel":
+        channel.check_cancel = boom
+    elif where == "start":
+        monkeypatch.setattr(team_start, "start_team", boom)
+    with pytest.raises(RuntimeError, match="^synthetic$"):
+        _run(computer, {"goal": GOAL}, channel)
+    assert channel.cards == ["start_team"] and _plans(computer) == [] and computer.rows() == []
 
 
 @pytest.mark.parametrize("state, refusal", [("fresh", "not_started"), ("starting", "not_started"),
@@ -358,6 +458,31 @@ def test_a_finish_that_finds_another_finish_running_refuses_busy(started):
     finally:
         held[0].__exit__(None, None, None)
     assert computer.card.sent == []
+
+
+def test_a_record_replaced_while_the_finish_card_was_open_sends_nothing(started):
+    computer = started
+    request_id = _goal_unsent(computer)
+    with pytest.raises(StdioRefused, match="^goal_unsendable$"):
+        _run(computer, {}, Channel(during=lambda: _replace_record(computer)))
+    assert computer.card.sent == [] and computer.card.registered == []
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+
+
+def test_a_finish_carried_on_from_another_finisher_records_who_finished_it(started):
+    """The computer's own finish wrote its record and died; the finish card carries it on."""
+    from claudlobby.commands.host_owner_setup import _keep, goal_request_id
+    computer = started
+    request_id = _goal_unsent(computer)
+    _keep(computer.access, team_start.recorded_start(computer.access, request_id),
+          {"state": "in_progress", "by": "computer", "alias": ALIAS, "renamed": False,
+           "goal": {"request_id": goal_request_id(request_id)}})
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
+    _sent_once(computer)
+    with sqlite3.connect(computer.access.path) as conn:
+        messages = json.loads(conn.execute("SELECT payload FROM team_starts").fetchone()[0])["messages"]
+    assert (messages["state"], messages["by"], messages["finished_by"]) == ("allowed", "computer", "page")
 
 
 def test_a_failed_start_refuses_the_finish_too(started, monkeypatch):

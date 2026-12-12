@@ -1234,6 +1234,8 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
         with store._connection() as conn:
             value = card.payload(conn).get("messages")
         if value is None or value.get("state") == "in_progress":
+            if value is not None and value.get("by") != by:
+                value = {**value, "finished_by": by}  # another finisher's record, carried on: who finished it
             stands = _still_stands(store, card)
             try:
                 # Before any name is read, and again inside the registration's admission just before
@@ -1640,12 +1642,14 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
 
     Reached only after the run's own admission, as the link intent is. Refused first ``not_here`` (not
     Linux, or over SSH), ``not_started``, then ``team_start_failed`` when ``team_state`` reads
-    ``failed``: that start needs help this run cannot give. With a goal, ``plan_team``'s refusals follow
-    in its order (``not_started``, ``not_linked``, ``team_exists``, ``busy``, ``use_full_guide``,
-    ``setup_denied``, ``goal_format``, ``project_exists``); then the ``start_team`` card, which is the
-    plan's whole card with its plan id and expiry, and whose answer carries the name the team will see;
-    then ``start_team``'s (``preview_lapsed``, ``project_exists`` and the same admission again). A yes
-    answers ``team_starting`` with the addition's request id. No yes leaves the plan cleared.
+    ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
+    ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
+    then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
+    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``); then the
+    ``start_team`` card, which is the plan's whole card with its plan id and expiry, and whose answer
+    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, ``project_exists``
+    and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
+    yes leaves the plan cleared.
     Without a goal: ``_finish_team``."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
@@ -1661,6 +1665,10 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
             raise StdioRefused("team_start_failed")
         if "goal" not in team:
             return _finish_team(paths, store, package, current, consent=consent)
+        if current["state"] == "launching":
+            raise StdioRefused("busy")
+        if state == "team_added" or current["state"] in ("goal_unsent", "running"):
+            raise StdioRefused("team_exists")
         goal = team["goal"]
         plan = team_start.plan_team(store, goal)
         try:
@@ -1681,10 +1689,11 @@ def _finish_team(paths, store, package, current, *, consent):
 
     Only on ``goal_unsent``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
     ``no_team``. Then ``goal_unsendable`` when a later update replaced the start's record, which its
-    finish is bound to. The ``finish_team`` card shows the start's request id, team, goal and name, as its
-    row recorded them; the answer must carry that same name. On a yes the page's finish runs from the
-    start's own row and record (``_team_finished``, ``by="page"``): nothing of the finish comes from the
-    page. It answers ``team_running``, or ``busy`` when another finish holds the start's lock."""
+    finish is bound to, before the card or while it was open. The ``finish_team`` card shows the
+    start's request id, team, goal and name, as its row recorded them; the answer must carry that same
+    name. On a yes the page's finish runs from the start's own row and record (``_team_finished``,
+    ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
+    when another finish holds the start's lock."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
     from ..git_update import read_update
@@ -1703,6 +1712,8 @@ def _finish_team(paths, store, package, current, *, consent):
     if alias != card.alias:
         raise StdioRefused("invalid_request")
     consent.check_cancel()
+    if read_update(package.installation) != record:  # replaced while the card was open
+        raise StdioRefused("goal_unsendable")
     binding = [card.plan_id, request_id, record["config_fingerprint"], record["target"]]
     finished = _team_finished(binding, paths, store, card, record, package, by="page")
     if finished.data["messages"].get("state") == "in_progress":
