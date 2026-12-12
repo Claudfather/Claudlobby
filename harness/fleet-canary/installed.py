@@ -126,9 +126,11 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
             names(bot, "tools", set(tools), set(profile["tools"]))
             for name, row in profile["tools"].items():
                 mode = tools.get(name, 0)
-                check(bot, "executables", name, stat.S_ISREG(mode)
-                      and stat.S_IMODE(mode) == int(row["mode"], 8)
-                      and row["marker"] in (tool_dir / name).read_text())
+                content = (tool_dir / name).read_bytes() if stat.S_ISREG(mode) else None
+                check(bot, "executables", name, content is not None
+                      and stat.S_IMODE(mode) == int(row["mode"], 8) and row["marker"].encode() in content)
+                check(bot, "tool-digests", name,
+                      content is not None and hashlib.sha256(content).hexdigest() == row["sha256"])
 
         if check(bot, "files", ".mcp.json", stat.S_ISREG(top.get(".mcp.json", 0))):
             mcp = object_value(json.loads((directory / ".mcp.json").read_bytes()), ".mcp.json")

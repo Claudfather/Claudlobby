@@ -53,6 +53,20 @@ def managed_canary(tmp_path):
     return paths.bot_runtime("worker").parent, expected, package.installation.directory
 
 
+def test_installed_tool_digest_detects_change_that_preserves_role_marker(managed_canary):
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    for bot in ("manager", "worker"):
+        tool = runtime / bot / "tools/canary-stamp.py"
+        original = tool.read_bytes()
+        tool.write_bytes(original + b"\n# Changed after staging.\n")
+        observed = inventory(runtime, expected, install)
+        assert observed["mismatches"] == [f"{bot}/tool-digests/canary-stamp.py"]
+        tool.write_bytes(original)
+    assert inventory(runtime, expected, install)["mismatches"] == []
+
+
 def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, managed_canary):
     import os
     from installed import inventory

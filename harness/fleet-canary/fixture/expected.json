@@ -93,7 +93,8 @@
       "tools": {
         "canary-stamp.py": {
           "marker": "manager-amber",
-          "mode": "0755"
+          "mode": "0755",
+          "sha256": "79be44f8d7afc89f2fe882639dcd84caf822e512171b76d54cd57c65d860463b"
         }
       },
       "servers": {
@@ -427,7 +428,8 @@
       "tools": {
         "canary-stamp.py": {
           "marker": "worker-indigo",
-          "mode": "0755"
+          "mode": "0755",
+          "sha256": "55a12658a05eaef8b22a809748319c3ce759e8664c4f3052281c52d8cdc33eca"
         }
       },
       "servers": {
