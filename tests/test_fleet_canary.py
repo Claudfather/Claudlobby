@@ -843,8 +843,8 @@ def test_provider_image_reads_bytes_of_the_running_process(tmp_path):
     # never make the original process witness the replacement.
     original = tmp_path / "original"
     replacement = tmp_path / "replacement"
-    shutil.copy2("/bin/sleep", original)
-    shutil.copy2("/bin/echo", replacement)
+    shutil.copy("/bin/sleep", original)
+    shutil.copy("/bin/echo", replacement)
     before = hashlib.sha256(original.read_bytes()).hexdigest()
     other = hashlib.sha256(replacement.read_bytes()).hexdigest()
     assert before != other
