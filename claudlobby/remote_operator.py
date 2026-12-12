@@ -24,7 +24,7 @@ from uuid import uuid4
 import yaml
 
 from .command_result import CommandFailure, CommandOutput
-from .operator_protocol import INPUT_LIMIT, OUTPUT_LIMIT, require_operator, validate_params
+from .operator_protocol import INPUT_LIMIT, MESSAGE_OPERATIONS, OUTPUT_LIMIT, require_operator, validate_params
 from .stdio_json import unique_object, wire
 from .host_directory import (HostDirectoryError, HostTarget, hosts_path, load_hosts,
                              parse_host_target, validate_host_label)
@@ -146,6 +146,8 @@ def _save(binding, before, hosts):
         fcntl.flock(fd, fcntl.LOCK_EX)
         if before != (_contents(path), _contents(approval, private=True)):
             raise CommandFailure("conflict", "host directory changed during review; review again")
+        from .pending_requests import check_rebind
+        check_rebind(binding.host, binding.fingerprint)
         if hosts.get(binding.host) != binding.target:
             hosts[binding.host] = binding.target
             entries = {name: {k: v for k, v in asdict(route).items() if v is not None}
@@ -226,7 +228,7 @@ def _pump(process, payload, deadline):
     return status, bytes(reply)
 
 
-def _ssh(target, payload):
+def _ssh(target, payload, extra_wait=0):
     # OpenSSH gives its final argument to the remote shell. Only the validated
     # launcher can vary there. Selectors, identity and all inputs go over stdin.
     argv = ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
@@ -237,7 +239,7 @@ def _ssh(target, payload):
         with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"}) as process:
             try:
-                return _pump(process, memoryview(payload), time.monotonic() + REPLY_SECONDS)
+                return _pump(process, memoryview(payload), time.monotonic() + REPLY_SECONDS + extra_wait)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -253,7 +255,11 @@ def _exchange(target, command, params, expected):
     payload = wire(request)
     if len(payload) > INPUT_LIMIT:
         raise CommandFailure("invalid_argument", "operator request exceeds input limit")
-    status, raw = _ssh(target, payload)
+    if command == "message.send":
+        from .application_messages import OPERATOR_SEND_BUDGET_S
+        status, raw = _ssh(target, payload, OPERATOR_SEND_BUDGET_S)
+    else:
+        status, raw = _ssh(target, payload)
     if status == 2 and not raw:
         raise CommandFailure("release_mismatch", "destination CLI does not support operator stdio")
     if status in (126, 127, 255) or not raw:
@@ -359,6 +365,8 @@ def remote_operation(host, command, params, *, binding=None):
         raise CommandFailure("conflict", "reviewed host binding changed")
     reply = _exchange(selected.target, command, params, selected.identity)
     data = reply["data"]
+    if command in MESSAGE_OPERATIONS:
+        return data
     _validate_directory(command, params, data)
     for item in data["items"]:
         item["host"] = host

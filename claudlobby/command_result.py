@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import shlex
 import sys
@@ -63,7 +63,7 @@ _PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
     ("task", ("list", "show", "reviews", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move", "feedback")),
     ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
     ("message", ("show", "receipt", "wait", "send", "reply")),
-    ("request", ("show",)),
+    ("request", ("show", "pending")),
     ("workstream", ("list", "show", "open", "progress", "renew", "block", "unblock", "close", "prune")),
     ("event", ("list", "show"))) for verb in verbs})
 _PUBLIC.update({("bot", "automation", action): f"bot.automation.{action}"
@@ -111,17 +111,20 @@ class CommandOutput:
     data: dict
     release_id: str | None = None
     lines: tuple[str, ...] = ()
+    after_flush: Callable[[], None] | None = None
 
 
 class CommandFailure(Exception):
     def __init__(self, code: str, message: str, *,
                  hint: str | ReferenceHint | PrefixHint | None = None,
                  retryable: bool = False, data: dict | None = None,
-                 release_id: str | None = None, partial_lines: tuple[str, ...] = ()):
+                 release_id: str | None = None, partial_lines: tuple[str, ...] = (),
+                 after_flush: Callable[[], None] | None = None):
         if code not in _EXITS:
             raise ValueError("unknown public error code")
         self.error = CommandError(code, message, retryable, hint)
         self.partial_lines = partial_lines
+        self.after_flush = after_flush
         self.data = data if data is not None else {}
         self.release_id = release_id
         super().__init__(message)
@@ -182,15 +185,18 @@ def emit(result: CommandResult, *, json_output: bool, lines: tuple[str, ...] = (
 
 
 def execute(command: str, operation: Callable[[], CommandOutput], *, json_output: bool,
-            request_id: str | None = None) -> int:
+            request_id: str | None | Callable[[], str | None] = None) -> int:
     """Preserve handled partial results; unexpected exception text stays private."""
     lines = ()
+    after_flush = None
     try:
         output = operation()
+        after_flush = getattr(output, 'after_flush', None)
         lines = output.lines
         result = CommandResult(True, command, request_id, output.release_id, output.data, None)
     except CommandFailure as exc:
         lines = exc.partial_lines
+        after_flush = exc.after_flush
         result = CommandResult(False, command, request_id, exc.release_id, exc.data, exc.error)
     except (ImportError, OSError) as exc:
         component = "application dependencies" if isinstance(exc, ImportError) else "host data access"
@@ -203,7 +209,19 @@ def execute(command: str, operation: Callable[[], CommandOutput], *, json_output
         print(f"diagnostic {diagnostic}: {type(exc).__name__}", file=sys.stderr)
         result = CommandResult(False, command, request_id, None, {},
                                CommandError("internal_error", f"internal error; see {diagnostic}"))
-    return emit(result, json_output=json_output, lines=lines)
+    if callable(request_id):
+        # Interactive confirmation can allocate an ID during the operation.
+        result = replace(result, request_id=request_id())
+    status = emit(result, json_output=json_output, lines=lines)
+    if after_flush is not None:
+        sys.stdout.flush()
+        if status != 0 and not json_output:
+            sys.stderr.flush()
+        try:
+            after_flush()
+        except (OSError, CommandFailure):
+            print("Could not retire the local reference. Inspect claudlobby request pending.", file=sys.stderr)
+    return status
 
 
 def _command_from_argv(tokens: list[str]) -> str | None:

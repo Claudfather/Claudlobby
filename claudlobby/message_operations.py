@@ -408,7 +408,7 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
 def send_message(route: MessageRoute, package: PackageResources, body: MessageBody, *,
                  request_id: str, kind: str = "chat", retry_uncertain: bool = False,
                  parent_message_id: str | None = None,
-                 require_durable_request: bool = False,
+                 require_durable_request: bool = False, replay_only: bool = False,
                  trusted_tiers: Mapping[str, str],
                  transport: Callable = native_send,
                  notify: Callable = notify_recording_degraded,
@@ -495,6 +495,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
 
     def run(store):
         existing = store.load() if store is not None else None
+        if replay_only and (existing is None or retry_uncertain):
+            raise ReceiptConflict("unresolved send requires an existing request and no new transmission")
         if existing is not None:
             old = existing.intent
             if (old.operation != operation or old.operation_version != 1

@@ -1,13 +1,13 @@
 """The finite set of public routes that accept a remote operator destination."""
 
 from ..command_result import CommandFailure
+from ..operator_protocol import MESSAGE_OPERATIONS, require_operator
 
 
 def dispatch(args):
     command = getattr(args, "public_command", None)
-    if command not in {"fleet.list", "bot.list"} or args.seed:
+    if command not in ("fleet.list", "bot.list", *MESSAGE_OPERATIONS) or args.seed:
         raise CommandFailure("invalid_argument", "this command or seed cannot use a remote host")
-    from ..operator_protocol import require_operator
     require_operator()
     if getattr(args, "repeated_root", False):
         raise CommandFailure("invalid_argument", "specify --root once for a remote operation")
@@ -18,6 +18,9 @@ def dispatch(args):
         except (ValueError, OSError) as exc:
             raise CommandFailure("invalid_argument", "invalid local data root") from exc
 
+    if command in MESSAGE_OPERATIONS:
+        from .operator_messages import remote
+        return remote(args)
     from ..remote_operator import remote_operation
     from .directory_read import render
     params = {"fleet": args.fleet}
