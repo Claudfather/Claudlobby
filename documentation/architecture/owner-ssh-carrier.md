@@ -366,7 +366,7 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update`, `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update`, `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
 | `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
 | `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
 
@@ -421,7 +421,14 @@ beside `ingress_node_key`. The answer is `settled` when the note is root's (a
 regular, single-link file owned by root with mode exactly 0644, under
 root-owned folders no one else can write), has exactly those keys, and names this
 leaf, this account's uid, name and home, and this node, and the relay's
-root-owned socket `/run/claudlobby-owner-<uid>.sock` is in place now. Anything
+root-owned socket `/run/claudlobby-owner-<uid>.sock` is in place now, exactly as
+the card leaves it. The answer is `optional` when all of that holds but the note
+names an earlier leaf that the script's ledger (`linux_system_ledger.py`, which
+`pack_linux_system.py` writes and copies in) lists as enough for this revision,
+and `system_leaf_sha256` is the ledger's own leaf: running the newer card would
+change something, but nothing this revision needs, so a client may offer it
+rather than require it. A leaf change is required by default and empties the
+ledger. Anything
 else is `unsettled`: no note, another leaf (a newer card asks again), another
 node, account or home, a note or folder that is not exactly root's, no relay
 socket, anything that cannot be read, and always on a Mac. `settled` is root's
