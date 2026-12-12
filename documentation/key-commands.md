@@ -65,3 +65,29 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <memory|lessons|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## Known hosts
+
+Run `claudlobby host list` or `claudlobby host list --json` on the account
+you work from. The list always includes `local`, even on a workstation with
+no fleet. It reads aliases offline. A configured name says nothing about
+reachability or approval.
+
+Add an optional entry in `~/.config/claudlobby/hosts.yaml` on this account.
+
+```yaml
+external_hosts:
+  mini: {ssh: team-mini}
+```
+
+Use `mini: {}` when the SSH alias is also `mini`. The only optional fields
+are `ssh` (one SSH alias or DNS name) and `cli` (an absolute path to the
+stable launcher, for example `/opt/team/bin/claudlobby`). Keep SSH settings
+in the SSH client. Changes here take effect on the next read.
+
+To share a name, add `external_hosts: [mini]` under
+[`fleet`](fleet-yaml-schema.md#fleetexternal_hosts) in the manifest. After
+the usual managed update, `claudlobby --fleet engineering host list` shows
+`local` and the references published by that fleet. Each operator supplies
+their own route. References have no effect on startup, services, jobs,
+membership or permissions.
