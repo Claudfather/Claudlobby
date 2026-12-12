@@ -281,7 +281,7 @@ class FileSnapshot:
     sha256: str
 
     @classmethod
-    def read(cls, path: Path):
+    def read(cls, path: Path, *, max_bytes: int | None = None):
         node = path.lstat()
         if not (stat.S_ISLNK(node.st_mode) or stat.S_ISREG(node.st_mode)):
             raise InventoryError(f"special installed/generated unit: {path}")
@@ -290,10 +290,34 @@ class FileSnapshot:
                   and path.suffix in _SUFFIXES[:4])
         if not masked and not stat.S_ISREG(resolved.stat().st_mode):
             raise InventoryError(f"unit does not resolve to a regular file: {path}")
-        content = b"" if masked else path.read_bytes()
+        if masked:
+            content = b""
+        elif max_bytes is None:
+            content = path.read_bytes()
+        else:
+            linked = stat.S_ISLNK(node.st_mode)
+            info, content = read_bounded_regular(resolved if linked else path, max_bytes)
+            if not linked and not os.path.samestat(node, info):
+                raise InventoryError(f"unit changed before the bounded read: {path}")
         return cls(str(path), str(resolved), stat.S_IMODE(node.st_mode),
                    os.readlink(path) if path.is_symlink() else None,
                    content, hashlib.sha256(content).hexdigest())
+
+
+def read_bounded_regular(path: Path, max_bytes: int) -> tuple[os.stat_result, bytes]:
+    """Read a small configuration file without following its final link."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            raise InventoryError(f"observation requires a small regular file: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            content = stream.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise InventoryError(f"observation file exceeded its read limit: {path}")
+    finally:
+        os.close(fd)
+    return info, content
 
 
 @dataclass(frozen=True)
@@ -365,7 +389,8 @@ class EnrollmentInventory:
         targets = {unit.target for unit in recovery.units}
         return tuple(unit for unit in self.units if unit.target not in targets and unit.installed)
 
-    def check_files(self, *, only_names: frozenset[str] | None = None) -> None:
+    def check_files(self, *, only_names: frozenset[str] | None = None,
+                    max_unit_bytes: int | None = None) -> None:
         """Recheck immediately before parking; file bytes alone are not liveness."""
         _, _, directories, _, _ = _catalog(self.catalog)
         present = {str(path) for directory in directories for path in _directory_files(directory)
@@ -373,11 +398,11 @@ class EnrollmentInventory:
         if present != {saved.path for saved in self.observed_files}:
             raise InventoryError("installed search-path contents changed")
         for saved in self.observed_files:
-            if FileSnapshot.read(Path(saved.path)) != saved:
+            if FileSnapshot.read(Path(saved.path), max_bytes=max_unit_bytes) != saved:
                 raise InventoryError(f"enrollment file changed: {saved.path}")
         for unit in self.units:
             for saved in (unit.generated, *unit.installed):
-                if FileSnapshot.read(Path(saved.path)) != saved:
+                if FileSnapshot.read(Path(saved.path), max_bytes=max_unit_bytes) != saved:
                     raise InventoryError(f"enrollment file changed: {saved.path}")
 
 
@@ -892,7 +917,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                        bootstrap_empty: bool = False, legacy_source: bool = False,
                        adapter=None, only_names: frozenset[str] | None = None,
                        historical_release=None, historical_parked=None,
-                       stop_recorded=None) -> EnrollmentInventory:
+                       stop_recorded=None, max_unit_bytes: int | None = None) -> EnrollmentInventory:
     """Observe every installed/loaded candidate, preserving incomplete evidence.
 
     This accepts the current manifest, including intentionally uninstalled units;
@@ -907,6 +932,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     ``only_names`` is for exact selected bot/fleet reads, not activation: it
     still proves each named unit's source, installed shadows, effective native
     binding and stability without unrelated host timer activity vetoing it.
+    Observational readers can set ``max_unit_bytes`` to refuse large files.
 
     ``stop_recorded`` answers, from a bot's working directory, whether its stop
     is recorded; the lifecycle doors pass it (#2981). With it, a listed bot unit
@@ -1018,7 +1044,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         for path in paths:
             if path.name.endswith(_SUFFIXES) and (only_names is None or path.name in only_names):
                 try:
-                    installed.setdefault(path.name, []).append(FileSnapshot.read(path))
+                    saved = FileSnapshot.read(path, max_bytes=max_unit_bytes)
+                    installed.setdefault(path.name, []).append(saved)
                     names.add(path.name)
                 except (OSError, RuntimeError, InventoryError) as exc:
                     issues.append(f"installed search-path coverage failed: {path}: {exc}")
@@ -1241,7 +1268,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         sources = tuple(installed.get(name, ()))
         props = properties.get(name, {})
         try:
-            generated = FileSnapshot.read(declaration.source)
+            generated = FileSnapshot.read(declaration.source, max_bytes=max_unit_bytes)
             retained = parked_by_name.get(name)
             if retained is not None:
                 before = retained["snapshot"]
@@ -1349,7 +1376,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     result = EnrollmentInventory(data_root, manager, catalog, tuple(units), observed_files,
                                  tuple(sorted(foreign)), tuple(issues), bootstrap_empty, legacy_source)
     try:
-        result.check_files(only_names=only_names)
+        result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
         updated = adapter.read("svc_inventory_catalog")
         if manager == "Darwin":
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)

@@ -104,7 +104,7 @@ def register_orientation_subparsers(sub):
             listing.add_argument("--json", action="store_true")
             if domain == "bot":
                 listing.add_argument("--running", action="store_true", help="Show ready sessions only")
-            listing.set_defaults(func=lazy(".directory_read"), public_command=f"{domain}.list")
+            listing.set_defaults(func=lazy(".directory_read"), public_command=f"{domain}.list", running=False)
         if domain == "fleet":
             notify = children.add_parser("notify", help="Notify this fleet through configured alert channels")
             notify.add_argument("--level", required=True, choices=("alert", "notice"))

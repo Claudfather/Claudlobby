@@ -101,8 +101,11 @@ def visible_hosts(directory: dict[str, HostTarget] | None,
                   references: list[str] | None = None) -> list[dict[str, str]]:
     """Generated callers have no account directory and see references only."""
     items = [{"host": "local", "connection": "this machine"}]
-    for name in sorted(references if references is not None else directory or {}):
-        connection = ("referenced" if directory is None else
-                      "configured" if name in directory else "unconfigured")
+    names = references if references is not None else directory or {}
+    for name in sorted(names):
+        if directory is None:
+            connection = "referenced"
+        else:
+            connection = "configured" if name in directory else "unconfigured"
         items.append({"host": name, "connection": connection})
     return items

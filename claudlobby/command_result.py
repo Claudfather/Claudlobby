@@ -120,11 +120,11 @@ class CommandFailure(Exception):
                  retryable: bool = False, data: dict | None = None,
                  release_id: str | None = None, partial_lines: tuple[str, ...] = (),
                  after_flush: Callable[[], None] | None = None):
-        self.partial_lines = partial_lines
-        self.after_flush = after_flush
         if code not in _EXITS:
             raise ValueError("unknown public error code")
         self.error = CommandError(code, message, retryable, hint)
+        self.partial_lines = partial_lines
+        self.after_flush = after_flush
         self.data = data if data is not None else {}
         self.release_id = release_id
         super().__init__(message)

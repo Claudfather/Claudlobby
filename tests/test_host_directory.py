@@ -114,6 +114,7 @@ def test_references_follow_publication_and_bind_per_account(staging_case, monkey
     _commit(case)
     before = context.load_context(case.paths)
     assert before.fleet.external_hosts == []
+    monkeypatch.setenv("FLEET_NAME", "")  # An explicit operator selection wins.
     _author(case, ["studio", "mini"])
     assert _list(capsys, *flags) == [LOCAL]
     _commit(case)

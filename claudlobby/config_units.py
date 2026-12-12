@@ -299,14 +299,6 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
     Every unit is read before a refusal, so the refusal names each one that
     differs, not the first alone (#2945).
     """
-    result, drifted = inspect_git_declarations(snapshot, platform)
-    if drifted:
-        raise UnitDriftError(drifted)
-    return result
-
-
-def inspect_git_declarations(snapshot: dict, platform: str, *, allow_unreadable=False):
-    """Keep drift separate for observational reads. Mutations require the complete set."""
     from .installation import Installation
     if platform not in {"Linux", "Darwin"}:
         raise PlanError("unsupported supervision platform")
@@ -317,18 +309,21 @@ def inspect_git_declarations(snapshot: dict, platform: str, *, allow_unreadable=
         if item["platform"] != platform:
             continue
         source = Path(item["source"])
-        try:
-            state = _unit_drift(source, item)
-        except (OSError, RuntimeError):
-            if not allow_unreadable:
-                raise
-            state = "unreadable"
+        state = _unit_drift(source, item)
         if state is not None:
             drifted.append({"path": str(source), "state": state})
             continue
-        result.append(UnitDeclaration(source, item["scope"], Path(item["working_directory"]), "",
-                                     tuple(sorted(item["environment"].items())), item["fleet"], item["bot"], item["service"]))
-    return tuple(result), drifted
+        result.append(unit_declaration(item))
+    if drifted:
+        raise UnitDriftError(drifted)
+    return tuple(result)
+
+
+def unit_declaration(item: dict) -> UnitDeclaration:
+    """Project validated unit metadata. The caller still needs file evidence."""
+    return UnitDeclaration(Path(item["source"]), item["scope"], Path(item["working_directory"]), "",
+                           tuple(sorted(item["environment"].items())), item["fleet"],
+                           item["bot"], item["service"])
 
 
 def staged_git_declarations(snapshot, rendered, platform):
@@ -354,7 +349,5 @@ def staged_git_declarations(snapshot, rendered, platform):
         if after is None or any(after.get(key) != item[key] for key in ("sha256", "mode")):
             raise PlanError("staged native definition differs from candidate metadata")
         content = rendered.blob(item["sha256"])
-        declaration = UnitDeclaration(source, item["scope"], Path(item["working_directory"]), "",
-                                      tuple(sorted(item["environment"].items())), item["fleet"], item["bot"], item["service"])
-        result.append((declaration, item, content))
+        result.append((unit_declaration(item), item, content))
     return tuple(result)
