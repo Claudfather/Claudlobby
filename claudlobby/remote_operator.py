@@ -187,9 +187,11 @@ def dispatch(args):
 def _pump(process, payload, deadline):
     """Keep the pipe bounded in both directions, even if the launcher never reads."""
     reply = bytearray()
+    diagnostics = bytearray()
     with selectors.DefaultSelector() as selector:
         for stream, event in ((process.stdin, selectors.EVENT_WRITE),
-                              (process.stdout, selectors.EVENT_READ)):
+                              (process.stdout, selectors.EVENT_READ),
+                              (process.stderr, selectors.EVENT_READ)):
             os.set_blocking(stream.fileno(), False)
             selector.register(stream, event)
         while selector.get_map():
@@ -198,7 +200,10 @@ def _pump(process, payload, deadline):
                 raise TimeoutError
             for key, _ in selector.select(left):
                 if key.fileobj is process.stdin:
-                    payload = payload[os.write(key.fd, payload):]
+                    try:
+                        payload = payload[os.write(key.fd, payload):]
+                    except BrokenPipeError:
+                        payload = b""  # Drain the refusal and preserve the actual exit status.
                     if not payload:
                         selector.unregister(key.fd)
                         process.stdin.close()
@@ -206,10 +211,18 @@ def _pump(process, payload, deadline):
                     chunk = os.read(key.fd, 65536)
                     if not chunk:
                         selector.unregister(key.fd)
+                    if key.fileobj is process.stderr:
+                        # Drain diagnostics but never relay arbitrary SSH or remote text.
+                        diagnostics.extend(chunk[:8192 - len(diagnostics)])
+                        continue
                     reply.extend(chunk)
                     if len(reply) > OUTPUT_LIMIT:
                         raise CommandFailure("unavailable", "remote result exceeds the reply limit")
-    return process.wait(timeout=max(0, deadline - time.monotonic())), bytes(reply)
+    status = process.wait(timeout=max(0, deadline - time.monotonic()))
+    if status == 255 and any(marker in diagnostics.lower() for marker in
+                             (b"timed out", b"timeout", b"operation time out")):
+        raise TimeoutError
+    return status, bytes(reply)
 
 
 def _ssh(target, payload):
@@ -221,7 +234,7 @@ def _ssh(target, payload):
             f"exec {shlex.quote(target.cli or 'claudlobby')} host operator-stdio --json"]
     try:
         with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as process:
+                              stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"}) as process:
             try:
                 return _pump(process, memoryview(payload), time.monotonic() + REPLY_SECONDS)
             finally:
@@ -240,6 +253,8 @@ def _exchange(target, command, params, expected):
     if len(payload) > INPUT_LIMIT:
         raise CommandFailure("invalid_argument", "operator request exceeds input limit")
     status, raw = _ssh(target, payload)
+    if status == 2 and not raw:
+        raise CommandFailure("release_mismatch", "destination CLI does not support operator stdio")
     if status in (126, 127, 255) or not raw:
         raise CommandFailure("unavailable", "remote launcher unavailable",
                              hint="verify SSH access and use host add --cli with the stable launcher path")
@@ -305,7 +320,9 @@ def _validate_directory(command, params, data):
                         or item["role"] not in ("manager", "worker")
                         or item["observed_at"] != data["observed_at"]
                         or not all(isinstance(item[k], str) and item[k].isprintable()
-                                   for k in ("bot_id", "display_name", "activity"))
+                                   for k in ("bot_id", "activity"))
+                        or not isinstance(item["display_name"], str)
+                        or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", item["display_name"])
                         or (item["last_heartbeat"] is not None
                             and not datetime.fromisoformat(item["last_heartbeat"]).tzinfo)):
                     raise ValueError

@@ -119,10 +119,13 @@ def _inventory():
 
 def test_one_destination_preserves_partial_coverage_and_scope(channel, capsys, monkeypatch):
     _add(capsys)
-    monkeypatch.setattr(adapter, "_invoke", lambda *_: _inventory())
+    inventory = _inventory()
+    inventory["items"][0]["display_name"] = "Team\u00a0Lead 👩‍💻"
+    monkeypatch.setattr(adapter, "_invoke", lambda *_: inventory)
     params = {"running": True, "fleet": "support"}
     data = remote.remote_operation("mini", "bot.list", params)
     assert data["items"][0]["host"] == "mini"
+    assert data["items"][0]["display_name"] == inventory["items"][0]["display_name"]
     assert data["coverage"]["unknown"] == 1 and data["observed_at"] == STAMP
     assert len(channel) == 2
     frame = channel[-1][1]
@@ -169,6 +172,7 @@ def test_interrupted_and_incompatible_replies_are_not_empty_directories(monkeypa
 
 @pytest.mark.parametrize(("script", "expected"), [
     ("import time; time.sleep(60)", "timeout"),
+    ("import sys; sys.stderr.write('Connection timed out' + 'x' * 200000); sys.exit(255)", "timeout"),
     ("import sys; sys.stdin.buffer.read(); print('x'*2048)", "unavailable"),
     ("import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())", None),
 ])
@@ -178,7 +182,8 @@ def test_bounded_ssh_uses_one_fixed_destination(monkeypatch, script, expected):
 
     def fake(argv, **options):
         seen.append(argv)
-        return real([sys.executable, "-c", script], env=constructed_env(), **options)
+        options["env"] = constructed_env()
+        return real([sys.executable, "-c", script], **options)
 
     monkeypatch.setattr(subprocess, "Popen", fake)
     monkeypatch.setattr(remote, "OUTPUT_LIMIT", 1024)
@@ -300,3 +305,11 @@ def test_retryable_read_refusal_retains_safe_hint(monkeypatch):
     with pytest.raises(CommandFailure) as exc:
         remote._exchange(HostTarget("mini"), "fleet.list", {"fleet": None}, IDENTITY)
     assert exc.value.error.retryable and exc.value.error.hint == "retry the same inventory read"
+
+
+@pytest.mark.parametrize(("status", "code"), [(2, "release_mismatch"), (127, "unavailable"), (255, "unavailable")])
+def test_launcher_exits_without_a_frame(monkeypatch, status, code):
+    monkeypatch.setattr(remote, "_ssh", lambda *_: (status, b""))
+    with pytest.raises(CommandFailure) as refused:
+        remote._exchange(HostTarget("mini"), "identity", {}, None)
+    assert refused.value.error.code == code
