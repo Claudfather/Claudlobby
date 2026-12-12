@@ -1,0 +1,289 @@
+"""Short-lived native runtime fixtures. Only opaque IDs select a teardown.
+
+All absolute paths, native labels and the one roster are derived here. No
+caller-supplied directory or recorded teardown command is ever executed.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import time
+
+from .canary_fixture import BOTS, FLEET, prepare
+from .installation import Installation
+from .resources import get_resources
+from .supervision_inventory import Adapter, _catalog
+from .supervision_runtime import assert_native_absent, assert_private_endpoint_quiet
+
+
+class CanaryError(RuntimeError):
+    pass
+
+
+def _prefix():
+    return f"clc-{os.getuid()}-"
+
+
+@dataclass(frozen=True)
+class Canary:
+    id: str
+
+    def __post_init__(self):
+        if not re.fullmatch("[0-9a-f]{20}", self.id):
+            raise CanaryError("supply the exact ID from canary up")
+
+    @property
+    def base(self):
+        # A fixed, short system path keeps both native socket paths portable.
+        return Path("/tmp").resolve() / (_prefix() + self.id)
+
+    @property
+    def install(self):
+        return Installation(self.base / "install", self.base / "data")
+
+    @property
+    def prefix(self):
+        return "clc" + self.id
+
+    @property
+    def marker(self):
+        return self.base / ".canary"
+
+    def binding(self):
+        info = self.base.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            raise CanaryError("not a private canary directory")
+        return {"schema": 1, "id": self.id, "device": info.st_dev, "inode": info.st_ino}
+
+    def check(self):
+        binding = self.binding()
+        info = self.marker.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_size > 512):
+            raise CanaryError("invalid canary marker")
+        record = json.loads(self.marker.read_bytes())
+        if (not isinstance(record, dict) or record.get("binding") != binding
+                or "publication" not in record or (record["publication"] is not None
+                and not re.fullmatch("[0-9a-f]{64}", str(record["publication"])))):
+            raise CanaryError("canary marker does not identify this directory")
+        for name in ("install", "data", "home", "tmp"):
+            if (self.base / name).resolve() != self.base / name:
+                raise CanaryError("redirected canary path")
+
+        return record["publication"]
+
+    def mark(self, publication=None):
+        temporary = self.base / ".new"
+        with temporary.open("x") as f:
+            json.dump({"binding": self.binding(), "publication": publication}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        temporary.replace(self.marker)
+
+    def describe(self):
+        return {"id": self.id, "root": str(self.install.data_root), "cli": str(self.install.cli),
+                "fleet": FLEET, "prefix": self.prefix, "home": str(self.base / "home"),
+                "tmpdir": str(self.base / "tmp"),
+                "socket": str(self.install.data_root / "state/plane/ingest.sock")}
+
+    @contextmanager
+    def locked(self):
+        fd = os.open(self.base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.check()
+            if not os.path.samestat(os.fstat(fd), self.base.lstat()):
+                raise CanaryError("canary changed while locking")
+            yield
+        finally:
+            os.close(fd)
+
+    def command(self, *args):
+        if self.install.cli.resolve() != self.install.cli:
+            raise CanaryError("redirected canary launcher")
+        result = subprocess.run([self.install.cli, "--root", self.install.data_root, "--json", *args],
+                                cwd=self.base, text=True, capture_output=True)
+        operation = " ".join(args[2:4] if args[0] == "--fleet" else args[:2])
+        try:
+            response = json.loads(result.stdout)
+        except ValueError as exc:
+            raise CanaryError(f"{operation} did not return a result") from exc
+        if result.returncode or response.get("ok") is not True:
+            raise CanaryError(f"{operation} refused: {response['error']['message']}")
+        return response["data"]
+
+
+@contextmanager
+def _isolated(canary):
+    # Scoped to this single CLI invocation. Never import an operator's env
+    # tiers, Plane routing, plugin homes or selected fleet into the fixture.
+    original = dict(os.environ)
+    values = canary.describe()
+    env = {"PATH": original["PATH"], "HOME": values["home"], "TMPDIR": values["tmpdir"],
+           "LANG": "en_US.UTF-8" if os.uname().sysname == "Darwin" else "C.UTF-8",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    if os.uname().sysname == "Linux":
+        env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(original)
+
+
+@dataclass(frozen=True)
+class Native:
+    manager: str
+    domain: str
+    directory: Path
+    search: tuple[Path, ...]
+
+    @classmethod
+    def observe(cls, adapter):
+        manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        if manager == "Darwin":
+            directory = Path.home() / "Library/LaunchAgents"
+        else:
+            directory = Path(f"/run/user/{os.getuid()}/systemd/user")
+        if directory not in directories or directory.resolve() != directory:
+            raise CanaryError("isolated user-unit placement is unavailable")
+        return cls(manager, domain, directory, tuple(directories))
+
+    def placement(self):
+        return {"manager": self.manager, "domain": self.domain, "directory": str(self.directory)}
+
+    def files(self, canary):
+        for bot in (*BOTS, None):
+            label = canary.prefix + ("." + bot if bot else "-plane-daemon")
+            filename = label + (".plist" if self.manager == "Darwin" else ".service")
+            target = self.domain + "/" + label if self.manager == "Darwin" else filename
+            endpoint = (Path(f"/tmp/tmux-{os.getuid()}") / label if bot
+                        else canary.install.data_root / "state/plane/ingest.sock")
+            yield bot, self.directory / filename, target, endpoint
+
+    def absent(self, canary, adapter, *, before=False):
+        for _, path, target, endpoint in self.files(canary):
+            assert_native_absent(adapter, manager=self.manager, domain=self.domain, target=target,
+                                 installed_file=path, search_directories=self.search,
+                                 socket_path=endpoint if before else None)
+            if not before and assert_private_endpoint_quiet(endpoint, target=target) == "refused":
+                # tmux can leave its socket inode behind after a confirmed stop.
+                endpoint.unlink()
+
+
+def _start(canary, adapter, native):
+    from .plane.daemon import probe_daemon_info
+
+    _, file, target, endpoint = tuple(native.files(canary))[-1]
+    source = canary.install.data_root / "runtime/_host/timers" / file.name
+    adapter.read("svc_bot_enroll_exact", source, file, target)
+    deadline = time.monotonic() + 30
+    while True:
+        info = probe_daemon_info(endpoint)
+        if info and info["cli"] == str(canary.install.cli) and info["root"] == str(canary.install.data_root):
+            break
+        if time.monotonic() >= deadline:
+            raise CanaryError("canary recorder did not confirm its installation")
+        time.sleep(0.2)
+    starts = {}
+    for bot in BOTS:
+        started = time.monotonic()
+        outcome = canary.command("--fleet", FLEET, "bot", "start", bot)
+        if outcome["state"] != "running":
+            raise CanaryError(f"{bot} did not reach running")
+        starts[bot] = round(time.monotonic() - started, 3)
+    return starts
+
+
+def _teardown(canary, adapter):
+    from .active_config import read_current_config
+
+    publication = canary.check()
+    if publication is not None:
+        native = Native.observe(adapter)
+        current = read_current_config(canary.install.data_root, installation=canary.install)
+        if (publication != current["fingerprint"]
+                or current.get("supervision") != native.placement()):
+            raise CanaryError("fixture publication or native placement changed")
+        files = list(native.files(canary))
+        expected = {path.name for _, path, _, _ in files}
+        units = [row for row in current["units"] if row["platform"] == native.manager]
+        hashes = {Path(row["source"]).name: row["sha256"] for row in units}
+        if hashes.keys() != expected or len(units) != len(expected):
+            raise CanaryError("unexpected canary unit roster")
+        for _, file, _, _ in files:
+            if file.is_symlink() or (file.exists() and (
+                    not file.is_file() or file.stat().st_uid != os.getuid()
+                    or hashlib.sha256(file.read_bytes()).hexdigest() != hashes[file.name])):
+                raise CanaryError("canary definition changed, refusing teardown")
+        for bot, file, _, _ in files:
+            if not file.exists() and not file.is_symlink():
+                continue
+            if bot:
+                canary.command("--fleet", FLEET, "bot", "stop", bot)
+            else:
+                canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
+        native.absent(canary, adapter)
+    canary.check()
+    shutil.rmtree(canary.base)
+
+
+def up():
+    resources = get_resources()
+    canary = Canary(secrets.token_hex(10))
+    canary.base.mkdir(mode=0o700)
+    canary.mark()
+    with canary.locked(), _isolated(canary):
+        adapter = Adapter(resources)
+        try:
+            (canary.base / "tmp").mkdir()
+            config = Path.home() / ".config/claudlobby"
+            config.mkdir(parents=True)
+            (config / "system.yaml").write_text(f"host:\n  unit_prefix: {canary.prefix}\n")
+            native = Native.observe(adapter)
+            native.directory.mkdir(parents=True, exist_ok=True)
+            if native.directory.stat().st_uid != os.getuid():
+                raise CanaryError("unit directory belongs to another user")
+            snapshot = prepare(canary.base, canary.prefix, resources, native.placement())
+            native.absent(canary, adapter, before=True)
+            canary.mark(snapshot["fingerprint"])
+            starts = _start(canary, adapter, native)
+            return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
+        except BaseException as exc:
+            try:
+                _teardown(canary, adapter)
+            except Exception as cleanup:
+                raise CanaryError(f"canary {canary.id} retained after {type(exc).__name__}, "
+                                  f"teardown unproved: {cleanup}") from exc
+            raise
+
+
+def down(identifier):
+    canary = Canary(identifier)
+    resources = get_resources()
+    with canary.locked(), _isolated(canary):
+        _teardown(canary, Adapter(resources))
+    return {"id": identifier, "removed": True}
+
+
+def listing():
+    for directory in sorted(Path("/tmp").resolve().glob(_prefix() + "*")):
+        try:
+            canary = Canary(directory.name.removeprefix(_prefix()))
+            canary.check()
+            yield canary.describe()
+        except (ValueError, CanaryError, OSError):
+            continue

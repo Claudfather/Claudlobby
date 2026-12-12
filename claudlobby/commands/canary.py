@@ -1,0 +1,32 @@
+"""Public commands for the runtime validation fixture."""
+import os
+from pathlib import Path
+import subprocess
+
+from .. import canary
+from ..resources import get_resources
+from ..command_result import CommandFailure, CommandOutput
+
+
+def dispatch(args):
+    # A stable launcher always supplies its own root. It can supply the
+    # candidate code but never selects a canary destination.
+    if (args.fleet or args.seed or (args.root is not None and
+            (not os.environ.get("CLAUDLOBBY_INSTALLATION")
+             or get_resources().installation.data_root != Path(args.root)))):
+        raise CommandFailure("invalid_argument", "canary takes no root, fleet or seed selector")
+    try:
+        if args.canary_action == "list":
+            rows = list(canary.listing())
+            return CommandOutput({"items": rows}, lines=tuple(f"{r['id']}  {r['root']}" for r in rows)
+                                 or ("No disposable canaries.",))
+        if args.canary_action == "up":
+            data = canary.up()
+            return CommandOutput(data, lines=(f"Canary {data['id']} running at {data['root']}",
+                                              f"Private CLI {data['cli']}",
+                                              f"Remove with claudlobby canary down {data['id']}"))
+        return CommandOutput(canary.down(args.id), lines=(f"Removed canary {args.id}",))
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise CommandFailure("not_found", "canary or required resource not found") from exc
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise CommandFailure("conflict", f"canary refused: {exc}") from exc

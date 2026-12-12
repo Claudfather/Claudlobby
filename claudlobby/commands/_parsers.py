@@ -19,6 +19,19 @@ def _command(module: str, name: str):
 def register_subparsers(sub) -> None:
     """Register all CLI subcommands on the given subparsers action."""
 
+    from . import lazy
+
+    canary = sub.add_parser("canary", help="Run isolated offline runtime fixtures")
+    actions = canary.add_subparsers(dest="canary_action", required=True)
+    for action, help_text in (("up", "Create a new two-bot fixture with its own recorder"),
+                              ("list", "List this user's marked disposable fixtures"),
+                              ("down", "Stop and remove one marked fixture by ID")):
+        route = actions.add_parser(action, help=help_text)
+        if action == "down":
+            route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
+        route.add_argument("--json", action="store_true", help="One schema-1 result")
+        route.set_defaults(func=lazy(".canary"), public_command=f"canary.{action}")
+
     native_session = sub.add_parser("_native-session", help=argparse.SUPPRESS)
     native_session.add_argument("action", choices=("capture", "launch", "confirm"))
     native_session.add_argument("directory")
