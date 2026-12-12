@@ -330,11 +330,20 @@ def test_staged_authored_library_must_have_produced_the_current_render(managed_c
     render = read_rendered(root, _digest(_json(payload)))
     snapshot = snapshot_from_plan(render, installation, render.revision)
     publish_current_config(snapshot, installation=installation, expected_previous=None)
-    operation = {"phase": "done", "target": render.revision, "config_fingerprint": render.fingerprint,
-                 "request_id": "retained-request"}
+    operation = {"phase": "done", "target": render.revision, "health_errors": {}, "maintenance": False,
+                 "config_committed": True, "config_fingerprint": render.fingerprint,
+                 "candidate_config": snapshot, "request_id": "retained-request"}
     monkeypatch.setattr(git_update, "read_update", lambda selected: operation)
     assert published_profile(installation, render.revision, snapshot["fingerprint"]) == {
         "render_fingerprint": render.fingerprint, "request_id": operation["request_id"]}
+    with monkeypatch.context() as change:
+        change.setitem(operation, "stage_error", {"stage": "prepare"})
+        with pytest.raises(ValueError, match="no healthy completed update"):
+            published_profile(installation, render.revision, snapshot["fingerprint"])
+    with monkeypatch.context() as change:
+        change.setitem(operation, "candidate_config", {})
+        with pytest.raises(ValueError, match="differs from the committed configuration"):
+            published_profile(installation, render.revision, snapshot["fingerprint"])
     snippet = root / "local/canary/library/expertise/canary.md"
     snippet.write_bytes(snippet.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="differs from the retained render: library"):
@@ -434,6 +443,8 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
     assert assignment.main() == 1
     observed = json.loads(capsys.readouterr().out)
     assert observed["authored_profile_sha256"] == "e" * 64 and len(observed["inventory_sha256"]) == 64
+    assert observed["render_fingerprint"] == publication["render_fingerprint"]
+    assert len(observed["update_request_sha256"]) == 64 and "original" not in json.dumps(observed)
     assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
 
 

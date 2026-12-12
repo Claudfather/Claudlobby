@@ -54,15 +54,15 @@ def published_profile(installation, revision, fingerprint):
     """Read the installed package's retained update and match its committed outputs and inputs."""
     from claudlobby.active_config import read_current_config, snapshot_from_plan
     from claudlobby.config_plan import path_state, read_rendered
-    from claudlobby.git_update import read_update
+    from claudlobby.git_update import healthy_done, read_update
 
     root = installation.data_root
     operation = read_update(installation)
-    require(operation and operation["phase"] == "done" and not operation.get("health_errors")
-            and operation["target"] == revision, "no completed update for this candidate")
+    require(healthy_done(operation) and operation["target"] == revision, "no healthy completed update for this candidate")
     render = read_rendered(root, operation["config_fingerprint"])
     snapshot = read_current_config(root, installation=installation, revision=revision)
-    require(snapshot["fingerprint"] == fingerprint and snapshot == snapshot_from_plan(
+    require(snapshot == operation.get("candidate_config") and snapshot["fingerprint"] == fingerprint
+            and snapshot == snapshot_from_plan(
         render, installation, revision, identities=snapshot["identities"], supervision=snapshot.get("supervision")
     ), "retained render differs from the committed configuration")
     for name in ("fleet.yaml", "library", "projects.yaml", "templates", "voices"):
@@ -94,7 +94,10 @@ package = get_resources()
 if package.installation.data_root != root or package.source_revision != revision:
     raise ValueError("different installation")
 require_operator_context(root)
-publication = published_profile(package.installation, revision, sys.argv[5])
+try:
+    publication = published_profile(package.installation, revision, sys.argv[5])
+except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+    sys.exit(4)
 adapter = Adapter(package)
 live = {}
 for name in ("manager", "worker"):
@@ -118,7 +121,8 @@ def operator_processes(install, root, revision, fingerprint):
                           str(install / "src"), str(root), revision, str(FIXTURE.parent), fingerprint],
                          capture_output=True, timeout=90,
                          env={**os.environ, "CLAUDLOBBY_INSTALLATION": str(install), "CLAUDLOBBY_ROOT": str(root)})
-    require(run.returncode == 0, "operator ancestry, retained publication or current native session identity could not be verified")
+    require(run.returncode != 4, "cannot match the profile to a healthy completed update and its retained render")
+    require(run.returncode == 0, "operator ancestry or current native session identity could not be verified")
     return json.loads(run.stdout)
 
 
