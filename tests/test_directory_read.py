@@ -169,3 +169,13 @@ def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_pat
     reader.return_value = {"lead": {"value": '{"state":"BUSY"}', "ingested_at": old,
                                     "occurred_at": old, "alias": "bot:alpha/lead"}}
     assert directory.observe_bots(selected)["items"][0]["activity"] == "stale"
+
+
+def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
+    def unreadable(*args):
+        raise RecursionError
+
+    monkeypatch.setattr(directory, "_latest_heartbeats", unreadable)
+    result = directory.observe_bots(published[1])
+    assert result["coverage"]["ready"]
+    assert all(row["last_heartbeat"] is None for row in result["items"])

@@ -146,9 +146,10 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
         live = {bot: _LIVE[session] for bot, (session, _) in evidence.items()}
         try:
             presence = presence_by_alias(fleet.name, rows, live, now)
-        except (TypeError, ValueError, OverflowError):
+            beats = _latest_heartbeats(None, fleet.name, rows)
+        except (TypeError, ValueError, OverflowError, RecursionError):
             presence = presence_by_alias(fleet.name, {}, live, now)
-        beats = _latest_heartbeats(None, fleet.name, rows)
+            beats = {}
         for bot, (session, orphan) in evidence.items():
             coverage[session] += 1
             if orphan:
