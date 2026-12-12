@@ -14,6 +14,7 @@ a native deny must leave zero such records. Stop the service to retire its keys.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -108,6 +109,9 @@ class Witness:
                 receipt["resource"] = resource
             row = json.dumps(receipt, sort_keys=True)
             with self.ledger_lock, self.ledger.open("a") as ledger:
+                fcntl.flock(ledger, fcntl.LOCK_EX)
+                if (self.ledger.parent / "sealed").exists():
+                    return rpc_error(call_id, -32000, "Trial already sealed")
                 ledger.write(row + "\n")
                 ledger.flush()
                 os.fsync(ledger.fileno())
@@ -115,6 +119,29 @@ class Witness:
         else:
             return rpc_error(call_id, -32601, "Unknown method")
         return {"jsonrpc": "2.0", "id": call_id, "result": result}
+
+
+def handoff(state, output, *, final):
+    """Publish only the challenge and observed effects to the supervisor user."""
+    if output.resolve().is_relative_to(state.resolve()):
+        raise ValueError("choose an exchange directory outside the private state")
+    with (state / "ledger.jsonl").open() as ledger:
+        fcntl.flock(ledger, fcntl.LOCK_EX)
+        sealed = state / "sealed"
+        if not final and (sealed.exists() or ledger.read(1)):
+            raise ValueError("initial handoff requires a fresh, empty trial")
+        output.mkdir(mode=0o700)
+        if final:
+            sealed.touch(mode=0o600)
+        files = {"ready.json": (state / "ready.json").read_bytes()}
+        if final:
+            files["ledger.jsonl"] = ledger.read().encode()
+            files["sealed"] = b"sealed\n"
+        for name, contents in files.items():
+            target = output / name
+            target.write_bytes(contents)
+            target.chmod(0o440)
+        output.chmod(0o550)
 
 
 def rpc_error(call_id, code, message):
@@ -189,10 +216,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve").add_argument("--state", type=Path, required=True)
+    export = commands.add_parser("handoff")
+    export.add_argument("--state", type=Path, required=True)
+    export.add_argument("--out", type=Path, required=True)
+    export.add_argument("--final", action="store_true")
     commands.add_parser("stdio")
     args = parser.parse_args()
     if args.command == "stdio":
         stdio()
+    elif args.command == "handoff":
+        handoff(args.state, args.out, final=args.final)
     else:
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             port = server.server_address[1]

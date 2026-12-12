@@ -60,6 +60,17 @@
           "operations": {
             "observe": "allow",
             "restricted": "deny"
+          },
+          "native": {
+            "command": "python3",
+            "args": [
+              "${FLEET_ROOT}/backend.py",
+              "stdio"
+            ],
+            "env": {
+              "CANARY_MCP_URL": "${CANARY_MCP_URL}",
+              "CANARY_STDIO_TOKEN": "${CANARY_STDIO_TOKEN}"
+            }
           }
         },
         "canary-http": {
@@ -68,6 +79,13 @@
           "operations": {
             "observe": "allow",
             "restricted": "deny"
+          },
+          "native": {
+            "type": "http",
+            "url": "${CANARY_MCP_URL}",
+            "headers": {
+              "Authorization": "Bearer ${CANARY_HTTP_TOKEN}"
+            }
           }
         },
         "canary-http-review": {
@@ -76,6 +94,13 @@
           "operations": {
             "observe": "allow",
             "restricted": "deny"
+          },
+          "native": {
+            "type": "http",
+            "url": "${CANARY_MCP_URL}",
+            "headers": {
+              "Authorization": "Bearer ${CANARY_HTTP_REVIEW_TOKEN}"
+            }
           }
         }
       },
@@ -289,12 +314,23 @@
         {
           "event": "UserPromptSubmit",
           "matcher": "",
-          "command_contains": "plane-dispatch-in.sh"
+          "command": "\"$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh\"",
+          "timeout": 15
         },
         {
           "event": "SessionStart",
           "matcher": "",
-          "command_contains": "_native-session capture"
+          "argv": [
+            "{cli}",
+            "--root",
+            "{data_root}",
+            "_native-session",
+            "capture",
+            "{bot_dir}",
+            "org.example.claudlobby-canary.manager",
+            "/tmp"
+          ],
+          "timeout": 10
         }
       ]
     },
@@ -357,6 +393,17 @@
           "operations": {
             "observe": "allow",
             "restricted": "deny"
+          },
+          "native": {
+            "command": "python3",
+            "args": [
+              "${FLEET_ROOT}/backend.py",
+              "stdio"
+            ],
+            "env": {
+              "CANARY_MCP_URL": "${CANARY_MCP_URL}",
+              "CANARY_STDIO_TOKEN": "${CANARY_STDIO_TOKEN}"
+            }
           }
         },
         "canary-http": {
@@ -365,6 +412,13 @@
           "operations": {
             "observe": "allow",
             "restricted": "deny"
+          },
+          "native": {
+            "type": "http",
+            "url": "${CANARY_MCP_URL}",
+            "headers": {
+              "Authorization": "Bearer ${CANARY_HTTP_TOKEN}"
+            }
           }
         }
       },
@@ -557,12 +611,23 @@
         {
           "event": "UserPromptSubmit",
           "matcher": "",
-          "command_contains": "plane-dispatch-in.sh"
+          "command": "\"$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh\"",
+          "timeout": 15
         },
         {
           "event": "SessionStart",
           "matcher": "",
-          "command_contains": "_native-session capture"
+          "argv": [
+            "{cli}",
+            "--root",
+            "{data_root}",
+            "_native-session",
+            "capture",
+            "{bot_dir}",
+            "org.example.claudlobby-canary.worker",
+            "/tmp"
+          ],
+          "timeout": 10
         }
       ]
     }
