@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from claudlobby import canary
+from tests.conftest import constructed_env
 
 
 @pytest.fixture
@@ -51,7 +52,7 @@ def test_interrupted_controller_cannot_release_a_live_sweeps_lease(fixture):
     with fixture.locked() as lock:
         child = subprocess.Popen(
             [sys.executable, "-c", "import sys; sys.stdin.read()"],
-            pass_fds=(lock,), stdin=subprocess.PIPE, start_new_session=True)
+            env=constructed_env(), pass_fds=(lock,), stdin=subprocess.PIPE, start_new_session=True)
     try:
         with pytest.raises(BlockingIOError):
             with fixture.locked():
