@@ -108,8 +108,12 @@ def _read(args) -> CommandOutput:
         bot_uid = None
         if args.public_command == "task.list" and args.bot is not None:
             if args.bot not in destination.fleet.bots:
+                command = ["claudlobby"]
+                if args.root is not None:
+                    command.extend(["--root", str(destination.paths.root)])
+                command.extend(["--fleet", destination.fleet.name, "bot", "list"])
                 raise CommandFailure("not_found", "bot is not in the active fleet",
-                                     hint=f"inspect claudlobby --fleet {shlex.quote(destination.fleet.name)} bot list")
+                                     hint=f"inspect {shlex.join(command)}")
             bot_uid = bindings["bots"][args.bot]
 
         # connect_ro cannot initialize an absent DB, and query_only prevents
