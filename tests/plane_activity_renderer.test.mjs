@@ -581,6 +581,71 @@ test('Rooms interleaves messages and exact task records in source order without 
   api.focus({bot:'',other:''});
 });
 
+test('Rooms relative times come from each record and keep ticking on unchanged rows', () => {
+  const handoff = thread(), assignment = 'as_'+'b'.repeat(32), at = Date.parse('2026-01-01T00:00:00Z');
+  handoff.task_link = {task_id:wi,fleet:'example',fleet_uid:'fleet_'+'4'.repeat(32),host_uid:'host_'+'5'.repeat(32)};
+  handoff.messages = [{...handoff.messages[0], msg_id:'timed', ingest_seq:3, message_class:'chat',
+    sender_alias:'bot:example/lead', sender_short:'Lead', recipient_short:'Engineer', body_words:'Hello',
+    occurred_at:'2026-01-01T00:00:00Z'}];
+  handoff.task_events = [{event:'accepted', work_item_id:wi, assignment_id:assignment, ingest_seq:4,
+    occurred_at:'2026-01-01T00:00:00Z'}];
+  const now = Date.now;
+  try {
+    channel.children = [];
+    api.focus({bot:'',other:''});
+    Date.now = () => at + 8_000;
+    api.renderChannel({state:'ok',data:{threads:[handoff]}});
+    assert.match(channel.children[0].innerHTML, /8s ago/);
+    assert.match(channel.children[1].innerHTML, /8s ago/);
+    // The page was idle for minutes, then repainted the same records.
+    Date.now = () => at + 5 * 60_000 + 8_000;
+    api.renderChannel({state:'ok',data:{threads:[handoff]}});
+    assert.match(channel.children[0].innerHTML, /5m ago/, 'bubble follows its own recorded time');
+    assert.match(channel.children[1].innerHTML, /5m ago/, 'task row follows its recorded occurred_at');
+    // Nothing changed in the next instant: the same rows stay mounted.
+    const mounted = [...channel.children];
+    api.renderChannel({state:'ok',data:{threads:[handoff]}});
+    assert.deepEqual(channel.children, mounted);
+  } finally { Date.now = now; api.focus({bot:'',other:''}); }
+});
+
+test('Recent check-ins relabel their times when the clock moves on', () => {
+  const data = {checkins:[{action:'ask', actor_short:'Lead', fleet:'example', occurred_at:'2026-01-01T00:00:00Z', reason:'r'}]};
+  const now = Date.now;
+  try {
+    Date.now = () => Date.parse('2026-01-01T00:00:08Z');
+    const early = api.checkinArticle(data);
+    Date.now = () => Date.parse('2026-01-01T00:05:08Z');
+    const late = api.checkinArticle(data);
+    assert.match(late.innerHTML, /5m ago/);
+    assert.notEqual(late.dataset.receipts, early.dataset.receipts, 'a kept check-ins article would otherwise keep its old age');
+  } finally { Date.now = now; }
+});
+
+test('coming back to a visible tab repaints the chat from its kept snapshot without fetching', () => {
+  const start = source.indexOf('document.addEventListener("visibilitychange"');
+  const handler = source.slice(start, source.indexOf('\n});', start) + 4);
+  let listener, repainted = [], fetched = 0;
+  const context = {
+    document: {hidden: false, addEventListener: (type, fn) => { if (type === 'visibilitychange') listener = fn; }},
+    conversationSnapshot: {state:'ok', data:{threads:[]}}, currentView: 'channel',
+    renderChannel: value => repainted.push(value),
+    fetch: () => { fetched++; }, jget: () => { fetched++; }, scheduleRefresh: () => { fetched++; }, refreshBoards: () => { fetched++; },
+    focusTimer: null, gridTimer: null, trustTimer: null, safetyTimer: null,
+    clearInterval() {}, clearTimeout() {}, agentDirectoryVisible: () => false,
+    $: () => ({hidden: true, dataset: {}}), setInterval: () => 0, pollGrid() {}, pollTrust() {}, openFocus() {},
+  };
+  runInNewContext(handler, context);
+  const snapshot = context.conversationSnapshot;
+  listener();
+  assert.deepEqual(repainted, [snapshot]);
+  assert.equal(fetched, 0);
+  context.document.hidden = true; repainted.length = 0; listener();
+  assert.equal(repainted.length, 0, 'a hidden tab does not repaint');
+  context.document.hidden = false; context.currentView = 'grid'; listener();
+  assert.equal(repainted.length, 0, 'only the chat view repaints');
+});
+
 test('maximum bounded escaped reason stays readable, malformed string boundaries stay literal', () => {
   const t = thread('漢'.repeat(16384));
   assert.equal(api.nudgeReason(t.messages[0], t), '漢'.repeat(16384));

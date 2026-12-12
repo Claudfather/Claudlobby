@@ -751,7 +751,7 @@ function placeRoomRows(el, rows) {
 function checkinArticle(data) {
   const rows = data.checkins || [], asks = rows.filter(row => row.action === 'ask').length;
   const el = document.createElement('article'); el.className = 'thread';
-  el.dataset.key = 'lead-checkins'; el.dataset.receipts = JSON.stringify([rows, data.checkins_state, data.checkins_truncated]);
+  el.dataset.key = 'lead-checkins'; el.dataset.receipts = JSON.stringify([rows, data.checkins_state, data.checkins_truncated, rows.map(row => ago(row.occurred_at))]);
   el.innerHTML = `<details${asks ? ' open' : ''}><summary>Recent check-ins${asks ? ` · ${asks} asked for input` : ''}</summary>
     <p>Recorded decisions, not a list of unanswered requests. Message the lead to follow up.</p>
     ${data.checkins_state === 'unavailable' ? '<p>Some check-in history is unavailable. Other activity may still be available.</p>' : ''}
@@ -848,8 +848,11 @@ function renderChannel(env) {
   const rows = entries.map(entry => {
     const previous = existing.get(entry.id);
     const m = entry.message;
+    // The relative label comes from the record's own time. A kept row is rebuilt when that label moves on,
+    // so no row keeps the age it had when the page first saw it.
     const recorded = m ? JSON.stringify([roomMessageStamp(entry), directPeerByAlias(proof, m.sender_alias)?.uid,
-      directPeerByAlias(proof, m.recipient_alias)?.uid]) : JSON.stringify([entry.event.event,entry.thread.title]);
+      directPeerByAlias(proof, m.recipient_alias)?.uid, ago(m.occurred_at)])
+      : JSON.stringify([entry.event.event, entry.thread.title, ago(entry.event.occurred_at)]);
     if (previous && previous.dataset.room === room && previous.dataset.receipts === recorded) return previous;
     // A refresh won't replace selected text or a control being used.
     if (previous && !changedScope) {
@@ -2665,6 +2668,8 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("visibilitychange", () => {
   // A hidden tab's open overlay must not pin the server at 1s focus cadence
   // (each tick renews the 30s TTL) — §14 honesty (reviewer finding).
+  // Coming back, relative times are re-read from each record before the next poll lands.
+  if (!document.hidden && conversationSnapshot && currentView === "channel") renderChannel(conversationSnapshot);
   if (document.hidden) {
     clearInterval(focusTimer); clearInterval(gridTimer);
     clearInterval(trustTimer);
