@@ -198,7 +198,9 @@ and pushes it to the shared repository; the reviewer reads the change and runs
 the tests in an export of the commit, never editing; after an approving review,
 the lead asks you to approve merging that exact commit and merges it with
 `claudlobby project merge` only once you do. Only the lead may ask or merge,
-and the shared repository refuses every push to `main`. The bots
+the shared repository refuses every push to `main`, and no bot may change the
+shared repository by hand. These guard against mistakes, not against a bot
+working around them: all the bots run as one account on the computer. The bots
 start in auto mode with no `git` or `gh` allow rule, so the classifier judges
 each git call, and none of them may read or change the computer's GitHub
 sign-in. See [fleet.yaml `projects`](fleet-yaml-schema.md#fleetdefaultsprojects--botsnameprojects)

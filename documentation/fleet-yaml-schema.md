@@ -888,7 +888,9 @@ A bot with projects also gets a composed `.gitconfig`: the operator's own
 `<bot>@<fleet>.invalid` (a GitHub App identity, where one is composed, wins).
 Work reaches a local project's `main` only through `claudlobby project merge`,
 which only the fleet's manager (the lead) runs, after the owner approves that
-exact commit; the shared repository refuses every push to `main`
+exact commit; the shared repository refuses every push to `main`, and each
+bot's settings deny changing the shared repository by hand. These are guards
+against mistakes, not a wall between bots: every bot runs as the same account
 ([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).
 Each project is also a derived registry project at tier `review`
 ([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).

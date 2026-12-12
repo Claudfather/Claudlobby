@@ -3273,6 +3273,14 @@ def compose_settings_local(
             _log.warning("bot %s: Layer 0b: %s", bot.bot_id, note)
         _append_unique(deny_patterns, result.deny)
 
+    # Layer 0c: git projects. Only the lead runs `project merge`, and no bot
+    # changes a shared repository by hand; guards against mistakes only, since
+    # every bot runs as the same account (git_projects.deny_rules).
+    if bot.projects:
+        from .git_projects import deny_rules
+
+        _append_unique(deny_patterns, deny_rules(bot.projects, lead=bot.bot_id == fleet.manager))
+
     # Layer 1: Guardrail permissions (deny-capable safety rules; shared expertise
     # schema). Guardrails are usually deny-only; their rare allows join Layer 2.
     guardrail_allow, guardrail_deny = _resolve_guardrail_permissions(bot, paths)

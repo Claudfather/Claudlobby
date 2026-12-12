@@ -94,11 +94,21 @@ def test_a_copy_that_is_not_this_projects_clone_is_reported_untouched(project, t
     assert f"PROJECT copy of shop not made: {reason}" in (bot_dir / "logs/startup.log").read_text()
 
 
-def test_a_failed_clone_is_reported_and_the_rest_still_cloned(project, tmp_path):
+@pytest.mark.parametrize("shape", ["missing", "working_copy", "linked", "in_data_root"])
+def test_an_origin_that_is_not_a_shared_repository_is_reported_and_the_rest_cloned(project, tmp_path, shape):
     bare, bot_dir = project
-    lines = _clone_step(bot_dir, f"gone={tmp_path / 'gone.git'} shop={bare}")
-    assert lines == ['EVENT project_clone_failed startup {"project":"gone","reason":"clone_failed"}', "rc=0"]
-    assert not (bot_dir / "projects/gone").exists()
+    data = tmp_path / "data"
+    origin = tmp_path / "gone.git"
+    if shape == "working_copy":
+        git("clone", "--quiet", str(bare), str(origin))
+    elif shape == "linked":
+        origin.symlink_to(bare)
+    elif shape == "in_data_root":
+        origin = data / "gone.git"
+        gp.create_local_project(origin, "gone")
+    lines = _clone_step(bot_dir, f"gone={origin} shop={bare}", CLAUDLOBBY_ROOT=data)
+    assert lines == ['EVENT project_clone_failed startup {"project":"gone","reason":"not_a_shared_repository"}',
+                     "rc=0"]
     assert (bot_dir / "projects/shop/.git").is_dir()
     assert sorted(p.name for p in (bot_dir / "projects").iterdir()) == ["shop"]
 

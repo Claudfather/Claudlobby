@@ -884,6 +884,19 @@ seed_all_checkouts() {
     done
 }
 
+# is_shared_project_origin <path>
+# Succeeds when <path> is a real path (no link on it) to a bare git repository
+# outside the data root (CLAUDLOBBY_ROOT), the test `project merge` applies too.
+is_shared_project_origin() {
+    local real root
+    real="$(cd -P -- "$1" 2>/dev/null && pwd)" && [ "$real" = "$1" ] || return 1
+    root="$(cd -P -- "${CLAUDLOBBY_ROOT:-/nonexistent}" 2>/dev/null && pwd)" || root=""
+    if [ -n "$root" ]; then
+        case "$real/" in "$root"/*) return 1 ;; esac
+    fi
+    [ "$(git --git-dir="$real" rev-parse --is-bare-repository 2>/dev/null)" = true ]
+}
+
 # clone_project_copies <bot_dir>
 # Each declared git project (CLAUDLOBBY_PROJECTS from bot.conf: space-separated
 # name=origin pairs) gets this bot's own copy at projects/<name>. A missing copy
@@ -891,10 +904,12 @@ seed_all_checkouts() {
 # into place only once whole, so an interrupted clone never passes for a copy
 # (the next start removes the staging folder and clones again). An existing copy
 # is never deleted, reset, moved or cloned over, whatever state its files and
-# branches are in. A copy that is a link or not a clone (reason not_a_clone),
-# that clones another repository (origin_differs), or that could not be cloned
-# (clone_failed) records project_clone_failed, so the bot's brief shows the copy
-# missing; the bot still starts. Always returns 0.
+# branches are in. A local origin must be a bare repository outside the data
+# root, as `project merge` requires (not_a_shared_repository). A copy that is a
+# link or not a clone (not_a_clone), that clones another repository
+# (origin_differs), or that could not be cloned (clone_failed) records
+# project_clone_failed, so the bot's brief shows the copy missing; the bot still
+# starts. Always returns 0.
 clone_project_copies() {
     local bot_dir="$1" entry name origin copy staging reason current
     [ -n "${CLAUDLOBBY_PROJECTS:-}" ] || return 0
@@ -910,6 +925,8 @@ clone_project_copies() {
         elif [ -e "$copy" ]; then
             current="$(git -C "$copy" config --get remote.origin.url 2>/dev/null || true)"
             [ "$current" = "$origin" ] || reason="origin_differs"
+        elif [ "${origin#/}" != "$origin" ] && ! is_shared_project_origin "$origin"; then
+            reason="not_a_shared_repository"
         elif ! { rm -rf -- "$staging" \
                 && GIT_TERMINAL_PROMPT=0 git clone --quiet -- "$origin" "$staging" >>"$bot_dir/logs/startup.log" 2>&1 \
                 && mv -- "$staging" "$copy"; }; then

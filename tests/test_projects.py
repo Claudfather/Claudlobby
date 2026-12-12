@@ -11,6 +11,7 @@ import yaml
 
 from claudlobby.config import GitProject, load_fleet_snapshot
 from tests.package_fixtures import git_package
+from tests.test_printify_skill import _grant_allows
 from claudlobby.paths import Paths
 
 
@@ -170,6 +171,18 @@ def test_project_team_composes_narrow_rules_identity_and_clone_list(tmp_path, bo
     assert {"Bash(gh auth *)", f"Read({gh})", f"Edit({gh})"} <= set(deny)
     if bot_id == "reviewer":
         assert {"Edit", "Write", "NotebookEdit"} <= set(deny)
+
+    def denied(command):
+        return any(_grant_allows(rule, command) for rule in deny if rule.startswith("Bash("))
+
+    # Only the lead merges, and no bot changes the shared repository by hand.
+    merge = f"claudlobby --json project merge first-project --branch task/a --commit {'a' * 40} --permission p"
+    assert denied(merge) == (bot_id != "lead") and f"Edit(/{origin}/**)" in deny
+    for command in (f"rm {origin}/hooks/pre-receive", "rm ~/claudfather-projects/first-project.git/hooks/pre-receive",
+                    f"git --git-dir={origin} update-ref refs/heads/main HEAD", "git update-ref refs/heads/main HEAD",
+                    "git config core.hooksPath /dev/null", "git push --receive-pack=x origin HEAD:main"):
+        assert denied(command), command
+    assert not any(denied(command) for command in ("git push origin task/a", "git fetch origin", "git status"))
     conf = files["bot.conf"].content
     assert f"export CLAUDLOBBY_PROJECTS={shlex.quote(f'first-project={origin}')}" in conf
     assert 'export GIT_CONFIG_GLOBAL="$BOT_DIR/.gitconfig"' in conf

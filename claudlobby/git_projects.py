@@ -230,6 +230,33 @@ def _shared(project) -> Path:
     return Path(project.local)
 
 
+#: git commands that move `main` or turn off its push guard without a push. Rules match
+#: case-sensitively and git reads config keys in any case, so both usual spellings are named.
+_GIT_DENIES = ("Bash(git update-ref *)", "Bash(git * update-ref *)", "Bash(git *hooksPath*)",
+               "Bash(git *hookspath*)", "Bash(git *receive-pack*)", "Bash(git *receivepack*)")
+
+
+def deny_rules(projects, *, lead: bool) -> list[str]:
+    """A bot's permission deny rules for its projects.
+
+    No bot edits a shared repository, names it in a shell command, or runs the
+    git commands that move `main` or turn off its push guard directly, and only
+    the lead runs `project merge`. Bots share one account, so these catch
+    mistakes; they are not a wall.
+    """
+    home = Path.home().resolve()
+    rules = [] if lead else ["Bash(claudlobby project merge *)", "Bash(claudlobby * project merge *)"]
+    for project in projects:
+        if project.local is None:
+            continue
+        path = Path(project.local)
+        names = [str(path)]
+        if path.is_relative_to(home):
+            names += [f"~/{path.relative_to(home)}", f"$HOME/{path.relative_to(home)}"]
+        rules += [f"Edit(/{path}/**)", *(f"Bash(*{name}*)" for name in names)]
+    return [*rules, *_GIT_DENIES]
+
+
 def _admitted(ctx, project) -> Path:
     """The caller is the team's lead, and the origin is a real bare repository outside the data root.
 

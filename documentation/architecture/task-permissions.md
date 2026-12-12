@@ -112,7 +112,10 @@ only while `main` still holds it (`not_merged` otherwise).
 A new shared repository refuses every push to `main`, non-fast-forward pushes
 and branch deletions, and keeps a reflog of every update; setup sets these again
 when it reuses an untouched one. Bots share one operating-system account, so
-these are accident guards, not a security boundary. A GitHub origin is not
+these are accident guards, not a security boundary. The same holds for each
+bot's deny rules: no bot may edit the shared repository, name it in a shell
+command, or run the git commands that move `main` or turn off its push guard,
+and only the lead may run `project merge`. A GitHub origin is not
 merged by this command yet.
 
 ## Host-authorized browser decisions

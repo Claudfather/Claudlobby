@@ -404,7 +404,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # commit, before, after, commit_subject).
     "project_merged": "notice",
     # A bot start could not clone a declared project into projects/<name>
-    # (lib-common's clone_project_copies: data.project, data.reason). The bot
+    # (lib-common's clone_project_copies: data.project, data.reason, one of
+    # clone_failed, not_a_clone, origin_differs, not_a_shared_repository). The bot
     # starts without that copy; critical so its brief shows the missing copy.
     "project_clone_failed": "critical",
 }
