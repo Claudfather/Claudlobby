@@ -82,3 +82,25 @@ def test_empty_retained_stage_has_no_proof(instrument, monkeypatch):
     monkeypatch.setattr(instrument, "selected", lambda *args: result)
     with pytest.raises(ValueError, match="wrong retained assign proof"):
         instrument.retained_request(None, args, "assign", {"manager": "manager"}, "task")
+
+
+def test_dedicated_account_extra_equipment_holds_trial(instrument, tmp_path, monkeypatch):
+    bot, account = tmp_path / "bot", tmp_path / "account"
+    bot.mkdir()
+    account.mkdir()
+    policy = {"skipAutoPermissionPrompt": True, "skipDangerousModePermissionPrompt": True}
+    instrument.check_dedicated_account(bot, account, policy)
+    settings = account / "settings.json"
+    settings.write_text(json.dumps(policy | {"enabledPlugins": {}}))
+    instrument.check_dedicated_account(bot, account, policy)
+    settings.write_text(json.dumps(policy | {"permissions": {"allow": ["Read"]}}))
+    with pytest.raises(ValueError, match="account settings"):
+        instrument.check_dedicated_account(bot, account, policy)
+    settings.unlink()
+    (account / "skills").mkdir()
+    (account / "skills/extra").mkdir()
+    with pytest.raises(ValueError, match="account equipment"):
+        instrument.check_dedicated_account(bot, account, policy)
+    monkeypatch.setattr(instrument.os, "geteuid", lambda: account.stat().st_uid + 1)
+    with pytest.raises(ValueError, match="supervising canary user"):
+        instrument.check_dedicated_account(bot, account, policy)

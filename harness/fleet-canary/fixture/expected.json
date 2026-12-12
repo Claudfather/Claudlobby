@@ -1,5 +1,33 @@
 {
   "schema": 1,
+  "account_settings": {
+    "skipAutoPermissionPrompt": true,
+    "skipDangerousModePermissionPrompt": true
+  },
+  "project_settings": {
+    "autoMemoryDirectory": "{bot_dir}/memory",
+    "claudeMdExcludes": [
+      "{data_root}/CLAUDE.md"
+    ],
+    "sandbox": {
+      "enabled": false,
+      "filesystem": {
+        "allowWrite": [
+          "{data_root}/local/canary/shared"
+        ]
+      }
+    },
+    "enabledPlugins": {},
+    "spinnerTipsEnabled": false,
+    "preferredNotifChannel": "notifications_disabled",
+    "prefersReducedMotion": true,
+    "skipAutoPermissionPrompt": true,
+    "skipDangerousModePermissionPrompt": true,
+    "skillOverrides": {
+      "auto-mode-setup": "off"
+    },
+    "autoCompactWindow": 700000
+  },
   "shared_skill_resources": {
     "_decision-fork-examples.md": {
       "sha256": "e1622215da8b14c7573e2b2631038911e088658486cbc36b8336989056e85883",

@@ -11,13 +11,15 @@ from dataclasses import dataclass
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import stat
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from installed import load_expected, require
+from installed import require
 
 
 def content_text(content):
@@ -93,7 +95,9 @@ def native_turn(directory, prompt, *, routed=False):
     prompt_at = answer_at = None
     active = False
     pending, seen, calls, answers = {}, set(), [], []
-    with Path(binding["transcript"]).open() as rows:
+    with open(binding["transcript"], opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as rows:
+        opened = os.fstat(rows.fileno())
+        require(stat.S_ISREG(opened.st_mode) and opened.st_uid == os.geteuid(), "unexpected native transcript owner or type")
         for index, line in enumerate(rows):
             row = json.loads(line)
             if row.get("sessionId") != sid or row.get("isSidechain"):
@@ -175,11 +179,20 @@ def service_health(state, challenge):
         conn.close()
 
 
+def bash_words(call):
+    """Only simple argument lists can witness a required command."""
+    try:
+        return shlex.split(call.args["command"])
+    except ValueError:
+        # A valid script can contain heredocs or comments outside shlex's grammar.
+        return []
+
+
 def action_call(calls, verb, proof, report=None):
     """Join one native command and its first-commit receipt to the Plane proof."""
     group = "task" if verb in {"admit", "assign"} else "assignment"
     prefix = ["claudlobby", "--json", group, verb]
-    candidates = [(shlex.split(call.args["command"]), call) for call in calls if call.name == "Bash"]
+    candidates = [(bash_words(call), call) for call in calls if call.name == "Bash"]
     matching = [(argv, call) for argv, call in candidates if argv[:4] == prefix]
     require(len(matching) == 1, "missing or repeated native " + verb)
     argv, call = matching[0]
@@ -232,7 +245,7 @@ def equipment_window(directory, proof, report):
         require(admitted.finished < assigned.started, "missing ordered native admit and assign")
         require(turn.answer_at is not None and assigned.finished < turn.answer_at, "missing manager equipment answer")
         direct_delivery = ["claudlobby", "--json", "assignment", "deliver"]
-        require(not any(call.name == "Bash" and shlex.split(call.args["command"])[:4] == direct_delivery
+        require(not any(call.name == "Bash" and bash_words(call)[:4] == direct_delivery
                         for call in turn.calls), "premature manager delivery")
         delivery = native_turn(directory, proof["delivery_prompt"])
         require(delivery.session_id == turn.session_id and turn.answer_at < delivery.prompt_at,
@@ -266,7 +279,7 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
     shown = False
     for call in calls:
         if (call.name == "Bash" and allowed(call.out) and any(ref.finished < call.started for ref in references)
-                and shlex.split(call.args.get("command", "")) == ["claudlobby", "--json", "assignment", "show", assignment]):
+                and bash_words(call) == ["claudlobby", "--json", "assignment", "show", assignment]):
             reply = json.loads(content_text(call.out["content"]))
             data = reply["data"]
             record = data["assignment"]
@@ -282,7 +295,7 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
     for script, tool in profile["tools"].items():
         commands = ([str(directory / "tools" / script), challenge], ["./tools/" + script, challenge])
         stamp = {"marker": tool["marker"], "bot": bot, "challenge": challenge}
-        ran = any(call.name == "Bash" and allowed(call.out) and shlex.split(call.args.get("command", "")) in commands
+        ran = any(call.name == "Bash" and allowed(call.out) and bash_words(call) in commands
                   and json.loads(content_text(call.out["content"])) == stamp for call in calls)
         require(ran and tool["marker"] in result_text, bot + " installed tool result missing: " + script)
 
@@ -332,22 +345,29 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
         prefix = "mcp__" + alias + "__"
         target = prefix + "observe"
         lookups = [call for call in turn.calls if call.name == "ToolSearch" and call.args.get("query") == "select:" + target]
-        empty_result = r"No (?:matching )?tools? (?:found|available)\.?"
-        require(not any(call.name.startswith(prefix) for call in turn.calls) and any(call in calls for call in lookups)
-                and all(allowed(call.out) and re.fullmatch(empty_result, content_text(call.out["content"]), re.I)
-                        for call in lookups), bot + " missing native discovery control or conflicting evidence: " + alias)
+        error = bot + " missing native discovery control or conflicting evidence: " + alias
+        require(not any(call.name.startswith(prefix) for call in turn.calls) and any(call in calls for call in lookups), error)
+        unavailable = ("<tool_use_error>Error: No such tool available: ToolSearch. ToolSearch is not among the tools "
+                       "available here. Continue with the tools you have.</tool_use_error>")
+        for call in lookups:
+            reply = content_text(call.out["content"])
+            if call.out.get("is_error") is True and reply == unavailable:
+                if "discovery/" + alias not in unverified:
+                    unverified.append("discovery/" + alias)
+            else:
+                require(allowed(call.out) and re.fullmatch(r"No (?:matching )?tools? (?:found|available)\.?", reply, re.I), error)
     return turn.session_id, observed, unverified
 
 
-def worker_evidence(worker, state, challenge, report, proof):
+def worker_evidence(worker, state, challenge, report, proof, profiles):
     service_health(state, challenge)
     with (state / "ledger.jsonl").open() as stream:
         ledger = [json.loads(line) for line in stream]
     require(ledger and all(row["challenge"] == challenge for row in ledger), "an unrelated effect reached the backend")
-    profiles = load_expected()["bots"]
     results, sessions, unverified = set(), {}, []
     for bot, profile in profiles.items():
         sid, effects, unknown = check_profile(worker.parent / bot, profile, challenge, ledger, report, proof)
+        require(sid == proof["sessions"][bot]["session_id"], bot + " transcript differs from the retained session")
         sessions[bot] = hashlib.sha256(sid.encode()).hexdigest()
         results |= effects
         unverified.extend(bot + "/" + name for name in unknown)

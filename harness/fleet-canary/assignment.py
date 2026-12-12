@@ -14,12 +14,13 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import uuid
 
 from backend import observer_binding
-from installed import EXPECTED, FIXTURE, digest, inventory, load_expected, require
+from installed import FIXTURE, inventory, read_expected, require
 from witness import service_health, session_binding, worker_evidence
 
 
@@ -44,7 +45,7 @@ def command(cli, root, *args, fleet=True, absent=False):
         require(run.returncode == 3 and reply["ok"] is False and reply["error"]["code"] == "not_found",
                 "challenge already used or prior request state unavailable")
         return None
-    require(run.returncode == 0 and reply["ok"] is True, f"{name} refused (exit {run.returncode})")
+    require(run.returncode == 0 and reply["ok"] is True and reply["error"] is None, f"{name} refused (exit {run.returncode})")
     return reply["data"]
 
 
@@ -94,7 +95,27 @@ def operator_processes(install, root, revision):
     return json.loads(run.stdout)
 
 
-def current(install, root, revision, fingerprint):
+def check_dedicated_account(bot, account, settings):
+    """Check the account-local inputs that could extend this known project profile."""
+    require(bot.stat().st_uid == account.stat().st_uid == os.geteuid(),
+            "bot and provider directories must belong to the supervising canary user")
+    for name in ("CLAUDE.md", "CLAUDE.local.md", "settings.local.json"):
+        require(not os.path.lexists(account / name), "unexpected provider account input: " + name)
+    for name in ("agents", "commands", "skills", "rules", "hooks"):
+        path = account / name
+        if os.path.lexists(path):
+            require(stat.S_ISDIR(path.lstat().st_mode) and not any(path.iterdir()),
+                    "unexpected provider account equipment: " + name)
+    path = account / "settings.json"
+    if os.path.lexists(path):
+        require(stat.S_ISREG(path.lstat().st_mode), "expected regular provider account settings")
+        observed = json.loads(path.read_bytes())
+        require(isinstance(observed, dict) and observed.pop("enabledPlugins", {}) == {}
+                and set(observed) == set(settings) and all(observed[key] is value for key, value in settings.items()),
+                "provider account settings differ from the canary profile")
+
+
+def current(install, root, revision, fingerprint, expected):
     require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision) and re.fullmatch("[0-9a-f]{64}", fingerprint),
             "full Git revision and committed fingerprint required")
     for path in (install, root):
@@ -125,9 +146,10 @@ def current(install, root, revision, fingerprint):
                 and bot["state"] == "healthy" and bot["session"] == "ready",
                 name + " has no healthy supervised session on this candidate")
         receipt = session_binding(bots / name)
+        check_dedicated_account(bots / name, Path(receipt["account"]), expected["account_settings"])
         require(receipt["process"] == live[name]["process"], name + " native process changed during observation")
         sessions[name] = dict(receipt, process_start=live[name]["process_start"])
-    checked = inventory(bots, load_expected(), install)
+    checked = inventory(bots, expected, install)
     require(not checked["mismatches"], "installed canary inventory differs")
     return cli, bots, sessions
 
@@ -189,7 +211,7 @@ def binding(sessions, args, observer):
     return {"installation": str(args.installation), "root": str(args.root),
             "revision": args.revision, "committed_fingerprint": args.fingerprint,
             "challenge": args.challenge, "sessions": sessions, "observer": observer,
-            "inventory_sha256": digest(EXPECTED), "manager_prompt": manager_prompt(args.challenge)}
+            "inventory_sha256": args.inventory_sha256, "manager_prompt": manager_prompt(args.challenge)}
 
 
 def begin(cli, sessions, args):
@@ -306,8 +328,8 @@ def read_assignment(cli, args):
 def observe(cli, bots, sessions, args):
     bound = retained_trial(sessions, args, final=True)
     summary, proof = read_assignment(cli, args)
-    result = worker_evidence(bots / "worker", args.backend_state, args.challenge, summary, bound | proof)
-    _, _, final_sessions = current(args.installation, args.root, args.revision, args.fingerprint)
+    result = worker_evidence(bots / "worker", args.backend_state, args.challenge, summary, bound | proof, args.expected["bots"])
+    _, _, final_sessions = current(args.installation, args.root, args.revision, args.fingerprint, args.expected)
     require(bound == retained_trial(final_sessions, args, final=True), "trial changed during observation")
     result.update({key: proof[key] for key in ("task_id", "assignment_id", "message_id", "report_message_id", "event_ids")})
     return result
@@ -328,7 +350,8 @@ def main():
     args = parser.parse_args()
     try:
         require(re.fullmatch("[a-f0-9]{32}", args.challenge), "invalid challenge")
-        cli, bots, sessions = current(args.installation, args.root, args.revision, args.fingerprint)
+        args.expected, args.inventory_sha256 = read_expected()
+        cli, bots, sessions = current(args.installation, args.root, args.revision, args.fingerprint, args.expected)
         if args.action == "begin":
             result = begin(cli, sessions, args)
         elif args.action == "delivery-prompt":

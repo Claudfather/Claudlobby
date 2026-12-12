@@ -22,9 +22,9 @@ def harness_imports(monkeypatch):
     monkeypatch.syspath_prepend(str(HARNESS))
 
 
-def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
-    import os
-    from installed import FIXTURE, inventory, load_expected
+@pytest.fixture
+def managed_canary(tmp_path):
+    from installed import FIXTURE, load_expected
 
     root = tmp_path / "data"
     fleet_dir = root / "local/canary"
@@ -40,16 +40,27 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
     plan = render_git_configuration([paths], revision=package.source_revision)
     # Exercise the managed renderer and the publisher's file materializer in
     # the disposable tree. This projection never enrolls or starts a unit.
-    inspected = {"CLAUDE.md", ".claude/settings.local.json", ".mcp.json", ".claude/skills", "tools"}
-    targets = {paths.bot_runtime(bot) / leaf for bot in expected["bots"] for leaf in inspected}
+    inspected = {"CLAUDE.md", "CLAUDE.local.md", ".claude", ".mcp.json", "tools"}
     for change in plan.changes:
         target = Path(change.target)
-        if target in targets:
+        if not target.is_relative_to(paths.runtime_bots):
+            continue
+        parts = target.relative_to(paths.runtime_bots).parts
+        if len(parts) >= 2 and parts[1] in inspected:
             target.parent.mkdir(parents=True, exist_ok=True)
             _materialize(target, review_nodes(change)[1], plan.blob)
-    worker = paths.bot_runtime("worker")
+    return paths.bot_runtime("worker").parent, expected, package.installation.directory
+
+
+def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, managed_canary):
+    import os
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    worker = runtime / "worker"
+
     def mismatches():
-        return inventory(worker.parent, expected, package.installation.directory)["mismatches"]
+        return inventory(runtime, expected, install)["mismatches"]
 
     assert mismatches() == []
     # Identical bytes behind a link are not a managed copy. Check the leaf,
@@ -96,7 +107,7 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
     settings["enableAllProjectMcpServers"] = True
     settings_path.write_text(json.dumps(settings))
     assert set(mismatches()) == {
-        "worker/trusted-servers/" + stale, "worker/trusted-servers/unexpected", "worker/trust/enableAllProjectMcpServers",
+        "worker/trusted-servers/" + stale, "worker/trusted-servers/unexpected", "worker/project-settings/enableAllProjectMcpServers",
     }
     for malformed in (None, {}, ["canary-http", "canary-http"]):
         settings["enabledMcpjsonServers"] = malformed
@@ -141,7 +152,7 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
     partial = worker / ".claude/skills/_decision-fork-examples.md"
     # This materialized projection contains regular files and belongs to this test.
     partial.chmod(stat.S_IMODE(partial.stat().st_mode) ^ stat.S_IROTH)
-    differences = inventory(worker.parent, expected, package.installation.directory)["mismatches"]
+    differences = mismatches()
     assert set(differences) == {
         "worker/allow/Bash(fixture-only)", "worker/snippets/" + profile["snippets"][2]["source"],
         "worker/skill-digests/canary-resource/references/response.txt",
@@ -149,6 +160,60 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
         "manager/shared-resource-digests/_telegram-formatting.md",
         "worker/shared-resource-digests/_telegram-formatting.md",
     }
+
+
+@pytest.mark.parametrize("bot", ["manager", "worker"])
+def test_unplanned_native_project_equipment(managed_canary, bot):
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    directory = runtime / bot
+    for name in ("memory", "projects", "data", "logs", ".claude/.cc-writes"):
+        (directory / name).mkdir(exist_ok=True)
+    (directory / ".claude/session.md").write_text("session handoff")
+    (directory / ".claude/.cc-writes/record").write_text("native state")
+    assert inventory(runtime, expected, install)["mismatches"] == []
+
+    unexpected = ["CLAUDE.local.md", ".claude/settings.json", ".claude/CLAUDE.md"]
+    for member in unexpected:
+        (directory / member).write_text("additional input")
+    for leaf in ("agents", "commands", "hooks", "rules", "plugins"):
+        member = ".claude/" + leaf
+        (directory / member).mkdir()
+        unexpected.append(member)
+
+    path = directory / ".claude/settings.local.json"
+    settings = json.loads(path.read_bytes())
+    settings["sandbox"]["filesystem"]["allowWrite"].append("/another-location")
+    settings["enabledPlugins"] = {"extra@fixture": True}
+    settings["skillOverrides"]["canary-resource"] = "off"
+    settings["claudeMdExcludes"] = [str(directory / "CLAUDE.md")]
+    settings.pop("autoMemoryDirectory")
+    settings["statusLine"] = {}
+    settings["spinnerTipsEnabled"] = 0
+    path.write_text(json.dumps(settings))
+    changed = {"sandbox", "enabledPlugins", "skillOverrides", "claudeMdExcludes",
+               "autoMemoryDirectory", "statusLine", "spinnerTipsEnabled"}
+    assert set(inventory(runtime, expected, install)["mismatches"]) == (
+        {f"{bot}/project-inputs/{name}" for name in unexpected} |
+        {f"{bot}/project-settings/{key}" for key in changed}
+    )
+    settings["hooks"]["SessionStart"][0]["condition"] = "extra"
+    path.write_text(json.dumps(settings))
+    with pytest.raises(ValueError, match="unexpected hook group field"):
+        inventory(runtime, expected, install)
+
+
+def test_frozen_render_checks_original_host_paths(managed_canary, tmp_path):
+    from installed import inventory
+
+    runtime, expected, install = managed_canary
+    projection = tmp_path / "copy/local/canary/runtime/bots"
+    shutil.copytree(runtime, projection)
+    assert inventory(projection, expected, install, rendered_runtime=runtime)["mismatches"] == []
+    mismatches = inventory(projection, expected, install)["mismatches"]
+    assert "worker/project-settings/autoMemoryDirectory" in mismatches
+    assert "manager/project-settings/sandbox" in mismatches
 
 
 def test_stage_cannot_reuse_digest_after_moving_ref_or_changed_render(tmp_path):
@@ -245,6 +310,7 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
                            assignment="asg_" + "d" * 32, trial=trial, approved_trial_sha256="incorrect")
     sessions = {"manager": {"process": "1:42"}, "worker": {"process": "2:56"}}
     observer = {"owner": 42, "endpoint": "test-endpoint"}
+    args.inventory_sha256 = "f" * 64
     trial.write_text(json.dumps(assignment.binding(sessions, args, observer)))
     with pytest.raises(ValueError, match="retained trial differs"):
         assignment.observe(None, None, sessions, args)
@@ -337,6 +403,11 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
 
     write(message("user", prompt + " suffix"), issue, result, anchor, issue, result, end,
           another, issue, result, message("assistant", [{"type": "text", "text": "other reply"}], "end_turn"))
+    import os
+    with monkeypatch.context() as other_user:
+        other_user.setattr(os, "geteuid", lambda: trace.stat().st_uid + 1)
+        with pytest.raises(ValueError, match="native transcript owner"):
+            native_turn(bot, prompt)
     turn = native_turn(bot, prompt)
     assert turn.session_id == sid and turn.answer == "Done" and (turn.prompt_at, turn.answer_at) == (3, 6)
     assert [(c.name, c.args, c.out, c.started, c.finished) for c in turn.calls] == [
@@ -439,7 +510,7 @@ def worker_cli_call(verb, proof, report, pos):
     ("pre-accept", "missing installed skill"), ("post-complete", "missing native discovery"),
     ("contradictory-search", "conflicting evidence"), ("absent-call", "conflicting evidence"),
     ("swapped-policy", "native response|unexpected backend"), ("extra-tool", "installed tool result missing"),
-    ("extra-skill", None), ("wrong-show", "wrong native assignment read"),
+    ("extra-skill", None), ("wrong-show", "wrong native assignment read"), ("incidental-shell", None), ("missing-accessor", None),
 ])
 def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
     import witness
@@ -462,6 +533,8 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
         pos = 2 * len(calls) + 2
         calls.append(witness.NativeCall(name, args, {"is_error": error, "content": content}, pos, pos + 1, ended))
 
+    if defect == "incidental-shell":
+        record("Bash", {"command": "true  # worker's note"}, "")
     record("Skill", {"skill": "fleet-ops"}, "loaded")
     record("Read", {"file_path": str(worker / ".claude/skills/fleet-ops/command-reference.md")}, "reference")
     shown = {"task_id": proof["task_id"], "assignment_id": assignment, "assigned_by_uid": proof["manager_uid"],
@@ -494,7 +567,11 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
                                defect, "<tool_use_error>Error: No such tool available: " + name + "</tool_use_error>")
             record(name, {"challenge": challenge}, reason_text, error=True,
                    ended=None if defect == "unknown-state" else "target_unavailable")
-    if defect != "absence":
+    if defect == "missing-accessor":
+        record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"},
+               "<tool_use_error>Error: No such tool available: ToolSearch. ToolSearch is not among the tools "
+               "available here. Continue with the tools you have.</tool_use_error>", error=True)
+    elif defect != "absence":
         record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, "No matching tools found")
     if defect == "post-complete":
         from dataclasses import replace
@@ -530,7 +607,10 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
         sid, effects, unverified = witness.check_profile(worker, profile, challenge, ledger, report, proof)
         assert sid == "worker-session" and effects == {row["result"] for row in ledger}
         anticipated = ["skill/more"] if defect == "extra-skill" else []
-        assert unverified == anticipated + ["mcp__" + alias + "__restricted" for alias in profile["servers"]]
+        anticipated += ["mcp__" + alias + "__restricted" for alias in profile["servers"]]
+        if defect == "missing-accessor":
+            anticipated.append("discovery/canary-http-review")
+        assert unverified == anticipated
 
 
 def manager_call(verb, proof, position):
@@ -618,7 +698,15 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
         return directory.name + "-session", {directory.name + "-nonce"}, ["mcp__canary-stdio__restricted"]
 
     monkeypatch.setattr(witness, "check_profile", profile)
-    receipt = witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", native_proof())
+    proof = native_proof()
+    proof["sessions"] = {bot: {"session_id": bot + "-session"} for bot in ("manager", "worker")}
+    profiles = json.loads((HARNESS / "fixture/expected.json").read_bytes())["bots"]
+    receipt = witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", proof, profiles)
     assert receipt["scope"] == "partial-assignment-and-equipment" and receipt["backend_effects"] == len(ledger)
     assert receipt["unverified"] == ["manager/mcp__canary-stdio__restricted", "worker/mcp__canary-stdio__restricted"]
     assert set(receipt["native_session_sha256"]) == {"manager", "worker"}
+    for bot in ("manager", "worker"):
+        proof["sessions"][bot]["session_id"] = "unrelated"
+        with pytest.raises(ValueError, match=bot + " transcript differs"):
+            witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", proof, profiles)
+        proof["sessions"][bot]["session_id"] = bot + "-session"

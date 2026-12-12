@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import stat
@@ -29,8 +30,24 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def read_expected():
+    content = EXPECTED.read_bytes()
+    return json.loads(content), hashlib.sha256(content).hexdigest()
+
+
 def load_expected():
-    return json.loads(EXPECTED.read_bytes())
+    return read_expected()[0]
+
+
+def bind_paths(value, paths):
+    """Fill host-local paths in the reviewed project settings."""
+    if isinstance(value, str):
+        return value.format_map(paths)
+    if isinstance(value, list):
+        return [bind_paths(item, paths) for item in value]
+    if isinstance(value, dict):
+        return {key: bind_paths(item, paths) for key, item in value.items()}
+    return value
 
 
 def object_value(value, field):
@@ -58,7 +75,9 @@ def nodes(directory, *, recursive=False):
     return found
 
 
-def inventory(runtime, expected, install):
+def inventory(runtime, expected, install, *, rendered_runtime=None):
+    # A frozen render projected elsewhere still contains its original absolute paths.
+    rendered_runtime = runtime if rendered_runtime is None else rendered_runtime
     counts = {}
     failures = []
 
@@ -85,6 +104,7 @@ def inventory(runtime, expected, install):
         if not check(bot, "directories", ".", stat.S_ISDIR(roster.get(bot, 0))):
             continue
         top = nodes(directory)
+        check(bot, "project-inputs", "CLAUDE.local.md", not os.path.lexists(directory / "CLAUDE.local.md"))
         if check(bot, "files", "CLAUDE.md", stat.S_ISREG(top.get("CLAUDE.md", 0))):
             instructions = (directory / "CLAUDE.md").read_text()
             prior = -1
@@ -106,6 +126,8 @@ def inventory(runtime, expected, install):
 
         if check(bot, "files", ".mcp.json", stat.S_ISREG(top.get(".mcp.json", 0))):
             mcp = object_value(json.loads((directory / ".mcp.json").read_bytes()), ".mcp.json")
+            for extra in sorted(set(mcp) - {"mcpServers"}):
+                check(bot, "mcp-fields", extra, False)
             servers = object_value(mcp.get("mcpServers"), "mcpServers")
             names(bot, "servers", set(servers), set(profile["servers"]))
             for name, row in profile["servers"].items():
@@ -116,6 +138,11 @@ def inventory(runtime, expected, install):
         if not check(bot, "directories", ".claude", stat.S_ISDIR(top.get(".claude", 0))):
             continue
         claude = nodes(directory / ".claude")
+        # Claude creates a project-local write cache. The fleet can also keep
+        # its session handoff here. Neither is an additional equipment source.
+        state = {"session.md": stat.S_ISREG, ".cc-writes": stat.S_ISDIR}
+        for name in sorted(set(claude) - {"skills", "settings.local.json"}):
+            check(bot, "project-inputs", ".claude/" + name, name in state and state[name](claude[name]))
         skill_dir = directory / ".claude/skills"
         if check(bot, "directories", ".claude/skills", stat.S_ISDIR(claude.get("skills", 0))):
             shared = expected["shared_skill_resources"]
@@ -151,16 +178,21 @@ def inventory(runtime, expected, install):
         settings = object_value(json.loads((directory / ".claude/settings.local.json").read_bytes()), "settings")
         trusted = unique_strings(settings.get("enabledMcpjsonServers"), "enabledMcpjsonServers")
         names(bot, "trusted-servers", trusted, set(profile["servers"]))
-        check(bot, "trust", "enableAllProjectMcpServers", settings.get("enableAllProjectMcpServers", False) is False)
-        disabled = unique_strings(settings.get("disabledMcpjsonServers", []), "disabledMcpjsonServers")
-        names(bot, "disabled-servers", disabled, set())
+        host_paths = {"cli": str(install / "bin/claudlobby"), "bot_dir": str(rendered_runtime / bot),
+                      "data_root": str(rendered_runtime.parents[3])}
+        wanted_settings = bind_paths(object_value(expected["project_settings"], "project_settings"), host_paths)
+        other_settings = set(settings) - {"permissions", "hooks", "enabledMcpjsonServers"}
+        for key in sorted(other_settings | set(wanted_settings)):
+            # JSON equality also distinguishes native booleans from numbers.
+            check(bot, "project-settings", key, key in other_settings and key in wanted_settings
+                  and json.dumps(settings[key], sort_keys=True) == json.dumps(wanted_settings[key], sort_keys=True))
 
         permissions = object_value(settings.get("permissions"), "settings.permissions")
         oracle = object_value(profile.get("permissions"), "expected permissions")
         require(set(oracle) == set(DISPOSITIONS), "expected permissions must specify allow, deny and ask")
         for extra in sorted(set(permissions) - set(DISPOSITIONS)):
             check(bot, "permissions", extra, False)
-        sibling = runtime / ("manager" if bot == "worker" else "worker")
+        sibling = rendered_runtime / ("manager" if bot == "worker" else "worker")
         for disposition in DISPOSITIONS:
             rules = unique_strings(oracle[disposition], "expected permissions." + disposition)
             wanted = {rule.replace("{sibling_dir}", str(sibling)) for rule in rules}
@@ -174,12 +206,13 @@ def inventory(runtime, expected, install):
         for event, groups in object_value(settings.get("hooks"), "settings.hooks").items():
             require(isinstance(groups, list) and groups, "expected a nonempty list of hook groups")
             for group in groups:
-                registered = object_value(group, "hook group").get("hooks")
+                group = object_value(group, "hook group")
+                require(set(group) <= {"matcher", "hooks"}, "unexpected hook group field")
+                registered = group.get("hooks")
                 require(isinstance(registered, list) and registered, "expected a nonempty list of hooks")
                 for hook in registered:
                     hooks.append((event, group.get("matcher", ""), object_value(hook, "hook")))
-        substitutions = {"{cli}": str(install / "bin/claudlobby"), "{bot_dir}": str(directory),
-                         "{data_root}": str(runtime.parents[3])}
+        substitutions = {"{" + key + "}": value for key, value in host_paths.items()}
         for row in profile["hooks"]:
             command = (shlex.join(substitutions.get(arg, arg) for arg in row["argv"])
                        if "argv" in row else row["command"])
@@ -199,8 +232,9 @@ def main():
     args = parser.parse_args()
     try:
         bots = args.bots.parent.resolve(strict=True) / args.bots.name
-        result = inventory(bots, load_expected(), args.installation.resolve(strict=True))
-        result["expectation_sha256"] = digest(EXPECTED)
+        expected, sha = read_expected()
+        result = inventory(bots, expected, args.installation.resolve(strict=True))
+        result["expectation_sha256"] = sha
         print(json.dumps(result, sort_keys=True))
         return int(bool(result["mismatches"]))
     except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, RuntimeError) as exc:
