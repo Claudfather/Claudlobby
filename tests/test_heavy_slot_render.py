@@ -1046,12 +1046,18 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
 
 
 def test_a_script_without_a_page_cannot_claim_a_host_allowance(rs):
-    marker = rs.tmp / "ran"
     r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "https://assets.example",
-                 "--", "sh", "-c", 'touch "$1"', "sh", str(marker))
-    assert r.returncode == EX_REFUSED, r.stderr
-    assert not marker.exists()
-    assert _refused_at(rs) == ["page"] and not _of(rs, "heavy_slot_acquired")
+                 "--", "sh", "-c", 'touch "$STUB_DIR/ran"')
+    assert r.returncode == EX_REFUSED and not (rs.tmp / "ran").exists(), r.stderr
+    assert [(e["where"], e["why"]) for e in _of(rs, "heavy_slot_refused")] == [("page", "allow")]
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+
+
+def test_a_host_can_require_a_declared_page_for_script_renders(rs):
+    (rs.state / "require-script-page").touch()
+    r = _render(rs, "touch", str(rs.tmp / "ran"))
+    assert r.returncode == EX_REFUSED and "--page" in r.stderr, r.stderr
+    assert not (rs.tmp / "ran").exists()
     assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
 
 
@@ -1059,6 +1065,58 @@ def test_allow_host_is_for_a_render(rs):
     r = _wrapper(rs, "run", "--allow-host", "example.net", "--", "pytest", "-q")
     assert r.returncode == EX_REFUSED and "--allow-host is for a render" in r.stderr, r.stderr
     assert not (rs.state / "slot-0.lock").exists()
+
+
+@pytest.mark.parametrize(("options", "message"), [
+    (["--page", "http://127.0.0.1:8000/"], "--page is for a render"),
+    (["--profile", "render", "--page", "relative.html"], "relative.html"),
+    (["--profile", "render", "--page", "about:blank", "--allow-host", "http://127.0.0.1:8000"],
+     "--allow-host"),
+    (["--profile", "render", "--page", "about:blank", "--page=about:blank"], "one --page"),
+], ids=["plain-run", "relative-page", "allow-without-origin", "duplicate-page"])
+def test_invalid_managed_render_options_start_nothing_and_take_no_ticket(rs, options, message):
+    r = _wrapper(rs, "run", *options, "--", "touch", str(rs.tmp / "ran"))
+    assert r.returncode == EX_REFUSED and message in r.stderr, r.stderr
+    assert not (rs.tmp / "ran").exists()
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+
+
+@pytest.mark.parametrize(("page", "allow", "origins", "reach"), [
+    ("http://127.0.0.1:8000/render", "http://127.0.0.1:8001",
+     ["http://127.0.0.1:8000", "http://127.0.0.1:8001"], "page-origin+allow"),
+    ("about:blank", None, [], "no-host"),
+], ids=["declared-origins", "no-host"])
+def test_a_managed_script_requires_a_scope_and_uses_the_declared_page(rs, page, allow, origins, reach):
+    _stub(rs, "systemd-run", FAKE_SCOPE)
+    options = [f"--page={page}"]
+    if allow is not None:
+        options += ["--allow-host", allow]
+    script = ["touch", str(rs.tmp / "ran")]
+    r = _wrapper(rs, "run", "--profile", "render", *options, "--", *script)
+    assert r.returncode == EX_REFUSED, r.stderr
+    assert not (rs.tmp / "ran").exists()
+    if LINUX:
+        scope_argv = rs.tmp / "systemd-run-argv"
+        assert scope_argv.exists(), r.stderr
+        given = scope_argv.read_text().splitlines()
+        at = given.index("--managed-script")
+        managed = json.loads(given[at + 1])
+        assert given[at + 2:] == ["--", *script]
+        assert managed["page"] == page
+        assert "--headless" in managed["browser"] and "about:blank" in managed["browser"]
+        if page != "about:blank":
+            assert page not in managed["browser"]
+        record = _record(rs)
+        assert record["reach"] == reach
+        if origins:
+            assert record["proxy"]["origins"] == origins
+            assert managed["host"] == _proxy_host(managed["browser"])
+            assert managed["port"] == _proxy_port(managed["browser"])
+        else:
+            assert "proxy" not in record
+            assert managed["host"] is None and managed["port"] is None
+    else:
+        assert "systemd" in r.stderr, r.stderr
 
 
 def test_a_render_takes_one_allow(rs):

@@ -82,9 +82,10 @@ runs a headless render through its render profile:
     page reaches no host, and so does a browser run with no page (a version read):
     neither gets a proxy. A run whose page it cannot tell is refused at exit 80 with
     nothing started, and so is a page render on a host where a managed browser
-    policy is set. A script starts a browser of its own, so it is not kept to a
-    page: it runs as before, says so on stderr, and its record and
-    ``heavy_slot_acquired`` row carry ``reach: open``. A browser that plain
+    policy is set. A script can declare its page with ``--page URL`` and connect
+    to the managed browser through HEAVY_SLOT_CDP_ENDPOINT. The script and
+    browser share a private network. The host's require-script-page marker
+    refuses legacy scripts, which otherwise report ``reach: open``. A browser that plain
     ``run`` runs, as the hook sends a browser command there, is held to its page
     the same way, on Linux; on any other host a plain ``run`` refuses a browser at
     exit 80, naming it, with nothing started, as a render is refused there. The
@@ -167,6 +168,7 @@ import ipaddress
 import json
 import os
 import re
+import runpy
 import secrets
 import select
 import selectors
@@ -1896,9 +1898,9 @@ def run_lines(d: Path) -> Tuple[dict, str]:
 # proxy, and every host is mapped to nothing. A run whose page it cannot tell (two
 # pages, a word that is not a full URL, a host in a form it cannot name exactly) is
 # refused, never run open, and so is a page render on a host where a managed
-# browser policy is set. A script starts a browser of its own, which the profile
-# cannot compose: it is not kept to a page, so it runs as before, says so on stderr
-# and is recorded as reach "open".
+# browser policy is set. For scripts, --page supplies the origin before the
+# managed browser starts. Legacy script calls are recorded as reach "open"
+# unless the host requires a page declaration.
 #
 # A switch the profile sets with a value is the profile's: a caller's copy is
 # dropped, never merely outranked. Chromium keeps the last copy of a repeated switch
@@ -2130,7 +2132,8 @@ def _is_switch(word: str) -> bool:
 
 
 def compose_render(argv: List[str], allow: Optional[str] = None, port: Optional[int] = None,
-                   host: str = RENDER_PROXY_HOST) -> Tuple[List[str], str, List[str], List[Origin]]:
+                   host: str = RENDER_PROXY_HOST, *, declared_page: Optional[str] = None
+                   ) -> Tuple[List[str], str, List[str], List[Origin]]:
     """(the argv the render runs, what it reaches, the names of the caller's switches
     it dropped, the origins its proxy admits). A Chromium-family browser, behind any
     runner the classifier strips (timeout, env, nice, ...), with at most one page
@@ -2159,7 +2162,9 @@ def compose_render(argv: List[str], allow: Optional[str] = None, port: Optional[
         raise RenderRefused("pages", f"the browser is given {len(pages)} pages, and a render "
                             "checks one. A switch takes its value after = (--user-data-dir=DIR): "
                             "a word of its own is a page")
-    page = _render_page(pages[0]) if pages else None
+    # A managed browser opens blank. Its script navigates the separately declared page.
+    page_word = declared_page if declared_page is not None else next(iter(pages), None)
+    page = _render_page(page_word) if page_word is not None else None
     origins: List[Origin] = [] if page is None else [page]
     if allow is not None:
         if page is None:
@@ -3873,7 +3878,8 @@ class _Render:
         p["load5_high"] = max(p["load5_high"], r["load5"])
         p["readings"] += 1
 
-    def watch(self, argv: List[str], signals: List[int], env: Optional[dict] = None) -> None:
+    def watch(self, argv: List[str], signals: List[int], env: Optional[dict] = None,
+              managed: Optional[dict] = None) -> None:
         """Start the scope and its keeper, and watch until the job ends or
         something stops it (self.stop): with a page render's proxy, also its
         report pipe, which closes when it ends, and the browser's own command line."""
@@ -3882,7 +3888,10 @@ class _Render:
         cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={scope.unit}",
                f"--property=RuntimeMaxSec={int(lines['max_minutes'] * 60) + SCOPE_GRACE_S}",
                "--", sys.executable, "-I", str(Path(__file__).resolve()), "_keep", scope.unit,
-               str(wr), str(self.fd), str(os.getpid()), "--", *argv]
+               str(wr), str(self.fd), str(os.getpid())]
+        if managed is not None:
+            cmd.extend(["--managed-script", json.dumps(managed)])
+        cmd.extend(["--", *argv])
         try:
             # its own session: a signal meant for the caller's group reaches this runner,
             # which ends the render itself, and never the render behind its back
@@ -4086,7 +4095,7 @@ def _start_proxy(proxy: _RenderProxy, fd: int, shape: str, profile: Optional[str
 
 def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, tool: str,
                 argv: List[str], lines: dict, start: dict, reach: Optional[str] = None,
-                proxy: Optional[_RenderProxy] = None) -> int:
+                proxy: Optional[_RenderProxy] = None, managed: Optional[dict] = None) -> int:
     """A render, from its slot taken to its release: the record, the proxy of a
     page render, the scope and its watch, and the end, recorded in the slot's file
     and on the plane."""
@@ -4109,7 +4118,8 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
         failed = _start_proxy(proxy, fd, shape, "render")
         if failed is not None:
             return failed
-        trip = _Tripwire(argv, lines["poll_s"])
+        if managed is None:
+            trip = _Tripwire(argv, lines["poll_s"])
     boot = boot_id()
     _report_unreleased(fd, slot, boot)
     started = time.time()
@@ -4126,7 +4136,7 @@ def _render_run(slot: int, fd: int, n: int, mine, why, read: bool, shape: str, t
     if signals:
         render.stop = ("signal", f"the runner was sent {signal.Signals(signals[0]).name}")
     else:
-        render.watch(argv, signals, None if proxy is None else _proxy_env(os.environ))
+        render.watch(argv, signals, None if proxy is None else _proxy_env(os.environ), managed)
     ended, status = render.end()
     if proxy is not None:
         proxy.stop()
@@ -4203,13 +4213,22 @@ def cmd_keep(args: List[str]) -> int:
     its watchdog."""
     try:
         unit, report_fd, slot_fd, runner = args[0], int(args[1]), int(args[2]), int(args[3])
-        if args[4] != "--" or not args[5:]:
+        command = args[4:]
+        managed = None
+        if command[:1] == ["--managed-script"]:
+            managed = json.loads(command[1])
+            command = command[2:]
+            if (not isinstance(managed, dict) or set(managed) != {"browser", "page", "host", "port"}
+                    or not isinstance(managed["page"], str) or not isinstance(managed["browser"], list)
+                    or not managed["browser"] or not all(isinstance(a, str) for a in managed["browser"])):
+                raise ValueError
+        if command[:1] != ["--"] or not command[1:]:
             raise ValueError
     except (IndexError, ValueError):
         print("heavy-slot: _keep is the render profile's own step; run "
               "`heavy-slot.py run --profile render -- COMMAND`", file=sys.stderr)
         return 2
-    argv = args[5:]
+    argv = command[1:]
     cgroup = _cgroup_of("self")
 
     def say(msg: dict) -> None:
@@ -4314,6 +4333,22 @@ def cmd_keep(args: List[str]) -> int:
         say({"error": f"the keeper is not in its scope ({cgroup or 'no cgroup v2 path'})"})
         return 125
     say({"cgroup": cgroup})
+    if managed is not None:
+        try:
+            adapter = runpy.run_path(str(Path(__file__).with_name("heavy-slot-managed.py")))
+            os.environ["HEAVY_SLOT_PAGE"] = managed["page"]
+            try:
+                status = adapter["run_managed"](
+                    managed["browser"], argv, managed["host"], managed["port"],
+                    lambda pid: say({"pid": pid}))
+            except adapter["ManagedRenderError"] as e:
+                say({"stop": ["reach", str(e)]})
+                return 125
+        except OSError as e:
+            say({"stop": ["reach", f"the managed render could not run: {e.strerror or 'system error'}"]})
+            return 125
+        say({"exit": status})
+        return 0
     try:
         job = subprocess.Popen(argv, env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=NO_BUS))
     except FileNotFoundError:
@@ -4499,24 +4534,29 @@ def _stopped(child, group: _Group, lines: dict, line: str, reading: str):
 
 
 def cmd_run(args: List[str]) -> int:
-    profile = None
+    profile = page = None
     allows: List[str] = []
     while args and args[0] != "--":
         word = args[0]
-        if word in ("--profile", "--allow-host"):
+        if word in ("--profile", "--allow-host", "--page"):
             value, args = (args[1] if len(args) > 1 else ""), args[2:]
-        elif word.startswith(("--profile=", "--allow-host=")):
+        elif word.startswith(("--profile=", "--allow-host=", "--page=")):
             word, value = word.split("=", 1)
             args = args[1:]
         else:
             break
         if word == "--profile":
             profile = value
+        elif word == "--page":
+            if page is not None:
+                print("heavy-slot: a script render takes one --page", file=sys.stderr)
+                return EX_REFUSED
+            page = value
         else:
             allows.append(value)
     argv = args[1:] if args[:1] == ["--"] else args
     if not argv:
-        print("usage: heavy-slot.py run [--profile render] [--allow-host ORIGIN] -- COMMAND "
+        print("usage: heavy-slot.py run [--profile render] [--page URL] [--allow-host ORIGIN] -- COMMAND "
               "[ARGS...]", file=sys.stderr)
         return EX_REFUSED
     if profile not in (None, "render"):
@@ -4524,8 +4564,14 @@ def cmd_run(args: List[str]) -> int:
               file=sys.stderr)
         return EX_REFUSED
     shape = _shape_argv(argv)
-    lines = start = reach = proxy = None
+    lines = start = reach = proxy = managed = None
     browser = _classify(_toks(argv), lenient=True) == "chromium"
+    direct = _strip_runners(_toks(argv))
+    direct_browser = bool(direct and _base(direct[0]) in _CHROMIUM)
+    if page is not None and (profile != "render" or direct_browser):
+        print("heavy-slot: --page is for a render script. A direct browser takes its page "
+              "in the browser arguments.", file=sys.stderr)
+        return EX_REFUSED
     if browser and profile is None and not sys.platform.startswith("linux"):
         # A plain run starts a browser on Linux only, as a render runs on Linux only.
         name = _base(_strip_runners(_toks(argv))[0])
@@ -4539,14 +4585,31 @@ def cmd_run(args: List[str]) -> int:
             if len(allows) > 1:
                 raise RenderRefused("allow", "a render takes one --allow-host, for the one origin "
                                     "its page needs besides its own")
+            if profile == "render" and not direct_browser and page is None:
+                try:
+                    (slot_dir() / "require-script-page").lstat()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise RenderRefused("page", "the host's script page requirement could not be read")
+                else:
+                    raise RenderRefused("page", "this host requires --page for a render script")
             host = _render_proxy_host()
             try:
                 proxy = _RenderProxy(host)
             except OSError as e:
                 raise RenderRefused("runner", "the render's proxy could not listen on "
                                     f"{host}: {e.strerror or e}")
-            argv, reach, dropped, origins = compose_render(argv, allows[0] if allows else None,
-                                                           proxy.port, proxy.host)
+            allow = allows[0] if allows else None
+            if page is None:
+                argv, reach, dropped, origins = compose_render(argv, allow, proxy.port, proxy.host)
+            else:
+                browser_argv, reach, dropped, origins = compose_render(
+                    ["/usr/bin/chromium", "--headless", "about:blank"], allow,
+                    proxy.port, proxy.host, declared_page=page)
+                managed = {"page": page, "browser": browser_argv,
+                           "host": proxy.host if origins else None,
+                           "port": proxy.port if origins else None}
             policy = _policy_refusal() if origins else None
             if policy:
                 raise RenderRefused("policy", f"{policy}, and a page render does not run on a "
@@ -4614,7 +4677,7 @@ def cmd_run(args: List[str]) -> int:
     slot, fd = got
     if profile == "render":
         return _render_run(slot, fd, n, mine, why, read, shape, tool, argv, lines, start, reach,
-                           proxy)
+                           proxy, managed)
     # From here the wrapper holds the slot, so a signal must reach the job and
     # the release must still be written. The handler goes in NOW: installed
     # after the job started, it left a window in which a TERM killed the

@@ -1,0 +1,223 @@
+"""Managed Chromium startup and CDP relay with loopback fixtures."""
+
+import asyncio
+import ctypes.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+import pytest
+
+from tests.conftest import load_lib_module
+from tests.test_heavy_slot_render import EX_REFUSED, EX_STOPPED, WRAPPER, _record
+from tests.test_heavy_slot_render import pages, rs, stub_chromium, user_scope  # noqa: F401
+
+managed = load_lib_module("heavy-slot-managed")
+
+FAKE_CHROMIUM = """\
+import pathlib, socket, sys
+
+profile = pathlib.Path(next(arg.split('=', 1)[1] for arg in sys.argv
+                            if arg.startswith('--user-data-dir=')))
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1', 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    (profile / 'DevToolsActivePort').write_text(f'{port}\\n/devtools/browser/abcd\\n')
+    with listener.accept()[0] as client:
+        request = client.makefile('rb')
+        if request.readline() == b'GET /devtools/browser/abcd HTTP/1.1\\r\\n':
+            client.sendall(b'HTTP/1.1 101 Switching Protocols\\r\\n\\r\\n')
+"""
+
+CDP_CLIENT = """\
+import os, socket, urllib.parse
+
+endpoint = urllib.parse.urlsplit(os.environ['HEAVY_SLOT_CDP_ENDPOINT'])
+assert endpoint.scheme == 'ws' and endpoint.hostname == '127.0.0.1'
+assert os.environ['HEAVY_SLOT_PAGE'] == 'about:blank'
+with socket.create_connection((endpoint.hostname, endpoint.port), timeout=3) as client:
+    client.sendall(f'GET {endpoint.path} HTTP/1.1\\r\\nUpgrade: websocket\\r\\n\\r\\n'.encode())
+    assert client.makefile('rb').readline() == b'HTTP/1.1 101 Switching Protocols\\r\\n'
+raise SystemExit(23)
+"""
+
+NODE_WEBSOCKET = "globalThis.WebSocket ?? require('undici').WebSocket"
+REAL_CDP_CLIENT = """\
+const assert = require('node:assert/strict');
+const WebSocket = NODE_WEBSOCKET;
+const socket = new WebSocket(process.env.HEAVY_SLOT_CDP_ENDPOINT);
+const pending = new Map();
+let nextId = 0;
+
+function command(method, params, sessionId) {
+    const id = ++nextId;
+    return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        socket.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+}
+
+socket.addEventListener('message', ({ data }) => {
+    const { id, result, error } = JSON.parse(data);
+    if (!pending.has(id)) return;
+    const { resolve, reject } = pending.get(id);
+    pending.delete(id);
+    if (error) reject(new Error(error.message));
+    else resolve(result);
+});
+
+async function render() {
+    await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve, { once: true });
+        socket.addEventListener('error', reject, { once: true });
+    });
+    const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
+    const page = await command('Page.navigate', { url: process.env.HEAVY_SLOT_PAGE }, sessionId);
+    assert.equal(page.errorText, undefined);
+    await command('Page.navigate', { url: process.argv[2] }, sessionId);
+}
+
+render().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+}).finally(() => socket.close());
+""".replace("NODE_WEBSOCKET", NODE_WEBSOCKET)
+
+
+@pytest.mark.parametrize(("status", "connected"), [
+    (b"101 Switching Protocols", True),
+    (b"200 OK", False),
+    (b"1010 Unexpected", False),
+])
+def test_only_a_websocket_upgrade_counts_as_a_cdp_connection(status, connected):
+    async def exchange():
+        upgraded = asyncio.Event()
+        request = b"GET /devtools/browser/test HTTP/1.1\r\nUpgrade: websocket\r\n\r\n"
+        response = b"HTTP/1.1 " + status + b"\r\nConnection: upgrade\r\n\r\n"
+
+        async def upstream(reader, writer):
+            try:
+                assert await reader.readexactly(len(request)) == request
+                writer.write(response[:10])
+                await writer.drain()
+                # Wait until the client reads the fragment before completing the status line.
+                assert await reader.readexactly(1) == b"!"
+                writer.write(response[10:])
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with await asyncio.start_server(upstream, "127.0.0.1", 0) as cdp:
+            relay = managed.Relay(cdp.sockets[0].getsockname(), upgraded)
+            async with await asyncio.start_server(relay.forward, "127.0.0.1", 0) as listener:
+                reader, writer = await asyncio.open_connection(*listener.sockets[0].getsockname())
+                try:
+                    writer.write(request)
+                    assert await reader.readexactly(10) == response[:10]
+                    assert not upgraded.is_set()
+                    writer.write(b"!")
+                    assert await reader.readexactly(len(response) - 10) == response[10:]
+                    assert upgraded.is_set() is connected
+                    assert await reader.read() == b""
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+    asyncio.run(asyncio.wait_for(exchange(), timeout=5))
+
+
+@pytest.mark.parametrize("connect", [True, False], ids=["connected", "never-connected"])
+def test_adapter_requires_a_connection_to_the_trusted_endpoint(tmp_path, monkeypatch, connect):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("HEAVY_SLOT_CDP_ENDPOINT", "ws://127.0.0.1:1/caller-provided")
+    monkeypatch.setenv("HEAVY_SLOT_PAGE", "about:blank")
+    messages = []
+    control = SimpleNamespace(send=messages.append)
+
+    async def run():
+        return await asyncio.wait_for(managed._inside_run(
+            control, [sys.executable, "-I", "-c", FAKE_CHROMIUM],
+            [sys.executable, "-I", "-c", CDP_CLIENT if connect else "pass"],
+        ), timeout=10)
+
+    if connect:
+        assert asyncio.run(run()) == 23
+    else:
+        with pytest.raises(managed.ManagedRenderError, match="did not connect"):
+            asyncio.run(run())
+    assert messages == [b"started"]
+
+
+def test_a_browser_startup_failure_never_starts_the_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    marker = tmp_path / "script-ran"
+    messages = []
+    control = SimpleNamespace(send=messages.append)
+
+    async def run():
+        await asyncio.wait_for(managed._inside_run(
+            control, [sys.executable, "-I", "-c", "raise SystemExit(3)"],
+            [sys.executable, "-I", "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"],
+        ), timeout=10)
+
+    with pytest.raises(managed.ManagedRenderError, match="Chromium exited"):
+        asyncio.run(run())
+    assert messages == []
+    assert not marker.exists()
+
+
+@pytest.mark.harness
+def test_managed_script_reaches_only_its_declared_page_in_a_real_scope(rs, pages, user_scope):  # noqa: F811
+    bwrap = shutil.which("bwrap", path=managed.SYSTEM_PATH)
+    node = shutil.which("node", path=managed.SYSTEM_PATH)
+    if not bwrap or not os.access("/usr/bin/chromium", os.X_OK):
+        pytest.skip("managed render requires system bubblewrap and /usr/bin/chromium")
+    if not ctypes.util.find_library("seccomp"):
+        pytest.skip("managed render requires libseccomp")
+    if not node:
+        pytest.skip("real CDP client requires system Node with a WebSocket implementation")
+    probe = subprocess.run([node, "-e", f"if (typeof ({NODE_WEBSOCKET}) !== 'function') process.exit(1)"],
+                           env=rs.env, capture_output=True, text=True, timeout=10)
+    if probe.returncode:
+        pytest.skip("system Node has neither its own WebSocket implementation nor Undici")
+    probe = subprocess.run([bwrap, "--unshare-user", "--unshare-net", "--ro-bind", "/usr", "/usr",
+                            "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+                            "--", "/usr/bin/true"],
+                           env=rs.env, capture_output=True, text=True, timeout=10)
+    if probe.returncode:
+        pytest.skip(f"bubblewrap cannot create the private namespace: {probe.stderr.strip()}")
+
+    project = rs.tmp / "project"
+    project.mkdir()
+    client = project / "render.cjs"
+    client.write_text(REAL_CDP_CLIENT)
+    (page_port, denied_port), (page_server, denied_server) = pages
+    page = f"http://127.0.0.1:{page_port}/declared"
+    denied = f"http://127.0.0.1:{denied_port}/undeclared"
+
+    def render(*args):
+        return subprocess.run([str(WRAPPER), "run", "--profile", "render", *args],
+                              cwd=project, env=rs.env, capture_output=True, text=True, timeout=60)
+
+    (rs.state / "require-script-page").touch()
+    legacy_marker = project / "legacy-ran"
+    refused = render("--", "/usr/bin/touch", str(legacy_marker))
+    assert refused.returncode == EX_REFUSED and "--page" in refused.stderr, refused.stderr
+    assert not legacy_marker.exists()
+
+    connected = render("--page", page, "--", node, client.name, denied)
+    assert connected.returncode == 0, connected.stderr
+    assert "/declared" in page_server.seen
+    assert denied_server.seen == []
+    assert any(row.startswith(f"http://127.0.0.1:{denied_port} (") for row in _record(rs)["refused"])
+
+    marker = project / "without-cdp"
+    stopped = render("--page", "about:blank", "--", "/usr/bin/touch", str(marker))
+    assert stopped.returncode == EX_STOPPED and marker.exists(), stopped.stderr
+    assert _record(rs)["stop"]["line"] == "reach"
