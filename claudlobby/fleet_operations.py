@@ -135,7 +135,7 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                 workers_only, tuple(completed), **runtime_provenance(selected))
 
 
-def observe_bound_session(binding, inventory, fleet: str, bot: str):
+def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_deadline=None):
     """Read one exact private session from complete enrollment evidence."""
     adapter = binding.adapter
     entry = binding.entry
@@ -162,7 +162,7 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str):
     if session == "absent":
         # A negative shell existence check also fails on inaccessible parents.
         try:
-            assert_private_endpoint_quiet(socket, target=entry["target"])
+            assert_private_endpoint_quiet(socket, target=entry["target"], deadline=socket_deadline)
         except (RuntimeError, OSError):
             session = "unknown"
     elif session == "unknown":
@@ -172,7 +172,7 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str):
         # refusing connections) reads it as absent; nothing is removed (#2227).
         try:
             assert_quiescent(adapter, installed_file=Path(entry["installed"]),
-                             target=entry["target"], socket_path=socket)
+                             target=entry["target"], socket_path=socket, socket_deadline=socket_deadline)
             session = "absent"
         except (RuntimeError, OSError):
             pass
