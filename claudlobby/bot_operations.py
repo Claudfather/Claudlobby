@@ -40,10 +40,10 @@ from .plane.fleet_events import fleet_event_request
 from .runtime_admission import GitCurrentRuntime, RuntimeIdentity, mutation_admission
 from .compact_request import (CompactRequestError, CompactRequestResult,
                               record_own_compaction)
-from .stop_record import StopRecordError, check_reason, clear_stop, read_stop, write_stop
+from .stop_record import StopRecordError, check_reason, clear_stop, read_stop, record_path, write_stop
 from .supervision import build_supervision_spec
 from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
-                                    remaining_processes)
+                                    read_bounded_regular, remaining_processes)
 
 
 _SELF_RESPONSE_WAIT_S = 30
@@ -942,9 +942,17 @@ class _CurrentBotBinding:
     spec: object
     configuration: dict
 
-    def verify_configuration(self):
+    def verify_configuration(self, *, max_bytes=None):
         path = self.spec.bot_dir / "bot.conf"
-        if self.configuration.get("kind") != "file" or path_state(path)["node"] != self.configuration:
+        if self.configuration.get("kind") != "file":
+            raise BotLifecycleError("generated bot.conf differs from selected frozen configuration")
+        if max_bytes is None:
+            actual = path_state(path)["node"]
+        else:
+            info, content = read_bounded_regular(path, max_bytes)
+            actual = {"kind": "file", "mode": stat.S_IMODE(info.st_mode),
+                      "sha256": hashlib.sha256(content).hexdigest()}
+        if actual != self.configuration:
             raise BotLifecycleError("generated bot.conf differs from selected frozen configuration")
 
 
@@ -966,7 +974,8 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
     return _bind_committed_target(root, snapshot, destination, bot, adapter, catalog)
 
 
-def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations=None):
+def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations=None,
+                           *, max_unit_bytes=None):
     """Bind an exact bot using an already validated snapshot and native catalog."""
     manager, domain, directories, _, _ = catalog
     placement = snapshot.get("supervision")
@@ -1006,7 +1015,8 @@ def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, d
         # Exact installed evidence can still support existing-session reads.
         inventory = collect_enrollment(root, declarations, adapter=adapter,
                                        only_names=frozenset({declaration.source.name}),
-                                       stop_recorded=_stop_recorded).require_complete()
+                                       stop_recorded=_stop_recorded,
+                                       max_unit_bytes=max_unit_bytes).require_complete()
         units = [unit for unit in inventory.units if unit.declaration.source == declaration.source]
         if len(units) != 1 or len(units[0].installed) != 1:
             raise BotLifecycleError("current bot native placement is unavailable; explicit enrollment is required")
@@ -1033,7 +1043,14 @@ def _stop_recorded(bot_dir):
     """The doors' stop check for the inventory: a recorded stop's session still
     exiting is temporary (#2981). The inventory cannot read the record itself (see
     collect_enrollment)."""
-    return read_stop(bot_dir) is not None
+    # The record's presence is enough, even when its contents are unreadable.
+    try:
+        record_path(bot_dir).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _observed(root, declarations, adapter, target, installed):
