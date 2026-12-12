@@ -34,10 +34,14 @@ class CanaryError(RuntimeError):
 
 class _Refusal(CanaryError):
     def __init__(self, operation, response):
-        self.code = response["error"]["code"]
+        error = response.get("error")
+        if (response.get("ok") is not False or not isinstance(error, dict)
+                or not isinstance(response.get("data"), dict)):
+            raise CanaryError(f"{operation} refused without a complete error response")
+        self.code = error.get("code")
         self.data = response["data"]
-        self.command = response["command"]
-        self.message = response["error"]["message"]
+        self.command = response.get("command")
+        self.message = error.get("message", "unspecified error")
         super().__init__(f"{operation} refused: {self.message}")
 
     def transient_recorder_inventory(self):
@@ -158,6 +162,8 @@ class Canary:
             response = json.loads(result.stdout)
         except ValueError as exc:
             raise CanaryError(f"{operation} did not return a result") from exc
+        if not isinstance(response, dict):
+            raise CanaryError(f"{operation} did not return a result")
         if result.returncode or response.get("ok") is not True:
             raise _Refusal(operation, response)
         return response["data"]
@@ -279,16 +285,16 @@ def _stop_recorder(canary, adapter, native, file, target, endpoint):
             _check_node(source, original)
             state = adapter.read("svc_inventory_state", file, target).strip()
         if state.endswith(" loaded active"):
-            for attempt in range(3):
+            for delay in (1, 2, None):
                 _check_node(file, saved)
                 _check_node(source, original)
                 try:
                     canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
                     return
                 except _Refusal as exc:
-                    if native.manager != "Darwin" or attempt == 2 or not exc.transient_recorder_inventory():
+                    if native.manager != "Darwin" or delay is None or not exc.transient_recorder_inventory():
                         raise
-                    time.sleep(1 + attempt)
+                    time.sleep(delay)
         unloaded = native.manager == "Darwin" and state == "unchanged unloaded inactive"
         if not unloaded and not state.endswith((" loaded inactive", " loaded failed")):
             raise CanaryError("recorder native state is unknown")

@@ -452,7 +452,7 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     assert calls == [["bot", "stop", "manager"]]
 
 
-@pytest.mark.parametrize("case", ["settled", "unresolved", "ownership", "effect", "changed", "linux"])
+@pytest.mark.parametrize("case", ["settled", "unresolved", "ownership", "effect", "changed", "linux", "partial"])
 def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case):
     manager = "Linux" if case == "linux" else "Darwin"
     native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
@@ -480,6 +480,9 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
         ok = case == "settled" and len(calls) == 2
         response = {"command": "host.supervision.stop", "ok": ok, "data": data,
                     "error": {"code": "unavailable", "message": "operator ancestry could not be verified: " + cause}}
+        if case == "partial":
+            response.pop("command")
+            response["data"] = None
         return subprocess.CompletedProcess(args, 0 if ok else 4, json.dumps(response), "")
 
     monkeypatch.setattr(canary.subprocess, "run", request)
