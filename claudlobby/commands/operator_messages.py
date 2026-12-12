@@ -8,6 +8,7 @@ from uuid import uuid4
 from .. import pending_requests as pending
 from ..command_result import CommandFailure, CommandOutput
 from ..request_ids import canonical_request_id
+from ..operator_protocol import recipient_alias
 
 
 def local_cleanup(host_uid, message):
@@ -51,35 +52,6 @@ def submit(pointer, deliver):
                    after_flush=lambda: pending.complete(pointer))
 
 
-def _recipient(fleet, bot):
-    if not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value)
-               for value in (fleet, bot)):
-        raise CommandFailure("invalid_argument", "select one fleet and one bot")
-    return f"bot:{fleet}/{bot}"
-
-
-def validate(command, params):
-    """The destination accepts inline text only. No files, caller settings or retries."""
-    if not isinstance(params, dict):
-        raise CommandFailure("invalid_argument", "invalid message parameters")
-    canonical_request_id(params.get("request_id"))
-    fleet = params.get("fleet")
-    if not isinstance(fleet, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", fleet):
-        raise CommandFailure("invalid_argument", "select one fleet")
-    if command == "message.send":
-        if (params.keys() == {"request_id", "fleet", "to", "text", "kind", "replay_only"}
-                and isinstance(params["replay_only"], bool)
-                and params["kind"] in ("question", "notice", "chat")
-                and isinstance(params["text"], str)):
-            _recipient(fleet, params["to"])
-            return
-    elif command == "request.show" and params.keys() == {"request_id", "fleet", "recipient"}:
-        peer = params["recipient"]
-        if peer is None or isinstance(peer, str) and peer == _recipient(fleet, peer.split("/")[-1]):
-            return
-    raise CommandFailure("invalid_argument", "invalid operator message parameters")
-
-
 def receive(root, params, identity):
     from types import SimpleNamespace
     from .message_write import dispatch
@@ -93,7 +65,7 @@ def receive(root, params, identity):
         data, code = exc.data, exc.error.code
     # Frame failures too. A disconnected client cannot distinguish refusal
     # from an attempted send unless the bound response arrived intact.
-    return {"request_id": args.request_id, "fleet": args.fleet, "recipient": _recipient(args.fleet, args.to),
+    return {"request_id": args.request_id, "fleet": args.fleet, "recipient": recipient_alias(args.fleet, args.to),
             "sender": identity["operator"], "code": code,
             **{k: data.get(k) for k in ("message_id", "recording", "transport", "receipt_observation",
                                         "integrity_verdict")}}
@@ -102,7 +74,7 @@ def receive(root, params, identity):
 def _validated(data, binding, params, *, sending):
     keys = {"request_id", "fleet", "sender", "recipient", "message_id", "recording",
             "transport", "receipt_observation", "integrity_verdict", "code" if sending else "confirmed"}
-    peer = _recipient(params["fleet"], params["to"]) if sending else params["recipient"]
+    peer = recipient_alias(params["fleet"], params["to"]) if sending else params["recipient"]
     if (data.keys() != keys or data["sender"] != binding.operator
             or data["fleet"] != params["fleet"] or data["request_id"] != params["request_id"]
             or not isinstance(data["recipient"], str)
@@ -141,7 +113,7 @@ def remote(args):
 
     check_id(args)
     bot = args.to.removeprefix(fleet + "/")
-    recipient = _recipient(fleet, bot)
+    recipient = recipient_alias(fleet, bot)
     text = _body(args).text
     binding = bound_host(host)
     pointer, replay_only = prepare(

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from claudlobby import message_operations, pending_requests, remote_operator
+from claudlobby.stdio_json import wire
 from claudlobby.__main__ import main
 from claudlobby.command_result import CommandResult
 from claudlobby.commands import operator_stdio
@@ -41,7 +42,7 @@ def machines(active, monkeypatch, tmp_path, capsys):
         frames.append(json.loads(payload))
         output = operator_stdio.serve(root, payload)
         result = CommandResult(True, "host.operator-stdio", None, None, output.data, None)
-        return 0, remote_operator._wire(asdict(result))
+        return 0, wire(asdict(result))
 
     monkeypatch.setattr(remote_operator, "_ssh", exchange)
     _run(capsys, ["host", "add", "mini"])
