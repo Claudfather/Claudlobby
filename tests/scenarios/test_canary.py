@@ -21,7 +21,7 @@ def result(cli, env, *args):
     return response["data"]
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def fleet(test_cli):
     outer = constructed_env()
     fixture = result(test_cli, outer, "canary", "up")

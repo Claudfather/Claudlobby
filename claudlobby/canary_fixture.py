@@ -49,7 +49,11 @@ def commit_fixture(installation):
 def _manifest(base, prefix):
     return {"fleet": {
         "name": FLEET, "manager": "manager", "service_prefix": prefix,
-        "system_defaults": False, "plugins": {"include_defaults": False},
+        # Use the shipped event hooks for baseline measurements. All
+        # unrelated system defaults and channels remain off.
+        "system_defaults": {"hooks": True, "timers": False, "observability": False,
+                            "guardrails": False, "protocols": False, "skills": False, "resources": False},
+        "plugins": {"include_defaults": False},
         "accounts": {name: str(base / "home" / name) for name in BOTS},
         "defaults": {"channels": [], "mcp": [], "model": "sonnet",
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},

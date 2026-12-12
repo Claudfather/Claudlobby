@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tty
@@ -41,7 +42,6 @@ def main():
     from uuid import UUID
     if str(UUID(sid)) != sid:
         raise SystemExit("invalid fixture session")
-    import re
     transcript = account / "projects" / re.sub("[^A-Za-z0-9]", "-", str(directory)) / (sid + ".jsonl")
     transcript.parent.mkdir(parents=True, exist_ok=True)
     with transcript.open("a") as output:
@@ -58,8 +58,22 @@ def main():
         print("Canary worker waiting", flush=True)
     else:
         print("> ", end="", flush=True)
+    pending = bytearray()
     while chunk := os.read(0, 4096):
         os.write(1, chunk.replace(b"\r", b"\r\n> "))
+        pending.extend(chunk)
+        # tmux submits with CR. Literal LFs are part of the message. Consume
+        # every submission separately, including the initial startup prompt.
+        while b"\r" in pending:
+            raw, _, pending = pending.partition(b"\r")
+            prompt = raw.decode("utf-8", errors="replace")
+            settings = json.loads((directory / ".claude/settings.local.json").read_text())
+            payload = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                  "cwd": str(directory), "prompt": prompt})
+            for group in settings["hooks"]["UserPromptSubmit"]:
+                for hook in group["hooks"]:
+                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
+                                   text=True, stdout=subprocess.DEVNULL, timeout=15)
 
 
 if __name__ == "__main__":

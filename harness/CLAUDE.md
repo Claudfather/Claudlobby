@@ -11,6 +11,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 
 - `validate-bot-change.sh` — end-to-end harness for bot behavior changes (throwaway bot + tmux); writes and starts user units under `$HOME` and leaves empty ones: give it a scratch HOME, as CI does
 - `coldstart-harness.sh` — prepare and reap for the cold-start onboarding simulation
+- `cost_baseline.py` — measure eleven runtime paths on a disposable canary, with Linux execve counts
 - `compose.py` — runs the compositor for these instruments without selecting or activating a release
 - `freshbox-boot-gate.sh` — boots a bot on a fresh config dir; checks composed permissions hold
 - `naked-bot-observe.py` — records what a bot gets from a fleet that declares nothing
