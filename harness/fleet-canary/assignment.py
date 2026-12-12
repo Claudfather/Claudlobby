@@ -99,6 +99,22 @@ def check_dedicated_account(bot, account, settings):
     """Check the account-local inputs that could extend this known project profile."""
     require(bot.stat().st_uid == account.stat().st_uid == os.geteuid(),
             "bot and provider directories must belong to the supervising canary user")
+    # In a named profile a populated legacy database takes precedence. An
+    # empty profile cannot supply the required trust row in either filename.
+    legacy, current = account / ".config.json", account / ".claude.json"
+    for path in (legacy, current):
+        if os.path.lexists(path):
+            require(stat.S_ISREG(path.lstat().st_mode) and path.stat().st_uid == os.geteuid(),
+                    "unexpected provider registry owner or type")
+    registry = legacy if legacy.exists() and legacy.stat().st_size else current
+    require(registry.is_file() and registry.stat().st_size, "missing provider project trust")
+    data = json.loads(registry.read_bytes())
+    require(isinstance(data, dict) and isinstance(data.get("projects"), dict), "missing provider project registry")
+    project = data["projects"].get(str(bot))
+    require(isinstance(project, dict) and project.get("hasTrustDialogAccepted") is True,
+            "missing trust for this bot directory")
+    require(data.get("mcpServers", {}) == {} and project.get("mcpServers", {}) == {},
+            "unexpected provider account MCP configuration")
     for name in ("CLAUDE.md", "CLAUDE.local.md", "settings.local.json"):
         require(not os.path.lexists(account / name), "unexpected provider account input: " + name)
     for name in ("agents", "commands", "skills", "rules", "hooks"):

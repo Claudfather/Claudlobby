@@ -511,6 +511,7 @@ def worker_cli_call(verb, proof, report, pos):
     ("contradictory-search", "conflicting evidence"), ("absent-call", "conflicting evidence"),
     ("swapped-policy", "native response|unexpected backend"), ("extra-tool", "installed tool result missing"),
     ("extra-skill", None), ("wrong-show", "wrong native assignment read"), ("incidental-shell", None), ("missing-accessor", None),
+    ("connecting-search", "conflicting evidence"), ("failed-search", "conflicting evidence"),
 ])
 def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
     import witness
@@ -572,7 +573,10 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
                "<tool_use_error>Error: No such tool available: ToolSearch. ToolSearch is not among the tools "
                "available here. Continue with the tools you have.</tool_use_error>", error=True)
     elif defect != "absence":
-        record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, "No matching tools found")
+        message = "No matching deferred tools found"
+        if defect in ("connecting-search", "failed-search"):
+            message += "\n" + ("A server is connecting." if defect == "connecting-search" else "A server failed to connect.")
+        record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, message)
     if defect == "post-complete":
         from dataclasses import replace
         calls[-1] = replace(calls[-1], started=110, finished=111)

@@ -182,7 +182,7 @@ def service_health(state, challenge):
 def bash_words(call):
     """Only simple argument lists can witness a required command."""
     try:
-        return shlex.split(call.args["command"])
+        return shlex.split(call.args.get("command", ""))
     except ValueError:
         # A valid script can contain heredocs or comments outside shlex's grammar.
         return []
@@ -355,7 +355,7 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
                 if "discovery/" + alias not in unverified:
                     unverified.append("discovery/" + alias)
             else:
-                require(allowed(call.out) and re.fullmatch(r"No (?:matching )?tools? (?:found|available)\.?", reply, re.I), error)
+                require(allowed(call.out) and reply == "No matching deferred tools found", error)
     return turn.session_id, observed, unverified
 
 

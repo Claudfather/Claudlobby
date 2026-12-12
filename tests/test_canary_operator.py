@@ -89,6 +89,8 @@ def test_dedicated_account_extra_equipment_holds_trial(instrument, tmp_path, mon
     bot.mkdir()
     account.mkdir()
     policy = {"skipAutoPermissionPrompt": True, "skipDangerousModePermissionPrompt": True}
+    config = account / ".claude.json"
+    config.write_text(json.dumps({"projects": {str(bot): {"hasTrustDialogAccepted": True}}}))
     instrument.check_dedicated_account(bot, account, policy)
     settings = account / "settings.json"
     settings.write_text(json.dumps(policy | {"enabledPlugins": {}}))
@@ -104,3 +106,25 @@ def test_dedicated_account_extra_equipment_holds_trial(instrument, tmp_path, mon
     monkeypatch.setattr(instrument.os, "geteuid", lambda: account.stat().st_uid + 1)
     with pytest.raises(ValueError, match="supervising canary user"):
         instrument.check_dedicated_account(bot, account, policy)
+
+
+@pytest.mark.parametrize("scope", ["account", "project", "legacy", "malformed", "untrusted"])
+def test_account_registry_holds_unexpected_native_mcp(instrument, tmp_path, scope):
+    bot, account = tmp_path / "bot", tmp_path / "account"
+    bot.mkdir()
+    account.mkdir()
+    entry = {"hasTrustDialogAccepted": True}
+    config = {"projects": {str(bot): entry, str(tmp_path / "other"): {"mcpServers": {"other": {}}}}}
+    current = account / ".claude.json"
+    current.write_text(json.dumps(config))
+    instrument.check_dedicated_account(bot, account, {})
+    if scope == "untrusted":
+        entry["hasTrustDialogAccepted"] = False
+    elif scope == "project":
+        entry["mcpServers"] = {"extra": {}}
+    else:
+        config["mcpServers"] = [] if scope == "malformed" else {"extra": {}}
+    active = account / ".config.json" if scope == "legacy" else current
+    active.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="trust for this bot|account MCP"):
+        instrument.check_dedicated_account(bot, account, {})
