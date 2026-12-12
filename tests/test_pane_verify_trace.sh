@@ -92,7 +92,7 @@ assert_eq "the send reached the verify and its retry" "3" "$sends_off"
 assert_eq "the same keystrokes are sent with the trace on as off" "$sends_off" "$sends_on"
 unset PANE_VERIFY_TRACE PANE_SEND_ENTER_TRIES
 
-echo "== capture a tick with the trace on =="
+# Capture the raw tick under the same send conditions.
 rm -f "$TMPD/last-ready"; : > "$SENT_LOG"; printf '%s\n' "$FIXTURES/input-placeholder-hint.txt" "$TYPED" "$FIXTURES/input-clean-submit.txt" > "$PANE_SCRIPT"
 TRACE_DIR="$TMPD/trace2"; export PANE_VERIFY_TRACE="$TRACE_DIR"
 pane_send_verified sock sess "hello world payload" >/dev/null 2>&1 || true

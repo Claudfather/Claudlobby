@@ -3127,7 +3127,8 @@ pane_input_region() {
 # invisible character, and the prompt stays held (20 of 20 holds, 0 of 4
 # controls). The send now waits for the payload to show before its Enter, so
 # the first not-held tick follows a held one; the trace still records the
-# verify ticks.
+# verify ticks as raw frames for offline analysis. Keep the capture path
+# until its replacement covers the frame and predicate checks.
 #
 # OFF BY DEFAULT AND OFF MEANS OFF. PANE_VERIFY_TRACE unset costs one parameter
 # test per tick: no capture, no fork, no write. This matters more than tidiness
@@ -3527,7 +3528,7 @@ _pane_box_end() {
 # #{pane_in_mode} counts the modes stacked on the pane (a tree chooser opened
 # over copy mode reads 2), so any count above 0 is a mode. One cancel exits at
 # most the top one, so a pane with two stays in a mode and is refused.
-# Called only by the locked send body, the receipt Enter and the repair look,
+# Called only by the locked send body and the repair look,
 # which run under the recipient's send lock, so the cancel is a locked keystroke.
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached

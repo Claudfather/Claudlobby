@@ -27,7 +27,6 @@ from __future__ import annotations
 from tests.plane_setup import initialize_plane
 from tests.test_plane_events_door import _serving
 
-import hashlib
 import json
 import os
 import re
