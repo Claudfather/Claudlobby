@@ -1045,6 +1045,17 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
     assert acquired["reach"] == "open" and _record(rs)["reach"] == "open"
 
 
+def test_managed_proxy_authorizes_tunnels_only_for_https_origins():
+    host = "127.0.0.1"
+    origins = [("http", host, 8000), ("https", host, 8443)]
+    server = hs_page._ProxyServer(None, -1, -1, origins, 1, 2, https_tunnels_only=True)
+    try:
+        assert server.plain == {(host, 8000)}
+        assert server.tunnels == {(host, 8443)}
+    finally:
+        server.sel.close()
+
+
 def test_a_script_without_a_page_cannot_claim_a_host_allowance(rs):
     r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "https://assets.example",
                  "--", "sh", "-c", 'touch "$STUB_DIR/ran"')

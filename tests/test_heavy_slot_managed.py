@@ -199,6 +199,50 @@ def test_a_browser_startup_failure_never_starts_the_script(tmp_path, monkeypatch
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("proxy_port", [31001, 31002], ids=["browser", "relay"])
+def test_proxy_port_collision_refuses_before_start(tmp_path, monkeypatch, proxy_port):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    started = []
+
+    async def launch(*argv, **kwargs):
+        started.append(argv[0])
+        return SimpleNamespace(returncode=0)
+
+    async def browser_address(browser, profile):
+        return 31001, "/devtools/browser/abcd"
+
+    class RelayServer:
+        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 31002))]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+    async def start_relay(*args):
+        return RelayServer()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(asyncio, "start_server", start_relay)
+    monkeypatch.setattr(managed, "_cdp_address", browser_address)
+    with pytest.raises(managed.ManagedRenderError, match="ports overlap"):
+        asyncio.run(managed._inside_run(None, ["browser"], ["script"], proxy_port=proxy_port))
+    assert started == ["browser"]
+
+
+def test_old_landlock_abi_is_refused(monkeypatch):
+    class Syscall:
+        def __call__(self, number, *args):
+            assert number == 1
+            return 3
+
+    monkeypatch.setattr(managed.ctypes, "CDLL", lambda *args, **options: SimpleNamespace(syscall=Syscall()))
+    lookup = {b"landlock_create_ruleset": 1, b"landlock_add_rule": 2, b"landlock_restrict_self": 3}
+    with pytest.raises(managed.ManagedRenderError, match="Landlock network access control"):
+        managed._restrict_cdp((31001, 31002), lookup.__getitem__)
+
+
 @pytest.mark.harness
 def test_managed_script_reaches_only_its_declared_page_in_a_real_scope(rs, pages, user_scope):  # noqa: F811
     bwrap = shutil.which("bwrap", path=managed.SYSTEM_PATH)
@@ -219,6 +263,46 @@ def test_managed_script_reaches_only_its_declared_page_in_a_real_scope(rs, pages
                            env=rs.env, capture_output=True, text=True, timeout=10)
     if probe.returncode:
         pytest.skip(f"bubblewrap cannot create the private namespace: {probe.stderr.strip()}")
+
+    # Both listeners are present in the same network namespace. This isolates
+    # the kernel port filter from any routing restriction imposed by bwrap.
+    check_filter = """
+import errno
+import runpy
+import socket
+import sys
+
+managed = runpy.run_path(sys.argv[1])
+with socket.socket() as allowed, socket.socket() as denied:
+    for listener in (allowed, denied):
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+    try:
+        managed["_restrict_caller"]((allowed.getsockname()[1],))
+    except managed["ManagedRenderError"] as exc:
+        if "require Landlock network access control" in str(exc):
+            raise SystemExit(77)
+        raise
+    with socket.create_connection(allowed.getsockname(), timeout=3):
+        pass
+    try:
+        socket.create_connection(denied.getsockname(), timeout=3)
+    except PermissionError as exc:
+        assert exc.errno == errno.EACCES
+    else:
+        raise AssertionError("outside TCP port is permitted")
+    try:
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except PermissionError as exc:
+        assert exc.errno == errno.EPERM
+    else:
+        raise AssertionError("datagram sockets are permitted")
+"""
+    probe = subprocess.run([sys.executable, "-I", "-c", check_filter, managed.__file__],
+                           env=rs.env, capture_output=True, text=True, timeout=10)
+    if probe.returncode == 77:
+        pytest.skip("managed render requires Landlock network access control (ABI 4)")
+    assert probe.returncode == 0, probe.stderr
 
     project = rs.tmp / "project"
     project.mkdir()

@@ -3031,10 +3031,10 @@ class _ProxyServer:
     """The proxy's one loop, its addresses and its counts."""
 
     def __init__(self, listener: socket.socket, report_fd: int, control_fd: int,
-                 origins: List[Origin], idle_s: float, total_s: float):
+                 origins: List[Origin], idle_s: float, total_s: float, *, https_tunnels_only: bool = False):
         self.listener, self.report_fd, self.control_fd = listener, report_fd, control_fd
         self.origins = origins
-        self.tunnels = {(h, p) for _, h, p in origins}
+        self.tunnels = {(h, p) for scheme, h, p in origins if scheme == "https" or not https_tunnels_only}
         self.plain = {(h, p) for scheme, h, p in origins if scheme == "http"}
         self.idle_s, self.total_s = idle_s, total_s
         self.addresses: dict = {}
@@ -3436,12 +3436,15 @@ def cmd_proxy(args: List[str]) -> int:
         listen_fd, report_fd, control_fd, runner = (int(a) for a in args[:4])
         cut = args.index("--")
         idle_s, total_s = PROXY_IDLE_S, PROXY_TOTAL_S
+        https_tunnels_only = False
         for opt in args[4:cut]:
             name, eq, value = opt.partition("=")
             if name == "--idle-s" and eq:
                 idle_s = float(value)
             elif name == "--total-s" and eq:
                 total_s = float(value)
+            elif opt == "--https-tunnels-only":
+                https_tunnels_only = True
             else:
                 raise ValueError(opt)
         origins = [_origin_from_text(t) for t in args[cut + 1:]]
@@ -3452,7 +3455,7 @@ def cmd_proxy(args: List[str]) -> int:
               "`heavy-slot.py run --profile render -- chromium ... URL`", file=sys.stderr)
         return 2
     server = _ProxyServer(socket.socket(fileno=listen_fd), report_fd, control_fd, origins,
-                          idle_s, total_s)
+                          idle_s, total_s, https_tunnels_only=https_tunnels_only)
     if sys.platform.startswith("linux"):
         if not _arm_parent_death(signal.SIGKILL):
             server.say({"error": "the kernel's parent-death signal could not be armed"})
@@ -3527,7 +3530,8 @@ class _RenderProxy:
     composed with, the child that serves it once the slot is taken, and what that
     child reported."""
 
-    def __init__(self, host: str = RENDER_PROXY_HOST):
+    def __init__(self, host: str = RENDER_PROXY_HOST, *, https_tunnels_only: bool = False):
+        self.https_tunnels_only = https_tunnels_only
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             self.sock.bind((host, 0))
@@ -3585,8 +3589,10 @@ class _RenderProxy:
         rd, wr = os.pipe()
         crd, cwr = os.pipe()
         cmd = [sys.executable, "-I", str(Path(__file__).resolve()), "_proxy",
-               str(self.sock.fileno()), str(wr), str(crd), str(os.getpid()), "--",
-               *[_origin_text(o) for o in self.origins]]
+               str(self.sock.fileno()), str(wr), str(crd), str(os.getpid())]
+        if self.https_tunnels_only:
+            cmd.append("--https-tunnels-only")
+        cmd.extend(["--", *(_origin_text(o) for o in self.origins)])
         try:
             self.proc = subprocess.Popen(cmd, pass_fds=(self.sock.fileno(), wr, crd),
                                          stdin=subprocess.DEVNULL, start_new_session=True,
@@ -4598,7 +4604,7 @@ def cmd_run(args: List[str]) -> int:
                     raise RenderRefused("page", "this host requires --page for a render script")
             host = _render_proxy_host()
             try:
-                proxy = _RenderProxy(host)
+                proxy = _RenderProxy(host, https_tunnels_only=page is not None)
             except OSError as e:
                 raise RenderRefused("runner", "the render's proxy could not listen on "
                                     f"{host}: {e.strerror or e}")

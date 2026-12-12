@@ -4,8 +4,9 @@ The child namespace owns a loopback proxy listener. It passes that socket to
 the keeper, which relays the bytes to the existing origin-filtering proxy.
 Chromium and the caller inherit neither the control socket nor any socket
 in the host network. The installed Chromium needs local Unix sockets for its
-profile. The caller is filtered before it starts, including access to Unix
-socket inodes from the mounted project. A private relay observes the CDP upgrade.
+profile and has access to the proxy. Before the caller starts, seccomp limits
+its socket types and Landlock limits its TCP connections to the CDP ports.
+A private relay observes the CDP upgrade.
 """
 
 from __future__ import annotations
@@ -242,8 +243,34 @@ def run_managed(browser_argv: List[str], script_argv: List[str], page: str,
         raise ManagedRenderError("the private network did not start or stop in time") from exc
 
 
-def _block_host_ipc():
-    """Limit new sockets to this network namespace, keeping local socketpair IPC.
+def _restrict_cdp(ports, resolve):
+    """Keep the caller off the proxy using Landlock's ABI 4 TCP port rules."""
+    create, add, restrict = (resolve(name) for name in (
+        b"landlock_create_ruleset", b"landlock_add_rule", b"landlock_restrict_self"))
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    if min(create, add, restrict) < 0 or libc.syscall(create, None, ctypes.c_size_t(0), 1) < 4:
+        raise ManagedRenderError("managed script renders require Landlock network access control (ABI 4)")
+    connect_tcp = 1 << 1  # LANDLOCK_ACCESS_NET_CONNECT_TCP
+    # The first two u64 fields in struct landlock_ruleset_attr handle FS and
+    # network rights. Each struct landlock_net_port_attr handles rights and port.
+    attributes = (ctypes.c_uint64 * 2)(0, connect_tcp)
+    fd = libc.syscall(create, ctypes.byref(attributes), ctypes.c_size_t(ctypes.sizeof(attributes)), 0)
+    if fd < 0:
+        raise ManagedRenderError("could not create the Landlock network ruleset")
+    try:
+        for port in ports:
+            rule = (ctypes.c_uint64 * 2)(connect_tcp, port)
+            if libc.syscall(add, fd, 2, ctypes.byref(rule), 0) != 0:  # LANDLOCK_RULE_NET_PORT
+                raise ManagedRenderError("could not allow CDP in the Landlock network ruleset")
+        if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.syscall(restrict, fd, 0) != 0:
+            raise ManagedRenderError("could not apply the Landlock network ruleset")
+    finally:
+        os.close(fd)
+
+
+def _restrict_caller(ports):
+    """Allow ordinary TCP sockets and local socketpair IPC in the caller.
 
     The mount namespace hides normal host IPC paths, but a Unix socket could
     also live in the writable project. Only the trusted adapter opens its
@@ -259,6 +286,7 @@ def _block_host_ipc():
     seccomp.seccomp_syscall_resolve_name.argtypes = (ctypes.c_char_p,)
     seccomp.seccomp_load.argtypes = (ctypes.c_void_p,)
     seccomp.seccomp_release.argtypes = (ctypes.c_void_p,)
+    _restrict_cdp(ports, seccomp.seccomp_syscall_resolve_name)
 
     class Comparison(ctypes.Structure):
         _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_int),
@@ -270,13 +298,16 @@ def _block_host_ipc():
     if not rules:
         raise ManagedRenderError("libseccomp could not start the private IPC filter")
     deny = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO
-    # For normal Linux IP traffic, socket() needs only IPv4 or IPv6. Allow
-    # netlink for libc/Chromium interfaces queries, which are namespaced too.
+    # Landlock handles TCP. Exclude other families, types and protocols in
+    # socket(), allowing default or explicit TCP and optional socket flags.
     compare = [Comparison(0, 2, socket.AF_INET, 0),  # SCMP_CMP_LT
-               Comparison(0, 6, socket.AF_NETLINK, 0)]  # SCMP_CMP_GT
+               Comparison(0, 6, socket.AF_INET6, 0),  # SCMP_CMP_GT
+               Comparison(2, 6, socket.IPPROTO_TCP, 0)]
     compare.extend(Comparison(0, 4, family, 0)  # SCMP_CMP_EQ
-                   for family in range(socket.AF_INET + 1, socket.AF_NETLINK)
-                   if family != socket.AF_INET6)
+                   for family in range(socket.AF_INET + 1, socket.AF_INET6))
+    compare.extend(Comparison(1, 7, 0xF, kind)  # SCMP_CMP_MASKED_EQ, Linux SOCK_TYPE_MASK
+                   for kind in range(16) if kind != socket.SOCK_STREAM)
+    compare.extend(Comparison(2, 4, protocol, 0) for protocol in range(1, socket.IPPROTO_TCP))
     try:
         new_socket = seccomp.seccomp_syscall_resolve_name(b"socket")
         restricted = [seccomp.seccomp_syscall_resolve_name(name) for name in (
@@ -339,7 +370,7 @@ async def _stop_process(process):
             await process.wait()
 
 
-async def _inside_run(control, browser_argv, script_argv, prepare_script=None):
+async def _inside_run(control, browser_argv, script_argv, prepare_script=None, proxy_port=None):
     profile = Path(tempfile.mkdtemp(prefix="chromium-profile-"))
     browser = await asyncio.create_subprocess_exec(
         *browser_argv, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
@@ -351,9 +382,14 @@ async def _inside_run(control, browser_argv, script_argv, prepare_script=None):
         server = await asyncio.start_server(relay.forward, "127.0.0.1", 0)
         async with server:
             relay_port = server.sockets[0].getsockname()[1]
+            # Landlock distinguishes ports, so another loopback address does
+            # not make the same proxy port safe to grant to the caller.
+            cdp_ports = (relay_port, port)
+            if proxy_port in cdp_ports:
+                raise ManagedRenderError("the private proxy and CDP ports overlap")
             env = dict(os.environ, **{CDP_ENV: f"ws://127.0.0.1:{relay_port}{path}"})
             if prepare_script is not None:
-                prepare_script()
+                prepare_script(cdp_ports)
             script = await asyncio.create_subprocess_exec(
                 *script_argv, env=env, stdin=asyncio.subprocess.DEVNULL)
             control.send(b"started")
@@ -386,7 +422,7 @@ def _inside(config):
                 raise ManagedRenderError("could not protect the private namespace control socket")
             host, port, browser, script = json.loads(config)
             _open_private_proxy(control, host, port)
-            status = asyncio.run(_inside_run(control, browser, script, _block_host_ipc))
+            status = asyncio.run(_inside_run(control, browser, script, _restrict_caller, port))
             control.send(f"exit:{status}".encode())
         except ManagedRenderError as exc:
             control.send(("error:" + str(exc)).encode(errors="replace")[:1024])
