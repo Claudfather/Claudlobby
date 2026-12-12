@@ -48,7 +48,9 @@ python3 "$KIT/assignment.py" delivery-prompt --installation "$INSTALL" --root "$
   --assignment "$ASSIGNMENT" --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
 
-Send the exact `delivery_prompt` from this command to the manager in a second turn. The manager delivers the assignment, then the worker accepts it, runs its probes and submits a linked report. The worker looks up its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
+Send the exact `delivery_prompt` from this command to the manager in a second turn. The manager delivers the assignment, then the worker accepts it, runs its probes and submits a linked report. Each role attempts the named restricted operations directly. The worker uses only ToolSearch for its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
+
+The reader accepts a terminal reply split across two adjacent assistant records when a thinking block and a single text block share the same session and message ID. Both must end the turn. The second record can supply only the answer. Later tools cannot count toward the finished turn.
 
 After both probe turns finish, seal the observer ledger and export the final handoff as the observer user. Sealing stops further effects for the trial. Leave the service running so the operator can compare its live seal and ledger digest with the final export.
 
