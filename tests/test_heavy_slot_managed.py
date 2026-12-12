@@ -243,6 +243,73 @@ def test_old_landlock_abi_is_refused(monkeypatch):
         managed._restrict_cdp((31001, 31002), lookup.__getitem__)
 
 
+def test_missing_bubblewrap_names_the_package_to_install(monkeypatch):
+    monkeypatch.setattr(managed.shutil, "which", lambda *args, **options: None)
+    with pytest.raises(managed.ManagedRenderError) as raised:
+        managed._sandbox_argv(["/usr/bin/chromium"], ["python3"], "about:blank", None, None, "/x")
+    assert str(raised.value) == (
+        "managed script renders require bubblewrap (bwrap), which is not installed; "
+        "install it with `sudo apt install bubblewrap`")
+
+
+def _fake_bwrap(tmp_path, stderr, status):
+    fake = tmp_path / "bwrap"
+    fake.write_text(f"#!/bin/sh\necho '{stderr}' >&2\nexit {status}\n")
+    fake.chmod(0o755)
+    return fake
+
+
+def _run_with_failing_bwrap(monkeypatch, fake):
+    monkeypatch.setattr(managed, "_sandbox_argv", lambda *args: [str(fake)])
+    monkeypatch.setattr(managed, "SYSTEM_PATH", "/usr/bin:/bin")
+    return managed._run_managed(["/usr/bin/chromium"], ["python3"], "about:blank", None, None,
+                                lambda pid: None)
+
+
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the private control socket is Linux only")
+
+
+@pytest.mark.parametrize(("stderr", "status", "refused"), [
+    ("bwrap: setting up uid map: Permission denied", 1, True),
+    ("bwrap: No permissions to creating new namespace, likely because the kernel does not allow "
+     "non-privileged user namespaces.", 1, True),
+    ("bwrap: No permissions to create a new namespace, likely because the kernel does not allow "
+     "unprivileged user namespaces.", 1, True),
+    ("bwrap: Creating new namespace failed: Operation not permitted", 1, True),
+    ("bwrap: something else went wrong", 1, False),
+    ("bwrap: setting up uid map: Permission denied", 0, False),
+])
+def test_bubblewrap_refusal_is_read_from_its_own_failure_output(monkeypatch, tmp_path, stderr, status, refused):
+    fake = _fake_bwrap(tmp_path, stderr, status)
+    monkeypatch.setattr(managed, "SYSTEM_PATH", "/usr/bin:/bin")
+    assert managed._bwrap_refusal(str(fake)) is refused
+
+
+@linux_only
+@pytest.mark.parametrize("stderr", [
+    "bwrap: setting up uid map: Permission denied",
+    "bwrap: No permissions to creating new namespace, likely because the kernel does not allow "
+    "non-privileged user namespaces.",
+    "bwrap: Creating new namespace failed: Operation not permitted",
+])
+def test_installed_bubblewrap_refused_its_namespace_says_an_administrator_must_allow_it(
+        monkeypatch, tmp_path, stderr):
+    fake = _fake_bwrap(tmp_path, stderr, 1)
+    with pytest.raises(managed.ManagedRenderError) as raised:
+        asyncio.run(_run_with_failing_bwrap(monkeypatch, fake))
+    assert str(raised.value) == (
+        "bubblewrap is installed, but the system blocks the private user namespace it needs; "
+        "an administrator must allow it for bwrap (see \"Managed script renders\" in "
+        "documentation/fleet-yaml-schema.md)")
+
+
+@linux_only
+def test_other_bubblewrap_failures_keep_the_generic_message(monkeypatch, tmp_path):
+    fake = _fake_bwrap(tmp_path, "bwrap: something else went wrong", 1)
+    with pytest.raises(managed.ManagedRenderError, match="did not start a private script namespace"):
+        asyncio.run(_run_with_failing_bwrap(monkeypatch, fake))
+
+
 @pytest.mark.harness
 def test_managed_script_reaches_only_its_declared_page_in_a_real_scope(rs, pages, user_scope):  # noqa: F811
     bwrap = shutil.which("bwrap", path=managed.SYSTEM_PATH)
