@@ -1573,8 +1573,10 @@ def _team_preparation(case, kind, bound):
         team.write_text("# a fixture team file\n")
         with UpdateStore(case.installation) as store:
             record = updater._prepare_update_locked(store, target=later)
-            record["addition_scope"] = {"manifests": [str(team)]}
-            store.save(record)
+            # The store refuses to change a frozen scope, so the record is written as the store writes it.
+            record["addition_scope"] = {"manifests": {str(team): updater._digest(team.read_bytes())}}
+            updater._write(store.state / "update.json",
+                           json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
     if bound:
         with UpdateStore(case.installation) as store:
             case._job_support(store)

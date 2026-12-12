@@ -46,6 +46,10 @@ class NotContinuable(UpdateError):
     """
 
 
+class AdditionLapsed(UpdateError):
+    """A team start no longer matches the plan its card showed; nothing was started (any addition is cleared)."""
+
+
 #: The exit status of `host update continue --expected-request` for NotContinuable.
 NOT_CONTINUABLE_EXIT = 7
 #: How a job run ended, as `job_outcome` records it: it returned, it raised after
@@ -74,9 +78,14 @@ def _sync(path: Path) -> None:
         os.close(fd)
 
 
-def _write(path: Path, content: bytes) -> None:
-    fd, name = tempfile.mkstemp(prefix=".update-", dir=path.parent)
-    temporary = Path(name)
+def _write(path: Path, content: bytes, temporary: Path | None = None) -> None:
+    """Atomically: a temporary file beside `path`, synced, then renamed. A caller that must find one
+    left by a hard stop names it (`temporary`), and it is created only if it does not exist."""
+    if temporary is None:
+        fd, name = tempfile.mkstemp(prefix=".update-", dir=path.parent)
+        temporary = Path(name)
+    else:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
@@ -273,20 +282,36 @@ def verify_locked_dependencies(python: Path, lock: Path, wheels: Path | None = N
     run([python, "-I", "-B", "-m", "pip", "--isolated", "check"])
 
 
+def _exact_absolute(path):
+    """An absolute path written exactly as it is meant: no `..`, nothing normalized away, no control characters."""
+    return (Path(path).is_absolute() and ".." not in Path(path).parts and str(Path(path)) == path
+            and not any(ord(char) < 32 for char in path))
+
+
 def _initialization_scope(value):
     """One explicit first-install scope, readable without the mutable application."""
     if (type(value) is not dict or set(value) != {"directory", "manifests"}
             or not isinstance(value["directory"], str) or type(value["manifests"]) is not list
             or any(not isinstance(path, str) for path in value["manifests"])):
         raise UpdateError("initialization requires one native directory and exact authored manifests")
-    paths = [value["directory"], *value["manifests"]]
-    if any(not Path(path).is_absolute() or ".." in Path(path).parts or str(Path(path)) != path
-           or any(ord(char) < 32 for char in path) for path in paths):
+    if not all(map(_exact_absolute, [value["directory"], *value["manifests"]])):
         raise UpdateError("initialization paths must be exact absolute paths")
     if (len(set(value["manifests"])) != len(value["manifests"])
             or any(Path(path).name != "fleet.yaml" for path in value["manifests"])):
         raise UpdateError("initialization manifest paths are duplicated or not fleet.yaml")
     return {"directory": value["directory"], "manifests": sorted(value["manifests"])}
+
+
+def _addition_scope(value):
+    """One explicit addition: each new team file by exact absolute path, with the sha256 of the bytes approved."""
+    manifests = value.get("manifests") if type(value) is dict and set(value) == {"manifests"} else None
+    if (type(manifests) is not dict or not manifests
+            or any(not isinstance(path, str) or not isinstance(digest, str) or not _SHA.fullmatch(digest)
+                   for path, digest in manifests.items())):
+        raise UpdateError("an addition requires each new team file with the sha256 of its approved bytes")
+    if not all(_exact_absolute(path) and Path(path).name == "fleet.yaml" for path in manifests):
+        raise UpdateError("addition manifest paths must be exact absolute fleet.yaml paths")
+    return {"manifests": dict(sorted(manifests.items()))}
 
 
 def _check_initialization_intent(record, proposed):
@@ -424,6 +449,10 @@ def _validate(installation, record):
         initialization = record.get("initialization_scope")
         if initialization is not None and _initialization_scope(initialization) != initialization:
             raise ValueError()
+        addition = record.get("addition_scope")
+        if addition is not None and (_addition_scope(addition) != addition
+                                     or initialization is not None or conversion is not None):
+            raise ValueError()
         if ("initialize" in record and (type(record["initialize"]) is not bool
                 or record["initialize"] != (initialization is not None))):
             raise ValueError()
@@ -547,6 +576,7 @@ class UpdateStore:
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
             if (current.get("conversion_scope") != record.get("conversion_scope")
                     or current.get("initialization_scope") != record.get("initialization_scope")
+                    or current.get("addition_scope") != record.get("addition_scope")
                     or "initialize" in current and current["initialize"] != record.get("initialize")):
                 raise UpdateError("frozen initialization intent changed")
             for key in ("request_id", "before", "target"):
@@ -570,13 +600,14 @@ class UpdateStore:
         return self.finalize_prepare(config_fingerprint=config_fingerprint, scope=scope)
 
     def prepare_target(self, target_commit, *, request_id, lock_path="requirements-runtime.lock",
-                       initialization_scope=None, conversion_scope=None):
+                       initialization_scope=None, conversion_scope=None, addition_scope=None):
         """Freeze Git/dependency inputs before candidate environment and rendering."""
         self._assert_locked()
         current = self.load()
+        if sum(scope is not None for scope in (initialization_scope, conversion_scope, addition_scope)) > 1:
+            raise UpdateError("a first install, a sealed conversion and an addition are distinct scopes")
         conversion_scope = _conversion_scope(conversion_scope) if conversion_scope is not None else None
-        if conversion_scope is not None and initialization_scope is not None:
-            raise UpdateError("initialization and sealed conversion are distinct scopes")
+        addition_scope = _addition_scope(addition_scope) if addition_scope is not None else None
         initialization_scope = (_initialization_scope(initialization_scope)
                                 if initialization_scope is not None else None)
         if current is not None and initialization_scope is not None:
@@ -611,6 +642,8 @@ class UpdateStore:
             record["conversion_scope"] = conversion_scope
         if initialization_scope is not None:
             record["initialization_scope"] = initialization_scope
+        if addition_scope is not None:
+            record["addition_scope"] = addition_scope
         _validate(self.installation, record)
         self.work.mkdir(mode=0o700, parents=True, exist_ok=True)
         _write(self.work / "dependencies-before.lock", old_lock)
@@ -1455,20 +1488,24 @@ def cleanup_candidate(store):
     record = store.load()
     if record is None or record["phase"] != "done" or record.get("health_errors"):
         return record
-    candidate = record.get("candidate_source")
-    if candidate is None or record.get("candidate_cleaned"):
+    if record.get("candidate_source") is None or record.get("candidate_cleaned"):
         return record
+    _remove_candidate_checkout(store, record)
+    record["candidate_cleaned"] = True
+    store.save(record)
+    return record
+
+
+def _remove_candidate_checkout(store, record):
+    """Remove this operation's own clean registered checkout of its target, if it is still there."""
     source = _plain(store.work / ("candidate-" + record["request_id"]))
-    if candidate != str(source):
+    if record["candidate_source"] != str(source):
         raise UpdateError("candidate cleanup ownership differs; files retained")
     if source.exists():
         _candidate_revision(store, source)
         _git(store.installation, "worktree", "remove", str(source))
     # Absence covers an interrupted successful removal; never prune unrelated
     # worktrees or force removal of a dirty/unrecognized checkout.
-    record["candidate_cleaned"] = True
-    store.save(record)
-    return record
 
 
 
@@ -1667,12 +1704,105 @@ def _require_continuable(record, expected_request_id):
                              "dispatched; only its Launch dispatches it")
 
 
+def unfinalized_addition(record):
+    """An addition that stopped before its consent was frozen (``unconsented_candidate``): only an
+    approved team start finalizes one, so nothing consented to this one, dispatched it or acted on it."""
+    return record is not None and record.get("addition_scope") is not None and unconsented_candidate(record)
+
+
+def _addition_temporary(path, request_id):
+    """Where a team start writes a team file before renaming it into place: hidden, so no render reads it."""
+    return path.with_name(f".{path.name}.{request_id}")
+
+
+def set_aside_path(path, request_id):
+    """Where clearing keeps a team file whose bytes are not the ones its addition approved."""
+    return path.with_name(f"{path.name}.set-aside-{request_id}")
+
+
+def _retire_candidate_render(store, record):
+    """Retire the candidate render of a record nothing consented to, when it has one; returns the record."""
+    if (record.get("candidate_render") or record.get("render_retirement") is not None
+            or os.path.lexists(store.work / "render")):
+        _application_stage(store, "retire-render")
+        return store.load()
+    return record
+
+
+def _clear_team_file(path, digest, request_id):
+    """Remove a stopped addition's team file when its bytes are the approved ones. Other bytes (an
+    edit by hand after the stop) are never deleted: the file is renamed beside itself, so renders go
+    on, and where it was kept is returned."""
+    _addition_temporary(path, request_id).unlink(missing_ok=True)
+    aside = None
+    if not path.is_symlink() and path.is_file() and _digest(path.read_bytes()) == digest:
+        path.unlink()
+    elif os.path.lexists(path):
+        aside = set_aside_path(path, request_id)
+        os.rename(path, aside)
+    if path.parent.is_dir():
+        _sync(path.parent)
+    try:
+        path.parent.rmdir()  # only when nothing else is in it
+        _sync(path.parent.parent)
+    except OSError:
+        pass
+    return aside
+
+
+def clear_unfinalized_addition(store):
+    """Under the held lock, clear an addition that stopped before its consent was frozen; returns the
+    record that stands (None once one is cleared).
+
+    A team file that no committed configuration lists fails every render, so each entry that prepares
+    an update runs this first. Each step is safe to run again and the record goes last, so an
+    interrupted clearing finishes at the next entry. A finalized addition is never cleared: like a
+    prepared first team, only its team start dispatches it, by its request id.
+    """
+    store._assert_locked()
+    record = store.load()
+    if not unfinalized_addition(record):
+        return record
+    record = _retire_candidate_render(store, record)
+    if record.get("candidate_source") is not None:
+        _remove_candidate_checkout(store, record)
+    kept = []
+    for name, digest in record["addition_scope"]["manifests"].items():
+        aside = _clear_team_file(Path(name), digest, record["request_id"])
+        if aside is not None:
+            kept.append(str(aside))
+    (store.state / "update.json").unlink()
+    _sync(store.state)
+    if kept:
+        print("update: a changed team file was kept at " + ", ".join(kept), file=sys.stderr)
+    return None
+
+
+def _clear_quietly(store):
+    """Clearing after a refused or interrupted start; anything it cannot finish, the next entry finishes."""
+    try:
+        clear_unfinalized_addition(store)
+    except Exception:
+        pass
+
+
+def _authorize_operator(store, **options):
+    """The current application's operator gate and committed placement, with the runtime lock held."""
+    stable = runpy.run_path(str(store.installation.cli), run_name="_update_operator_admission")
+    runtime = stable["_runtime_lock"](store.installation)
+    try:
+        stable["_check_maintenance"](store.installation)
+        return _application_stage(store, "authorize", **options)
+    finally:
+        os.close(runtime)
+
+
 def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None, from_prepared_remote=False, convert_sealed=False):
     """Use the held update lock for canonical preparation; never dispatch native work."""
     store._assert_locked()
     installation = store.installation
     proposed = _initialization_scope(initialization) if initialization is not None else None
-    record = store.load()
+    record = clear_unfinalized_addition(store)
     _require_expected_request(record, expected_request_id)
     pending = record is not None and (record["phase"] != "done" or record.get("health_errors"))
     if record is not None and proposed is not None:
@@ -1707,15 +1837,12 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     else:
         # The current application owns operator authorization and committed
         # placement. No candidate/dependency/native effect precedes this.
-        stable = runpy.run_path(str(installation.cli), run_name="_update_operator_admission")
-        runtime = stable["_runtime_lock"](installation)
-        try:
-            stable["_check_maintenance"](installation)
-            authorized = (_application_stage(store, "authorize", initialization=initial_scope)
-                          if initial_scope is not None else (_application_stage(store, "authorize", convert_sealed=True)
-                          if conversion else _application_stage(store, "authorize")))
-        finally:
-            os.close(runtime)
+        options = {}
+        if initial_scope is not None:
+            options["initialization"] = initial_scope
+        elif conversion:
+            options["convert_sealed"] = True
+        authorized = _authorize_operator(store, **options)
         if not pending:
             if from_prepared_remote:
                 target = _fetch_prepared_target(installation, target)
@@ -1729,13 +1856,10 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             store.prepare_target(target, request_id=str(uuid.uuid4()), **intent)
         record = store.load()
         if record["phase"] == "prepare":
-            if unconsented_candidate(record) and (record.get("candidate_render")
-                                                  or record.get("render_retirement") is not None
-                                                  or os.path.lexists(store.work / "render")):
+            if unconsented_candidate(record):
                 # Never replay a render nothing consented to: retire it, then render
                 # again from this computer's current inputs, same frozen target.
-                _application_stage(store, "retire-render")
-                record = store.load()
+                record = _retire_candidate_render(store, record)
             if not record.get("candidate_render"):
                 prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
             prepare_application_operation(store, install_directory=Path(authorized["directory"]),
@@ -1762,6 +1886,93 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
         if dispatch is None:
             return {"update": store.load(), "job": observed}
     return _run_dispatched(installation, dispatch, dispatched_request_id)
+
+
+def _check_addition(store, inputs):
+    """The unfinalized render against the plan: the installed revision, exactly the approved team
+    files, and each input the plan read. Any difference raises AdditionLapsed."""
+    from .config_plan import read_rendered
+    record = store.load()
+    rendered = read_rendered(store.root, record["candidate_render"])
+    frozen = {item["fleet"]["path"]: item["fleet"]["sha256"]
+              for item in rendered.effects.get("fleet_sources", {}).values()}
+    if rendered.revision != record["target"] or frozen != record["addition_scope"]["manifests"]:
+        raise AdditionLapsed("the team's render differs from its plan; nothing was started")
+    for path, digest in inputs.items():
+        node = rendered.inputs.get(str(path), {}).get("state", {}).get("node", {})
+        while node.get("kind") == "symlink":
+            node = node.get("content", {})
+        seen = {"file": node.get("sha256"), "absent": "absent"}.get(node.get("kind"))
+        if seen != (digest or "absent"):
+            raise AdditionLapsed("a setting the plan read has changed; nothing was started")
+
+
+def start_addition(installation, *, files, previous_config, inputs, recorded=None):
+    """Add the first team to a computer started with no team, record first, checked against its plan.
+
+    ``files`` maps each new team's exact absolute ``fleet.yaml`` path to the exact bytes the person
+    approved; ``previous_config`` is the committed configuration's fingerprint the plan was made on;
+    ``inputs`` maps other files the plan read (the settings file) to their sha256, None for absent.
+    The plan binds these inputs, not a render: a render needs the team file in place, and two
+    renders of the same inputs differ by the time each composes.
+
+    The record exists before any team file, and ``recorded(record)`` lets the caller keep its own
+    record of the start keyed on its request id. A difference from the plan, or any stop before the
+    prepare stage finalizes, leaves an unfinalized addition, which is cleared at once or by the next
+    entry that prepares an update. A finalized one is dispatched by its team start, by its request id
+    (``apply_or_continue(expected_request_id=...)``, as a Launch dispatches a prepared first team).
+    Returns ``{"update", "job"}``.
+    """
+    from .active_config import read_current_config
+    files = {str(_plain(Path(path))): content for path, content in files.items()}
+    if any(type(content) is not bytes or not content for content in files.values()):
+        raise UpdateError("an addition requires the exact bytes of each team file")
+    scope = _addition_scope({"manifests": {path: _digest(content) for path, content in files.items()}})
+    with UpdateStore(installation) as store:
+        record = clear_unfinalized_addition(store)
+        if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+            raise UpdateError("an addition requires no pending update operation; continue that one first")
+        current = read_current_config(store.root, installation=installation)
+        if current["fleets"]:
+            raise UpdateError("an addition adds the first team to a computer started with no team")
+        if current["fingerprint"] != previous_config:
+            # The committed configuration changes only under this lock: nothing is written.
+            raise AdditionLapsed("this computer's configuration changed since the plan; nothing was started")
+        if any(os.path.lexists(path) for path in files):
+            raise UpdateError("a team file the addition would write already exists; nothing was changed")
+        authorized = _authorize_operator(store)
+        if record is not None:
+            _application_stage(store, "retire-render")
+        store.prepare_target(_head(installation), request_id=str(uuid.uuid4()), addition_scope=scope)
+        try:
+            record = store.load()
+            if recorded is not None:
+                recorded(record)
+            for path, content in files.items():
+                _write_team_file(Path(path), content, record["request_id"])
+            prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
+            _check_addition(store, inputs)
+        except BaseException:
+            _clear_quietly(store)
+            raise
+        prepare_application_operation(store, install_directory=Path(authorized["directory"]),
+                                      interpreter=Path(authorized["interpreter"]))
+        record = store.load()
+        if record["phase"] != "quiesce" or not record.get("finalized", True):
+            raise UpdateError("the addition did not finalize; its team start continues it by its request id")
+        observed, dispatch = _dispatch_locked(store, record)
+        if dispatch is None:
+            return {"update": store.load(), "job": observed}
+    return _run_dispatched(installation, dispatch, record["request_id"])
+
+
+def _write_team_file(path, content, request_id):
+    """One team file, atomically, through a hidden temporary file that clearing can find after a stop."""
+    for directory in (path.parent.parent, path.parent):
+        if directory.is_symlink() or os.path.lexists(directory) and not directory.is_dir():
+            raise UpdateError("a team file's directory is redirected; nothing was started")
+        directory.mkdir(exist_ok=True)
+    _write(path, content, _addition_temporary(path, request_id))
 
 
 def _dispatch_locked(store, record):

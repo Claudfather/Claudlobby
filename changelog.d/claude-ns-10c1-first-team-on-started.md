@@ -1,0 +1,7 @@
+### Added — the updater can add a first team to a computer started with no team
+
+`git_update.start_addition` adds new team files to a computer started with no team, as one update operation marked `addition_scope`. It checks the committed configuration against the person's plan before writing anything, writes the operation's record before any team file, writes each file atomically, renders without finalizing, and checks the render against the plan's other inputs: the installed revision, each team file's exact bytes and the settings file. Only then does it finalize and dispatch. The new team's identities are scanned at publication, as a first install's are.
+
+A team start that stops part way never blocks a later update. The next `host update apply` or `continue`, start or team start first clears an addition that stopped before finalizing. Clearing retires its render, removes each team file whose bytes are the ones approved, and drops the record. A team file whose bytes differ is never deleted: it is kept beside itself as `fleet.yaml.set-aside-<request id>`, and the updater names where. Like a prepared first team, a finalized addition is dispatched only by its team start, by its request id; `host update continue --expected-request` and `host update apply` refuse one that was never dispatched. The addition's scope now names each file with its sha256.
+
+Nothing calls `start_addition` yet. The workspace's team start uses it in a later change.

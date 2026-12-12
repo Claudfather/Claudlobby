@@ -227,10 +227,17 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     baseline = conversion_baseline(store, adapter.package) if existing is not None and existing.get('conversion_scope') else None
     if baseline is not None and initialize:
         raise UpdateError('sealed conversion cannot initialize existing storage')
-    if initialize:
-        # A computer may be started with no team: an empty roster has nothing to scan.
-        _fresh_root(store)
-        current = None
+    addition = existing is not None and existing.get("addition_scope") is not None
+    if initialize or addition:
+        # A first install, or the first team on a computer started with no team: no identities exist
+        # yet. They are scanned at publication (_initialize_identities); an empty roster has none.
+        if initialize:
+            _fresh_root(store)
+            current = None
+        else:
+            current = read_current_config(store.root, installation=store.installation)
+            if current["fleets"] or current["identities"] is not None:
+                raise UpdateError("an addition adds the first team to a computer started with no team")
         preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
                                 for fleet in rendered.fleets)
         identities = None
@@ -556,6 +563,12 @@ def publish_operation(store):
         # bind existing first-owner preparation before any registry/native writer.
         from .plane.owner_source import complete_first_fleet_source
         complete_first_fleet_source(store.root)
+        _initialize_identities(store, rendered)
+        record = store.load()
+    elif record.get("addition_scope") is not None:
+        # The started computer's database exists: only the new team's identities are scanned.
+        record.setdefault("initialization", {})
+        store.save(record)
         _initialize_identities(store, rendered)
         record = store.load()
     interpreter = Path(record["host_interpreter"])

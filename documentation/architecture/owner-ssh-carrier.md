@@ -487,7 +487,12 @@ A team preparation is told by two keys of the update record: an
 `initialization_scope` whose `manifests` list is not empty (a first team) and
 `addition_scope` (an addition). `addition_scope` is part of this contract: the
 phase that writes additions must use that key, or an undispatched addition
-would read as an ordinary update and could be continued or applied.
+would read as an ordinary update and could be continued or applied. Its value
+is `{"manifests": {<absolute fleet.yaml path>: <sha256 of the approved bytes>}}`;
+the script reads only whether the key is present. An addition that stopped
+before it was finalized is never dispatched: until the next `update` (or team
+start) clears it, `update-continue` refuses it like any undispatched team
+preparation.
 "Dispatched" means the record has `job_dispatch`.
 
 What `update` installs is decided by its caller. The updater installs any
