@@ -184,6 +184,24 @@ def resolve_task_provenance(ctx: TaskOperationContext, alias: str | None,
     return next(actor for actor in ctx.bots.values() if actor.alias == canonical)
 
 
+def is_generated_caller() -> bool:
+    """Fleet defaults alone do not identify a bot or a timer."""
+    return any(key in os.environ for key in (
+        "BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"))
+
+
+def directory_context(*, root, fleet, package=None, resolver=None) -> Context:
+    """Constrain a scoped inventory request to its validated origin."""
+    if (("BOT_SERVICE" in os.environ and not {"BOT_ID", "BOT_NAME"}.intersection(os.environ))
+            or ("CLAUDLOBBY_TIMER_CONTEXT" in os.environ and "FLEET_ROOT" not in os.environ)):
+        raise OperationContextError("incomplete generated caller")
+    destination, origin = _selected_task_contexts(root=root, fleet=fleet, package=package, _resolver=resolver)
+    if origin is not None and (destination.paths.root != origin.paths.root
+                               or destination.fleet.name != origin.fleet.name):
+        raise OperationContextError("inventory cannot leave the caller fleet")
+    return destination
+
+
 def _selected_task_contexts(*, root: Path | None, fleet: str | None,
                             package: PackageResources | None,
                             _resolver=None) -> tuple[Context, Context | None]:
