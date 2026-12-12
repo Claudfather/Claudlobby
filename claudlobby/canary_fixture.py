@@ -104,7 +104,9 @@ def _render(paths, prefix, base):
         # A user manager can supply its own HOME and TMPDIR. Pin both at
         # render time, before the launcher's very first read of an env tier.
         spec = replace(spec, environment={**spec.environment, "HOME": str(base / "home"),
-                                           "TMPDIR": str(base / "tmp")})
+                                           "TMPDIR": str(base / "tmp"),
+                                           "PLANE_SOCKET": str(paths.root / "state/plane/ingest.sock"),
+                                           "PLANE_EMIT_DISABLED": "0"})
         files = composer.render_bot_files(bot, fleet, paths)
         files[spec.label + ".service"] = composer.RenderedFile(render_systemd_unit(
             spec, boot_delay_s=composer.bot_boot_delay_s(bot, fleet, paths)))

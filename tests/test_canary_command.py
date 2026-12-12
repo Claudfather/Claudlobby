@@ -139,3 +139,127 @@ def test_initial_marker_failure_removes_only_the_new_empty_directory(private, mo
     with pytest.raises(OSError, match="disk full"):
         canary.up()
     assert not private.base.exists()
+
+
+def test_absent_definition_still_requires_session_drain(private, monkeypatch):
+    from claudlobby import active_config
+
+    private.mark("b" * 64)
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    (state / "config.json").write_text("{}")
+    native = canary.Native("Linux", "", private.base, (private.base,))
+    (state / "runtime-use.lock").touch()
+    units = [dict(platform="Linux", source=str(path), sha256="c" * 64)
+             for _, path, _, _ in native.files(private)]
+    snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
+    monkeypatch.setattr(canary, "assert_native_absent", lambda *a, **kw: None)
+
+    class Draining:
+        def call(self, verb, *args, **kwargs):
+            assert verb == "svc_activation_quiet"
+            return subprocess.CompletedProcess([], 1, "", "still exiting")
+
+    with pytest.raises(RuntimeError, match="quiescence|svc_activation_quiet"):
+        canary._teardown(private, Draining())
+    assert private.marker.exists()
+
+
+@pytest.mark.parametrize("manager,state,refusal", [
+    ("Darwin", "unchanged unloaded inactive", None),
+    ("Darwin", "unchanged loaded inactive", None),
+    ("Linux", "enabled loaded failed", None),
+    ("Linux", "disabled loaded inactive", None),
+    ("Darwin", "unchanged unloaded inactive", "held"),
+    ("Darwin", "unchanged loaded inactive", "changed"),
+    ("Linux", "enabled loaded failed", "unproved"),
+    ("Linux", "unknown", "unknown"),
+])
+def test_interrupted_recorder_enrollment(private, manager, state, refusal):
+    import fcntl
+    from claudlobby.plane.daemon import lock_path
+
+    native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
+    _, file, target, endpoint = tuple(native.files(private))[-1]
+    source = private.install.data_root / "runtime/_host/timers" / file.name
+    source.parent.mkdir(parents=True)
+    endpoint.parent.mkdir(parents=True)
+    source.write_text("expected")
+    file.write_text("expected")
+    calls = []
+
+    class Manager:
+        def read(self, verb, *args):
+            calls.append(verb)
+            if verb == "svc_inventory_state":
+                return state
+            if verb == "svc_job_stop_exact":
+                assert args == (source, file, target, "0")
+                return "effect-attempted\nstopped\n"
+            assert verb == "svc_job_reload"
+            return "reloaded\n"
+
+        def call(self, verb, *args, **kwargs):
+            assert verb == "svc_activation_quiet"
+            if refusal == "changed":
+                file.write_text("replaced")
+            return subprocess.CompletedProcess([], int(refusal == "unproved"), "inactive\tno-cgroup-witness", "")
+
+    with lock_path(endpoint).open("x") as lease:
+        os.chmod(lease.name, 0o600)
+        if refusal == "held":
+            fcntl.flock(lease, fcntl.LOCK_EX)
+        if refusal:
+            with pytest.raises((RuntimeError, BlockingIOError)):
+                canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+            assert file.is_file() and "svc_job_stop_exact" not in calls
+        else:
+            canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+            assert not file.exists()
+            assert calls.count("svc_job_stop_exact") == int("unloaded" not in state)
+            assert calls.count("svc_job_reload") == int(manager == "Linux")
+
+
+def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, monkeypatch):
+    import socket
+    from pathlib import Path
+
+    base = scratch_plane_env.socket_dir().resolve()
+    monkeypatch.setattr(canary.Canary, "base", property(lambda self: base))
+    fixture = canary.Canary(secrets.token_hex(10))
+    resources = canary.get_resources()
+    (base / "tmp").mkdir()
+    (base / "home").mkdir()
+    foreign = base / "other.sock"
+    with socket.socket(socket.AF_UNIX) as sentinel, canary._isolated(fixture):
+        sentinel.bind(str(foreign))
+        sentinel.listen()
+        sentinel.setblocking(False)
+        config = base / "home/.config/claudlobby"
+        config.mkdir(parents=True)
+        (config / "system.yaml").write_text(f"host:\n  unit_prefix: {fixture.prefix}\n")
+        directory = base / "home/Library/LaunchAgents"
+        directory.mkdir(parents=True)
+        native = canary.Native("Darwin", f"gui/{os.getuid()}", directory, (directory,))
+        snapshot = canary.prepare(base, fixture.prefix, resources, native.placement())
+        bots = [unit for unit in snapshot["units"] if unit["scope"] == "bot"]
+        assert len(bots) == 4
+        manager = {"PLANE_SOCKET": str(foreign), "PLANE_EMIT_DISABLED": "1"}
+        for unit in bots:
+            env = {**manager, **unit["environment"]}
+            assert env["PLANE_EMIT_DISABLED"] == "0"
+            assert env["PLANE_SOCKET"] == fixture.describe()["socket"]
+            assert Path(env["HOME"]) == base / "home"
+            # Replay the provider's real submit hooks with manager defaults.
+            cwd = Path(unit["working_directory"])
+            settings = json.loads((cwd / ".claude/settings.local.json").read_text())
+            payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",
+                                      cwd=str(cwd), prompt="fixture input"))
+            for group in settings["hooks"]["UserPromptSubmit"]:
+                for hook in group["hooks"]:
+                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
+                                   env=env, cwd=cwd, text=True, timeout=15, check=True)
+        with pytest.raises(BlockingIOError):
+            sentinel.accept()

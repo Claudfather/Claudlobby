@@ -5,7 +5,7 @@ caller-supplied directory or recorded teardown command is ever executed.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -21,10 +21,10 @@ import tempfile
 import time
 
 from .canary_fixture import BOTS, FLEET, prepare
-from .installation import Installation
+from .installation import Installation, native_start_fence
 from .resources import get_resources
 from .supervision_inventory import Adapter, _catalog
-from .supervision_runtime import assert_native_absent, assert_private_endpoint_quiet
+from .supervision_runtime import assert_native_absent, assert_quiescent
 
 
 class CanaryError(RuntimeError):
@@ -193,9 +193,12 @@ class Native:
             assert_native_absent(adapter, manager=self.manager, domain=self.domain, target=target,
                                  installed_file=path, search_directories=self.search,
                                  socket_path=endpoint if before else None)
-            if not before and assert_private_endpoint_quiet(endpoint, target=target) == "refused":
-                # tmux can leave its socket inode behind after a confirmed stop.
-                endpoint.unlink()
+            if not before:
+                # A prior stop may have removed the file before cgroup drain.
+                proof = assert_quiescent(adapter, installed_file=path, target=target,
+                                         socket_path=endpoint, settle_s=10)
+                if proof.details["socket_state"] == "refused":
+                    endpoint.unlink()
 
 
 def _start(canary, adapter, native):
@@ -223,14 +226,58 @@ def _start(canary, adapter, native):
     return starts
 
 
+def _stop_recorder(canary, adapter, native, file, target, endpoint):
+    """Finish a partial install only when the exact recorder is provably idle."""
+    from .job_operations import _check_node, _owner_lock_node, _pin_node
+    from .plane.daemon import lock_path
+
+    state = adapter.read("svc_inventory_state", file, target).strip()
+    if state.endswith(" loaded active"):
+        canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
+        return
+    unloaded = native.manager == "Darwin" and state == "unchanged unloaded inactive"
+    if not unloaded and not state.endswith((" loaded inactive", " loaded failed")):
+        raise CanaryError("recorder native state is unknown")
+    source = canary.install.data_root / "runtime/_host/timers" / file.name
+    with ExitStack() as pins:
+        saved = _pin_node(file, pins)
+        original = _pin_node(source, pins)
+        if original[1].content != saved[1].content:
+            raise CanaryError("recorder definition differs from publication")
+        # Hold the same lock as the daemon through native stop and removal.
+        lock = lock_path(endpoint)
+        if lock.parent.resolve() != lock.parent:
+            raise CanaryError("recorder lease directory is redirected")
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        pins.callback(os.close, fd)
+        info = os.fstat(fd)
+        identity = (info.st_dev, info.st_ino)
+        _owner_lock_node(lock, fd, identity)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert_quiescent(adapter, installed_file=file, target=target, socket_path=endpoint)
+        _check_node(file, saved)
+        _check_node(source, original)
+        if unloaded:
+            if adapter.read("svc_inventory_state", file, target).strip() != state:
+                raise CanaryError("recorder changed during rollback")
+        elif adapter.read("svc_job_stop_exact", source, file, target, "0") != "effect-attempted\nstopped\n":
+            raise CanaryError("recorder stop is unconfirmed")
+        assert_quiescent(adapter, installed_file=file, target=target, socket_path=endpoint)
+        _owner_lock_node(lock, fd, identity)
+        _check_node(file, saved)
+        file.unlink()
+        if native.manager == "Linux" and adapter.read("svc_job_reload") != "reloaded\n":
+            raise CanaryError("recorder reload is unconfirmed")
+
+
 def _teardown(canary, adapter):
     from .active_config import _snapshot_path, read_current_config
 
     publication = canary.check()
     snapshot = _snapshot_path(canary.install.data_root)
-    if publication is None and (snapshot.exists() or snapshot.is_symlink()):
+    if publication is None and snapshot.exists():
         raise CanaryError("published fixture has no matching canary fingerprint")
-    if publication is not None and not snapshot.exists() and not snapshot.is_symlink():
+    if publication is not None and not snapshot.exists():
         # Interrupted after recording intent but before the atomic publication.
         # Without a snapshot, never stop or unlink anything in the native domain.
         Native.observe(adapter).absent(canary, adapter, before=True)
@@ -251,14 +298,20 @@ def _teardown(canary, adapter):
                     not file.is_file() or file.stat().st_uid != os.getuid()
                     or hashlib.sha256(file.read_bytes()).hexdigest() != hashes[file.name])):
                 raise CanaryError("canary definition changed, refusing teardown")
-        for bot, file, _, _ in files:
+        for bot, file, target, endpoint in files:
             if not file.exists() and not file.is_symlink():
                 continue
             if bot:
                 canary.command("--fleet", FLEET, "bot", "stop", bot)
             else:
-                canary.command("host", "supervision", "stop", "--host-job", "plane-daemon")
-        native.absent(canary, adapter)
+                _stop_recorder(canary, adapter, native, file, target, endpoint)
+        # A direct private-CLI start takes a shared runtime lock. Exclude
+        # starts across the final observations and removal, including retries.
+        with native_start_fence(canary.install):
+            native.absent(canary, adapter)
+            canary.check()
+            shutil.rmtree(canary.base)
+        return
     canary.check()
     shutil.rmtree(canary.base)
 
