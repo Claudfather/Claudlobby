@@ -25,16 +25,23 @@ def instrument(monkeypatch):
 def test_operator_refuses_generated_roles(instrument, monkeypatch, tmp_path, carrier, value):
     monkeypatch.setenv(carrier, value)
     with pytest.raises(ValueError, match="operator shell required"):
-        instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64, "c" * 64)
+        instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64, "c" * 64, "d" * 64)
 
 
-def test_operator_refuses_unavailable_native_ancestry(instrument, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("code", "reason"), [(1, "operator ancestry"), (5, "both running providers"), (None, "timed out verifying")])
+def test_operator_reports_native_probe_refusal(instrument, monkeypatch, tmp_path, code, reason):
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT",
                  "CLAUDLOBBY_TIMER_CONTEXT", "CLAUDLOBBY_NATIVE_ADMITTED"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(instrument.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=1))
-    with pytest.raises(ValueError, match="operator ancestry"):
-        instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64, "c" * 64)
+    def refused(argv, **kwargs):
+        assert argv[-1] == "d" * 64
+        if code is None:
+            raise instrument.subprocess.TimeoutExpired(argv, timeout=90)
+        return SimpleNamespace(returncode=code)
+
+    monkeypatch.setattr(instrument.subprocess, "run", refused)
+    with pytest.raises(ValueError, match=reason):
+        instrument.operator_processes(tmp_path, tmp_path, "a" * 40, "b" * 64, "c" * 64, "d" * 64)
 
 
 def test_manager_commands_read_back_from_real_plane(instrument, current_runtime, monkeypatch, capsys):  # noqa: F811
@@ -142,3 +149,47 @@ def test_legacy_account_registry_requires_exact_spelling(instrument, tmp_path):
             instrument.check_dedicated_account(bot, account, {})
     else:
         instrument.check_dedicated_account(bot, account, {})
+
+
+@pytest.mark.parametrize("changed", ["manager", "worker", "generation", "unreadable", "pending", "old-receipt", "old-start", None])
+def test_supervised_provider_identity(instrument, monkeypatch, tmp_path, changed):
+    from claudlobby import native_session, supervision_inventory
+
+    pids = {"manager": 21, "worker": 22}
+    readings = []
+
+    def receipt(directory):
+        return {"pending": changed == "pending", "process": "0:21" if changed == "old-receipt" else f"1:{pids[directory.name]}",
+                "provider_start": "Linux:0" if changed == "old-start" else "Linux:1", "tmpdir": str(tmp_path)}
+
+    def observe(adapter, directory, label, tmpdir, *, process_start):
+        name = directory.name
+        assert process_start and label == "org.example.claudlobby-canary." + name
+        start = "Linux:2" if changed == "generation" and name == "worker" and pids[name] in readings else "Linux:1"
+        return {"process": f"1:{pids[name]}", "process_start": start}
+
+    def image(pid):
+        readings.append(pid)
+        if changed == "unreadable":
+            raise OSError()
+        return "a" * 64 if pids.get(changed) != pid else "b" * 64
+
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda package: object())
+    monkeypatch.setattr(native_session, "read", receipt)
+    monkeypatch.setattr(native_session, "observe", observe)
+    monkeypatch.setattr(instrument, "provider_sha256", image)
+    if changed is None:
+        sessions = instrument.supervised_providers(None, tmp_path, "a" * 64)
+        assert readings == [21, 22]
+        assert {name: row["provider_sha256"] for name, row in sessions.items()} == dict.fromkeys(pids, "a" * 64)
+    elif changed == "generation":
+        with pytest.raises(ValueError, match="generation changed"):
+            instrument.supervised_providers(None, tmp_path, "a" * 64)
+    elif changed in ("pending", "old-receipt", "old-start"):
+        with pytest.raises(ValueError, match="native process changed"):
+            instrument.supervised_providers(None, tmp_path, "a" * 64)
+        assert not readings
+    else:
+        reason = "cannot measure" if changed == "unreadable" else changed + " provider differs"
+        with pytest.raises(instrument.ProviderImageError, match=reason):
+            instrument.supervised_providers(None, tmp_path, "a" * 64)

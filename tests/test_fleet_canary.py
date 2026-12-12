@@ -11,6 +11,7 @@ import pytest
 from claudlobby.config_install import _materialize, review_nodes
 from claudlobby.config_staging import render_git_configuration
 from claudlobby.paths import Paths
+from tests.conftest import constructed_env
 from tests.package_fixtures import git_package
 
 
@@ -305,7 +306,7 @@ def test_assignment_checks_the_independently_staged_profile(tmp_path):
     snippet = deployed / "library/expertise/canary.md"
     snippet.write_bytes(snippet.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="differs from the staged profile"):
-        current(install, root, "a" * 40, "b" * 64, {}, approved["sha256"])
+        current(install, root, "a" * 40, "b" * 64, {}, approved["sha256"], "9" * 64)
     shutil.copy2(stage / "library/expertise/canary.md", snippet)
     tool = deployed / "backend.py"
     tool.chmod(tool.stat().st_mode ^ stat.S_IXUSR)
@@ -402,10 +403,12 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     args = SimpleNamespace(installation=tmp_path / "install", root=tmp_path / "data", revision="a" * 40,
                            fingerprint="b" * 64, challenge="c" * 32, backend_state=tmp_path / "observer",
                            assignment="asg_" + "d" * 32, trial=trial, approved_trial_sha256="incorrect")
-    sessions = {"manager": {"process": "1:42"}, "worker": {"process": "2:56"}}
+    sessions = {name: {"process": proc, "provider_sha256": "9" * 64}
+                for name, proc in (("manager", "1:42"), ("worker", "2:56"))}
     observer = {"owner": 42, "endpoint": "test-endpoint"}
     args.inventory_sha256 = "f" * 64
     args.profile_sha256 = "e" * 64
+    args.provider_sha256 = "9" * 64
     args.publication = {"request_id": "original", "render_fingerprint": "1" * 64}
     trial.write_text(json.dumps(assignment.binding(sessions, args, observer)))
     with pytest.raises(ValueError, match="retained trial differs"):
@@ -416,8 +419,9 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
     with pytest.raises(ValueError, match="changed candidate"):
         assignment.observe(None, None, sessions, args)
     args.profile_sha256 = "e" * 64
-    with pytest.raises(ValueError, match="changed candidate"):
-        assignment.observe(None, None, sessions | {"worker": {"process": "3:56"}}, args)
+    for change in ({"process": "3:56"}, {"provider_sha256": "8" * 64}):
+        with pytest.raises(ValueError, match="changed candidate"):
+            assignment.observe(None, None, sessions | {"worker": sessions["worker"] | change}, args)
     monkeypatch.setattr(assignment, "observer_binding", lambda *a, **kw: {"owner": 44, "endpoint": "other"})
     with pytest.raises(ValueError, match="changed candidate"):
         assignment.observe(None, None, sessions, args)
@@ -454,10 +458,11 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
         "task_id": "wi_canary", "backend_effects": 5})
     monkeypatch.setattr(sys, "argv", ["assignment.py", "observe", "--root", "/data", "--installation", "/install",
                                      "--revision", "a" * 40, "--fingerprint", "b" * 64,
-                                     "--profile-sha256", "e" * 64, "--challenge", "c" * 32])
+                                     "--profile-sha256", "e" * 64, "--provider-sha256", "9" * 64, "--challenge", "c" * 32])
     assert assignment.main() == 1
     observed = json.loads(capsys.readouterr().out)
     assert observed["authored_profile_sha256"] == "e" * 64 and len(observed["inventory_sha256"]) == 64
+    assert observed["provider_sha256"] == "9" * 64
     assert observed["render_fingerprint"] == publication["render_fingerprint"]
     assert len(observed["update_request_sha256"]) == 64 and "original" not in json.dumps(observed)
     assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
@@ -827,3 +832,70 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
         with pytest.raises(ValueError, match=bot + " transcript differs"):
             witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", proof, profiles)
         proof["sessions"][bot]["session_id"] = bot + "-session"
+
+
+def test_provider_image_reads_bytes_of_the_running_process(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from installed import digest
+    import provider_image
+
+    if sys.platform == "linux":
+        # A shell builtin keeps this process alive on its private stdin. Set
+        # argv[0] to sh even on systems where several applets share one binary.
+        original = Path(shutil.copy("/bin/sh", tmp_path / "sh"))
+        replacement = tmp_path / "replacement"
+        replacement.write_text("#!/bin/sh\nexit 0\n")
+        replacement.chmod(0o755)
+        argv = ["sh", "-c", "read -r line"]
+    else:
+        # Launch the macOS system executable in place to retain its signature.
+        original, replacement = Path("/bin/sleep"), Path("/bin/echo")
+        argv = ["sleep", "60"]
+    before = digest(original)
+    assert digest(replacement) != before
+    link = tmp_path / "selected"
+    link.symlink_to(original)
+    with subprocess.Popen(
+        argv, executable=link, stdin=subprocess.PIPE, env=constructed_env(),
+    ) as child:
+        try:
+            assert provider_image.provider_sha256(child.pid) == before
+            # Changing the launcher must never make the original process
+            # witness the replacement.
+            swapped = tmp_path / "next"
+            swapped.symlink_to(replacement)
+            os.replace(swapped, link)
+            assert provider_image.provider_sha256(child.pid) == before
+            if sys.platform == "linux":
+                os.replace(replacement, original)
+                assert provider_image.provider_sha256(child.pid) == before
+            else:
+                # Stand in for a replaced file: the pathname resolves to bytes
+                # which the live process does not map.
+                monkeypatch.setattr(provider_image, "darwin_image", lambda pid: replacement)
+                with pytest.raises(ValueError, match="differs from its mapped file"):
+                    provider_image.provider_sha256(child.pid)
+                # Even when the text-file observation agrees with that path,
+                # the kernel still identifies the running program as sleep.
+                info = replacement.stat()
+                record = f"p{child.pid}\0\nftxt\0D{info.st_dev:#x}\0i{info.st_ino}\0n{replacement}\0\n".encode()
+                monkeypatch.setattr(subprocess, "check_output", lambda *args, **kw: record)
+                with pytest.raises(ValueError, match="differs from its mapped file"):
+                    provider_image.provider_sha256(child.pid)
+        finally:
+            child.terminate()
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_secondary_text_mapping_cannot_identify_main_executable(monkeypatch, duplicate):
+    from types import SimpleNamespace
+
+    import provider_image
+
+    records = [b"p42", b"ftxt\0D0x1\0i20\0n/main",
+               b"ftxt\0D0x1\0i30\0n" + (b"/main" if duplicate else b"/secondary"), b""]
+    monkeypatch.setattr(provider_image.subprocess, "check_output", lambda *args, **kw: b"\0\n".join(records))
+    assert not provider_image.mapped_on_darwin(42, Path("/main"), SimpleNamespace(st_dev=1, st_ino=30))
