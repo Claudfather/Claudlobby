@@ -1,3 +1,7 @@
 ### Added — the workspace page starts a computer's first team from its Bots part
 
 On the workspace page, a started computer with no team now shows its starter team in the Bots part, then one Link Claude button, then (once Claude is linked) a one-paragraph goal and Start team. Start team only asks the page to run the team start, with the goal; the computer's own card decides. The goal follows the computer's rule (one paragraph of 1 to 2000 characters), offers a one-paragraph fix, and is kept as a draft in this browser until the computer reports the start, so a reload never loses it. The Bots part then says where the start stands, in words: getting ready, starting (with a line after 15 minutes), running without its goal (with Send the goal), needing help (with details to copy), or running. Buttons are 44px, and on a phone Start team is brought above the on-screen keyboard. A computer whose software has no team start, and the setup page, are unchanged.
+
+### Fixed — Link Claude comes back once a link approval's whole allowance has passed
+
+The parts read dropped a link approval's sign-in only when it lapsed unused. Once an attempt had begun, a sign-in that ended after the approval's whole allowance still read as resumable, so the view offered a check the computer could only refuse. With no attempt running, an approval past its allowance now leaves the parts read, and the view offers Link Claude again.

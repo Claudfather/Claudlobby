@@ -911,7 +911,8 @@ class SetupEngine:
         """The parts read's ``provider.signin``: the link approval's sign-in, which a view resumes from alone.
 
         None with no link approval, one that lapsed unused (no attempt has its generation and its
-        ``unused_until`` has passed), or one that cannot be read. Otherwise ``generation`` and ``phase``:
+        ``unused_until`` has passed), one whose whole allowance (``expires_at``) has passed with no attempt
+        running, or one that cannot be read: the view then offers Link Claude again. Otherwise ``generation`` and ``phase``:
         ``approved`` before its first attempt, ``waiting`` while its current attempt runs (a starting or
         waiting row with the sign-in lease held), else ``ended``. Then that attempt's ``attempt_id``,
         ``state`` and ``reason`` (null before one; a starting or waiting row whose lease is free reads
@@ -931,8 +932,10 @@ class SetupEngine:
                     current,_=ProviderSignin._current(conn)
             part={"generation":approval.generation,"phase":"approved","attempt_id":None,"state":None,"reason":None,
                   "code_sent":False,"retryable":False,"unconfirmed":False}
+            now=self.store.access._now()
             if not rows:
-                return None if self.store.access._now()>=approval.unused_until else part
+                return None if now>=approval.unused_until else part
+            if now>=approval.expires_at and not signin_running(self.root): return None  # nothing more can begin under it
             part["phase"]="ended"
             if current is None or current["generation"]!=approval.generation: return part
             held=signin_running(self.root)
