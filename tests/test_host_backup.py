@@ -136,3 +136,23 @@ def test_git_backup_refuses_schema_mismatch_and_tampered_inert_record(git_backup
     (bundle / "recovery/update.json").write_bytes(b"{}\n")
     with pytest.raises(state.ActivationRefusal, match="digest"):
         inspect_backup(bundle)
+
+
+@pytest.mark.parametrize("marker", [False, True])
+def test_git_backup_preserves_binary_review_requirement_only(git_backup_host, tmp_path, marker):
+    from claudlobby.host_backup import create_backup, restore_backup
+    root, package, _, _ = git_backup_host
+    if marker:
+        (root / "state/claude-review-required").touch()
+    else:
+        directory = root / "state/canary-promotion"
+        directory.mkdir(mode=0o700)
+        (directory / "claude.json").write_text("previous decision")
+        (directory / "claude").write_text("previous executable")
+    bundle, restored = tmp_path / "bundle", tmp_path / "replacement"
+    manifest = create_backup(root, bundle, package=package)
+    assert not any("canary-promotion" in name for name in manifest["files"])
+    root.rename(root.with_name(root.name + "-retired"))
+    restore_backup(bundle, restored, replacing_retired_host=True)
+    assert (restored / "state/claude-review-required").read_bytes() == b""
+    assert not (restored / "state/canary-promotion").exists()
