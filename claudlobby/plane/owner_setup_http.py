@@ -15,8 +15,8 @@ PREFIX="/api/owner/connected/setup/"
 OPERATIONS=frozenset({"context","state","team","instructions","preview","launch","receipt","signin-begin","signin-status","signin-code","signin-cancel"})
 #: Admitted by a connected session alone: the parts read and the two starter-team reads need no setup approval
 #: and change nothing. They describe the signed-in owner's own computer, sent over the direct road to that
-#: owner's session, which the connected reads already trust with far more (tasks, conversations). A read-only
-#: connection never sends them: the view client and the Go read-only carrier both refuse them.
+#: owner's session, which the connected reads already trust with far more (tasks, conversations). So a
+#: read-only connection may send them too: the workspace page's Bots step reads the two starter-team parts.
 SESSION_ONLY=frozenset({"state","team","instructions"})
 #: Exempt from the generation check: they read no approval.
 NO_GENERATION=frozenset({"context","state","team","instructions"})
