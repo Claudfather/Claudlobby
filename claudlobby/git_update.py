@@ -38,6 +38,10 @@ class UpdateError(ValueError):
     """Current operation is unavailable, changed, or not admitted for cutover."""
 
 
+class MissionConflict(UpdateError):
+    """The frozen mission cannot be prepared against current authored inputs."""
+
+
 class NotContinuable(UpdateError):
     """`continue --expected-request` refuses a team preparation that nothing dispatched.
 
@@ -427,13 +431,16 @@ def _conversion_fence(store):
 
 def _validate(installation, record):
     try:
-        if (type(record) is not dict or type(record["schema"]) is not int or record["schema"] != 1
+        if type(record) is not dict:
+            raise ValueError()
+        refused = record.get("mission_refused", False)
+        if (type(refused) is not bool or type(record["schema"]) is not int or record["schema"] != 1
                 or record["installation"] != str(installation.directory)
                 or record["data_root"] != str(installation.data_root)
                 or record["phase"] not in PHASES or type(record["maintenance"]) is not bool
                 or not all(_COMMIT.fullmatch(record[key]) for key in ("before", "target"))
                 or (record.get("finalized", True) and not _SHA.fullmatch(record["config_fingerprint"]))
-                or (not record.get("finalized", True) and (record["phase"] != "prepare"
+                or (not record.get("finalized", True) and ((record["phase"] != "prepare" and not refused)
                     or record["config_fingerprint"] is not None or record["scope"] != {}))
                 or type(record["scope"]) is not dict or type(record["quiet"]) is not dict
                 or type(record["git_complete"]) is not bool):
@@ -444,6 +451,20 @@ def _validate(installation, record):
         if type(record.get("finalized", True)) is not bool:
             raise ValueError()
         uuid.UUID(record["request_id"])
+        mission = record.get("mission_edit")
+        if mission is not None and (
+                type(mission) is not dict or set(mission) != {"fleet", "snapshot", "mission", "source",
+                    "proposed", "instructions", "authority", "review"}
+                or not all(_SHA.fullmatch(mission[key]) for key in ("source", "proposed", "instructions",
+                                                                     "snapshot", "review"))
+                or not all(isinstance(mission[key], str) and mission[key] for key in ("fleet", "authority", "mission"))
+                or record["before"] != record["target"] or record.get("conversion_scope") or record.get("initialization_scope")
+                or record.get("addition_scope") is not None):
+            raise ValueError()
+        if refused and (mission is None or record["phase"] != "done" or record.get("config_committed")
+                or any(record.get(key) is not None for key in ("candidate_render", "render_retirement", "publication"))
+                or not unconsented_candidate({**record, "phase": "prepare"})):
+            raise ValueError()
         conversion = record.get("conversion_scope")
         if conversion is not None and (_conversion_scope(conversion) != conversion or record.get("initialization_scope") is not None):
             raise ValueError()
@@ -522,6 +543,37 @@ def read_update(installation):
         raise UpdateError("current update record cannot be read") from exc
 
 
+def mission_outcome(record):
+    """Retained progress plus the digests used to recognize a retry."""
+    return {"request_id": record["request_id"], "fleet": record["mission_edit"]["fleet"],
+            "review": record["mission_edit"]["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
+            "mission_digest": _digest(record["mission_edit"]["mission"].encode()),
+            "config_committed": record.get("config_committed", False),
+            "dispatch": (record.get("job_dispatch") or {}).get("state"),
+            "failed_stage": (record.get("stage_error") or {}).get("stage"),
+            "health_errors": len(record.get("health_errors", {}))}
+
+
+def mission_receipt(installation, fleet, request_id):
+    """Look up one current or archived operation independently of the application."""
+    if not _canonical_request_id(request_id):
+        raise UpdateError("select the original mission request")
+    current = read_update(installation)
+    if current and current["request_id"] == request_id and (current.get("mission_edit") or {}).get("fleet") == fleet:
+        return mission_outcome(current)
+    archive = _plain(installation.data_root / "state" / "mission-operations" / (request_id + ".json"))
+    if archive.is_file():
+        kept = json.loads(archive.read_bytes())
+        if isinstance(kept, dict) and kept.get("fleet") == fleet and kept.get("request_id") == request_id:
+            return kept
+    return None
+
+
+def public_mission_outcome(kept):
+    return {key: kept[key] for key in ("request_id", "fleet", "phase", "config_committed", "dispatch",
+                                      "failed_stage", "health_errors") if key in kept}
+
+
 def healthy_done(record):
     """A finished update that ended cleanly: done, out of maintenance, its configuration
     committed, no health error and no stage error. Reads only the record it is given."""
@@ -575,6 +627,8 @@ class UpdateStore:
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
+            if current.get("mission_edit") != record.get("mission_edit"):
+                raise UpdateError("frozen mission edit changed")
             if (current.get("conversion_scope") != record.get("conversion_scope")
                     or current.get("initialization_scope") != record.get("initialization_scope")
                     or current.get("addition_scope") != record.get("addition_scope")
@@ -592,6 +646,10 @@ class UpdateStore:
             for key in ("path", "before", "target"):
                 if current["dependencies"][key] != record["dependencies"][key]:
                     raise UpdateError("frozen dependency intent changed")
+        if current and current.get("mission_edit") and current["request_id"] != record["request_id"]:
+            history = _plain(self.state / "mission-operations")
+            history.mkdir(mode=0o700, exist_ok=True)
+            _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
         _write(self.state / "update.json", json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
 
     def prepare(self, target_commit, *, config_fingerprint, scope, request_id,
@@ -601,12 +659,12 @@ class UpdateStore:
         return self.finalize_prepare(config_fingerprint=config_fingerprint, scope=scope)
 
     def prepare_target(self, target_commit, *, request_id, lock_path="requirements-runtime.lock",
-                       initialization_scope=None, conversion_scope=None, addition_scope=None):
+                       initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None):
         """Freeze Git/dependency inputs before candidate environment and rendering."""
         self._assert_locked()
         current = self.load()
-        if sum(scope is not None for scope in (initialization_scope, conversion_scope, addition_scope)) > 1:
-            raise UpdateError("a first install, a sealed conversion and an addition are distinct scopes")
+        if sum(scope is not None for scope in (initialization_scope, conversion_scope, addition_scope, mission_edit)) > 1:
+            raise UpdateError("first install, sealed conversion, team addition and mission edit are distinct scopes")
         conversion_scope = _conversion_scope(conversion_scope) if conversion_scope is not None else None
         addition_scope = _addition_scope(addition_scope) if addition_scope is not None else None
         initialization_scope = (_initialization_scope(initialization_scope)
@@ -639,6 +697,8 @@ class UpdateStore:
                   "git_complete": False,
                   "dependencies": {"path": lock_path, "before": _digest(old_lock), "target": _digest(new_lock),
                                    "prepared": old_lock == new_lock, "receipt_sha256": None}}
+        if mission_edit is not None:
+            record["mission_edit"] = mission_edit
         if conversion_scope is not None:
             record["conversion_scope"] = conversion_scope
         if initialization_scope is not None:
@@ -875,6 +935,7 @@ _STAGE_POLL = 5
 _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
 _STAGES = {"authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish",
            "restore"}
+_MISSION_CONFLICT_EXIT = 8
 
 
 def _interruption(exc, stage):
@@ -916,7 +977,7 @@ try:
 except (OSError,ValueError,RuntimeError) as exc:
     line=(str(exc).strip().splitlines() or [''])[0]
     print((line[:997]+'...' if len(line)>1000 else line) or type(exc).__name__,file=sys.stderr)
-    code=6
+    code=8 if isinstance(exc,getattr(update_entry,'MissionConflict',())) else 6
 raise SystemExit(code)
 """
 
@@ -1029,6 +1090,8 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         if record is not None:
             record["stage_error"] = {"stage": stage, "detail": result.stderr[-2000:]}
             store.save(record)
+            if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
+                raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
             raise UpdateError(f"application stage {stage} refused; continue the retained operation")
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
@@ -1660,15 +1723,19 @@ def _dispatch_update_job(store):
     return None, (jobs, installation, adapter, directory, record["updater_job"]["target"])
 
 
+def _canonical_request_id(value):
+    try:
+        return str(uuid.UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def _require_expected_request(record, expected_request_id):
     """An attachment or continuation cannot adopt a replacement operation."""
     if expected_request_id is None:
         return
-    try:
-        if str(uuid.UUID(expected_request_id)) != expected_request_id:
-            raise ValueError()
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise UpdateError("expected request must be one canonical UUID") from exc
+    if not _canonical_request_id(expected_request_id):
+        raise UpdateError("expected request must be one canonical UUID")
     if record is None or record["request_id"] != expected_request_id:
         raise UpdateError(f"original update request {expected_request_id} is no longer current")
 
@@ -1815,7 +1882,8 @@ def _authorize_operator(store, **options):
         os.close(runtime)
 
 
-def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None, from_prepared_remote=False, convert_sealed=False):
+def _prepare_update_locked(store, *, target=None, initialization=None, prepare_only=False, expected_request_id=None,
+                           from_prepared_remote=False, convert_sealed=False, reserve_mission=None):
     """Use the held update lock for canonical preparation; never dispatch native work."""
     store._assert_locked()
     installation = store.installation
@@ -1874,17 +1942,28 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             intent = {'initialization_scope': initial_scope} if initial_scope is not None else {}
             if conversion:
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
-            store.prepare_target(target, request_id=str(uuid.uuid4()), **intent)
+            reservation = reserve_mission() if reserve_mission is not None else {"request_id": str(uuid.uuid4())}
+            store.prepare_target(target, **reservation, **intent)
         record = store.load()
         if record["phase"] == "prepare":
             if unconsented_candidate(record):
                 # Never replay a render nothing consented to: retire it, then render
                 # again from this computer's current inputs, same frozen target.
                 record = _retire_candidate_render(store, record)
-            if not record.get("candidate_render"):
-                prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
-            prepare_application_operation(store, install_directory=Path(authorized["directory"]),
-                                          interpreter=Path(authorized["interpreter"]))
+            try:
+                if not record.get("candidate_render"):
+                    prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
+                prepare_application_operation(store, install_directory=Path(authorized["directory"]),
+                                              interpreter=Path(authorized["interpreter"]))
+            except MissionConflict:
+                rejected = store.load()
+                if rejected.get("mission_edit") and unconsented_candidate(rejected):
+                    # Existing retirement verifies and removes only this render's scratch.
+                    # The original request remains readable, and a host update may now replace it.
+                    rejected = _retire_candidate_render(store, rejected)
+                    rejected.update(phase="done", mission_refused=True, config_committed=False, health_errors={})
+                    store.save(rejected)
+                raise
     record = store.load()
     if prepare_only and (record["phase"] != "quiesce" or not record.get("finalized", True)):
         raise UpdateError("first-install preparation has not finalized its configuration")
@@ -2507,6 +2586,46 @@ def _status(installation, action):
     return status_view(record, action=action, written_at=written_at)
 
 
+def _mission_status_cli(installation, argv):
+    """The normal mission status command remains available under the maintenance fence."""
+    parser = argparse.ArgumentParser(prog="claudlobby config mission status")
+    parser.add_argument("--root", required=True)
+    parser.add_argument("--fleet", required=True)
+    parser.add_argument("--request-id", required=True)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--seed", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("config", choices=["config"])
+    parser.add_argument("mission", choices=["mission"])
+    parser.add_argument("status", choices=["status"])
+    args = parser.parse_args(argv)
+    error, data = None, {}
+    if not args.fleet or args.seed or Path(args.root) != installation.data_root:
+        error = ("invalid_argument", "select a launched --fleet in its managed installation", 2)
+    elif not _canonical_request_id(args.request_id):
+        error = ("conflict", "Select the original operation.", 4)
+    else:
+        try:
+            kept = mission_receipt(installation, args.fleet, args.request_id)
+            if kept is None:
+                error = ("conflict", "The host has no mission operation with that identifier for this team.", 4)
+            else:
+                data = public_mission_outcome(kept)
+        except (OSError, ValueError, RuntimeError):
+            error = ("unavailable", "the host could not read this mission operation", 6)
+    if args.json:
+        # Compatibility with CommandResult without importing the mutable source or venv.
+        failure = {"code": error[0], "message": error[1], "retryable": False, "hint": None} if error else None
+        print(json.dumps({"ok": error is None, "command": "config.mission.status", "request_id": args.request_id,
+                          "release_id": None, "data": data, "error": failure, "schema_version": 1},
+                         sort_keys=True, separators=(",", ":")))
+    elif error:
+        print(error[1], file=sys.stderr)
+    else:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    return error[2] if error else 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -2515,6 +2634,8 @@ def main(argv=None):
     if argv == ["_run"]:
         _run_native_update(installation)
         return 0
+    if namespace["_update_route"](argv) == "mission":
+        return _mission_status_cli(installation, argv)
     parser = argparse.ArgumentParser(description="Current Git installation update")
     parser.add_argument("--root", required=True)
     parser.add_argument("--json", action="store_true")

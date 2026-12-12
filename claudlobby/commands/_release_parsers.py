@@ -78,6 +78,29 @@ def _dispatch_host_supervision(args):
                    json_output=args.json)
 
 
+def register_mission(commands):
+    mission = commands.add_parser("mission", help="Review and change the engineer's mission")
+    actions = mission.add_subparsers(dest="action", required=True)
+    for action, help_text in (("read", "Read the current authored mission"),
+                              ("preview", "Preview a new mission and restart scope"),
+                              ("recompose", "Apply the reviewed mission"),
+                              ("status", "Read the original operation")):
+        route = actions.add_parser(action, help=help_text)
+        if action in ("preview", "recompose"):
+            route.add_argument("--mission", required=True)
+        if action in ("recompose", "status"):
+            route.add_argument("--request-id", required=True)
+        if action == "recompose":
+            route.add_argument("--review", required=True, help="Review digest returned by preview")
+        route.add_argument("--json", action="store_true", help="One schema-1 result object")
+        route.set_defaults(func=_dispatch_mission, public_command=f"config.mission.{action}")
+
+
+def _dispatch_mission(args):
+    return execute(args.public_command, lambda: import_module(".mission", __package__).dispatch(args),
+                   json_output=args.json, request_id=getattr(args, "request_id", None))
+
+
 def _dispatch_config_explain(args):
     return execute(args.public_command,
                    lambda: import_module(".config_explain", __package__).dispatch(args),
@@ -212,6 +235,7 @@ def register_release_subparsers(sub):
     status.set_defaults(func=_dispatch_host)
     config = sub.add_parser("config", help="Stage and inspect configuration proposals")
     configs = config.add_subparsers(dest="config_command", required=True)
+    register_mission(configs)
     explain = configs.add_parser("explain", help="Explain environment tiers or supported fleet/bot scalar sources without values")
     explain.add_argument("key", nargs="?", metavar="KEY",
                          help="Environment variable or fleet.FIELD / bot.FIELD; omit to list environment variables")

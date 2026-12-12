@@ -6,6 +6,7 @@ Authoring/read-only declaration commands continue to use context.load_context.
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import os
@@ -249,7 +250,8 @@ def snapshot_from_plan(plan: RenderedConfiguration, installation: Installation, 
                 "revision": revision, "fleets": fleets,
                 "units": plan.effects.get("units", []),
                 "identities": identities,
-                "owned_outputs": [{"target": change.target, "state": change.after} for change in plan.changes]}
+                "owned_outputs": [{"target": change.target, "state": change.after} for change in plan.changes
+                                  if change.target != plan.effects.get("authored_edit")]}
     if supervision is not None:
         snapshot["supervision"] = supervision
     # Detach mutable plan dictionaries before returning the committed document.
@@ -260,11 +262,13 @@ def snapshot_from_plan(plan: RenderedConfiguration, installation: Installation, 
 
 
 def publish_current_config(snapshot: dict, *, installation: Installation,
-                           expected_previous: str | None) -> None:
+                           expected_previous: str | None,
+                           before_replace: Callable[[], None] | None = None) -> None:
     """Atomically commit once before starting consumers; caller owns the update lock.
 
     Repeating an identical commit is a no-op. This writes no startup status and
-    does not admit an update or prove generated files have been published.
+    does not admit an update. An optional caller check runs only just before
+    replacing the effective snapshot.
     """
     _validate_snapshot(snapshot, installation)
     path = _snapshot_path(installation.data_root)
@@ -286,6 +290,8 @@ def publish_current_config(snapshot: dict, *, installation: Installation,
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, path)
         directory_fd = os.open(path.parent, os.O_RDONLY)
         try:

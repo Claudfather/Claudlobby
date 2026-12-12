@@ -1000,7 +1000,7 @@ def _bot_boot_policy(bot: BotConfig, fleet: FleetConfig) -> BootPolicy:
 
 
 def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
-                     *, cascade: dict | None = None) -> str:
+                     *, cascade: dict | None = None, manifest_sha256: str | None = None) -> str:
     """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
 
     ``cascade`` is the fleet's resolved ``.env`` tier cascade, threaded by
@@ -1126,8 +1126,8 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # `diff` reporting it is the truth, never phantom drift. Everything volatile
     # (the compose instant, the commit id, the checkout state) stays in
     # composed.json, which diff does not compare as text.
-    lines.append(
-        f"export FLEET_MANIFEST_SHA256={_shq(_sha256_file(paths.fleet_yaml) or '')}")
+    manifest_sha256 = manifest_sha256 if manifest_sha256 is not None else _sha256_file(paths.fleet_yaml)
+    lines.append(f"export FLEET_MANIFEST_SHA256={_shq(manifest_sha256 or '')}")
     lines.append(f"export SERVICE_PREFIX={_shq(fleet.service_prefix)}")
     # Pin the tmux tmpdir so `tmux -L <socket>` resolves to the same server in
     # every bot process (start parent, session, watchdog, cross-socket peers) —
@@ -3606,6 +3606,7 @@ def render_bot_files(
     *,
     boot_delay_s: int | None = None,
     cascade: dict | None = None,
+    manifest_sha256: str | None = None,
 ) -> dict[str, RenderedFile | None]:
     """Render and validate bot-relative artifacts without changing files or config.
 
@@ -3629,7 +3630,8 @@ def render_bot_files(
     files: dict[str, RenderedFile | None] = {
         "CLAUDE.md": RenderedFile(compose_claude_md(bot, fleet, paths)),
         ".mcp.json": RenderedFile(json.dumps(mcp, indent=2) + "\n"),
-        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade)),
+        "bot.conf": RenderedFile(compose_bot_conf(bot, fleet, paths, cascade=cascade,
+                                                  manifest_sha256=manifest_sha256)),
         ".claude/settings.local.json": RenderedFile(json.dumps(
             compose_settings_local(bot, fleet, paths, list(mcp["mcpServers"])),
             indent=2,

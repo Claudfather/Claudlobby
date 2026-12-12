@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from textwrap import dedent
@@ -646,3 +647,135 @@ def test_a_skill_tier_the_install_cannot_translate_refuses_the_plan(staging_case
            "---\nname: stage-skill\nmodel_tier: heavy\n---\n# Stage skill\n")
     with pytest.raises(PlanError, match="skill 'stage-skill': model_tier 'heavy'"):
         config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+
+
+@pytest.mark.parametrize(("initial_mask", "edit_mask", "other_edit"), [
+    (0o077, 0o022, None), (0o022, 0o077, None),
+    (0o077, 0o022, "overlay"), (0o077, 0o022, "overlay_mode"), (0o077, 0o022, "unit"),
+])
+def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
+        staging_case, monkeypatch, initial_mask, edit_mask, other_edit):
+    from claudlobby.active_config import publish_current_config
+    from claudlobby.git_update import UpdateError
+    from claudlobby.mission_edit import MissionError, _digest, check_candidate, preview_mission, replace_mission
+
+    case = staging_case
+    # A detached Git checkout can reproduce the same package bytes with
+    # different permission bits. Modify only this test's private resource copy.
+    library = shutil.copytree(case.package.library, case.root.parent / "package-library")
+    case.package = replace(case.package, library=library)
+    case.paths = replace(case.paths, package=case.package)
+    package_files = [library / "skills/fleet-ops/SKILL.md", library / "skills/_telegram-formatting.md"]
+    for file in package_files:
+        file.chmod(0o666 & ~initial_mask)
+    path = case.paths.fleet_yaml
+    original = path.read_text().replace("    primary-worker:", "    engineer:").replace(
+        "    primary-manager:\n      expertise: [stage-role]",
+        "    primary-manager:\n      expertise: [manager-role]")
+    path.write_text(original)
+    original = original.encode()
+    manager_role = _write(case.root / "library/expertise/manager-role.md", "# Manager role\nReview the team's work.\n")
+    revision = case.package.source_revision
+    def render(mask, **options):
+        original_mask = os.umask(mask)
+        try:
+            return config_staging.render_git_configuration([case.paths], revision=revision, **options)
+        finally:
+            os.umask(original_mask)
+
+    baseline = render(initial_mask)
+    installation = case.package.installation
+    current = snapshot_from_plan(baseline, installation, revision)
+    publish_current_config(current, installation=installation, expected_previous=None)
+    shutil.rmtree(baseline.directory)
+
+    mission = "Review and deliver the assigned inputs."
+    before = _tree(case.root)
+    preview = preview_mission(case.package, "primary", mission)
+    assert preview["new"] == mission and preview["old"] == ""
+    assert _tree(case.root) == before
+    proposed = replace_mission(original, mission)
+    for file in package_files:
+        file.chmod(0o666 & ~edit_mask)
+    if other_edit == "overlay":
+        _write(manager_role, "# Local edit\nUnpublished manager instruction.\n")
+        assert preview_mission(case.package, "primary", mission)["new"] == mission
+    elif other_edit == "overlay_mode":
+        (case.root / "library/skills/stage-skill/scripts/run.sh").chmod(0o700)
+    elif other_edit == "unit":
+        compose_host_timers = composer.compose_host_timers
+
+        def changed_unit(*args, **kwargs):
+            directory = compose_host_timers(*args, **kwargs)
+            service = next(directory.glob("*.service"))
+            service.write_bytes(service.read_bytes() + b"\n# Changed job definition\n")
+            return directory
+
+        monkeypatch.setattr(composer, "compose_host_timers", changed_unit)
+    candidate = render(edit_mask, declaration_edit=(path, original, proposed))
+    snapshot = snapshot_from_plan(candidate, installation, revision)
+    instructions = candidate.content(_changes(candidate)[case.paths.bot_runtime("engineer") / "CLAUDE.md"])
+    intent = {"fleet": "primary", "snapshot": current["fingerprint"], "source": _digest(original),
+              "mission": mission, "proposed": _digest(proposed), "instructions": _digest(instructions)}
+    if other_edit in {"overlay", "overlay_mode"}:
+        with pytest.raises(UpdateError, match="other generated settings changed"):
+            check_candidate(current, snapshot, candidate, intent)
+    elif other_edit == "unit":
+        with pytest.raises(UpdateError, match="other team configuration changed"):
+            check_candidate(current, snapshot, candidate, intent)
+    else:
+        check_candidate(current, snapshot, candidate, intent)
+        for directory in (case.paths.runtime_fleet / "timers", case.root / "runtime/_host/timers"):
+            assert _changes(candidate)[directory].after == _changes(baseline)[directory].after
+    assert path.read_bytes() == original
+    assert not (case.paths.bot_runtime("engineer") / "CLAUDE.md").exists()
+    assert mission.encode() in instructions
+    assert snapshot["fleets"]["primary"]["fleet"].encode() == proposed
+    assert str(path) not in {row["target"] for row in snapshot["owned_outputs"]}
+    assert f"export FLEET_MANIFEST_SHA256={_digest(proposed)}\n".encode() in candidate.content(
+        _changes(candidate)[case.paths.bot_runtime("engineer") / "bot.conf"])
+    assert json.loads(candidate.content(_changes(candidate)[case.paths.runtime / "composed.json"]))[
+        "files"]["fleet.yaml"]["sha256"] == _digest(proposed)
+    _write(case.root / "library/expertise/stage-role.md", "# Local edit\nUnpublished engineer instruction.\n")
+    with pytest.raises(MissionError, match="unpublished instruction changes"):
+        preview_mission(case.package, "primary", mission)
+
+
+@pytest.mark.parametrize("drift", ["changed", "removed", "unreadable"])
+def test_mission_render_releases_only_confirmed_declaration_drift(staging_case, monkeypatch, drift):
+    from types import SimpleNamespace
+
+    from claudlobby import mission_edit, update_entry
+    from claudlobby.git_update import MissionConflict
+
+    case = staging_case
+    path = case.paths.fleet_yaml
+    starting_bytes = path.read_bytes()
+    replacement = starting_bytes + b"# approved change\n"
+    if drift == "changed":
+        path.write_bytes(starting_bytes + b"# concurrent local save\n")
+    elif drift == "removed":
+        path.unlink()
+    else:
+        read_bytes = Path.read_bytes
+
+        def read(source):
+            if source == path:
+                raise PermissionError("the saved declaration cannot be read")
+            return read_bytes(source)
+
+        monkeypatch.setattr(Path, "read_bytes", read)
+
+    # Change the source in the interval after reviewed_declaration returned
+    # its verified bytes but before the renderer takes its own snapshot.
+    monkeypatch.setattr(mission_edit, "reviewed_declaration", lambda *args: (path, starting_bytes, replacement))
+    monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [case.paths])
+    record = {"mission_edit": {"fleet": "primary"}, "target": case.package.source_revision, "phase": "prepare",
+              "finalized": False, "maintenance": False, "git_complete": False}
+    store = SimpleNamespace(root=case.root)
+    expected = PlanError if drift == "unreadable" else MissionConflict
+    with pytest.raises(expected) as error:
+        update_entry._render_candidate(store, record, case.package)
+    if drift == "unreadable":
+        assert isinstance(error.value.__cause__, PermissionError)
+    assert not (case.root / "state/update-work/render").exists()
