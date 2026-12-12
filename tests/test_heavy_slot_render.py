@@ -20,12 +20,15 @@ import errno
 import json
 import os
 import shutil
+import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -1061,10 +1064,134 @@ def test_a_script_render_runs_as_given_and_says_it_is_open(rs):
     assert acquired["reach"] == "open" and _record(rs)["reach"] == "open"
 
 
+def test_managed_proxy_authorizes_tunnels_only_for_https_origins():
+    host = "127.0.0.1"
+    origins = [("http", host, 8000), ("https", host, 8443)]
+    server = hs_page._ProxyServer(None, -1, -1, origins, 1, 2, https_tunnels_only=True)
+    try:
+        assert server.plain == {(host, 8000)}
+        assert server.tunnels == {(host, 8443)}
+    finally:
+        server.sel.close()
+
+
+def test_managed_https_tunnel_waits_for_the_browsers_tls_handshake():
+    host = "127.0.0.1"
+    with socket.create_server((host, 0)) as origin:
+        port = origin.getsockname()[1]
+        proxy = hs_page._RenderProxy(host, https_tunnels_only=True)
+        proxy.origins = [("https", host, port)]
+
+        def open_tunnel():
+            client = HTTPConnection(host, proxy.port, timeout=5)
+            client.set_tunnel(host, port)
+            client.connect()
+            return client
+
+        try:
+            assert proxy.start() is None
+            client = open_tunnel()
+            try:
+                client.send(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assert client.sock.recv(1) == b""
+                assert not select.select([origin], [], [], 0)[0]
+            finally:
+                client.close()
+
+            outgoing = ssl.MemoryBIO()
+            tls = ssl.create_default_context().wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="localhost")
+            with pytest.raises(ssl.SSLWantReadError):
+                tls.do_handshake()
+            hello = outgoing.read()
+            client = open_tunnel()
+            try:
+                client.send(hello[:3])
+                assert not select.select([origin], [], [], 0.1)[0]
+                client.send(hello[3:])
+                origin.settimeout(5)
+                with origin.accept()[0] as peer, peer.makefile("rb") as stream:
+                    peer.settimeout(5)
+                    assert stream.read(len(hello)) == hello
+            finally:
+                client.close()
+        finally:
+            proxy.stop()
+
+
+def test_a_script_without_a_page_cannot_claim_a_host_allowance(rs):
+    r = _wrapper(rs, "run", "--profile", "render", "--allow-host", "https://assets.example",
+                 "--", "sh", "-c", 'touch "$STUB_DIR/ran"')
+    assert r.returncode == EX_REFUSED and not (rs.tmp / "ran").exists(), r.stderr
+    assert [(e["where"], e["why"]) for e in _of(rs, "heavy_slot_refused")] == [("page", "allow")]
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+
+
+def test_a_host_can_require_a_declared_page_for_script_renders(rs):
+    (rs.state / "require-script-page").touch()
+    r = _render(rs, "touch", str(rs.tmp / "ran"))
+    assert r.returncode == EX_REFUSED and "--page" in r.stderr, r.stderr
+    assert not (rs.tmp / "ran").exists()
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+
+
 def test_allow_host_is_for_a_render(rs):
     r = _wrapper(rs, "run", "--allow-host", "example.net", "--", "pytest", "-q")
     assert r.returncode == EX_REFUSED and "--allow-host is for a render" in r.stderr, r.stderr
     assert not (rs.state / "slot-0.lock").exists()
+
+
+@pytest.mark.parametrize(("options", "message"), [
+    (["--page", "http://127.0.0.1:8000/"], "--page is for a render"),
+    (["--profile", "render", "--page", "relative.html"], "relative.html"),
+    (["--profile", "render", "--page", "about:blank", "--allow-host", "http://127.0.0.1:8000"],
+     "--allow-host"),
+    (["--profile", "render", "--page", "about:blank", "--page=about:blank"], "one --page"),
+], ids=["plain-run", "relative-page", "allow-without-origin", "duplicate-page"])
+def test_invalid_managed_render_options_start_nothing_and_take_no_ticket(rs, options, message):
+    r = _wrapper(rs, "run", *options, "--", "touch", str(rs.tmp / "ran"))
+    assert r.returncode == EX_REFUSED and message in r.stderr, r.stderr
+    assert not (rs.tmp / "ran").exists()
+    assert not (rs.state / "slot-0.lock").exists() and not (rs.state / "queue.lock").exists()
+
+
+@pytest.mark.parametrize(("page", "allow", "origins", "reach"), [
+    ("http://127.0.0.1:8000/render", "http://127.0.0.1:8001",
+     ["http://127.0.0.1:8000", "http://127.0.0.1:8001"], "page-origin+allow"),
+    ("about:blank", None, [], "no-host"),
+    ("/project/page #1.html", None, [], "no-host"),
+], ids=["declared-origins", "no-host", "local-file"])
+def test_a_managed_script_requires_a_scope_and_uses_the_declared_page(rs, page, allow, origins, reach):
+    _stub(rs, "systemd-run", FAKE_SCOPE)
+    options = [f"--page={page}"]
+    if allow is not None:
+        options += ["--allow-host", allow]
+    script = ["touch", str(rs.tmp / "ran")]
+    r = _wrapper(rs, "run", "--profile", "render", *options, "--", *script)
+    assert r.returncode == EX_REFUSED, r.stderr
+    assert not (rs.tmp / "ran").exists()
+    if LINUX:
+        scope_argv = rs.tmp / "systemd-run-argv"
+        assert scope_argv.exists(), r.stderr
+        given = scope_argv.read_text().splitlines()
+        at = given.index("--managed-script")
+        managed = json.loads(given[at + 1])
+        assert given[at + 2:] == ["--", *script]
+        expected_url = "file:///project/page%20%231.html" if page.startswith("/") else page
+        assert managed["page"] == expected_url
+        assert "--headless" in managed["browser"] and "about:blank" in managed["browser"]
+        if page != "about:blank":
+            assert page not in managed["browser"]
+        record = _record(rs)
+        assert record["reach"] == reach
+        if origins:
+            assert record["proxy"]["origins"] == origins
+            assert managed["host"] == _proxy_host(managed["browser"])
+            assert managed["port"] == _proxy_port(managed["browser"])
+        else:
+            assert "proxy" not in record
+            assert managed["host"] is None and managed["port"] is None
+    else:
+        assert "systemd" in r.stderr, r.stderr
 
 
 def test_a_render_takes_one_allow(rs):
