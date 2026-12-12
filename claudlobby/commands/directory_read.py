@@ -21,7 +21,7 @@ def local_data(command, root, fleet, running=False):
     return {"directory_version": 1, "source": "committed", **directory.stamp.provenance, **data}
 
 
-def render(command, data):
+def _lines(command, data):
     if command == "fleet.list":
         lines = ["HOST  FLEET  MANAGER  BOTS"]
         lines.extend("{host}  {fleet}  {manager}  {bot_count}".format(**row) for row in data["items"])
@@ -33,15 +33,21 @@ def render(command, data):
         lines.extend(f"Warning: {warning}" for warning in data["warnings"])
         counts = data["coverage"]
         lines.append("{ready} ready, {absent} absent, {unknown} unknown of {declared} bots".format(**counts))
-        if counts["unknown"]:
-            raise CommandFailure("unavailable", "Incomplete inventory: {unknown} of {declared} sessions "
-                                 "could not be observed".format(**counts), data=data, retryable=True,
-                                 partial_lines=tuple(lines))
-    return CommandOutput(data, lines=tuple(lines))
+    return tuple(lines)
+
+
+def render(command, data):
+    """Apply the same partial-result policy to local and remote inventories."""
+    lines = _lines(command, data)
+    if command == "bot.list" and data["coverage"]["unknown"]:
+        message = "Incomplete inventory: {unknown} of {declared} sessions could not be observed"
+        raise CommandFailure("unavailable", message.format(**data["coverage"]), data=data,
+                             retryable=True, partial_lines=lines)
+    return CommandOutput(data, lines=lines)
 
 
 def dispatch(args):
     if args.seed:
         raise CommandFailure("invalid_argument", "use claudlobby --seed config bots for authored bots")
-    data = local_data(args.public_command, args.root, args.fleet, getattr(args, "running", False))
+    data = local_data(args.public_command, args.root, args.fleet, args.running)
     return render(args.public_command, data)
