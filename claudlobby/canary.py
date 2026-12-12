@@ -407,14 +407,22 @@ def listing():
             continue
 
 
-def _crash_worker(canary):
+def _crash_worker(canary, *, repeat=False):
     pipe = canary.base / "worker-exit"
     fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
             raise CanaryError("invalid offline worker control")
-        os.write(fd, b"x")
+        fault = canary.base / "repeat-exit"
+        if repeat:
+            fault.touch(mode=0o600, exist_ok=False)
+        try:
+            os.write(fd, b"x")
+        except BaseException:
+            if repeat:
+                fault.unlink(missing_ok=True)
+            raise
     finally:
         os.close(fd)
 
@@ -528,14 +536,7 @@ def exercise(identifier, action, *, repeat=False):
                 fault.unlink()
             return {"id": identifier, "outcome": "fault cleared", "recurring_exits": count}
         if action == "crash":
-            if repeat:
-                fault.touch(mode=0o600, exist_ok=False)
-            try:
-                _crash_worker(canary)
-            except BaseException:
-                if repeat:
-                    fault.unlink(missing_ok=True)
-                raise
+            _crash_worker(canary, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")

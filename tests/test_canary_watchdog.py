@@ -165,3 +165,19 @@ def test_clear_winning_after_open_cancels_the_pending_exit(fixture, monkeypatch,
             pytest.fail("the old fault still authorized an exit")
     if rearmed:
         assert not fault.read_bytes()
+
+
+def test_rearming_during_the_launch_delay_does_not_inherit_an_exit(fixture):
+    from claudlobby.canary_agent import locked_fault, open_fault
+
+    fault = fixture.base / "repeat-exit"
+    fault.touch(mode=0o600)
+    generation = open_fault(fault)
+    with locked_fault(fault) as (_, count):
+        assert count == 0
+        fault.unlink()
+    fault.touch(mode=0o600)
+    with pytest.raises(FileNotFoundError):
+        with locked_fault(fault, generation):
+            pytest.fail("the launch timer inherited the next fault")
+    assert not fault.read_bytes()

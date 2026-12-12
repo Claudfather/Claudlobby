@@ -23,10 +23,15 @@ import tty
 FAULT_EXIT_SECONDS = 15
 
 
+def open_fault(path):
+    return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 @contextmanager
-def locked_fault(path):
-    """Serialize a replacement exit and disarm on the same fault generation."""
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+def locked_fault(path, fd=None):
+    """Take ownership of the open fd and serialize an exit with disarm."""
+    if fd is None:
+        fd = open_fault(path)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         info = os.fstat(fd)
@@ -81,11 +86,15 @@ def main():
     inputs = [0]
     crash_at = None
     if directory.name == "worker":
-        inputs.append(os.open(base / "worker-exit", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW))
-        # Fail after launch, rather than failing the launch script. The
-        # watchdog must see a dead session in an otherwise enrolled service.
-        if (base / "repeat-exit").exists():
+        # Pin the fault present at launch before accepting new requests.
+        # Hold no lock during the delay, so clear can disarm immediately.
+        try:
+            generation = open_fault(base / "repeat-exit")
+        except FileNotFoundError:
+            pass
+        else:
             crash_at = time.monotonic() + FAULT_EXIT_SECONDS
+        inputs.append(os.open(base / "worker-exit", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW))
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
@@ -101,7 +110,7 @@ def main():
         ready, _, _ = select.select(inputs, [], [], remaining)
         if crash_at is not None and time.monotonic() >= crash_at:
             try:
-                with locked_fault(base / "repeat-exit") as (fd, _):
+                with locked_fault(base / "repeat-exit", generation) as (fd, _):
                     os.write(fd, b"x")
                     os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
