@@ -302,12 +302,19 @@ def publish_current_config(snapshot: dict, *, installation: Installation,
         temporary.unlink(missing_ok=True)
 
 
-def read_current_config(root: Path, *, installation: Installation, revision: str | None = None) -> dict:
+def read_current_config(root: Path, *, installation: Installation, revision: str | None = None,
+                        max_bytes: int | None = None) -> dict:
     """Read only committed effective inputs; never repair from authored sources."""
     if Path(root) != installation.data_root:
         raise PlanError("effective configuration belongs to another data root")
     try:
-        snapshot = json.loads(_snapshot_path(root).read_bytes())
+        path = _snapshot_path(root)
+        if max_bytes is None:
+            raw = path.read_bytes()
+        else:
+            from .supervision_inventory import read_bounded_regular
+            _, raw = read_bounded_regular(path, max_bytes)
+        snapshot = json.loads(raw)
         _validate_snapshot(snapshot, installation, revision)
         return snapshot
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -345,10 +352,11 @@ class RuntimeReadStamp:
             return self.provenance
         return {key: self.selection[key] for key in ("release_id", "activation_id", "plan_id")}
 
-    def check(self, root, *, package, message="current runtime changed during read"):
+    def check(self, root, *, package, message="current runtime changed during read", max_bytes=None):
         from .command_result import selection_read_conflict
         try:
-            same = runtime_read_stamp(root, package=package) == self
+            options = {} if max_bytes is None else {"max_bytes": max_bytes}
+            same = runtime_read_stamp(root, package=package, **options) == self
         except (PlanError, OSError):
             same = False
         if not same:
@@ -357,13 +365,15 @@ class RuntimeReadStamp:
             raise failure
 
 
-def runtime_read_stamp(root: Path, *, package: PackageResources | None = None) -> RuntimeReadStamp | None:
+def runtime_read_stamp(root: Path, *, package: PackageResources | None = None,
+                       max_bytes: int | None = None) -> RuntimeReadStamp | None:
     """Read only config.json for Git; legacy selection remains migration-only."""
     package = package if package is not None else get_resources()
     if package.installation is not None:
         if not package.source_revision:
             raise PlanError("current Git runtime revision is unavailable")
-        snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision)
+        snapshot = read_current_config(root, installation=package.installation, revision=package.source_revision,
+                                       max_bytes=max_bytes)
         return RuntimeReadStamp.from_snapshot(snapshot)
     raise PlanError("operational reads require a managed Git installation")
 
