@@ -101,6 +101,7 @@
         "canary-stdio": {
           "transport": "stdio",
           "identity": "manager-stdio",
+          "catalog_sha256": "9cd6e15dc31a7ebed872ecea56d97afdc16e26f3b4eae0e56a65f5e661d75ccf",
           "operations": {
             "observe": "allow",
             "restricted": "deny"
@@ -120,6 +121,7 @@
         "canary-http": {
           "transport": "http",
           "identity": "manager-http",
+          "catalog_sha256": "9cd6e15dc31a7ebed872ecea56d97afdc16e26f3b4eae0e56a65f5e661d75ccf",
           "operations": {
             "observe": "allow",
             "restricted": "deny"
@@ -135,6 +137,7 @@
         "canary-http-review": {
           "transport": "http",
           "identity": "manager-http-review",
+          "catalog_sha256": "9cd6e15dc31a7ebed872ecea56d97afdc16e26f3b4eae0e56a65f5e661d75ccf",
           "operations": {
             "observe": "allow",
             "restricted": "deny"
@@ -436,6 +439,7 @@
         "canary-stdio": {
           "transport": "stdio",
           "identity": "worker-stdio",
+          "catalog_sha256": "9cd6e15dc31a7ebed872ecea56d97afdc16e26f3b4eae0e56a65f5e661d75ccf",
           "operations": {
             "observe": "allow",
             "restricted": "deny"
@@ -455,6 +459,7 @@
         "canary-http": {
           "transport": "http",
           "identity": "worker-http",
+          "catalog_sha256": "9cd6e15dc31a7ebed872ecea56d97afdc16e26f3b4eae0e56a65f5e661d75ccf",
           "operations": {
             "observe": "allow",
             "restricted": "deny"

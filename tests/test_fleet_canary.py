@@ -534,6 +534,31 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
     assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
 
 
+def test_backend_binds_prior_catalog_to_each_principal(tmp_path):
+    import hashlib
+    from backend import Witness
+    from installed import load_expected
+
+    service = Witness(tmp_path / "observer", "http://127.0.0.1:1/mcp")
+    expected = {row["identity"]: row for bot in load_expected()["bots"].values() for row in bot["servers"].values()}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "observe", "arguments": {"challenge": service.challenge}}}
+
+    def call(principal):
+        return json.loads(service.rpc(request, principal)["result"]["content"][0]["text"])
+
+    for principal in service.principals.values():
+        row = expected.pop(principal[2])
+        assert call(principal).get("catalog_sha256") is None
+        result = service.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, principal)["result"]
+        assert [tool["name"] for tool in result["tools"]] == list(row["operations"])
+        digest = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        assert call(principal)["catalog_sha256"] == digest == row["catalog_sha256"]
+    assert not expected
+    records = [json.loads(line) for line in service.ledger.read_text().splitlines()]
+    assert [bool(row.get("catalog_sha256")) for row in records] == [False, True] * 5
+
+
 def test_backend_principals_are_independent(tmp_path):
     from backend import Witness
 
@@ -731,6 +756,7 @@ def worker_cli_call(verb, proof, report, pos):
 @pytest.mark.parametrize("defect,reason", [
     ("", None), ("missing-denial", "missing permitted/refused"), ("identity", "native result differs"),
     ("absence", "missing native discovery"), ("shadow", "missing installed skill"), ("backend", "native result differs"),
+    ("missing-catalog", "catalog"), ("changed-catalog", "catalog"),
     ("missing-complete", "missing or repeated native"), ("late-accept", "missing ordered native"),
     ("wrong-request", "wrong native receipt"), ("wrong-task", "wrong native receipt"),
     ("wrong-report", "wrong native report receipt"), ("cli-error", "wrong or unsuccessful"),
@@ -783,7 +809,11 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
         if server["transport"] == "stdio":
             args["resource"] = "canary-resource-kestrel"
         row = dict(bot="worker", identity=server["identity"], transport=server["transport"], operation="observe",
-                   result="returned-" + alias, **args)
+                   result="returned-" + alias, catalog_sha256=server["catalog_sha256"], **args)
+        if defect == "missing-catalog":
+            del row["catalog_sha256"]
+        if defect == "changed-catalog":
+            row["catalog_sha256"] = "a" * 64
         if defect == "identity":
             row["identity"] = "wrong-principal"
         if defect != "backend":
