@@ -73,6 +73,44 @@ receipt files along with other local authority. Restored event rows alone cannot
 authorize work: make a fresh request and obtain a new operator decision. Restoring
 the database also does not restore host login credentials or browser grants.
 
+## Merging into a local git project
+
+`claudlobby project merge` is the one door to a local git project's `main`
+(`fleet.yaml` `projects`, a shared bare repository on this computer). It is an
+effect adapter for this owner: it writes the scope itself and checks it
+immediately before the merge.
+
+`claudlobby --json project merge --request PROJECT --task TASK_ID --branch B --commit SHA --reason TEXT --request-id UUID`
+needs a full commit id that is the tip of `B` in the shared repository. It
+saves the scope, reason and task under the bot's `data/permission-requests/`
+and records a request through `task permission request`, with this scope:
+
+```json
+{
+  "action": "merge",
+  "target": "<project>: branch <B> at <SHA>",
+  "constraints": "into main on this computer; history kept"
+}
+```
+
+`claudlobby --json project merge PROJECT --branch B --commit SHA --permission PERMISSION_ID --request-id UUID`
+rebuilds the same scope and runs the same check as `task permission check`:
+a pending, declined, revoked or stale permission, or another bot's, refuses
+with no change. It then fast-forwards `main` to the commit when it can, and
+otherwise writes a merge commit with both parents. `main` moves by
+compare-and-swap, so a conflict (`merge_conflict`) or a `main` another merge
+moved first (`main_moved`) changes nothing. It never force-pushes, never
+rewrites history and never merges into anything but `main`. It records
+`project_merged` (task, permission, branch, commit, `main` before and after,
+the commit's subject) under its request receipt. The `main` update's reflog
+entry names the request, so a retry with the same UUID after a lost response
+reports the merge instead of merging twice.
+
+A new shared repository refuses non-fast-forward pushes and branch deletions
+and keeps a reflog of every update. Bots share one operating-system account, so
+these are accident guards, not a security boundary. A GitHub origin is not
+merged by this command yet.
+
 ## Host-authorized browser decisions
 
 The existing direct-owner and connected-workspace action endpoints accept the

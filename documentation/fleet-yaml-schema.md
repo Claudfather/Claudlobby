@@ -856,6 +856,43 @@ Sandbox network and filesystem allowlists, written to `settings.local.json`. Mer
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
 
+### `fleet.defaults.projects` / `bots.<name>.projects`
+
+The git projects a bot works on. Each bot keeps its own clone of each one at
+`<bot-dir>/projects/<name>`; no folder is shared between bots.
+
+```yaml
+defaults:
+  projects:
+    - name: first-project                # [a-z][a-z0-9-]{0,39}; the copy's folder and the project key
+      origin:
+        local: /home/me/claudfather-projects/first-project.git   # a shared bare repository
+      merge: ask                         # the only setting: the owner approves each merge
+```
+
+`origin` is exactly one of `local:` (the absolute path of a bare repository on
+this computer, inside the account's home and outside its protected folders such
+as `~/.ssh`, `~/.config` and the Claude profile; letters, digits and `._/@+-`
+only) or `github: OWNER/NAME`. A bot's own `projects` list replaces the fleet
+default. Names are unique, and two bots naming one project must agree on its
+origin and merge setting.
+
+At each start, `start-bot.sh` clones every declared project the bot has no copy
+of. An existing copy is left exactly as it is, never deleted, reset or cloned
+over. A copy that cannot be made (the path is a link or not a clone, it clones
+another repository, or the clone failed) records the critical
+`project_clone_failed` event and the bot starts without it.
+
+A bot with projects also gets a composed `.gitconfig`: the operator's own
+`~/.gitconfig` first, then a commit identity of the bot's name and
+`<bot>@<fleet>.invalid` (a GitHub App identity, where one is composed, wins).
+Work reaches a local project's `main` only through `claudlobby project merge`
+after the owner approves that exact commit
+([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).
+Each project is also a derived registry project at tier `review`
+([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).
+Fleets without `projects` compose as before.
+
 ### `bots.<name>.mounts`
 
 Symlinks to external host paths, created under `<bot-dir>/mounts/<name>`. Useful for giving a bot access to files outside the repo (e.g., Home Assistant config).

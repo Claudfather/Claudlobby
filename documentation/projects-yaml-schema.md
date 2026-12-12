@@ -27,8 +27,14 @@ up from the website can admit work there without anyone writing this file. A
 task in a folder project takes no `--repo`. `~` is expanded and the path is
 normalised, so two spellings of one folder are one project. Repo keys are
 claimed first, and a folder whose name is taken gets the next free number.
+A git project counts as well. Each entry of a bot's `projects` list
+(`fleet.yaml`, the `project-team` template) becomes one project under its own
+name, at tier `review`. It keeps that name: a derived repo or folder key that
+would take it gets the next free number instead, and a `github:` origin's
+repository derives nothing more. `project show` reports its `origin`, its
+`merge` setting and each bot's `copy` (`projects/<name>`).
 The composed labels name what the registry came from: `scope.repos`,
-`mounts.project` or both.
+`mounts.project`, `projects` or several.
 
 Three rules govern the derivation, and each exists because the alternative
 breaks a shipped door:

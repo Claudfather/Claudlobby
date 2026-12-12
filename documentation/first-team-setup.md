@@ -172,6 +172,37 @@ The current page described in the [website boundary](architecture/website-bounda
 omits that name, so the host refuses its answer to the marked card. The
 unmarked trial above uses the separate message approval.
 
+## Projects: a team on a new git project
+
+The `project-team` template starts a new git project on this computer and a
+team of three that works on it: a lead, an engineer and a reviewer.
+
+```bash
+"$CLI" --root "$DATA" --fleet web-app fleet setup \
+  --template project-team --project-new first-project \
+  --goal "Build the first version of the approved app with review" \
+  --install-directory "$NATIVE_DIRECTORY" --plan-only --json
+```
+
+Setup creates the project's shared repository at
+`~/claudfather-projects/<name>.git` before it writes the team's declaration:
+`main` holds one starting commit, a `.gitignore` for common build output,
+caches and secrets. It refuses a path that already exists unless that is the
+untouched repository an earlier run made, so a rerun is safe. The name is a
+lowercase letter, then up to 39 lowercase letters, digits or hyphens. The
+result's `project` names the path and whether it was `created` or `reused`.
+
+Each bot clones the project into its own folder at its first start
+(`projects/<name>`); no folder is shared. The engineer works on a task branch
+and pushes it to the shared repository; the reviewer reads the change and runs
+the tests in an export of the commit, never editing; after an approving review,
+the lead asks you to approve merging that exact commit and merges it with
+`claudlobby project merge` only once you do. Nobody pushes to `main`. The bots
+start in auto mode with no `git` or `gh` allow rule, so the classifier judges
+each git call, and none of them may read or change the computer's GitHub
+sign-in. See [fleet.yaml `projects`](fleet-yaml-schema.md#fleetdefaultsprojects--botsnameprojects)
+and [merging into a local git project](architecture/task-permissions.md#merging-into-a-local-git-project).
+
 ## Local project without a repository connection
 
 The `local-project` template offers the same three roles for an existing local

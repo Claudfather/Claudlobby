@@ -310,6 +310,92 @@ class ProjectValidationConfig:
 
 _PROJECT_VALIDATION_KEYS = {"tier", "preview", "notes"}
 
+#: A git project's name: the folder of each bot's copy (`projects/<name>`) and
+#: its registry key, so it also satisfies the project-key slug.
+PROJECT_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
+#: A local origin is written into bot.conf and cloned by start-bot.sh, so it
+#: holds only characters no shell or space-separated list reads specially.
+_PROJECT_PATH_RE = re.compile(r"/[A-Za-z0-9._/@+-]+")
+GITHUB_REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}")
+#: Account folders no project, or folder a person approves, may sit in or hold.
+PROTECTED_HOME_NAMES = (".claude", ".ssh", ".config", ".local", "Library", ".codex", ".agents", ".aws", ".gnupg")
+#: How work reaches a project's main branch. `ask`: after review, the lead asks
+#: the owner and merges only an approved request (`claudlobby project merge`).
+PROJECT_MERGE_SETTINGS = ("ask",)
+
+
+@dataclass(frozen=True)
+class GitProject:
+    """One git project a bot keeps a copy of (`projects` in fleet.yaml).
+
+    Exactly one origin: `local`, the absolute path of a shared bare repository
+    on this computer, or `github`, OWNER/NAME. Each bot's own clone lives at
+    `projects/<name>` in its folder; nothing else is shared.
+    """
+
+    name: str
+    local: str | None = None
+    github: str | None = None
+    merge: str = "ask"
+
+    @property
+    def clone_url(self) -> str:
+        return self.local if self.local is not None else f"https://github.com/{self.github}.git"
+
+    @property
+    def origin(self) -> dict[str, str]:
+        return {"local": self.local} if self.local is not None else {"github": self.github}
+
+
+def protected_home_places(home: Path) -> list[Path]:
+    """The resolved account folders `PROTECTED_HOME_NAMES` names, and `CLAUDE_CONFIG_DIR`."""
+    protected = [(home / name).resolve() for name in PROTECTED_HOME_NAMES]
+    if configured := os.environ.get("CLAUDE_CONFIG_DIR"):
+        protected.append(Path(configured).expanduser().resolve())
+    return protected
+
+
+def _local_origin(value: Any, where: str, home: Path, protected: list[Path]) -> str:
+    """An absolute path inside the account's *home* and outside its *protected* folders."""
+    path = os.path.normpath(os.path.expanduser(value)) if isinstance(value, str) else ""
+    candidate = Path(path)
+    if (not _PROJECT_PATH_RE.fullmatch(path) or not candidate.is_relative_to(home) or candidate == home
+            or any(candidate.is_relative_to(p) or p.is_relative_to(candidate) for p in protected)):
+        raise ValueError(f"{where}: a local project origin must be an absolute path inside the account's "
+                         "home, outside its protected folders, using letters, digits and ._/@+- only")
+    return path
+
+
+def _parse_projects(raw: Any, where: str) -> tuple[GitProject, ...]:
+    """`projects: [{name, origin: {local: PATH} | {github: OWNER/NAME}, merge: ask}]`."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"{where}: projects must be a list of {{name, origin, merge}} mappings")
+    projects: list[GitProject] = []
+    home = Path.home().resolve()
+    protected = protected_home_places(home) if raw else []
+    for entry in raw:
+        if not isinstance(entry, dict) or not {"name", "origin"} <= set(entry) <= {"name", "origin", "merge"}:
+            raise ValueError(f"{where}: each project has exactly name, origin and optionally merge")
+        name, origin, merge = entry["name"], entry["origin"], entry.get("merge", "ask")
+        if not isinstance(name, str) or not PROJECT_NAME_RE.fullmatch(name):
+            raise ValueError(f"{where}: project name must match [a-z][a-z0-9-]{{0,39}}")
+        if any(project.name == name for project in projects):
+            raise ValueError(f"{where}: project '{name}' is declared twice")
+        if merge not in PROJECT_MERGE_SETTINGS:
+            raise ValueError(f"{where}: project '{name}' merge must be one of {', '.join(PROJECT_MERGE_SETTINGS)}")
+        if not isinstance(origin, dict) or len(origin) != 1 or not set(origin) <= {"local", "github"}:
+            raise ValueError(f"{where}: project '{name}' origin is exactly one of local: PATH or github: OWNER/NAME")
+        if "local" in origin:
+            projects.append(GitProject(name, local=_local_origin(origin["local"], f"{where}: project '{name}'", home, protected),
+                                       merge=merge))
+        elif isinstance(origin["github"], str) and GITHUB_REPO_RE.fullmatch(origin["github"]):
+            projects.append(GitProject(name, github=origin["github"], merge=merge))
+        else:
+            raise ValueError(f"{where}: project '{name}' github origin must be OWNER/NAME")
+    return tuple(projects)
+
 
 @dataclass
 class ProjectConfig:
@@ -329,6 +415,9 @@ class ProjectConfig:
     # (derive_projects). Never read from projects.yaml. Such a project has no
     # repos: the folder, not a repo, is what work in it touches.
     directory: str | None = None
+    # The git project a bot's `projects` entry declares (derive_projects).
+    # Never read from projects.yaml.
+    git: GitProject | None = None
 
     @property
     def env_slug(self) -> str:
@@ -460,8 +549,9 @@ def _qualified_repo(repo: str, org: str | None) -> str:
 
 
 def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
-    """One project per repo any bot declares in `scope.repos`, and one per
-    folder any bot mounts as `project`, all at tier `review`.
+    """One project per repo any bot declares in `scope.repos`, one per folder
+    any bot mounts as `project`, and one per git project any bot declares in
+    `projects`, all at tier `review`.
 
     The fallback when a fleet ships no projects.yaml. A declared projects.yaml
     REPLACES this wholesale — never a merge: a half-declared registry is a
@@ -470,13 +560,24 @@ def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
     `review` is the tier because it is the only default that requires a second
     pair of eyes without requiring the operator (known_values.VALID_TIERS).
     """
+    # A `projects` entry keeps its own name: it is the folder of every bot's
+    # copy. Derived repo and folder keys yield to it, and a repo it already
+    # covers derives nothing more.
+    git: dict[str, GitProject] = {}
+    for bot in bots.values():
+        for project in bot.projects:
+            if git.setdefault(project.name, project) != project:
+                raise ValueError(f"project '{project.name}' is declared with two different origins or merge settings")
+    covered = {project.github for project in git.values() if project.github}
+
     # repo (qualified) -> the short slug it wants, then collide-aware naming.
     wanted: dict[str, str] = {}
     for bot in bots.values():
         org = bot.scope.org if bot.scope else None
         for raw in (bot.scope.repos if bot.scope else []):
             repo = _qualified_repo(raw, org)
-            wanted.setdefault(repo, _slugify_repo_part(repo.split("/")[-1]))
+            if repo not in covered:
+                wanted.setdefault(repo, _slugify_repo_part(repo.split("/")[-1]))
 
     # Two orgs holding one repo NAME collide on the short slug. Qualify EVERY
     # member of a colliding group, not just the later one: an asymmetric pair
@@ -502,11 +603,11 @@ def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
         candidates = [] if (contested or not short) else [short]
         if qualified and qualified not in candidates:
             candidates.append(qualified)
-        key = next((c for c in candidates if c not in claims), None)
+        key = next((c for c in candidates if c not in claims and c not in git), None)
         if key is None:
             base = qualified or short or _DERIVED_SLUG_PREFIX.rstrip("-")
             n = 2
-            while f"{base}-{n}" in claims:
+            while f"{base}-{n}" in claims or f"{base}-{n}" in git:
                 n += 1
             key = f"{base}-{n}"
         claims[key] = repo
@@ -520,6 +621,11 @@ def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
         )
         for slug, repo in claims.items()
     }
+    for name, project in git.items():
+        projects[name] = ProjectConfig(
+            key=name, title=name, repos=[project.github] if project.github else [],
+            git=project, validation=ProjectValidationConfig(tier="review"),
+        )
 
     # A bot's `project` mount is the folder a person approved for local work
     # (the local-project team template writes it for every bot). Without a
@@ -567,8 +673,10 @@ def derived_project_sources(projects: dict[str, ProjectConfig]) -> list[str]:
     registry also answers `scope.repos`; no label is composed for it.
     """
     folders = any(p.directory is not None for p in projects.values())
-    repos = any(p.directory is None for p in projects.values())
-    return (["scope.repos"] if repos or not folders else []) + (["mounts.project"] if folders else [])
+    git = any(p.git is not None for p in projects.values())
+    repos = any(p.directory is None and p.git is None for p in projects.values())
+    return ((["scope.repos"] if repos or not (folders or git) else [])
+            + (["mounts.project"] if folders else []) + (["projects"] if git else []))
 
 
 def load_projects(projects_yaml: Path) -> dict[str, ProjectConfig]:
@@ -862,6 +970,9 @@ class BotConfig:
     hooks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     observability: ObservabilityConfig = field(default_factory=ObservabilityConfig)
     mounts: dict[str, str] = field(default_factory=dict)  # name → absolute host path
+    # Git projects this bot keeps its own clone of, at projects/<name>
+    # (start-bot.sh clones a missing one; nothing else is shared).
+    projects: tuple[GitProject, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     # ENV_VAR → fleet-relative path of a secret file (service-account keys,
     # credentials living inside the fleet). The composer anchors the value on
@@ -2292,6 +2403,9 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
             _coerce_observability(raw.get("observability")),
         ),
         mounts={**(defaults.get("mounts") or {}), **(raw.get("mounts") or {})},
+        # A bot's own list replaces the fleet's, as `channels` does.
+        projects=(_parse_projects(raw["projects"], f"bot '{name}'") if "projects" in raw
+                  else _parse_projects(defaults.get("projects"), "fleet defaults")),
         env=raw.get("env", {}) or {},
         secret_files={
             **(defaults.get("secret_files") or {}),

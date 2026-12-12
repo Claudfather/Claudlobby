@@ -156,6 +156,9 @@ def register_orientation_subparsers(sub):
                                help="Maximum items per work/report section (1–1000)")
             inbox.add_argument("--cursor", metavar="TOKEN", help="Continue the same viewer's work/report pages")
             inbox.set_defaults(func=_inbox_dispatch, public_command="fleet.inbox")
+        if domain == "project":
+            from ._project_parsers import register_project_merge
+            register_project_merge(children)
         if domain in ("bot", "fleet"):
             usage = children.add_parser("usage", help="Read bounded Claude transcript token counts")
             if domain == "bot":

@@ -195,6 +195,13 @@ seed_workspace_trust "$BOT_DIR" || true
 seed_account_onboarding || true
 # --- end first-run onboarding --------------------------------------------------
 
+# --- Copies of the declared git projects ---------------------------------------
+# Clone each declared project this bot has no copy of into projects/<name>,
+# before the MCP pre-trust below so a new copy is seeded too. An existing copy is
+# never touched; a copy that cannot be made is recorded, and the bot still starts.
+clone_project_copies "$BOT_DIR" || true
+# --- end project copies --------------------------------------------------------
+
 # --- Pre-trust MCP servers in this bot dev checkouts -------------------------
 # Seed each projects/ checkout with this bot composed MCP allowlist so a `claude`
 # session rooted there boots clean instead of stalling on the MCP-server-trust

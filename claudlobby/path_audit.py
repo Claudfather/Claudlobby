@@ -659,6 +659,7 @@ _FIELD_POSTURES: dict[str, Posture] = {
     # (the last classified at the settings.local.json choke, not by this walk):
     "startup_prompt": Posture.EXEMPT,  # prose (F7)
     "mounts": Posture.EXEMPT,  # host mount targets — resolve+escape-gated elsewhere
+    "projects": Posture.EXEMPT,  # git origins, gated at parse (config._local_origin); git clones them
     "external_paths": Posture.EXEMPT,  # the declarations themselves (absolute by design)
     "claudron_vault_path": Posture.EXEMPT,  # declared-by-construction vault path
     "permissions": Posture.EXEMPT,  # Tool(spec) grants — classified at the grant choke

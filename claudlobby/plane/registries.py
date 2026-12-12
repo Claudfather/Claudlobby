@@ -399,6 +399,14 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "task_recheck_noop": "notice",
     "workstream_prune_noop": "notice",
     "task_moved": "notice",
+    # `claudlobby project merge` moved a project's main to include one approved
+    # commit (git_projects: data.project, task_id, permission_id, branch,
+    # commit, before, after, commit_subject).
+    "project_merged": "notice",
+    # A bot start could not clone a declared project into projects/<name>
+    # (lib-common's clone_project_copies: data.project, data.reason). The bot
+    # starts without that copy; critical so its brief shows the missing copy.
+    "project_clone_failed": "critical",
 }
 
 # ---------------------------------------------------------------------------
