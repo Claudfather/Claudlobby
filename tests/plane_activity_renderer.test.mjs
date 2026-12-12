@@ -581,6 +581,34 @@ test('Rooms interleaves messages and exact task records in source order without 
   api.focus({bot:'',other:''});
 });
 
+test('Rooms relative times come from each record and keep ticking on unchanged rows', () => {
+  const handoff = thread(), assignment = 'as_'+'b'.repeat(32), at = Date.parse('2026-01-01T00:00:00Z');
+  handoff.task_link = {task_id:wi,fleet:'example',fleet_uid:'fleet_'+'4'.repeat(32),host_uid:'host_'+'5'.repeat(32)};
+  handoff.messages = [{...handoff.messages[0], msg_id:'timed', ingest_seq:3, message_class:'chat',
+    sender_alias:'bot:example/lead', sender_short:'Lead', recipient_short:'Engineer', body_words:'Hello',
+    occurred_at:'2026-01-01T00:00:00Z'}];
+  handoff.task_events = [{event:'accepted', work_item_id:wi, assignment_id:assignment, ingest_seq:4,
+    occurred_at:'2026-01-01T00:00:00Z'}];
+  const now = Date.now;
+  try {
+    channel.children = [];
+    api.focus({bot:'',other:''});
+    Date.now = () => at + 8_000;
+    api.renderChannel({state:'ok',data:{threads:[handoff]}});
+    assert.match(channel.children[0].innerHTML, /8s ago/);
+    assert.match(channel.children[1].innerHTML, /8s ago/);
+    // The page was idle for minutes, then repainted the same records.
+    Date.now = () => at + 5 * 60_000 + 8_000;
+    api.renderChannel({state:'ok',data:{threads:[handoff]}});
+    assert.match(channel.children[0].innerHTML, /5m ago/, 'bubble follows its own recorded time');
+    assert.match(channel.children[1].innerHTML, /5m ago/, 'task row follows its recorded occurred_at');
+    // Nothing changed in the next instant: the same rows stay mounted.
+    const mounted = [...channel.children];
+    api.renderChannel({state:'ok',data:{threads:[handoff]}});
+    assert.deepEqual(channel.children, mounted);
+  } finally { Date.now = now; api.focus({bot:'',other:''}); }
+});
+
 test('maximum bounded escaped reason stays readable, malformed string boundaries stay literal', () => {
   const t = thread('漢'.repeat(16384));
   assert.equal(api.nudgeReason(t.messages[0], t), '漢'.repeat(16384));
