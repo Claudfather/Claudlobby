@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import stat
 import signal
@@ -69,17 +70,27 @@ def _private_directory(path: Path):
     return info.st_dev, info.st_ino
 
 
+_RECORD_BYTES = 512  # every private record beside the socket is at most this long
+
+
+def _private_file(path: Path, flags, refusal):
+    """Open ``path`` (never through a link) as a private regular file of this user, or refuse with ``refusal``."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > _RECORD_BYTES):
+        os.close(fd)
+        raise OwnerServerConfigurationError(refusal)
+    return fd, info
+
+
 @contextmanager
 def _listener_lease(path: Path, parent_identity, *, create=True):
     # Never unlink the lock: a second inode would permit two simultaneous owners.
     lock_path = path.with_name(path.name + ".lock")
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-    fd = os.open(lock_path, flags | (os.O_CREAT if create else 0), 0o600)
+    fd, info = _private_file(lock_path, os.O_RDWR | (os.O_CREAT if create else 0),
+                             "owner socket lock is not a private regular file")
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_size > 512):
-            raise OwnerServerConfigurationError("owner socket lock is not a private regular file")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -88,7 +99,7 @@ def _listener_lease(path: Path, parent_identity, *, create=True):
         if ((current.st_dev, current.st_ino) != (info.st_dev, info.st_ino)
                 or _private_directory(path.parent) != parent_identity):
             raise OwnerServerConfigurationError("owner socket lock changed during acquisition")
-        raw = os.read(fd, 513)
+        raw = os.read(fd, _RECORD_BYTES + 1)
         try:
             previous = json.loads(raw) if raw else None
             # Only our exact encoding is accepted, including no duplicate keys.
@@ -145,6 +156,98 @@ def check_listener_available(path: Path):
     with _listener_lease(path, identity, create=False) as (_, previous):
         if os.path.lexists(path):
             _reclaim_listener(path, previous, identity, remove=False)
+
+
+# The typed browser guide serving Preview and Launch holds <socket>.guide: its approval's generation and a random
+# token, under an exclusive lock that ends with the process. A guide started again for the same approval writes
+# <socket>.guide-stop naming that token (host_owner_setup._take_over_orphan); the holder then stops as a cancel does.
+# A record nobody holds names nobody, a request for an old token stops nobody, and a file that is not private is
+# ignored.
+def _guide_file(path: Path, suffix, flags):
+    return _private_file(path.with_name(path.name + suffix), flags,
+                         "owner setup guide record is not a private regular file")[0]
+
+
+def _replace_bytes(fd, data):
+    os.ftruncate(fd, 0)
+    if os.pwrite(fd, data, 0) != len(data):
+        raise OwnerServerConfigurationError("owner setup guide record could not be written")
+
+
+def _stop_request(token):
+    return json.dumps({"version": 1, "token": token}).encode()
+
+
+@contextmanager
+def guide_record(path: Path, generation: str):
+    """Hold this guide's record while it serves Preview and Launch; yields the token a stop request names."""
+    _private_directory(path.parent)
+    fd = _guide_file(path, ".guide", os.O_RDWR | os.O_CREAT)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise OwnerServerConfigurationError("owner setup guide record is held by another guide") from None
+        token = secrets.token_hex(16)
+        _replace_bytes(fd, json.dumps({"version": 1, "generation": generation, "token": token}).encode())
+        yield token
+    finally:
+        os.close(fd)
+
+
+def held_guide(path: Path):
+    """``(generation, token)`` of the live guide holding the record, else None (none holds it, or it is not ours)."""
+    try:
+        _private_directory(path.parent)
+        fd = _guide_file(path, ".guide", os.O_RDONLY)
+    except (OSError, OwnerServerConfigurationError):
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None  # no live guide holds it; closing releases this lock
+        except BlockingIOError:
+            pass
+        raw = os.pread(fd, _RECORD_BYTES + 1, 0)
+        value = json.loads(raw)
+        if (json.dumps(value).encode() != raw or not isinstance(value, dict)
+                or set(value) != {"version", "generation", "token"} or type(value["version"]) is not int
+                or value["version"] != 1 or any(type(value[key]) is not str for key in ("generation", "token"))):
+            return None
+        return value["generation"], value["token"]
+    except (OSError, ValueError, UnicodeError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def request_guide_stop(path: Path, token: str):
+    """Ask the guide whose record holds ``token`` to stop; it reads this between its waits."""
+    fd = _guide_file(path, ".guide-stop", os.O_WRONLY | os.O_CREAT)
+    try:
+        _replace_bytes(fd, _stop_request(token))
+    finally:
+        os.close(fd)
+
+
+def withdraw_guide_stop(path: Path):
+    try:
+        path.with_name(path.name + ".guide-stop").unlink()
+    except FileNotFoundError:
+        pass
+
+
+def guide_stop_requested(path: Path, token: str):
+    try:
+        fd = _guide_file(path, ".guide-stop", os.O_RDONLY)
+    except (OSError, OwnerServerConfigurationError):
+        return False
+    try:
+        return os.pread(fd, _RECORD_BYTES + 1, 0) == _stop_request(token)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 @contextmanager
