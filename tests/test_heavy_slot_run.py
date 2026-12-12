@@ -285,12 +285,18 @@ class TestTheSlot:
         # The wrapper holds the slot from the moment it writes the record, so a
         # TERM from then on must reach the job and leave a release. Found at
         # load 18: with the handler installed after the job started, a TERM in
-        # between killed the wrapper outright. The seam holds that window open.
-        p = _start(se, "pytest", STUB_WAIT=se.tmp / "never", HEAVY_SLOT_START_DELAY_S=3)
+        # between killed the wrapper outright. Block the acquired event in a FIFO
+        # until the test has sent TERM, before the wrapper can start the job.
+        os.mkfifo(se.events)
+        p = _start(se, "pytest", STUB_WAIT=se.tmp / "never")
         _wait_for(lambda: (se.state / "slot-0.lock").exists()
                   and _record(se).get("state") == "held")
         p.send_signal(signal.SIGTERM)
-        rc = p.wait(15)
+        reader = os.open(se.events, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            rc = p.wait(15)
+        finally:
+            os.close(reader)
         assert rc in (143, -signal.SIGTERM)
         rec = _record(se)
         assert rec["state"] == "released" and rec["exit"] == 143

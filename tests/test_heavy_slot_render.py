@@ -16,6 +16,7 @@ refusals made before any scope exists run on every Linux host.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -445,6 +446,21 @@ def test_a_render_runs_in_its_own_scope_with_the_session_bus_cut(rs, user_scope)
     assert "render done" in _last_line(r.stderr), r.stderr
     # nothing left behind: systemd removes the emptied scope's cgroup on its own time
     _wait_for(lambda: not Path(f"/sys/fs/cgroup{rec['cgroup']}").exists(), timeout=10)
+
+
+@needs_linux
+def test_a_browser_exec_failure_releases_the_render_with_its_cause(rs, user_scope):
+    _stub(rs, "chromium", "invalid executable\n")
+    # An exec search can continue past this file to an installed Chromium.
+    command = rs.tmp / "bin" / "chromium"
+    r = _render(rs, str(command), "about:blank")
+    cause = f"chromium: cannot execute: {os.strerror(errno.ENOEXEC)}"
+    assert r.returncode == EX_REFUSED and "Traceback" not in r.stderr, r.stderr
+    assert _last_line(r.stderr).endswith(cause)
+    record = _record(rs)
+    assert (record["state"], record["ended"], record["exit"]) == ("released", "not-started", EX_REFUSED)
+    (row,) = _of(rs, "heavy_slot_released")
+    assert (row["ended"], row["exit"], row["stop"]["reading"]) == ("not-started", EX_REFUSED, cause)
 
 
 @needs_linux
@@ -1154,9 +1170,10 @@ def test_a_plain_run_off_linux_still_takes_a_job_that_is_not_a_browser(monkeypat
 # The keeper first sets the kernel's no_new_privs flag on itself, so nothing it
 # starts gains privileges through a setuid or setgid program or a file's
 # capabilities. These tests run the keeper's own code (`_keep`) as a plain child of
-# the test: no systemd-run and no scope. Its one stand-in answers the scope check
-# with a cgroup path that names the unit and exists nowhere, so the keeper starts
-# its job as it would in its scope, and a kill would find nothing to kill.
+# the test: no systemd-run and no scope. The fixture answers the scope
+# check with a cgroup path that names the unit and exists nowhere, so the keeper
+# starts its job as it would in its scope, and a kill would find nothing to kill.
+# Its flag can also stand in for the kernel's prctl calls.
 
 PLAIN_KEEPER = """
 import importlib.util, os, sys
@@ -1165,6 +1182,9 @@ spec = importlib.util.spec_from_file_location("heavy_slot", script)
 hs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hs)
 hs._cgroup_of = lambda pid: f"/no-such-cgroup-{unit}/{unit}.scope"
+if flag == "stub-kernel":  # exercise exec errors on hosts without prctl
+    hs._set_no_new_privs = lambda: True
+    hs._arm_parent_death = lambda sig: True
 if flag == "unset":  # a kernel that cannot set the flag
     hs._set_no_new_privs = lambda: False
 sys.exit(hs.cmd_keep([unit, report_fd, slot_fd, str(os.getppid()), "--", *sys.argv[6:]]))
@@ -1249,6 +1269,23 @@ def test_a_keeper_that_cannot_set_the_flag_starts_nothing(tmp_path):
     assert status == 125, (err, report)
     assert "no_new_privs" in report.get("error", "") and "pid" not in report, report
     assert not ran.exists()
+
+
+@pytest.mark.parametrize("err", [errno.ENOEXEC, errno.ENOTDIR],
+                         ids=["not-a-program", "through-a-file"])
+def test_a_keeper_that_cannot_execute_its_command_reports_why(tmp_path, err):
+    # The keeper's side of test_heavy_slot_run's 126 case: a file that is not a
+    # program (Errno 8), a path that runs through a file (Errno 20).
+    command = tmp_path / "program"
+    command.write_text("invalid executable\n")
+    command.chmod(0o755)
+    if err == errno.ENOTDIR:
+        command = command / "child"
+    status, _, stderr, report = _keep_plainly(
+        tmp_path, str(command), flag="set" if LINUX else "stub-kernel")
+    assert report["error"] == f"{command.name}: cannot execute: {os.strerror(err)}"
+    assert "pid" not in report and "exit" not in report  # no job to report as completed
+    assert status == 125 and "Traceback" not in stderr
 
 
 @needs_linux
@@ -1495,19 +1532,30 @@ def test_a_page_render_does_not_run_beside_a_managed_browser_policy(rs, pages, f
     assert r.returncode == 0, r.stderr
 
 
+def test_a_proxy_that_never_reports_ready_is_reaped(rs, monkeypatch):
+    # Stand in for the child interpreter. Keep the report pipe open until the
+    # runner gives up and closes the control pipe, as a slow lookup would.
+    _stub(rs, "silent-proxy", """#!/usr/bin/env python3
+import os, sys
+control_fd = int(sys.argv[sys.argv.index("_proxy") + 3])
+os.read(control_fd, 1)
+""")
+    monkeypatch.setattr(sys, "executable", str(rs.tmp / "bin" / "silent-proxy"))
+    monkeypatch.setattr(hs_page, "PROXY_READY_S", 0.5)  # the wait, not its length, is the case
+    proxy = hs_page._RenderProxy("127.0.0.1")
+    assert proxy.start() == "the render's proxy was not ready within 0.5 s"
+    assert proxy.proc.returncode == 0
+    assert proxy.rd is None and proxy.ctl is None
+
+
 @browser_needs_linux
-@pytest.mark.parametrize("page, extra, said", [
-    ("http://nonexistent-host.invalid/", {}, "nonexistent-host.invalid could not be looked up"),
-    ("http://127.0.0.1:{a}/", {"HEAVY_SLOT_PROXY_DELAY_S": "8"},
-     "the render's proxy was not ready within 5 s"),
-])
-def test_a_render_whose_proxy_is_not_ready_is_refused_and_lets_its_slot_go(rs, pages, page,
-                                                                          extra, said):
+def test_a_render_whose_proxy_is_not_ready_is_refused_and_lets_its_slot_go(rs, pages):
     (a, _), _ = pages
     _browser(rs)
-    r = _plain(rs, "--", "chromium", page.format(a=a), **extra)
+    r = _plain(rs, "--", "chromium", "http://nonexistent-host.invalid/")
     assert r.returncode == EX_REFUSED, r.stderr
-    assert said in r.stderr and _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
+    assert "nonexistent-host.invalid could not be looked up" in r.stderr
+    assert _last_line(r.stderr).startswith("heavy-slot: NOT RUN"), r.stderr
     assert not (rs.tmp / "stub.json").exists() and _record(rs) == {}
     assert _of(rs, "heavy_slot_refused") == [{"where": "proxy", "shape": "chromium", "why": "host"}]
     assert not _of(rs, "heavy_slot_acquired")

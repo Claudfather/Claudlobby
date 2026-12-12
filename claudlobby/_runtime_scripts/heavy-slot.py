@@ -150,10 +150,9 @@ cannot read refuses every render too. The environment's HEAVY_SLOT_TICKET_IDLE_S
 TICKET_IDLE_S for the process that reads it. Test seams: HEAVY_SLOT_DIR,
 HEAVY_SLOT_EVENTS_FILE, HEAVY_SLOT_BOOT_ID, HEAVY_SLOT_PROC (a directory
 standing in for /proc's meminfo and loadavg), HEAVY_SLOT_VM_STAT (a command
-run in place of vm_stat where that directory holds no meminfo),
+run in place of vm_stat where that directory holds no meminfo) and
 HEAVY_SLOT_POLICY_ROOT (a directory standing in for / where the managed browser
-policy is looked for) and HEAVY_SLOT_PROXY_DELAY_S (a wait a page render's proxy
-takes before its lookup).
+policy is looked for).
 
 Stdlib only, Python 3.9 (the system python3 on the estate's macOS hosts).
 """
@@ -3471,9 +3470,6 @@ def cmd_proxy(args: List[str]) -> int:
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, end)
     try:
-        delay = os.environ.get("HEAVY_SLOT_PROXY_DELAY_S")  # test seam: a slow lookup
-        if delay:
-            time.sleep(float(delay))
         why = server.look_up()
         if why:
             server.say({"error": why})
@@ -4322,6 +4318,9 @@ def cmd_keep(args: List[str]) -> int:
     except PermissionError:
         say({"exit": 126, "error": f"{argv[0]}: permission denied"})
         return 0
+    except OSError as e:
+        say({"error": f"{Path(argv[0]).name}: cannot execute: {e.strerror or 'execution failed'}"})
+        return 125
     say({"pid": job.pid})
     say({"exit": job.wait()})
     return 0
@@ -4667,12 +4666,6 @@ def cmd_run(args: List[str]) -> int:
         print(f"heavy-slot: the memory stop is OFF ({lines_from} says stop = off): nothing "
               "stops this run if the host runs short of memory (#2790)", file=sys.stderr)
     _emit("heavy_slot_acquired", acquired)
-    delay = os.environ.get("HEAVY_SLOT_START_DELAY_S")  # test seam: hold the pre-start window open
-    if delay:
-        try:
-            time.sleep(float(delay))
-        except ValueError:
-            pass
     watch = group = outcome = None  # outcome: how the stop line ended the job, if it did
     try:
         child = subprocess.Popen(argv, start_new_session=True,
