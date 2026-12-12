@@ -935,7 +935,9 @@ class SetupEngine:
             now=self.store.access._now()
             if not rows:
                 return None if now>=approval.unused_until else part
-            if now>=approval.expires_at and not signin_running(self.root): return None  # nothing more can begin under it
+            # Past the whole allowance nothing more can begin under it: an ended attempt's line gives way to Link
+            # Claude, on purpose, since its Try again or Check again could only be refused.
+            if now>=approval.expires_at and not signin_running(self.root): return None
             part["phase"]="ended"
             if current is None or current["generation"]!=approval.generation: return part
             held=signin_running(self.root)

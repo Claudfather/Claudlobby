@@ -97,18 +97,18 @@ test('after Claude is linked: the goal with Start team under it, which asks the 
   button(h.root, 'Start team').click();
   assert.deepEqual(h.requests, ['Improve checkout tests']);
   assert.equal(h.field().value, 'Improve checkout tests', 'the field shows what was sent');
-  assert.ok(leaves(h.root).includes('Opening your team’s start card…'));
+  assert.ok(leaves(h.root).includes('Waiting for your OK on this page…'));
   assert.equal(button(h.root, 'Start team').disabled, true);
   button(h.root, 'Start team').click(); assert.equal(h.requests.length, 1, 'a double press asks once');
   assert.equal(button(h.root, 'Stop waiting'), undefined, 'Stop waiting only once the wait has lasted');
   h.fire(10000);
   button(h.root, 'Stop waiting').click();
-  assert.equal(leaves(h.root).includes('Opening your team’s start card…'), false);
+  assert.equal(leaves(h.root).includes('Waiting for your OK on this page…'), false);
   assert.equal(button(h.root, 'Start team').disabled, false, 'Start team again');
   // A page that could not be asked: nothing waits.
   const lost = harness({answer:false}); lost.type('Improve checkout tests'); button(lost.root, 'Start team').click();
   assert.equal(button(lost.root, 'Start team').disabled, false);
-  assert.equal(leaves(lost.root).includes('Opening your team’s start card…'), false);
+  assert.equal(leaves(lost.root).includes('Waiting for your OK on this page…'), false);
   // Without a live connection nothing can be started.
   h.set({live:false}); assert.equal(button(h.root, 'Start team').disabled, true);
 });
@@ -163,12 +163,13 @@ test('each start state says where it stands and what comes next, with details in
     [{state:'launching', request_id:RID}, ['Starting your team… This can take a few minutes. You can leave this page.', 'Details'], ['Request: ' + RID]],
     [{state:'goal_unsent', request_id:RID}, ['Your team is running, but it hasn’t received your goal yet.', 'Send the goal', 'Details'], ['Request: ' + RID]],
     [{state:'failed', request_id:RID, line:'This team\'s start stopped before the update began; finish it with Update this computer.'},
-      ['Your team couldn’t start.', 'It needs help to finish starting. This page can’t fix it yet.', 'Details'],
+      ['Your team couldn’t start.', 'This page can’t fix it yet. Copy the details below; you’ll need them to get help.', 'Details'],
       ['This team\'s start stopped before the update began; finish it with Update this computer.', 'Request: ' + RID, 'Copy details']],
     [{state:'running', request_id:RID, goal:{state:'sent', reason:null}}, ['Your team is working on your goal.', 'Details'], ['Goal: sent to your team.', 'Request: ' + RID]],
     [{state:'running', request_id:RID, goal:{state:'not_sent', reason:'no_room'}}, ['Your team is running.', 'Details'],
       ['Goal: not sent.', 'Reason: no_room', 'Request: ' + RID]],
-    [{state:'paused', request_id:null}, ['Your computer reports a state this page doesn’t know yet.', 'Details'], ['State: paused']],
+    [{state:'paused', request_id:null}, ['Your computer reports a state this page doesn’t know yet.',
+      'Reload this page. If it stays, update your computer.', 'Details'], ['State: paused']],
   ];
   for (const [start, words, inside] of cases) {
     const h = harness({input:{start, step:false}});
@@ -189,9 +190,9 @@ test('a launch that lasts 15 minutes adds a line, and a page opened again still 
   assert.equal(leaves(h.root).includes(TEAM_STATE_TEXT.slow), false);
   clock.t += SLOW_AFTER;
   h.fire(SLOW_AFTER * 1000 + 50);
-  assert.ok(leaves(h.root).includes('This is taking longer than usual.'));
+  assert.ok(leaves(h.root).includes('This is taking longer than usual. You can leave this page and check back later.'));
   const reopened = harness({storage, clock, input:{start:{state:'launching', request_id:RID}, step:false}});
-  assert.ok(leaves(reopened.root).includes('This is taking longer than usual.'));
+  assert.ok(leaves(reopened.root).includes(TEAM_STATE_TEXT.slow));
   const other = harness({storage, clock, input:{start:{state:'launching', request_id:'00000000-0000-4000-8000-000000000078'}, step:false}});
   assert.equal(leaves(other.root).includes(TEAM_STATE_TEXT.slow), false, 'a new start begins its own wait');
 });
@@ -200,7 +201,7 @@ test('Send the goal asks the page with no goal, and its own endings say so', () 
   const h = harness({input:{start:{state:'goal_unsent', request_id:RID}, teams:1, step:false}});
   button(h.root, 'Send the goal').click();
   assert.deepEqual(h.requests, [null]);
-  assert.ok(leaves(h.root).includes('Opening your team’s card…'));
+  assert.ok(leaves(h.root).includes('Waiting for your OK on this page…'));
   assert.equal(button(h.root, 'Send the goal').disabled, true);
   h.ts.runEnded({run:'team', outcome:'declined', reason:null});
   assert.ok(leaves(h.root).includes('Your goal wasn’t sent.'));
@@ -219,7 +220,7 @@ test('every answer the page may give a team run has a line or a read; refused (o
     const h = harness(); h.type('Improve checkout tests'); button(h.root, 'Start team').click();
     h.ts.runEnded({run:'team', outcome:'refused', reason});
     assert.ok(leaves(h.root).includes(line), reason);
-    assert.equal(leaves(h.root).includes('Opening your team’s start card…'), false, reason + ': the wait ended');
+    assert.equal(leaves(h.root).includes('Waiting for your OK on this page…'), false, reason + ': the wait ended');
     open(h.root);
     assert.equal(leaves(h.root).includes(PROJECT_EXISTS_HELP), reason === 'project_exists', reason);
   }
@@ -279,5 +280,46 @@ test('on a phone the targets are 44px, the field does not zoom, and focusing it 
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.match(plain, /\.part-team-start \.pill \{[^}]*min-height:44px/);
   assert.match(plain, /\.part-team-details > summary \{[^}]*min-height:44px/);
-  assert.match(plain, /@media\(max-width:650px\) \{[^@]*textarea\.part-team-field \{ font-size:16px; \}/);
+  // 16px everywhere, not only on narrow screens: a wide phone or a tablet must not zoom in either.
+  const field = [...plain.matchAll(/(@media[^{]*\{)?\s*([^{}@]*textarea\.part-team-field)\s*\{([^}]*)\}/g)];
+  assert.deepEqual(field.map(([, media, , body]) => [!!media, /font-size:16px/.test(body)]), [[false, true]]);
+});
+
+test('without String.prototype.isWellFormed (Safari before 16.4) the goal check still finds a lone surrogate, and never throws', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(String.prototype, 'isWellFormed');
+  delete String.prototype.isWellFormed;
+  try {
+    assert.equal(''.isWellFormed, undefined);
+    assert.equal(teamGoal('Ship \u{1F680} today').problem, null, 'a pair is well formed');
+    for (const bad of ['a\ud800b', 'a\udc00b', 'a\udc00\ud800b', '\u{1F680}\ud800x']) assert.equal(teamGoal(bad).problem, 'unsupported', JSON.stringify(bad));
+    const h = harness(); h.type('a\ud800b');
+    assert.ok(leaves(h.root).includes('Remove the unsupported characters from your goal.'));
+  } finally { Object.defineProperty(String.prototype, 'isWellFormed', descriptor); }
+});
+
+test('a launch with no request id keeps its time in this page only, and the stored time goes once the launch does', () => {
+  const storage = memory(), clock = {t:1_000_000}, key = KEY + ':launching';
+  const anonymous = harness({storage, clock, input:{start:{state:'launching', request_id:null}, step:false}});
+  assert.equal(storage.getItem(key), null, 'nothing shared');
+  clock.t += SLOW_AFTER;
+  assert.equal(leaves(harness({storage, clock, input:{start:{state:'launching', request_id:null}, step:false}}).root)
+    .includes(TEAM_STATE_TEXT.slow), false, 'another page starts its own wait');
+  anonymous.set({}); assert.ok(leaves(anonymous.root).includes(TEAM_STATE_TEXT.slow), 'this page still knows its own');
+  const named = harness({storage, clock, input:{start:{state:'launching', request_id:RID}, step:false}});
+  assert.equal(JSON.parse(storage.getItem(key)).request_id, RID);
+  named.set({start:{state:'running', request_id:RID, goal:{state:'sent', reason:null}}});
+  assert.equal(storage.getItem(key), null, 'gone with the launch');
+  // A page opened after the launch ended drops a marker left behind, once.
+  storage.setItem(key, JSON.stringify({request_id:RID, at:clock.t}));
+  harness({storage, clock, input:{start:{state:'none'}}});
+  assert.equal(storage.getItem(key), null);
+});
+
+test('the step\'s box takes no place in the layout: with no team start the starter team sits in the Bots row as before', () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(plain, /\.workspace-parts \.part-team-start \{ display:contents; \}/);
+  assert.doesNotMatch(plain, /\.part-team-start \.part-team \{/, 'the starter team keeps its own spacing');
+  const h = harness({input:{start:null, step:true, offerLink:false, linked:false, canRun:false, chart:true}});
+  assert.equal(h.root.hidden, false);
+  assert.deepEqual(h.root.children.filter(n => !n.hidden), [h.chart], 'only the starter team shows');
 });

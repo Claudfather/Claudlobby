@@ -6662,7 +6662,7 @@ test('once Claude is linked, Start team asks the page with run team and the goal
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),
     [[{type:'claudfather.workspace.request-run',version:1,run:'team',goal:'Improve checkout tests'},SHELL]]);
   assert.deepEqual(Object.keys(runRequests(l)[0][0]),['type','version','run','goal']);
-  assert.ok(visibleLeaves(teamStep(l)).includes('Opening your team’s start card…'));
+  assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
   // Approved: one fresh read, which says the computer is starting the team; the parts stay shown through the start.
   holder.answer=linkedStart({state:'launching',request_id:TEAM_RID},{team:{state:'launch_unfinished',start:{state:'launching',request_id:TEAM_RID}}});
   const reads=stateCalls(l.h).length;
@@ -6711,12 +6711,12 @@ test('Send the goal: a running team that has not received its goal asks the page
   const {l}=await claudePage(t,linkedStart(start,{teams:1}),{mode:'workspace'});
   stepButton(l,'Send the goal').click();await flush();
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'team'},SHELL]]);
-  assert.ok(visibleLeaves(teamStep(l)).includes('Opening your team’s card…'));
+  assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
 });
 test('a team run\'s answer: core\'s refusal names for the team intent are taken; anything else is not a message to the view',async t=>{
   const {l}=await claudePage(t,linkedStart(),{mode:'workspace'});
   typeGoal(l,'Improve checkout tests');stepButton(l,'Start team').click();await flush();
-  const reads=stateCalls(l.h).length,waitingLine='Opening your team’s start card…';
+  const reads=stateCalls(l.h).length,waitingLine='Waiting for your OK on this page…';
   for(const wrong of [runEnded({run:'team',outcome:'refused',reason:'signin_live'}),{...runEnded({run:'team',outcome:'refused',reason:'goal_format'}),extra:1},
     runEnded({run:'team',outcome:'approved',reason:'goal_format'}),runEnded({run:'link',outcome:'refused',reason:'goal_format'})]){
     deliver(l,wrong);await flush();
@@ -6733,4 +6733,11 @@ test('a team run\'s answer: core\'s refusal names for the team intent are taken;
   assert.ok(visibleLeaves(teamStep(l)).includes('Open your workspace from the Workspace link to start your team.'));
   assert.equal(stateCalls(l.h).length,reads+1,'nothing ran, so nothing is read');
   assert.equal(runRequests(l).length,2);
+});
+test('with no team start in the parts read, the Bots row holds only the starter team, as before',async t=>{
+  const w=await partsWorkspace(t,{overrides:[['team',()=>reply(200,STARTER_TEAM)]]});await flush();
+  const bots=descendants(w.parts()).find(n=>n.dataset?.part==='bots'),step=bots.children.find(n=>n.className==='part-team-start');
+  const chart=descendants(step).find(n=>/\bteam-chart\b/.test(n.className||''));
+  assert.deepEqual(step.children.filter(n=>!n.hidden),[chart],'the step\'s own parts stay away');
+  assert.deepEqual(descendants(step).filter(n=>visible(n)&&n.tagName==='BUTTON'&&!descendants(chart).includes(n)),[]);
 });

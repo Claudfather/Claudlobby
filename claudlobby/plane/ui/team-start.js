@@ -9,8 +9,8 @@ export const TEAM_START_TEXT = Object.freeze({
   goal:'What should your team work on?',
   start:'Start team',
   later:'You can change this later.',
-  opening:'Opening your team’s start card…',
-  openingSend:'Opening your team’s card…',
+  // While the page shows the computer's card as a dialog, for Start team and Send the goal alike.
+  waiting:'Waiting for your OK on this page…',
   stop:'Stop waiting',
   paragraph:'Keep it to one paragraph.', repair:'Make one paragraph',
   long:'That’s longer than 2000 characters.',
@@ -21,13 +21,14 @@ export const TEAM_START_TEXT = Object.freeze({
 export const TEAM_STATE_TEXT = Object.freeze({
   planning:'Getting your team ready…',
   launching:'Starting your team… This can take a few minutes. You can leave this page.',
-  slow:'This is taking longer than usual.',
+  slow:'This is taking longer than usual. You can leave this page and check back later.',
   goal_unsent:'Your team is running, but it hasn’t received your goal yet.',
   failed:'Your team couldn’t start.',
-  failedHelp:'It needs help to finish starting. This page can’t fix it yet.',
+  failedHelp:'This page can’t fix it yet. Copy the details below; you’ll need them to get help.',
   running:'Your team is working on your goal.',
   runningOnly:'Your team is running.',
-  unknown:'Your computer reports a state this page doesn’t know yet.'});
+  unknown:'Your computer reports a state this page doesn’t know yet.',
+  unknownNext:'Reload this page. If it stays, update your computer.'});
 export const TEAM_STATUS = Object.freeze({planning:'Getting ready', launching:'Starting', goal_unsent:'Goal not sent',
   failed:'Needs help', running:'Running', unknown:'Unknown state'});
 // How the page's team run ended (its run-ended answer): one line, or none where the next read says it. A run that
@@ -49,9 +50,10 @@ export const TEAM_REASON_TEXT = Object.freeze({
   goal_format:'Keep your goal to one paragraph, then press Start team again.',
   sender_name_refused:'That team name can’t be used. Press Start team again and choose another.',
   // The run's own admission, before any intent (the same as for Link Claude).
-  revision_differs:'Your computer needs an update first.',
-  installation_changed:'Your computer needs an update first.',
-  goal_unsendable:'Your goal can’t be sent from this page. It needs a fix on your computer.',
+  revision_differs:'Your computer needs an update before it can start a team. Use Update on this page.',
+  installation_changed:'Your computer needs an update before it can start a team. Use Update on this page.',
+  // Core refuses the finish once a later update replaced the start's own; nothing on this page can send it then.
+  goal_unsendable:'Your computer was updated after your team started, so this page can’t send its goal anymore. This page can’t fix that yet.',
   // The page takes a team run only on the workspace opened from the Workspace link.
   other:'Open your workspace from the Workspace link to start your team.'});
 export const PROJECT_EXISTS_HELP = 'Rename or move it, then press Start team again.';
@@ -67,10 +69,13 @@ export const GOAL_MAX = 2000;
 export const COUNT_FROM = 1800; // the counter shows from here
 const BREAKS = /[\t\n\v\f\r\u0085\u2028\u2029]/;
 const trimGoal = value => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+// String.prototype.isWellFormed where the browser has it (Safari before 16.4 does not): no lone surrogate.
+const wellFormed = value => typeof value.isWellFormed === 'function' ? value.isWellFormed()
+  : !/[\ud800-\udfff]/.test(value.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ''));
 export function teamGoal(value) {
   const goal = trimGoal(typeof value === 'string' ? value : ''), length = [...goal].length;
   const problem = !goal ? 'empty' : length > GOAL_MAX ? 'long' : BREAKS.test(goal) ? 'paragraph'
-    : !goal.isWellFormed() || /[\u0000-\u001f\u007f-\u009f]/.test(goal) ? 'unsupported' : null;
+    : !wellFormed(goal) || /[\u0000-\u001f\u007f-\u009f]/.test(goal) ? 'unsupported' : null;
   return {goal:problem ? null : goal, length, problem};
 }
 export const oneParagraph = value => value.split(/[\t\n\v\f\r\u0085\u2028\u2029]+/).map(trimGoal).filter(Boolean).join(' ');
@@ -104,7 +109,8 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
   // ending: the page's answer to the last team run, shown while the read's state is the one it came with.
   // notHere: the page answered refused (other): it takes no team run here, until a new connection.
   // asked: what this view's last press asked for ('start' or 'send'), so a late answer is still read as its own.
-  let ending = null, notHere = false, copied = null, since = null, last = null, mount = null, drawnLines = '', asked = 'start';
+  // since: when the current launch was first seen; sinceCleared: its stored marker was dropped for a read that is not launching.
+  let ending = null, notHere = false, copied = null, since = null, sinceCleared = false, last = null, mount = null, drawnLines = '', asked = 'start';
   function save() { if (storageKey && draft.length <= DRAFT_LIMIT) put(storageKey, draft || null); }
   // The goal's check, for the draft it was last run on: a render that leaves the draft alone runs none.
   let checked = null;
@@ -137,12 +143,15 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
   }
   // A new connection: the page is asked again.
   function connectionChanged() { notHere = false; }
-  // The time a launch was first seen here, kept with the draft so a page opened again still knows it.
+  // The time a launch was first seen here, kept with the draft so a page opened again still knows it. A launch with
+  // no request id cannot be told from another, so its time is kept in this page only.
+  const sinceKey = storageKey && storageKey + ':launching';
   function launchSince(requestId) {
-    if (since?.request_id === requestId) return since.at;
-    let kept = null; try { kept = JSON.parse(storageKey ? get(storageKey + ':launching') ?? 'null' : 'null'); } catch {}
+    if (since && since.request_id === requestId) return since.at;
+    const stored = requestId !== null && sinceKey;
+    let kept = null; if (stored) try { kept = JSON.parse(get(sinceKey) ?? 'null'); } catch {}
     since = kept && kept.request_id === requestId && Number.isFinite(kept.at) && kept.at <= now() ? kept : {request_id:requestId, at:now()};
-    if (storageKey) put(storageKey + ':launching', JSON.stringify(since));
+    if (stored) put(sinceKey, JSON.stringify(since));
     return since.at;
   }
 
@@ -215,7 +224,11 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
       if (draft) { draft = ''; m.area.value = ''; save(); }
       if (waiting && (waiting === 'start' || kind !== 'goal_unsent')) wait(null);
     }
-    if (kind !== 'launching') { clearTimeout(slowTimer); slowTimer = null; }
+    if (kind !== 'launching') {
+      clearTimeout(slowTimer); slowTimer = null;
+      // The marker belongs to that launch: once a read says something else it goes, here and in storage.
+      if (since || !sinceCleared && input.start) { since = null; sinceCleared = true; if (sinceKey) put(sinceKey, null); }
+    } else sinceCleared = false;
     const formShown = kind === 'none' && input.step && (input.offerLink || input.linked && input.canRun);
     const stateShown = kind !== 'none' && (!input.teams || NEEDS_PERSON.includes(kind)
       || kind === 'running' && input.start.goal?.state !== 'sent');
@@ -237,7 +250,7 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
     }
     // The waiting line, or the page's answer while the read still says what it said when the answer came.
     const shownEnding = ending && ending.kind === kind ? ending : null;
-    set(m.note, waiting === 'start' && formShown ? TEAM_START_TEXT.opening : waiting === 'send' && kind === 'goal_unsent' ? TEAM_START_TEXT.openingSend
+    set(m.note, waiting === 'start' && formShown || waiting === 'send' && kind === 'goal_unsent' ? TEAM_START_TEXT.waiting
       : shownEnding && (formShown || stateShown) ? shownEnding.text : '');
     set(m.noteHelp, !waiting && shownEnding?.help && (formShown || stateShown) ? shownEnding.help : '');
     m.noteDetails.hidden = m.noteHelp.hidden;
@@ -262,7 +275,7 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
       if (words) lines.push(words);
       if (start.goal?.reason) lines.push('Reason: ' + start.goal.reason);
     }
-    if (kind === 'unknown') lines.push('State: ' + String(start.state).slice(0, 60));
+    if (kind === 'unknown') { second = TEAM_STATE_TEXT.unknownNext; lines.push('State: ' + String(start.state).slice(0, 60)); }
     if (start?.request_id && kind !== 'planning') lines.push('Request: ' + start.request_id);
     set(m.line, main); set(m.extra, second);
     const offerSend = kind === 'goal_unsent' && input.canRun && !notHere;
