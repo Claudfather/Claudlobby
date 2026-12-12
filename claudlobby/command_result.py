@@ -229,6 +229,15 @@ def _command_from_argv(tokens: list[str]) -> str | None:
 _PUBLIC.update({("host", "owner", action): "host.owner." + action
                 for action in ("allow-setup", "setup-status", "revoke-setup")})
 
+class SingleSelector(argparse.Action):
+    """An explicit destination must be unambiguous, even with equals syntax."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None or not values.strip():
+            parser.error("specify each destination selector once")
+        setattr(namespace, self.dest, values)
+
+
 class ResultArgumentParser(argparse.ArgumentParser):
     """Structured syntax errors for migrated routes, argparse behavior elsewhere."""
     def parse_args(self, args=None, namespace=None):

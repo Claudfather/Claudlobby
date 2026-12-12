@@ -1,5 +1,6 @@
 """Serve one operator request on the destination's stable launcher."""
 
+import hashlib
 import json
 import os
 import re
@@ -73,6 +74,7 @@ def serve(root, raw):
         raise CommandFailure("conflict", "operator account or installation changed")
     data = _invoke(root, command, frame["params"], identity)
     reply = {"version": 1, "id": frame["id"], "identity": identity, "operation": command,
+             "params_digest": hashlib.sha256(_wire(frame["params"])).hexdigest(),
              "operations": list(OPERATIONS), "data": data}
     if len(_wire(reply)) > OUTPUT_LIMIT - 512:
         raise CommandFailure("unavailable", "operator result exceeds the reply limit")

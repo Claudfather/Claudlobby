@@ -266,3 +266,36 @@ def test_remote_selector_is_finite_and_unique(channel, capsys):
         assert failure.value.code == 2
         assert json.loads(capsys.readouterr().out)["command"] == "fleet.list"
     assert not channel
+
+
+@pytest.mark.parametrize("option", ["--ssh", "--cli"])
+def test_duplicate_endpoint_flags_fail_before_discovery(channel, option):
+    with pytest.raises(SystemExit) as failure:
+        main(["host", "add", "mini", option, "one", option + "=two"])
+    assert failure.value.code == 2 and not channel
+
+
+def test_scoped_read_rejects_empty_fleet_and_wrong_filter(channel, capsys, monkeypatch):
+    _add(capsys)
+    monkeypatch.setattr(adapter, "_invoke", lambda *_: {**_inventory(), "items": []})
+    with pytest.raises(CommandFailure, match="scope"):
+        remote.remote_operation("mini", "fleet.list", {"fleet": "support"})
+    exchange = remote._ssh
+
+    def changed(target, payload):
+        frame = json.loads(payload)
+        frame["params"]["fleet"] = "different"
+        return exchange(target, remote._wire(frame))
+
+    monkeypatch.setattr(remote, "_ssh", changed)
+    with pytest.raises(CommandFailure, match="compatible"):
+        remote.remote_operation("mini", "bot.list", {"fleet": "support", "running": True})
+
+
+def test_retryable_read_refusal_retains_safe_hint(monkeypatch):
+    error = {"schema_version": 1, "command": "host.operator-stdio", "ok": False,
+             "error": {"code": "conflict", "retryable": True, "hint": "PRIVATE"}}
+    monkeypatch.setattr(remote, "_ssh", lambda *args: (4, remote._wire(error)))
+    with pytest.raises(CommandFailure) as exc:
+        remote._exchange(HostTarget("mini"), "fleet.list", {"fleet": None}, IDENTITY)
+    assert exc.value.error.retryable and exc.value.error.hint == "retry the same inventory read"

@@ -278,10 +278,14 @@ def _exchange(target, command, params, expected):
             if code not in ("invalid_argument", "unavailable", "conflict", "not_found",
                             "release_mismatch", "timeout"):
                 code = "unavailable"
-            raise CommandFailure(code, f"destination refused {command}")
+            retryable = result["error"].get("retryable") is True and command in ("fleet.list", "bot.list")
+            hint = ("retry the same inventory read" if retryable else
+                    "review the installation and operator using host add" if code == "conflict" else None)
+            raise CommandFailure(code, f"destination refused {command}", retryable=retryable, hint=hint)
         reply = result["data"]
         if (status or result["ok"] is not True or result["error"] is not None
                 or type(reply["version"]) is not int or reply["version"] != 1 or reply["operation"] != command
+                or reply["params_digest"] != hashlib.sha256(_wire(params)).hexdigest()
                 or reply["id"] != request["id"] or not _identity_valid(reply["identity"])
                 or not isinstance(reply["operations"], list) or command not in reply["operations"]
                 or not all(op in reply["operations"] for op in ("identity", "fleet.list", "bot.list"))
@@ -314,7 +318,7 @@ def _validate_directory(command, params, data):
                 raise ValueError
             if command == "fleet.list":
                 if (not isinstance(item["manager"], str) or not item["manager"].isprintable()
-                        or type(item["bot_count"]) is not int or item["bot_count"] < 0):
+                        or type(item["bot_count"]) is not int or item["bot_count"] < 1):
                     raise ValueError
                 key = item["fleet"]
             else:
@@ -331,8 +335,12 @@ def _validate_directory(command, params, data):
             if key in seen:
                 raise ValueError
             seen.add(key)
+        if command == "fleet.list" and params["fleet"] and len(seen) != 1:
+            raise ValueError
         if command == "bot.list":
             counts = data["coverage"]
+            if params["fleet"] and not counts["declared"]:
+                raise ValueError
             if (not isinstance(data["warnings"], list)
                     or not all(isinstance(w, str) and w.isprintable() for w in data["warnings"])
                     or not all(type(counts[key]) is int and counts[key] >= 0

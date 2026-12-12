@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import argparse
 import logging
 import sys
 
 from . import __version__
 from .commands._parsers import register_subparsers
-from .command_result import ResultArgumentParser
+from .command_result import ResultArgumentParser, SingleSelector
 
 log = logging.getLogger("claudlobby")
 
@@ -54,15 +53,6 @@ def _close_unwritable_stderr() -> None:
             pass  # The stream is closed, though its last flush failed.
 
 
-class _Selector(argparse.Action):
-    """An explicit destination must be unambiguous, even with equals syntax."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        if getattr(namespace, self.dest, None) is not None or not values.strip():
-            parser.error("specify each destination selector once")
-        setattr(namespace, self.dest, values)
-
-
 class _CliParser(ResultArgumentParser):
     """The CLI's own parser, and through add_subparsers every parser below it.
 
@@ -95,11 +85,11 @@ def _run(argv: list[str] | None) -> int:
         "--root", help="Mutable host data root (or CLAUDLOBBY_ROOT); package resources come from this CLI's installation"
     )
     parser.add_argument(
-        "--host", dest="operator_host", action=_Selector, metavar="HOST",
+        "--host", dest="operator_host", action=SingleSelector, metavar="HOST",
         help="Run inventory on one approved SSH alias (default local)",
     )
     parser.add_argument(
-        "--fleet", action=_Selector,
+        "--fleet", action=SingleSelector,
         help="Fleet overlay name (uses local/<fleet>/ for fleet.yaml, library overlay, runtime/). "
         "Public fleet operations default to generated session context when available; "
         "host-wide preparation does not inherit that scope. "
