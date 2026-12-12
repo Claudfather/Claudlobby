@@ -395,3 +395,99 @@ from pydantic import BaseModel
 for module in (yaml, jinja2, pydantic):
     assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 """, install.source], check=True, env=constructed_env(), cwd=base)
+
+
+@pytest.mark.parametrize("case", ["gone", "wrong-target", "still-loaded", "still-running", "refused"])
+def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypatch, case):
+    """A late native inventory failure can follow a successful de-enrollment."""
+    import hashlib
+    from types import SimpleNamespace
+    from claudlobby import active_config
+
+    private.mark("b" * 64)
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    (state / "config.json").write_text("{}")
+    (state / "runtime-use.lock").touch()
+    native = canary.Native("Darwin", "gui/42", private.base, (private.base,))
+    _, file, target, endpoint = next(native.files(private))
+    file.write_bytes(b"owned")
+    units = [dict(platform=native.manager, source=str(path), sha256=hashlib.sha256(b"owned").hexdigest())
+             for _, path, _, _ in native.files(private)]
+    snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
+    calls = []
+
+    def stop(args, **kw):
+        calls.append(args[-3:])
+        file.unlink()
+        response = {"ok": False, "command": "bot.stop",
+                    "data": {"native_outcome": "unknown", "target": "other" if case == "wrong-target" else target},
+                    "error": {"code": "conflict" if case == "refused" else "unavailable",
+                              "message": "unknown stop result"}}
+        return subprocess.CompletedProcess(args, 4, json.dumps(response), "")
+
+    def absent(adapter, **kwargs):
+        if case == "still-loaded" and kwargs["target"] == target:
+            raise RuntimeError("loaded")
+
+    def quiet(adapter, **kwargs):
+        if kwargs["target"] == target:
+            assert kwargs["socket_path"] == endpoint
+            if case == "still-running":
+                raise RuntimeError("not drained")
+        return SimpleNamespace(details={"socket_state": "absent"})
+
+    monkeypatch.setattr(canary.subprocess, "run", stop)
+    monkeypatch.setattr(canary, "assert_native_absent", absent)
+    monkeypatch.setattr(canary, "assert_quiescent", quiet)
+    if case == "gone":
+        canary._teardown(private, object())
+        assert not private.base.exists()
+    else:
+        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained"):
+            canary._teardown(private, object())
+        assert private.marker.exists()
+    assert calls == [["bot", "stop", "manager"]]
+
+
+@pytest.mark.parametrize("case", ["settled", "unresolved", "ownership", "effect", "changed", "linux"])
+def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case):
+    manager = "Linux" if case == "linux" else "Darwin"
+    native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
+    _, file, target, endpoint = tuple(native.files(private))[-1]
+    source = private.install.data_root / "runtime/_host/timers" / file.name
+    source.parent.mkdir(parents=True)
+    source.write_text("expected")
+    file.write_text("expected")
+    calls = []
+
+    class Manager:
+        def read(self, verb, *args):
+            assert verb == "svc_inventory_state"
+            return "unchanged loaded active"
+
+    def request(args, **kw):
+        assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]
+        calls.append(args)
+        cause = "incomplete enrollment inventory: transient.plist: loaded ownership remained unobservable"
+        if case == "ownership":
+            cause += "; other.plist: foreign definition"
+        data = {"members": [{"outcome": "unknown"}]} if case == "effect" else {"cause": cause}
+        if case == "changed":
+            file.write_text("changed")
+        ok = case == "settled" and len(calls) == 2
+        response = {"command": "host.supervision.stop", "ok": ok, "data": data,
+                    "error": {"code": "unavailable", "message": "operator ancestry could not be verified: " + cause}}
+        return subprocess.CompletedProcess(args, 0 if ok else 4, json.dumps(response), "")
+
+    monkeypatch.setattr(canary.subprocess, "run", request)
+    monkeypatch.setattr(canary.time, "sleep", lambda _: None)
+    if case == "settled":
+        canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+    else:
+        with pytest.raises(RuntimeError, match="refused|changed"):
+            canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+        assert file.exists()
+    assert len(calls) == {"settled": 2, "unresolved": 3}.get(case, 1)
