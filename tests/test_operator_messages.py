@@ -326,13 +326,23 @@ def test_recovery_cannot_retire_a_replaced_pointer(machines, active, monkeypatch
             main(_send(root, False, request_id))
     capsys.readouterr()
     original, = pending_requests._all()
+    from claudlobby import request_queries
+    read = request_queries.read_request
+    replacement = None
+
+    def replace_during_read(*args, **kwargs):
+        nonlocal replacement
+        result = read(*args, **kwargs)
+        assert pending_requests.complete(original)
+        fields = asdict(original)
+        fields.pop("created_at")
+        replacement, replay = pending_requests.reserve(**fields, implicit=False)
+        assert not replay and replacement != original
+        return result
+
+    monkeypatch.setattr(request_queries, "read_request", replace_during_read)
     result = request_read.dispatch(SimpleNamespace(
         root=root, fleet="example", request_id=request_id, seed=False, operator_host="local"))
     assert result.data["message"]["confirmed"]
-    assert pending_requests.complete(original)
-    fields = asdict(original)
-    fields.pop("created_at")
-    replacement, replay = pending_requests.reserve(**fields, implicit=False)
-    assert not replay and replacement != original
     result.after_flush()
     assert pending_requests._all() == [replacement] and len(sent) == 1

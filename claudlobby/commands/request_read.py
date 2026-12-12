@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from ..command_result import CommandFailure, CommandOutput
-from ..reference_hints import note_prefix
+from ..reference_hints import note_prefix, uuid_shape
 
 
 def _lines(view) -> tuple[str, ...]:
@@ -29,7 +29,7 @@ def _lines(view) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def _operator_message(destination, view, identity, recipient, bindings):
+def _operator_message(destination, view, identity, recipient, stamp):
     """An OS actor can inspect their own sends without creating an identity."""
     from ..message_context import MessageContextError, resolve_message_route
     from ..message_observation import MessageScopeMismatch, observe_message
@@ -57,7 +57,7 @@ def _operator_message(destination, view, identity, recipient, bindings):
             from ..message_context import matches_retained_operator_route
             from ..message_observation import MessageObservation, unavailable_proof
             if (_host_uid(destination.paths.root) != view.host_uid
-                    or not matches_retained_operator_route(destination, bindings, view)):
+                    or not matches_retained_operator_route(destination, stamp, view)):
                 raise MessageScopeMismatch
             proof = unavailable_proof(destination.paths.root, view)
             return MessageObservation(view, proof).summary(destination.fleet.name)
@@ -125,17 +125,22 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
             from ..pending_requests import check_local_identity
             check_local_identity(destination.paths.package.installation.cli, bindings["host_uid"],
                                  destination.fleet.name, request_id)
+        pointer = None
+        if identity is None and _origin is None and uuid_shape(request_id) == "canonical":
+            from ..operation_context import is_generated_caller
+            from ..pending_requests import lookup
+            if not is_generated_caller():
+                try:
+                    pointer = lookup("local", bindings["host_uid"], destination.fleet.name, request_id)
+                except (CommandFailure, OSError):
+                    if local_recovery:
+                        raise
+                    # Ordinary historical reads do not depend on account-local pointers.
         view = read_request(destination.paths.root, bindings["fleet_uid"], request_id, prefix=identity is None)
         if view.host_uid != bindings["host_uid"] or view.fleet_uid != bindings["fleet_uid"]:
             raise CommandFailure("conflict", "retained request belongs to another active host or fleet",
                                  release_id=release_id)
-        pointer = None
-        if identity is None and view.operation == "message.send" and _origin is None:
-            from ..operation_context import is_generated_caller
-            if not is_generated_caller():
-                from ..pending_requests import lookup
-                pointer = lookup("local", view.host_uid, destination.fleet.name, view.request_id)
-        message = _operator_message(destination, view, identity, recipient, bindings)
+        message = _operator_message(destination, view, identity, recipient, selected)
         selected.check(destination.paths.root, package=destination.paths.package,
                        message="active request selection changed during read")
         if identity is not None:

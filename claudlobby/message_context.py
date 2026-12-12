@@ -90,20 +90,41 @@ def _transport(context: Context, bot_id: str) -> TransportDestination:
                                 spec.bot_dir.name, Path(spec.environment["TMUX_TMPDIR"]))
 
 
-def matches_retained_operator_route(destination, bindings, view):
-    """Check a same-fleet historical target without granting authority to act."""
+def matches_retained_operator_route(destination, stamp, view):
+    """Check a historical target from one publication without granting action authority."""
     route = view.route
-    fleet = destination.fleet
-    if (not isinstance(route, MessageRouteBinding) or route.caller_fleet_uid is not None
-            or route.peer_fleet_uid != bindings["fleet_uid"]
-            or route.manager_uid != bindings["manager_uid"]
-            or route.manager_alias != f"bot:{fleet.name}/{fleet.manager}"):
+    if not isinstance(route, MessageRouteBinding) or route.caller_fleet_uid is not None:
         return False
-    bot = route.recipient_alias.split("/")[-1]
-    return (bot in fleet.bots and route.recipient_alias == f"bot:{fleet.name}/{bot}"
-            and bindings["bots"][bot] == view.recipient_uid
-            and route.peer_destination == _native_destination(_transport(destination, bot))
-            and route.manager_destination == _native_destination(_transport(destination, fleet.manager)))
+    from .directory import published_directory
+
+    # Load the selected and peer contexts from one snapshot, including local
+    # cross-fleet sends. The remote reader separately requires the same fleet.
+    name = destination.fleet.name
+    peer_name, bot = _parts(route.recipient_alias.removeprefix("bot:"), name)
+    published = published_directory(destination.paths.root)
+    if published.stamp != stamp:
+        return False
+    contexts = {ctx.fleet.name: ctx for ctx in published.contexts}
+    selected = contexts.get(name)
+    peer = contexts.get(peer_name)
+    if not selected or not peer or bot not in peer.fleet.bots:
+        return False
+    ids = published.snapshot["identities"]
+    if not ids or ids["host_uid"] != view.host_uid:
+        return False
+    source = ids["fleets"][name]
+    target = ids["fleets"][peer_name]
+    manager = selected.fleet.manager
+    matches = (source["fleet_uid"] == view.fleet_uid
+               and source["manager_uid"] == route.manager_uid
+               and route.manager_alias == f"bot:{name}/{manager}"
+               and route.peer_fleet_uid == target["fleet_uid"]
+               and route.recipient_alias == f"bot:{peer_name}/{bot}"
+               and target["bots"][bot] == view.recipient_uid
+               and route.peer_destination == _native_destination(_transport(peer, bot))
+               and route.manager_destination == _native_destination(_transport(selected, manager)))
+    published.check()
+    return matches
 
 
 def _current_selection(paths):
