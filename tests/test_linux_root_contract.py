@@ -41,7 +41,7 @@ def current():
     return pack.leaf_sources(LEAF_PATH.read_bytes())
 
 
-# H1: the ledger is bound to the leaf.
+# The ledger is bound to the leaf.
 
 def test_the_ledger_names_the_leaf_the_entry_pins():
     leaf = hashlib.sha256(LEAF_PATH.read_bytes()).hexdigest()
@@ -70,7 +70,7 @@ def test_the_ledger_stays_within_its_bounds():
         assert pack.REASON.fullmatch(reason), reason
 
 
-# H2: CONTRACT is computed from the leaf's own code.
+# CONTRACT is computed from the leaf's own code.
 
 def test_contract_is_the_leafs_own_and_every_entry_carries_it():
     value = ledger()
@@ -89,7 +89,7 @@ def test_contract_reads_the_same_on_every_python_this_runs_on():
         assert pack.contract({**current(), "linux_system_payload.py": same}) == ledger()["CONTRACT"]
 
 
-# F7: each entry is recomputed from its leaf in history.
+# Each entry is recomputed from its leaf in history.
 
 def _history():
     """{sha256: bytes} of every committed linux-system-v1.sh; None without history."""
@@ -228,14 +228,14 @@ def test_a_change_to_what_core_relies_on_empties_the_ledger(case):
 
 
 def test_a_tool_core_now_needs_empties_the_ledger_with_no_leaf_change(monkeypatch):
-    """F1: gh moving from optional to required changes CONTRACT on its own."""
+    """gh moving from optional to required changes CONTRACT on its own."""
     monkeypatch.setattr(pack, "NEEDS", {"card": {**pack.NEEDS["card"], "gh": "gh"}, "card-optional": {}})
     leaf = LEAF_PATH.read_bytes()
     updated, message = pack.classify(ledger(), leaf, leaf)
     assert updated["SUFFICIENT"] == {} and message.startswith("required root change")
 
 
-# H3: every root door and proposal section is classified.
+# Every root door and proposal section is classified.
 
 LASTING = {"account", "packages", "linger", "relay", "trial"}
 DOORS = {
@@ -305,7 +305,7 @@ def test_every_system_proposal_section_is_classified():
     assert keys == set(SECTIONS)
 
 
-# H4: every tool core runs is classified, so a new need of root fails here.
+# Every tool core runs is classified, so a new need of root fails here.
 
 # Calls whose first argument is a command, found through their imports.
 EXEC_SUFFIXES = ("v", "ve", "vp", "vpe", "l", "le", "lp", "lpe")
@@ -754,7 +754,7 @@ def test_the_public_write_guard_without_gh_reads_visibility_unknown(no_gh):
     assert load_lib_module("public-write-guard")._live_visibility("example", "repo") == "unknown"
 
 
-# H5 and F5: what root writes that names core.
+# What root writes that names core.
 
 def test_the_relay_target_is_where_core_binds_its_owner_socket():
     """The relay's target (the leaf's RELAY_TAIL) is the owner socket core's setup binds:
