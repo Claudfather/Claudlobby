@@ -2,7 +2,7 @@
 import { createConnectedReadClient, isConnectedReadRoute } from "./connected-read-client.js";
 import { createWorkspaceEnrollment, jwt } from "./workspace-enrollment.js";
 import { createGuidedSetup } from "./guided-setup.js";
-import { createWorkspaceParts, partNames } from "./workspace-parts.js";
+import { createWorkspaceParts, partNames, TEAM_RUN_REASONS } from "./workspace-parts.js";
 import { createWorkspaceReadTransport, MAX_SAVED_COMPUTERS, MAX_WORKSPACE_CONTEXT_BYTES } from "./two-source-read.js";
 
 export { MAX_WORKSPACE_CONTEXT_BYTES };
@@ -36,14 +36,15 @@ const computerLabel = reference => {
   return reference.transport === 'mac_openssh' ? label + ' (SSH)' : label;
 };
 // The setup page's answer to a request-run (plan N8): exactly these keys, and only these outcomes and reasons. An
-// update request is only ever answered stopped or refused/other. Anything else is not a message to this view.
+// update request is only ever answered stopped or refused/other. A team run is refused with core's names for the
+// team intent (team-start.js). Anything else is not a message to this view.
 const RUN_OUTCOMES = ['approved','declined','timed_out','refused','stopped'];
 const RUN_REASONS = ['revision_differs','installation_changed','not_started','already_linked','signin_live','signin_unconfirmed',
   'busy','credential_present','environment_format','install_failed','use_full_guide','other'];
 function runEndedMessage(data) {
   if (!keys(data, ['type','version','run','outcome','reason']) || data.type !== 'claudfather.workspace.run-ended' || data.version !== 1
-    || !['link','update'].includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
-    || (data.outcome === 'refused' ? !RUN_REASONS.includes(data.reason) : data.reason !== null)
+    || !['link','update','team'].includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
+    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
     || data.run === 'update' && !(data.outcome === 'stopped' || data.outcome === 'refused' && data.reason === 'other')) return null;
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
@@ -122,12 +123,17 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   let clearEntryTicket = () => {};
   let framedWorking = false; // the browser carrier's frame shows its working form (render)
   // The view asks the setup page or the workspace page (the frame's parent, at the exact shell origin) to run something;
-  // only a press in the Claude part calls this, never a read, a timer or a render. 'link': the permission card for
+  // only a press in the parts view calls this, never a read, a timer or a render. 'link': the permission card for
   // linking Claude. 'update': only to bring the page's own update offer into view; the page starts nothing from it.
-  function requestRun(run) {
+  // 'team', on the workspace page only: the computer run with the team intent, whose card the page shows. With a goal
+  // (one paragraph, team-start.js teamGoal) it starts the first team; with none it sends the goal of a team that runs.
+  // Exactly these keys: {type, version, run} and, for a team start, goal.
+  function requestRun(run, goal = null) {
     const view = mount?.document.defaultView;
-    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update'].includes(run)) return false;
-    try { view.parent.postMessage({type:'claudfather.workspace.request-run',version:1,run}, doc.shell_origin); return true; }
+    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update','team'].includes(run)
+      || run === 'team' && (mode !== 'workspace' || goal !== null && typeof goal !== 'string') || run !== 'team' && goal !== null) return false;
+    const message = {type:'claudfather.workspace.request-run',version:1,run,...(typeof goal === 'string' ? {goal} : {})};
+    try { view.parent.postMessage(message, doc.shell_origin); return true; }
     catch { return false; }
   }
   const requests = new Set(), streams = new Set(), listeners = new Set(), pending = new Map();
@@ -374,6 +380,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         // On a bridged page the panel stays, and nothing is read for the parts, while it follows a launch this page sent.
         row.parts = createWorkspaceParts({client:row.client, key:row.key, names:partLabels, onChange:changed,
           mode:browserTransport ? mode : null, request:requestRun, now, setTimeout, clearTimeout,
+          // The goal's draft, on this origin, for this account, workspace and computer: only the workspace page has one.
+          teamKey:browserTransport && mode === 'workspace' ? `claudlobby:team-goal:${doc.user_id}:${doc.workspace_id}:${reference.reference_id}` : null,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           hold:() => browserTransport && row.setup?.following(), name:() => row.label || computerLabel(reference)});
         row.actions = row.client.createActions({key:row.key,
