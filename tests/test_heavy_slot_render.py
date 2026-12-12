@@ -16,7 +16,6 @@ refusals made before any scope exists run on every Linux host.
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import shutil
@@ -28,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -1067,7 +1067,7 @@ def test_managed_https_tunnel_waits_for_the_browsers_tls_handshake():
         proxy.origins = [("https", host, port)]
 
         def open_tunnel():
-            client = http.client.HTTPConnection(host, proxy.port, timeout=5)
+            client = HTTPConnection(host, proxy.port, timeout=5)
             client.set_tunnel(host, port)
             client.connect()
             return client
