@@ -1,5 +1,6 @@
 """Real action engines over synthetic native principal/binding/receiver fixtures."""
 import asyncio
+from collections import namedtuple
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -31,7 +32,18 @@ PREFIX="/api/owner/connected/actions/"
 @pytest.fixture
 def connected_actions(gateway):
     adapter, _, ctx, options, _ = gateway
-    access=adapter.access;old=access.current_grant();access.revoke_owner(expected_revision=old.revision)
+    return connected_gateway(adapter, ctx, options)
+
+
+ConnectedGateway = namedtuple(
+    "ConnectedGateway", "app client adapter ctx options access owner binding token principal")
+
+
+def connected_gateway(adapter, ctx, options=None):
+    access = adapter.access
+    old = access.current_grant()
+    if old:
+        access.revoke_owner(expected_revision=old.revision)
     pair=access.begin_pairing(OWNER);owner=access.confirm_pairing(pair.token,expected_principal=OWNER)
     ws=access.workspace();ws.initialize(expected_owner=owner)
     c=ws.begin(OWNER,issuer=ISSUER,operational_origin=ORIGIN);now=int(time.time())
@@ -44,7 +56,7 @@ def connected_actions(gateway):
     app=create_owner_browser_app(adapter.root,verify_principal=verify,expected_origin=HOST,
         sampler=_Sampler([]),package=adapter.package,workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
     client=TestClient(app,base_url=HOST)
-    return app,client,adapter,ctx,options,access,owner,binding,token,principal
+    return ConnectedGateway(app,client,adapter,ctx,options,access,owner,binding,token,principal)
 
 
 def post(fixture, operation, payload, **extra):
@@ -54,7 +66,7 @@ def post(fixture, operation, payload, **extra):
 
 def allow(fixture,kind):
     _,_,_,ctx,_,access,owner,*_=fixture
-    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback"}[kind])(
+    return getattr(access,"allow_"+{"message":"messages","nudge":"nudges","feedback":"feedback","mission":"mission"}[kind])(
         expected_owner=owner,fleet_uid=ctx.fleet_uid,actor_uid=ctx.caller.uid,actor_alias=ctx.caller.alias)
 
 

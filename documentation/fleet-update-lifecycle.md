@@ -40,6 +40,55 @@ New configuration commits before consumer startup. A failed consumer remains vis
 
 The sealed-release routes (`host activate`, its resume, rollback, adoption and repair/abort modes, `config plan --release` and `migration plan`) are retired as public execution paths; this guide does not describe them as instructions. Historical release/activation/migration evidence remains inspectable with `host releases`, `host status` and `migration status`. Do not delete pending historical evidence to bypass an existing-host conversion or restore requirement.
 
+### Change the engineer's mission
+
+1. Open the enrolled owner Plane or an action-enabled connected Plane, select a launched team,
+   and open **Team settings**. The field shows the mission
+   in the engineer's host-owned declaration. On the host, the same read is
+   `claudlobby --fleet sample config mission read --json`. Substitute your team's name for
+   `sample` throughout.
+2. Enter the proposed mission and choose **Preview**. Check the old and new text, the bots
+   whose instructions change on restart, and the enrolled bots the host update may pause
+   and restore. Closing the preview leaves the declaration and the running fleet alone.
+   For the same preview on the host, run
+   `claudlobby --fleet sample config mission preview --mission "Review sample results" --json`.
+3. Choose **Recompose** to accept that review. A persistent foreground `host owner serve`
+   holds the runtime open. Stop that server before using the CLI to preview and recompose,
+   or use the enrolled owner service. In the CLI, pass the same text and the two values
+   returned in the preview’s `data` object.
+
+   ```sh
+   claudlobby --fleet sample config mission recompose --mission "Review sample results" \
+     --request-id "$request_id" --review "$review" --json
+   claudlobby --fleet sample config mission status --request-id "$request_id" --json
+   ```
+
+   Preview and accept through the same authorized session or CLI. If the host reports a
+   later edit or a change in approval, reopen the field and review the current values
+   before applying. Reopen Team settings in the same browser, team, and workspace to
+   retrieve the original operation. Reapproving the same paired owner and actor in that
+   workspace preserves access to its receipts. A `refused` receipt is final. Resolve the
+   reported edit and start a fresh preview.
+   **Check operation status** reads its phase and publication result. The CLI accepts
+   the same operation ID during cutover.
+4. After the host reports `done` and `config_committed` with no failed stage or health errors,
+   reopen the field. In a canary, compare the authored declaration with its pre-edit copy
+   and inspect the engineer's published `CLAUDE.md` in the team's runtime directory. The
+   engineer's next session reads the new instructions.
+
+For local and action-enabled connected Plane sessions, pair the owner and grant mission
+editing for the team at the host terminal:
+
+```sh
+claudlobby host owner allow-mission --target-fleet sample --actor human:sample
+```
+
+Use an existing human actor, or add `--register-actor` to review first-contact registration.
+`host owner status` lists the grant and fleet UID. To withdraw it, run
+`claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
+Read-only workspace entries retain read-only access. A connected publisher must ship the
+matching Plane assets and support all four mission operations in its selected transport.
+
 ### While an update runs
 
 Once an update is prepared, its fence turns new native starts away, and the updater waits for the work it admitted before that.
