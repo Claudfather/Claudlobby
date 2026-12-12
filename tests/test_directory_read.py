@@ -270,3 +270,40 @@ def test_oversized_file_is_refused_without_reading_and_keeps_other_bots(
     assert [(item["bot_id"], item["session"]) for item in result["items"]] == [
         ("manager", "unknown"), ("worker", "absent")]
     assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+
+
+def test_configuration_change_during_observation_invalidates_ready(published):
+    root, selected, native = published
+
+    def drift(timeout):
+        (root / "runtime/bots/manager/bot.conf").write_text("changed")
+        return subprocess.CompletedProcess([], 0, "ready", "")
+
+    native.observations["manager"] = drift
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+
+
+def test_replaced_snapshot_cannot_block_the_final_stamp(current_runtime, monkeypatch):
+    from claudlobby import context
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.directory import published_directory
+
+    root, _, _, host = current_runtime
+    monkeypatch.setattr(context, "get_resources", lambda: host.package)
+    selected = published_directory(root)
+    path = root / "state/config.json"
+    path.unlink()
+    os.mkfifo(path)
+    # Regressions must fail instead of hanging the suite on a blocking open.
+    original = os.open
+    monkeypatch.setattr(Path, "read_bytes", lambda *_: pytest.fail("blocking FIFO read"))
+
+    def checked(target, flags, *args, **kwargs):
+        if target == path:
+            assert flags & os.O_NONBLOCK
+        return original(target, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", checked)
+    with pytest.raises(CommandFailure) as changed:
+        selected.check()
+    assert changed.value.error.code == "conflict"

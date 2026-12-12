@@ -97,7 +97,6 @@ def _sessions(directory, targets, deadline, pool):
             binding = _bind_committed_target(context.paths.root, snapshot, context, bot,
                                              adapter, catalog, declarations,
                                              max_unit_bytes=MAX_CONFIG_BYTES)
-            binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
             if monotonic() >= deadline:
                 return "unknown", False
             # Share the host catalog and declarations, but require independent
@@ -117,8 +116,12 @@ def _sessions(directory, targets, deadline, pool):
                     or actual.resolved != actual.path or actual.sha256 != expected["sha256"]
                     or actual.mode != expected["mode"]):
                 return "unknown", False
+            # The native helper consults bot.conf. Bracket that read so late
+            # drift cannot turn an unverified observation into a ready session.
+            binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
             unit, session = observe_bound_session(
                 binding, inventory, context.fleet.name, bot, socket_deadline=deadline)
+            binding.verify_configuration(max_bytes=MAX_CONFIG_BYTES)
             if monotonic() >= deadline:
                 return "unknown", False
             return session, session == "ready" and not unit.installed

@@ -11,6 +11,10 @@ from .operation_context import directory_context, is_generated_caller
 from .resources import PackageResources
 
 
+# Frozen inputs for all fleets are held together in one JSON file.
+MAX_DIRECTORY_BYTES = 64 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class PublishedDirectory:
     root: Path
@@ -20,7 +24,7 @@ class PublishedDirectory:
     stamp: RuntimeReadStamp
 
     def check(self):
-        self.stamp.check(self.root, package=self.package)
+        self.stamp.check(self.root, package=self.package, max_bytes=MAX_DIRECTORY_BYTES)
 
 
 def published_directory(root, fleet=None) -> PublishedDirectory:
@@ -36,7 +40,7 @@ def published_directory(root, fleet=None) -> PublishedDirectory:
         raise CommandFailure("unavailable", "inventory requires a managed installation")
     try:
         snapshot = read_current_config(paths.root, installation=package.installation,
-                                       revision=package.source_revision)
+                                       revision=package.source_revision, max_bytes=MAX_DIRECTORY_BYTES)
         stamp = RuntimeReadStamp.from_snapshot(snapshot)
         entries = snapshot["fleets"]
 
