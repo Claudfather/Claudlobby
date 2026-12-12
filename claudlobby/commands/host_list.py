@@ -1,25 +1,25 @@
 """List known machines offline. Generated callers see published names alone."""
 
-from ..operation_context import directory_context, is_generated_caller
+import os
 
 from ..command_result import CommandFailure, CommandOutput
 from ..host_directory import HostDirectoryError, load_hosts, visible_hosts
 
 
-def _references(args):
-    try:
-        selected = directory_context(root=args.root, fleet=args.fleet)
-    except (ValueError, OSError, RuntimeError) as exc:
-        raise CommandFailure("conflict", "cannot resolve the selected published fleet",
-                             hint="check the active configuration and caller scope") from exc
-    return selected.fleet.external_hosts
-
-
 def dispatch(args) -> CommandOutput:
     if args.seed:
         raise CommandFailure("invalid_argument", "host list does not accept --seed")
+    from ..operation_context import is_generated_caller
+
     generated = is_generated_caller()
-    references = _references(args) if generated or args.fleet is not None else None
+    if generated and not os.environ.get("CLAUDLOBBY_ROOT", "").strip():
+        raise CommandFailure("conflict", "generated host list requires its own root")
+    references = None
+    if generated or args.fleet is not None:
+        from ..directory import published_directory
+        selected = published_directory(args.root, args.fleet)
+        references = selected.contexts[0].fleet.external_hosts
+        selected.check()
     try:
         directory = None if generated else load_hosts()
     except HostDirectoryError as exc:
