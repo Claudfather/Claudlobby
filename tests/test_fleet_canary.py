@@ -3,12 +3,13 @@
 import json
 from pathlib import Path
 import shutil
+import stat
 from uuid import UUID
 
 import pytest
 
-from claudlobby.composer import compose_bot
-from claudlobby.config import load_fleet
+from claudlobby.config_install import _materialize, review_nodes
+from claudlobby.config_staging import render_git_configuration
 from claudlobby.paths import Paths
 from tests.package_fixtures import git_package
 
@@ -21,7 +22,7 @@ def harness_imports(monkeypatch):
     monkeypatch.syspath_prepend(str(HARNESS))
 
 
-def test_fixture_matches_composition_and_detects_three_regressions(tmp_path):
+def test_fixture_matches_managed_render_and_detects_regressions(tmp_path):
     from installed import FIXTURE, inventory
 
     root = tmp_path / "data"
@@ -30,10 +31,21 @@ def test_fixture_matches_composition_and_detects_three_regressions(tmp_path):
     shutil.copy2(FIXTURE / "fleet.yaml.example", fleet_dir / "fleet.yaml")
     package = git_package(root)
     paths = Paths(root, fleet_dir=fleet_dir, package=package)
-    fleet, _ = load_fleet(paths.fleet_yaml)
     expected = json.loads((FIXTURE / "expected.json").read_bytes())
-    for bot in fleet.bots.values():
-        compose_bot(bot, fleet, paths)
+    # Freeze the source modes before composition. Git exports and private
+    # managed installations can use different creation masks.
+    for name, row in expected["shared_skill_resources"].items():
+        row["mode"] = format(stat.S_IMODE((package.library / "skills" / name).stat().st_mode), "04o")
+    plan = render_git_configuration([paths], revision=package.source_revision)
+    # Exercise the managed renderer and the publisher's file materializer in
+    # the disposable tree. This projection never enrolls or starts a unit.
+    inspected = {"CLAUDE.md", ".claude/settings.local.json", ".mcp.json", ".claude/skills", "tools"}
+    targets = {paths.bot_runtime(bot) / leaf for bot in expected["bots"] for leaf in inspected}
+    for change in plan.changes:
+        target = Path(change.target)
+        if target in targets:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _materialize(target, review_nodes(change)[1], plan.blob)
     worker = paths.bot_runtime("worker")
     assert inventory(worker.parent, expected, package.installation.directory)["mismatches"] == []
 
@@ -43,10 +55,17 @@ def test_fixture_matches_composition_and_detects_three_regressions(tmp_path):
     profile["permissions"]["allow"].append("Bash(fixture-only)")
     profile["snippets"][2]["marker"] = "missing-protocol-marker"
     profile["skills"]["canary-resource"]["files"]["references/response.txt"] = "0" * 64
+    expected["shared_skill_resources"]["_telegram-formatting.md"]["sha256"] = "0" * 64
+    partial = worker / ".claude/skills/_decision-fork-examples.md"
+    # This materialized projection contains regular files and belongs to this test.
+    partial.chmod(stat.S_IMODE(partial.stat().st_mode) ^ stat.S_IROTH)
     differences = inventory(worker.parent, expected, package.installation.directory)["mismatches"]
     assert set(differences) == {
         "worker/allow/Bash(fixture-only)", "worker/snippets/" + profile["snippets"][2]["source"],
         "worker/skill-digests/canary-resource/references/response.txt",
+        "worker/shared-resource-modes/_decision-fork-examples.md",
+        "manager/shared-resource-digests/_telegram-formatting.md",
+        "worker/shared-resource-digests/_telegram-formatting.md",
     }
 
 

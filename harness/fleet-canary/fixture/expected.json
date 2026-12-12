@@ -1,5 +1,19 @@
 {
   "schema": 1,
+  "shared_skill_resources": {
+    "_decision-fork-examples.md": {
+      "sha256": "e1622215da8b14c7573e2b2631038911e088658486cbc36b8336989056e85883",
+      "mode": "0600"
+    },
+    "_pr-comment-examples.md": {
+      "sha256": "b9d68d7c10c8f78d79678aa88e9a5d205afd4db073649843a8e6b7e71a2412d5",
+      "mode": "0600"
+    },
+    "_telegram-formatting.md": {
+      "sha256": "5f9d62d4285d1088e1fb3b5144ee382434513957156d8e990ade683e6f0b4c90",
+      "mode": "0600"
+    }
+  },
   "bots": {
     "manager": {
       "snippets": [

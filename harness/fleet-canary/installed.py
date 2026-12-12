@@ -55,7 +55,16 @@ def inventory(runtime, expected, install):
             check(bot, "snippets", row["source"], pos > prior and instructions.count(marker) == 1)
             prior = max(prior, pos)
         skill_dir = directory / ".claude/skills"
-        names(bot, "skills", children(skill_dir), set(profile["skills"]))
+        shared = expected["shared_skill_resources"]
+        entries = children(skill_dir)
+        bundles = {name for name in entries if (skill_dir / name).is_dir()}
+        names(bot, "skills", bundles, set(profile["skills"]))
+        names(bot, "shared-resource-files", entries - bundles, set(shared))
+        for name, row in shared.items():
+            path = skill_dir / name
+            regular = not path.is_symlink() and path.is_file()
+            check(bot, "shared-resource-digests", name, regular and digest(path) == row["sha256"])
+            check(bot, "shared-resource-modes", name, regular and stat.S_IMODE(path.stat().st_mode) == int(row["mode"], 8))
         for name, row in profile["skills"].items():
             skill = skill_dir / name
             resource = skill / row["resource"]
