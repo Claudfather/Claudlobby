@@ -353,10 +353,13 @@ def test_an_active_connection_is_closed_at_its_lifetime_bound(pages, start):
         client.sendall(f"GET http://127.0.0.1:{_port(page)}/".encode())
         # Keep extending the request path. Only the lifetime can expire while
         # bytes are arriving and the request is still too short to reject.
-        while not select.select([client], [], [], 0.1)[0]:
-            assert time.monotonic() - began < 8, "active connection outlived --total-s"
-            client.sendall(b"a")
-        assert client.recv(1) == b""
+        try:
+            while not select.select([client], [], [], 0.1)[0]:
+                assert time.monotonic() - began < 8, "active connection outlived --total-s"
+                client.sendall(b"a")
+            assert client.recv(1) == b""
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The peer closed while the client was sending or reading.
     assert 0.9 <= time.monotonic() - began < 8
     assert not page.seen
     proxy.end()
