@@ -191,7 +191,7 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     client = Client()
     try:
         thread, outcome = run_in_thread(client, app, "action-mission-recompose", submitted, token, origin=HOST)
-        headers, chunk = client.frame(), client.frame()
+        headers, chunk = client.frame(10), client.frame(10)
         assert headers["type"] == "headers" and headers["status"] == 200
         result = json.loads(base64.b64decode(chunk["data"]))
         assert result["request_id"] == request_id and result["phase"] == "quiesce"
