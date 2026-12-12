@@ -962,19 +962,26 @@ def _current_bot_binding(root, current, destination, bot, adapter=None):
     snapshot = read_current_config(root, installation=current.installation, revision=current.revision)
     if snapshot != current.snapshot:
         raise BotLifecycleError("committed bot configuration changed before operation")
-    manager, domain, directories, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+    catalog = _catalog(adapter.read("svc_inventory_catalog"))
+    declarations = current_git_declarations(snapshot, catalog[0])
+    return _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations)
+
+
+def _bind_committed_target(root, snapshot, destination, bot, adapter, catalog, declarations):
+    """Bind an exact bot using an already validated snapshot and native catalog."""
+    manager, domain, directories, _, _ = catalog
     placement = snapshot.get("supervision")
-    if placement is not None:
-        if placement["manager"] != manager:
-            raise BotLifecycleError("committed native manager differs from this host")
-    declarations = current_git_declarations(snapshot, manager)
+    if placement is not None and placement["manager"] != manager:
+        raise BotLifecycleError("committed native manager differs from this host")
     matches = [item for item in snapshot["units"] if item["platform"] == manager
                and item["scope"] == "bot" and item["fleet"] == destination.fleet.name
                and item["bot"] == bot and item["enroll"]]
     if len(matches) != 1:
         raise BotLifecycleError("selected bot has no unique declared native unit")
     item = matches[0]
-    declaration = next(value for value in declarations if str(value.source) == item["source"])
+    declaration = next((value for value in declarations if str(value.source) == item["source"]), None)
+    if declaration is None:
+        raise BotLifecycleError("selected bot native unit is unavailable")
     if placement is not None:
         selected_domain = placement["domain"]
         if manager == "Darwin":

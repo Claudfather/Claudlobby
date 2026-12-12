@@ -135,6 +135,43 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                 workers_only, tuple(completed), **runtime_provenance(selected))
 
 
+def observe_bound_session(binding, inventory, fleet: str, bot: str):
+    """Read one exact private session from complete enrollment evidence."""
+    adapter = binding.adapter
+    entry = binding.entry
+    units = [unit for unit in inventory.units if unit.declaration.scope == "bot"
+             and unit.declaration.fleet == fleet
+             and unit.declaration.bot == bot]
+    if (len(units) != 1 or units[0].target != entry["target"]
+            or len(units[0].installed) > 1
+            or units[0].installed and units[0].installed[0].path != entry["installed"]):
+        raise InventoryError("selected bot placement differs from native inventory")
+    unit = units[0]
+    spec = binding.spec
+    if spec.bot_dir != unit.declaration.working_directory:
+        raise InventoryError("selected bot directory differs from native inventory")
+    observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
+                               spec.environment["TMUX_TMPDIR"], entry["installed"],
+                               entry["target"])
+    if observation.returncode or observation.stdout.strip() not in {"ready", "absent", "unknown"}:
+        raise InventoryError("private bot session observation is unavailable")
+    session = observation.stdout.strip()
+    if session == "unknown":
+        # A clean stop leaves tmux's socket file (bot stop keeps it), and the
+        # observer reads that as unknown. As bot move does, only the kernel
+        # proof (inactive exact unit, empty cgroup where witnessed, socket
+        # refusing connections) reads it as absent; nothing is removed (#2227).
+        socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
+                  / spec.label)
+        try:
+            assert_quiescent(adapter, installed_file=Path(entry["installed"]),
+                             target=entry["target"], socket_path=socket)
+            session = "absent"
+        except (RuntimeError, OSError):
+            pass
+    return unit, session
+
+
 def reconcile_fleet(*, root: Path, fleet: str | None, bot: str | None = None,
                     adapter: Adapter | None = None) -> FleetReconcileResult:
     """Report declared, enrolled, native-active and private-session evidence separately."""
@@ -164,37 +201,9 @@ def reconcile_fleet(*, root: Path, fleet: str | None, bot: str | None = None,
     completed = []
     for bot in ((bot,) if bot is not None else _targets(destination, workers_only=False)):
         try:
-            entry = bindings[bot].entry
-            units = [unit for unit in inventory.units if unit.declaration.scope == "bot"
-                     and unit.declaration.fleet == destination.fleet.name
-                     and unit.declaration.bot == bot]
-            if (len(units) != 1 or units[0].target != entry["target"]
-                    or len(units[0].installed) > 1
-                    or units[0].installed and units[0].installed[0].path != entry["installed"]):
-                raise InventoryError("selected bot placement differs from native inventory")
-            unit = units[0]
-            spec = bindings[bot].spec
-            if spec.bot_dir != unit.declaration.working_directory:
-                raise InventoryError("selected bot directory differs from native inventory")
-            observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
-                                       spec.environment["TMUX_TMPDIR"], entry["installed"],
-                                       entry["target"])
-            if observation.returncode or observation.stdout.strip() not in {"ready", "absent", "unknown"}:
-                raise InventoryError("private bot session observation is unavailable")
-            session = observation.stdout.strip()
-            if session == "unknown":
-                # A clean stop leaves tmux's socket file (bot stop keeps it), and the
-                # observer reads that as unknown. As bot move does, only the kernel
-                # proof (inactive exact unit, empty cgroup where witnessed, socket
-                # refusing connections) reads it as absent; nothing is removed (#2227).
-                socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
-                          / spec.label)
-                try:
-                    assert_quiescent(adapter, installed_file=Path(entry["installed"]),
-                                     target=entry["target"], socket_path=socket)
-                    session = "absent"
-                except (RuntimeError, OSError):
-                    pass
+            binding = bindings[bot]
+            entry, spec = binding.entry, binding.spec
+            unit, session = observe_bound_session(binding, inventory, destination.fleet.name, bot)
             enrolled = bool(unit.installed)
             active = dict(unit.properties).get("ActiveState", "unknown")
             if active not in {"active", "inactive", "unknown"}:

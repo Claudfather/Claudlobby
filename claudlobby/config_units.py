@@ -299,6 +299,14 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
     Every unit is read before a refusal, so the refusal names each one that
     differs, not the first alone (#2945).
     """
+    result, drifted = inspect_git_declarations(snapshot, platform)
+    if drifted:
+        raise UnitDriftError(drifted)
+    return result
+
+
+def inspect_git_declarations(snapshot: dict, platform: str):
+    """Keep drift separate for observational reads. Mutations require the complete set."""
     from .installation import Installation
     if platform not in {"Linux", "Darwin"}:
         raise PlanError("unsupported supervision platform")
@@ -315,9 +323,7 @@ def current_git_declarations(snapshot: dict, platform: str) -> tuple[UnitDeclara
             continue
         result.append(UnitDeclaration(source, item["scope"], Path(item["working_directory"]), "",
                                      tuple(sorted(item["environment"].items())), item["fleet"], item["bot"], item["service"]))
-    if drifted:
-        raise UnitDriftError(drifted)
-    return tuple(result)
+    return tuple(result), drifted
 
 
 def staged_git_declarations(snapshot, rendered, platform):

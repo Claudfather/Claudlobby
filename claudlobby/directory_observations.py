@@ -1,0 +1,139 @@
+"""Bounded read of published private bot sessions and recorded activity."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+import sqlite3
+import subprocess
+from time import monotonic
+from typing import TYPE_CHECKING
+
+from .bot_operations import _bind_committed_target, _stop_recorded
+from .config_units import inspect_git_declarations
+from .fleet_operations import observe_bound_session
+from .plane.db import open_ro
+from .status import _newest_heartbeat_rows, _latest_heartbeats, presence_by_alias
+from .supervision_inventory import Adapter, _catalog, collect_enrollment
+
+if TYPE_CHECKING:
+    from .directory import PublishedDirectory
+
+
+LOCAL_SECONDS = 5.0
+MAX_PROBES = 4
+_UNAVAILABLE = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+_LIVE = {"ready": "up", "absent": "down", "unknown": "sampling"}
+
+
+def _adapter(package, deadline):
+    # The adapter's runner owns the entire process group on timeout. Its
+    # selected-GUI form also reuses this runner, including the same deadline.
+    def run(command, *, timeout, **kwargs):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("directory observation expired")
+        return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
+
+    return Adapter(package, runner=run)
+
+
+def _sessions(directory, targets, deadline, pool):
+    if not targets or monotonic() >= deadline:
+        return {}
+    package = targets[0][0].paths.package
+    snapshot = directory.snapshot
+    if (package.installation is None or package.source_revision != snapshot["revision"]
+            or package.native != package.installation.native):
+        return {}
+    try:
+        adapter = _adapter(package, deadline)
+        catalog = _catalog(adapter.read("svc_inventory_catalog"))
+        # A drifted unit is omitted from the verified declarations. Binding
+        # that target will refuse it without excluding the other sessions.
+        selected = {context.fleet.name for context in directory.contexts}
+        units = [u for u in snapshot["units"] if u["scope"] == "bot" and u["fleet"] in selected]
+        bots, _ = inspect_git_declarations({**snapshot, "units": units}, catalog[0])
+    except _UNAVAILABLE:
+        return {}
+
+    def probe(context, bot):
+        if monotonic() >= deadline:
+            return "unknown", False
+        try:
+            binding = _bind_committed_target(context.paths.root, snapshot, context, bot,
+                                             adapter, catalog, bots)
+            binding.verify_configuration()
+            # Share the host catalog and declarations, but require independent
+            # installed/effective ownership so one bad unit cannot veto a peer.
+            inventory = collect_enrollment(
+                context.paths.root, bots, adapter=binding.adapter,
+                only_names=frozenset({binding.declaration.source.name}),
+                stop_recorded=_stop_recorded).require_complete()
+            unit, session = observe_bound_session(binding, inventory, context.fleet.name, bot)
+            return session, session == "ready" and not unit.installed
+        except _UNAVAILABLE:
+            return "unknown", False
+
+    return {(ctx.fleet.name, bot): pool.submit(probe, ctx, bot) for ctx, bot in targets}
+
+
+def _heartbeats(context, deadline):
+    """Bound both SQLite lock waits and query work. No history or transcripts."""
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return {}
+    conn, _ = open_ro(context.paths.root, timeout=min(remaining, 0.05))
+    if conn is None:
+        return {}
+    with closing(conn):
+        conn.set_progress_handler(lambda: monotonic() >= deadline, 1000)
+        try:
+            return _newest_heartbeat_rows(conn, context.fleet.name,
+                                          {b.lower() for b in context.fleet.bots})
+        except (sqlite3.Error, OSError, ValueError):
+            return {}
+
+
+def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -> dict:
+    """Return unfiltered counts and rows. The optional deadline is monotonic."""
+    deadline = monotonic() + LOCAL_SECONDS if deadline is None else deadline
+    targets = [(ctx, bot) for ctx in directory.contexts for bot in sorted(ctx.fleet.bots)]
+    # Read telemetry while the native probes run. A hung unit should not
+    # lose activity for the entire host. Join every worker before returning.
+    with ThreadPoolExecutor(max_workers=MAX_PROBES) as pool:
+        probes = _sessions(directory, targets, deadline, pool)
+        recorded = {ctx.fleet.name: _heartbeats(ctx, deadline) for ctx in directory.contexts}
+    sessions = {key: job.result() for key, job in probes.items()}
+    now = datetime.now(timezone.utc)
+    observed = now.isoformat()
+    coverage = dict(declared=len(targets), ready=0, absent=0, unknown=0)
+    items, warnings = [], []
+    for context in directory.contexts:
+        fleet = context.fleet
+        rows = recorded[fleet.name]
+        evidence = {bot: sessions.get((fleet.name, bot), ("unknown", False))
+                    for bot in sorted(fleet.bots)}
+        live = {bot: _LIVE[session] for bot, (session, _) in evidence.items()}
+        try:
+            presence = presence_by_alias(fleet.name, rows, live, now)
+        except (TypeError, ValueError, OverflowError):
+            presence = presence_by_alias(fleet.name, {}, live, now)
+        beats = _latest_heartbeats(None, fleet.name, rows)
+        for bot, (session, orphan) in evidence.items():
+            coverage[session] += 1
+            if orphan:
+                warnings.append(f"{fleet.name}/{bot} has a ready session without enrollment")
+            activity = presence[f"bot:{fleet.name}/{bot}".lower()].presence
+            beat = beats.get(bot.lower())
+            items.append({
+                "host": "local", "fleet": fleet.name, "bot_id": bot,
+                "display_name": fleet.bots[bot].name,
+                "role": "manager" if bot == fleet.manager else "worker",
+                "session": session, "activity": "unknown" if activity == "sampling" else activity,
+                "last_heartbeat": beat[0].isoformat() if beat else None,
+                "observed_at": observed,
+            })
+    directory.check()
+    return {"items": items, "coverage": coverage, "warnings": warnings, "observed_at": observed}

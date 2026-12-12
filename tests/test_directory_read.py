@@ -1,0 +1,136 @@
+"""Bounded session and heartbeat observations on disposable installations."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import subprocess
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from claudlobby import directory_observations as directory
+from claudlobby.active_config import load_active_context
+from claudlobby.plane.db import db_file
+from claudlobby.supervision_inventory import Adapter
+from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
+from tests.test_status import _land_heartbeats
+
+
+@pytest.fixture
+def published(current_runtime, monkeypatch):
+    root, _, _, host = current_runtime
+    ctx = load_active_context(root, "example", package=host.package)
+    published = SimpleNamespace(contexts=(ctx,), snapshot=host.snapshot, check=Mock())
+    native = SimpleNamespace(calls=[], observations={"manager": "ready", "worker": "absent"})
+    # This private installation has no enrolled units. Model a clean stop
+    # and a session that remained alive after de-enrollment.
+    def run(command, *, timeout, **kwargs):
+        function, *args = command[5:]
+        native.calls.append((function, args))
+        assert 0 < timeout <= directory.LOCAL_SECONDS
+        if function == "svc_inventory_catalog":
+            out = f"manager\tLinux\ndirectory\t{host.directory}\n"
+        elif function == "svc_inventory_properties":
+            out = (f"Id={args[0]}\nLoadState=not-found\nActiveState=inactive\n"
+                   "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
+                   "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n")
+        elif function == "svc_bot_unit_owned_by":
+            assert Path(args[0]).parent == Path(args[1])
+            out = ""
+        elif function == "svc_bot_session_observe":
+            bot = Path(args[0]).name
+            assert args[1] == f"com.example.{bot}"
+            assert Path(args[3]) == host.directory / args[4]
+            out = native.observations[bot]
+            if callable(out):
+                return out(timeout)
+        elif function == "svc_activation_quiet":
+            out = "inactive\tno-cgroup-witness"
+        else:
+            pytest.fail(f"unexpected native call {function}")
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(run))
+    return root, published, native
+
+
+def test_direct_session_observations_survive_missing_plane_and_keep_orphans(published):
+    root, selected, native = published
+    db_file(root).unlink()
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=1, unknown=0)
+    assert result["warnings"] == ["example/manager has a ready session without enrollment"]
+    assert [(row["bot_id"], row["role"], row["session"], row["activity"])
+            for row in result["items"]] == [
+        ("manager", "manager", "ready", "unknown"), ("worker", "worker", "absent", "down")]
+    assert all(row["last_heartbeat"] is None for row in result["items"])
+    assert not db_file(root).exists()
+    selected.check.assert_called_once_with()
+
+
+def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):
+    _, selected, native = published
+    native.observations["worker"] = "unknown"
+    result = directory.observe_bots(selected)
+    assert result["items"][1]["session"] == "absent"
+    assert any(f == "svc_activation_quiet" for f, _ in native.calls)
+    selected.check.side_effect = ValueError("generation changed")
+    with pytest.raises(ValueError, match="generation changed"):
+        directory.observe_bots(selected)
+
+
+def test_changed_generated_unit_and_signal_failures_stay_local(published):
+    root, selected, native = published
+    native.observations["manager"] = lambda timeout: subprocess.CompletedProcess([], -9, "absent", "")
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    native.observations["manager"] = "ready"
+    (root / "runtime/bots/worker/com.example.worker.service").unlink()
+    native.calls.clear()
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+
+
+def test_hung_adapter_is_reaped_and_other_evidence_survives(published):
+    root, selected, native = published
+    _land_heartbeats(root, "example", "worker", ["BUSY"])
+
+    def slow(timeout):
+        return _run_child(["/bin/sleep", "30"], timeout=timeout, env={}, text=True, capture_output=True)
+    native.observations["manager"] = slow
+    start = monotonic()
+    result = directory.observe_bots(selected, start + 0.5)
+    assert 0.4 < monotonic() - start < 2
+    assert result["items"][1]["last_heartbeat"]
+    assert result["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    native.calls.clear()
+    result = directory.observe_bots(selected, start)
+    assert result["coverage"]["unknown"] == 2
+    assert not native.calls
+
+
+_run_child = Adapter._run
+
+
+def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_path, monkeypatch):
+    _land_heartbeats(tmp_path, "alpha", "lead", ["BUSY"])
+    _land_heartbeats(tmp_path, "beta", "LEAD", ["IDLE"])
+    selected = SimpleNamespace(contexts=tuple(SimpleNamespace(
+        paths=SimpleNamespace(root=tmp_path),
+        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": SimpleNamespace(name="Lead")}))
+        for fleet in ("alpha", "beta")), check=Mock())
+    monkeypatch.setattr(directory, "_sessions", lambda *a: {
+        ("alpha", "lead"): Mock(result=lambda: ("unknown", False)),
+        ("beta", "lead"): Mock(result=lambda: ("ready", False))})
+    reader = Mock(wraps=directory._newest_heartbeat_rows)
+    monkeypatch.setattr(directory, "_newest_heartbeat_rows", reader)
+    result = directory.observe_bots(selected)
+    assert reader.call_count == 2
+    assert [(r["fleet"], r["session"], r["activity"]) for r in result["items"]] == [
+        ("alpha", "unknown", "working"), ("beta", "ready", "idle")]
+    assert all(r["last_heartbeat"] for r in result["items"])
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    reader.return_value = {"lead": {"value": '{"state":"BUSY"}', "ingested_at": old,
+                                    "occurred_at": old, "alias": "bot:alpha/lead"}}
+    assert directory.observe_bots(selected)["items"][0]["activity"] == "stale"
