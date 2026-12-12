@@ -448,6 +448,7 @@ def test_fleet_inventory_uses_published_generation_only(staging_case, monkeypatc
     assert [line.split()[1] for line in capsys.readouterr().out.splitlines()[1:]] == ["primary", "second"]
     assert _call(capsys, case.root, "--fleet", "second", "fleet", "list")["items"] == data["items"][1:]
     _call(capsys, case.root, "--fleet", "other", "fleet", "list", expected=3)
+    _call(capsys, case.root, "--fleet", "../other", "fleet", "list", expected=2)
     _call(capsys, case.root, "--seed", "fleet", "list", expected=2)
     monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *a, **kw: None)
     assert "items" not in _call(capsys, case.root, "fleet", "list", expected=4)
@@ -496,3 +497,47 @@ def test_incomplete_carrier_cannot_list_published_fleets(staging_case, monkeypat
     monkeypatch.setattr(context, "get_resources", lambda: staging_case.package)
     monkeypatch.setenv(marker, "incomplete")
     assert "items" not in _call(capsys, staging_case.root, "fleet", "list", expected=4)
+
+
+@pytest.mark.parametrize("bot", [True, False])
+def test_scoped_fleet_list_uses_origin(staging_case, monkeypatch, capsys, bot):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    second = _fleet(case.root, case.root / "local/second", "second", case.package)
+    _commit(case)
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(case.root))
+    monkeypatch.setenv("FLEET_NAME", "second")
+    monkeypatch.setenv("FLEET_ROOT", str(second.fleet_config_dir))
+    if bot:
+        monkeypatch.setenv("BOT_ID", "second-worker")
+    else:
+        monkeypatch.setenv("CLAUDLOBBY_TIMER_CONTEXT", "1")
+
+    data = _call(capsys, case.root, "fleet", "list")
+    assert [row["fleet"] for row in data["items"]] == ["second"]
+    _call(capsys, case.root, "--fleet", "primary", "fleet", "list", expected=4)
+
+
+def test_caller_cannot_borrow_membership_from_another_publication(staging_case, monkeypatch, capsys):
+    from claudlobby import active_config, directory
+
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(case.root))
+    monkeypatch.setenv("FLEET_NAME", "primary")
+    monkeypatch.setenv("BOT_ID", "temporary-worker")
+    read = active_config.read_current_config
+
+    def snapshot():
+        return read(case.root, installation=case.package.installation, revision=case.package.source_revision)
+
+    initial = snapshot()
+    manifest = case.paths.fleet_yaml
+    manifest.write_text(manifest.read_text() + "    temporary-worker:\n      expertise: [stage-role]\n")
+    _commit(case)
+    changed = snapshot()
+    # A second lookup for origin or destination could see a temporary publication.
+    publications = iter([initial, changed, changed, initial])
+    monkeypatch.setattr(directory, "read_current_config", lambda *a, **kw: next(publications))
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: next(publications))
+    assert "items" not in _call(capsys, case.root, "fleet", "list", expected=4)

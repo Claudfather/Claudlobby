@@ -39,6 +39,9 @@ def published(current_runtime, monkeypatch):
             assert Path(args[0]).parent == Path(args[1])
             out = ""
         elif function == "svc_bot_session_observe":
+            scratch = Path(kwargs["env"]["TMPDIR"])
+            native.scratch = scratch
+            (scratch / "temporary").touch()
             bot = Path(args[0]).name
             assert args[1] == f"com.example.{bot}"
             assert Path(args[3]) == host.directory / args[4]
@@ -137,6 +140,7 @@ def test_hung_adapter_is_reaped_and_other_evidence_survives(published):
     start = monotonic()
     result = directory.observe_bots(selected, start + 0.5)
     assert 0.4 < monotonic() - start < 2
+    assert not native.scratch.exists()
     assert result["items"][1]["last_heartbeat"]
     assert result["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
     native.calls.clear()
@@ -209,3 +213,47 @@ def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
     result = directory.observe_bots(published[1])
     assert result["coverage"]["ready"]
     assert all(row["last_heartbeat"] is None for row in result["items"])
+
+
+def test_unit_changed_after_initial_inspection_is_not_probed(published, monkeypatch):
+    root, selected, native = published
+    inspect = directory.inspect_git_declarations
+
+    def drift(*args, **kwargs):
+        result = inspect(*args, **kwargs)
+        source = root / "runtime/bots/manager/com.example.manager.service"
+        source.write_bytes(source.read_bytes() + b"\n# changed\n")
+        return result
+
+    monkeypatch.setattr(directory, "inspect_git_declarations", drift)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)
+    assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.worker"]
+
+
+def test_unreadable_socket_is_not_absent(published, monkeypatch):
+    _, selected, _ = published
+    lstat = Path.lstat
+
+    def denied(path, *args, **kwargs):
+        if path.name == "com.example.worker" and path.parent.name.startswith("tmux-"):
+            raise PermissionError
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
+def test_drifted_configuration_directory_is_not_walked(published, monkeypatch):
+    root, selected, _ = published
+    path = root / "runtime/bots/manager/bot.conf"
+    path.unlink()
+    path.mkdir()
+    iterdir = Path.iterdir
+
+    def guard(directory):
+        if directory == path:
+            pytest.fail("walked a drifted bot.conf")
+        return iterdir(directory)
+
+    monkeypatch.setattr(Path, "iterdir", guard)
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=0, absent=1, unknown=1)

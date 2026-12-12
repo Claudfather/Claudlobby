@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 
-from .supervision_runtime import assert_quiescent
+from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
 from .bot_operations import (BotLifecycleError, BotLifecycleResult,
                              _current_bot_binding, _stop_recorded, set_bot_running)
@@ -156,13 +156,20 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str):
     if observation.returncode or observation.stdout.strip() not in {"ready", "absent", "unknown"}:
         raise InventoryError("private bot session observation is unavailable")
     session = observation.stdout.strip()
-    if session == "unknown":
+    if session != "ready":
+        socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
+                  / spec.label)
+    if session == "absent":
+        # A negative shell existence check also fails on inaccessible parents.
+        try:
+            assert_private_endpoint_quiet(socket, target=entry["target"])
+        except (RuntimeError, OSError):
+            session = "unknown"
+    elif session == "unknown":
         # A clean stop leaves tmux's socket file (bot stop keeps it), and the
         # observer reads that as unknown. As bot move does, only the kernel
         # proof (inactive exact unit, empty cgroup where witnessed, socket
         # refusing connections) reads it as absent; nothing is removed (#2227).
-        socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
-                  / spec.label)
         try:
             assert_quiescent(adapter, installed_file=Path(entry["installed"]),
                              target=entry["target"], socket_path=socket)
