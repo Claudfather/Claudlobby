@@ -33,7 +33,10 @@ def receipts():
 
 def test_exposure_is_weighted_and_kicks_are_not_episodes(receipts):
     report = baseline.summarize(*receipts)
-    assert report["start_utc"] == "2026-01-07T00:00:00+00:00"
+    assert report["nominal_start_utc"] == "2026-01-07T00:00:00+00:00"
+    assert report["window"] == "24h" and report["fleet"] == "example"
+    assert report["possible_bot_seconds"] == 2 * 86400
+    assert report["episodes"] == dict(planned=0, unplanned=1, unclassified=0, after_silence=1)
     assert report["observed_bot_seconds"] == 240
     assert report["missing_bot_seconds"] == 2 * 86400 - 240
     assert report["uptime_fraction"] == 0.75
@@ -61,15 +64,28 @@ def test_empty_window_is_not_perfect_uptime(receipts):
     assert report["uptime_fraction"] is report["unplanned_per_observed_bot_week"] is None
 
 
-@pytest.mark.parametrize("change", [
-    {"source_revision": "b" * 40}, {"fleet": "different"}, {"end_utc": "2026-01-02"},
-    {"bots": {"one": ["unplanned"]}}, {"bots": {"one": [], "two": []}},
-    {"cold": [-1]}, {"bridge": [True]}, {"idle": [{"rss_kib": 1, "load1": float("inf")}]},
+@pytest.mark.parametrize("change,reason", [
+    ({"source_revision": "b" * 40}, "source_revision"), ({"fleet": "different"}, "fleet"),
+    ({"end_utc": "2026-01-02"}, "UTC"), ({"end_utc": "2026-01-02T00:00:00+01:00"}, "UTC"),
+    ({"bots": {"one": ["unplanned"]}}, "roster"), ({"bots": {"one": [], "two": []}}, "classify"),
+    ({"bots": {"one": ["kick"], "two": []}}, "classify"),
+    ({"window": "9d"}, "unsupported window"), ({"window": "30d"}, "window missing"),
+    ({"cold": [-1]}, "cold"), ({"cold": ["missing"]}, "cold"), ({"bridge": [True]}, "bridge"),
+    ({"idle": [{"rss_kib": 1, "load1": float("inf")}]}, "load1"), ({"idle": ["bad"]}, "idle"),
 ])
-def test_refuse_mixed_or_invalid_evidence(receipts, change):
+def test_refuse_mixed_or_invalid_evidence(receipts, change, reason):
     response, notes = receipts
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=reason):
         baseline.summarize(response, {**notes, **change})
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("down_seconds", 181, "exposure"), ("restart_count", -1, "restart_count"),
+])
+def test_invalid_uptime_metrics(receipts, field, value, reason):
+    receipts[0]["data"]["bots"]["one"]["24h"][field] = value
+    with pytest.raises(ValueError, match=reason):
+        baseline.summarize(*receipts)
 
 
 def test_read_only_cli(receipts, tmp_path):
