@@ -2647,6 +2647,12 @@ def main(argv=None):
     namespace = runpy.run_path(str(directory / "bin/claudlobby"), run_name="_stable_installation")
     installation = namespace["read_installation"](directory)
     if argv == ["_run"]:
+        # The job inherits its service manager's umask: 002 for an Ubuntu account in a
+        # group of its own. Its Git cutover and environment rebuild then left every file
+        # they wrote group-writable, and the owner guide refuses that source. Write as
+        # the installer does. The job's definition stays fixed: an installed one must
+        # match it exactly.
+        os.umask(0o077)
         _run_native_update(installation)
         return 0
     if namespace["_update_route"](argv) == "mission":

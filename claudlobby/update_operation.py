@@ -537,6 +537,56 @@ def _initialize_identities(store, rendered):
     store.save(record)
 
 
+def restore_private_modes(installation):
+    """Take back the group and other access an older updater's job gave the installed tree.
+
+    That job wrote under its service manager's umask, 002 for an Ubuntu account in a
+    group of its own. Its Git cutover left each changed source file 664 and each new
+    directory 775, and an environment rebuild left ``env/bin`` 775. The owner guide
+    refuses both. Publication is the first code of the target revision that an update
+    runs after its cutover, and it runs before the update is done, so the update that
+    brings this repair also repairs what its own older job wrote.
+
+    The source loses write for group and other. The environment loses every group and
+    other bit: the installer makes it wholly private, and the guide requires its
+    directories private. Only this account's directories and regular files change, a
+    bit is never added, and no symbolic link is followed.
+    """
+    _drop_mode_bits(installation.source, 0o022)
+    _drop_mode_bits(installation.environment, 0o077)
+
+
+def _drop_mode_bits(top, mask):
+    try:
+        if not stat.S_ISDIR(os.lstat(top).st_mode):
+            return
+    except FileNotFoundError:
+        return
+    uid = os.getuid()
+
+    def drop(fd):
+        info = os.fstat(fd)
+        if info.st_uid == uid and info.st_mode & mask:
+            os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~mask)
+
+    for _, _, names, directory in os.fwalk(top, follow_symlinks=False):
+        drop(directory)
+        for name in names:
+            try:
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or not info.st_mode & mask:
+                    continue
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+            except FileNotFoundError:
+                continue
+            try:
+                opened = os.fstat(fd)
+                if (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino):
+                    drop(fd)
+            finally:
+                os.close(fd)
+
+
 def publish_operation(store):
     """Commit the effective snapshot before native restoration is admitted."""
     record = _operation(store, "environment", "publish", "commit", "restore")
@@ -581,6 +631,7 @@ def publish_operation(store):
         _initialize_identities(store, rendered)
         record = store.load()
     interpreter = Path(record["host_interpreter"])
+    restore_private_modes(store.installation)
     install_launcher(store.installation, interpreter=interpreter)
     install_updater(store.installation, interpreter=interpreter)
     verify = (lambda: verify_authored_publication(rendered, store)) if record.get("mission_edit") else None
