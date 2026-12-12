@@ -2,6 +2,7 @@
 
 from importlib import import_module
 
+from . import lazy
 from ..command_result import execute
 
 
@@ -236,6 +237,9 @@ def register_release_subparsers(sub):
     config = sub.add_parser("config", help="Stage and inspect configuration proposals")
     configs = config.add_subparsers(dest="config_command", required=True)
     register_mission(configs)
+    bots = configs.add_parser("bots", help="List authored bots in the selected fleet or seed")
+    bots.add_argument("--json", action="store_true")
+    bots.set_defaults(func=lazy(".orientation"), public_command="config.bots")
     explain = configs.add_parser("explain", help="Explain environment tiers or supported fleet/bot scalar sources without values")
     explain.add_argument("key", nargs="?", metavar="KEY",
                          help="Environment variable or fleet.FIELD / bot.FIELD; omit to list environment variables")

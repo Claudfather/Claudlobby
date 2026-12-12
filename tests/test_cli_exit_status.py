@@ -164,3 +164,12 @@ def test_a_sub_parsers_own_refusal_exits_2_when_stderr_cannot_be_written():
     with _unwritable("pipe") as (stderr, fd2):
         run = _cli(["_handoff-files", "watch"], stderr, fd2=fd2)
     assert (run.returncode, run.stdout) == (2, b""), run  # 1 without the guard
+
+
+@pytest.mark.parametrize("route", [("fleet", "list"), ("config", "bots")])
+def test_inventory_parse_failure_identifies_command(route, capsys):
+    import json
+    with pytest.raises(SystemExit) as error:
+        main(["--json", *route, "--invalid-option"])
+    assert error.value.code == 2
+    assert json.loads(capsys.readouterr().out)["command"] == ".".join(route)

@@ -31,7 +31,7 @@ def _snapshot_path(root: Path) -> Path:
     return path
 
 
-def _snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
+def snapshot_context(root: Path, fleet: str, item: dict, *, bot: str | None,
                       package: PackageResources) -> Context:
     from .config import load_fleet_snapshot
     from yaml import YAMLError
@@ -101,7 +101,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     for name, item in snapshot["fleets"].items():
         if not isinstance(name, str) or not name:
             raise PlanError("effective configuration has an invalid fleet name")
-        contexts.append(_snapshot_context(installation.data_root, name, item, bot=None, package=package))
+        contexts.append(snapshot_context(installation.data_root, name, item, bot=None, package=package))
     outputs = snapshot["owned_outputs"]
     if not isinstance(outputs, list):
         raise PlanError("effective configuration ownership is invalid")
@@ -411,7 +411,7 @@ def load_active_context(root: Path, fleet: str | None, *, bot: str | None = None
         fleet = next(iter(snapshot["fleets"]))
     if fleet not in snapshot["fleets"]:
         raise PlanError("effective configuration has no selected frozen fleet")
-    return _snapshot_context(root, fleet, snapshot["fleets"][fleet], bot=bot, package=package)
+    return snapshot_context(root, fleet, snapshot["fleets"][fleet], bot=bot, package=package)
 
 
 def resolve_active_context(*, root: Path | None = None, fleet: str | None = None,

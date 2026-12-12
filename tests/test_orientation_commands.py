@@ -13,6 +13,7 @@ import yaml
 from claudlobby import composer, context
 from claudlobby.__main__ import main
 from claudlobby.command_result import empty_fleet_conflict
+from tests.test_active_config import no_team
 from tests.test_config_staging import staging_case as source_staging_case, _fleet, _tree, _write
 
 
@@ -279,7 +280,7 @@ def test_orientation_help_is_lazy_and_syntax_errors_do_not_echo_values(monkeypat
     _call(capsys, staging_case.root, "project", "show", "not-declared", expected=3)
     assert main(["--root", str(staging_case.root), "bot", "show", "not-declared", "--json"]) == 3
     error = json.loads(capsys.readouterr().out)["error"]
-    assert error["code"] == "not_found" and "bot list" in error["hint"]
+    assert error["code"] == "not_found" and "config bots" in error["hint"]
 
 
 def test_project_show_names_a_folder_project_and_its_source(staging_case, monkeypatch, capsys):
@@ -416,3 +417,50 @@ def test_non_empty_invalid_manifest_keeps_the_generic_refusal(staging_case, monk
     assert manifest.read_bytes() == content
     status = _call(capsys, staging_case.root, "--fleet", "secondary", "fleet", "status")
     assert {row["name"] for row in status["bots"]} == {"secondary-manager", "secondary-worker"}
+
+
+@pytest.mark.parametrize("selector", [("--fleet", "primary"), ("--seed",)])
+def test_authored_roster_migration(staging_case, monkeypatch, capsys, selector):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    previous = _call(capsys, case.root, *selector, "bot", "list")
+    authored = _call(capsys, case.root, *selector, "config", "bots")
+    assert authored["items"] == previous["items"]
+    assert authored["items"]
+    (case.root / "state/config.json").unlink()
+    assert _call(capsys, case.root, *selector, "config", "bots") == authored
+
+
+def test_fleet_inventory_uses_published_generation_only(staging_case, monkeypatch, capsys):
+    import subprocess
+    from claudlobby import active_config
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    second = _fleet(case.root, case.root / "local/second", "second", case.package)
+    second.fleet_yaml.write_text(second.fleet_yaml.read_text().replace("second-worker", "primary-worker"))
+    _commit(case)
+    _fleet(case.root, case.root / "local/other", "other", case.package)
+    second.fleet_yaml.write_text("pending: changes")
+    monkeypatch.setenv("FLEET_NAME", "second")
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("native probe"))
+    data = _call(capsys, case.root, "fleet", "list")
+    assert data["items"] == [{"host": "local", "fleet": name, "manager": name + "-manager",
+                             "bot_count": 2} for name in ("primary", "second")]
+    assert main(["--root", str(case.root), "fleet", "list"]) == 0
+    assert [line.split()[1] for line in capsys.readouterr().out.splitlines()[1:]] == ["primary", "second"]
+    assert _call(capsys, case.root, "--fleet", "second", "fleet", "list")["items"] == data["items"][1:]
+    _call(capsys, case.root, "--fleet", "other", "fleet", "list", expected=3)
+    _call(capsys, case.root, "--seed", "fleet", "list", expected=2)
+    monkeypatch.setattr(active_config, "runtime_read_stamp", lambda *a, **kw: None)
+    assert "items" not in _call(capsys, case.root, "fleet", "list", expected=4)
+    (case.root / "state/config.json").unlink()
+    _call(capsys, case.root, "fleet", "list", expected=6)
+
+
+def test_published_empty_host(no_team, monkeypatch, capsys):
+    from claudlobby import active_config
+    root, plan, installation, package = no_team
+    monkeypatch.setattr(context, "get_resources", lambda: package)
+    snapshot = active_config.snapshot_from_plan(plan, installation, package.source_revision)
+    active_config.publish_current_config(snapshot, installation=installation, expected_previous=None)
+    assert _call(capsys, root, "fleet", "list")["items"] == []

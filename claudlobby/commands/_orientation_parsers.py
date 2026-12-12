@@ -2,6 +2,7 @@
 
 from importlib import import_module
 
+from . import lazy
 from ..command_result import execute
 
 
@@ -97,6 +98,9 @@ def register_orientation_subparsers(sub):
         group = sub.add_parser(domain, help=f"Read {domain} declarations and available evidence")
         children = group.add_subparsers(dest=f"{domain}_command", required=True)
         if domain == "fleet":
+            listing = children.add_parser("list", help="List fleets published on this host")
+            listing.add_argument("--json", action="store_true")
+            listing.set_defaults(func=lazy(".directory_read"), public_command="fleet.list")
             notify = children.add_parser("notify", help="Notify this fleet through configured alert channels")
             notify.add_argument("--level", required=True, choices=("alert", "notice"))
             notify.add_argument("--event", required=True, metavar="EVENT")

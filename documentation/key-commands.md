@@ -2,6 +2,22 @@
 
 The command list moved from the root `CLAUDE.md` ("Key Commands"), which keeps the reboot snapshot and the test setup. Each command's `--help` is the reference.
 
+## Find a team
+
+| Question | Command |
+| --- | --- |
+| Which fleets are deployed here? | `claudlobby fleet list` |
+| Which bots are declared in a fleet? | `claudlobby --fleet F config bots` |
+| Which bots will the seed provide? | `claudlobby --seed config bots` |
+
+Move authored roster scripts from `--fleet F bot list` to `--fleet F config bots`
+now. Both still return the same authored items in this release. A later breaking
+release changes `bot list` to show operational sessions. Check external scripts
+and grants before upgrading. Fleet inventory reads the published configuration,
+so pending edits and other manifests in the vault do not affect it.
+
+## Command reference
+
 ```bash
 # Composition
 claudlobby config validate  # check fleet.yaml against library
