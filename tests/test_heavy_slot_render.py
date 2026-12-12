@@ -451,7 +451,9 @@ def test_a_render_runs_in_its_own_scope_with_the_session_bus_cut(rs, user_scope)
 @needs_linux
 def test_a_browser_exec_failure_releases_the_render_with_its_cause(rs, user_scope):
     _stub(rs, "chromium", "invalid executable\n")
-    r = _render(rs, "chromium", "about:blank")
+    # An exec search can continue past this file to an installed Chromium.
+    command = rs.tmp / "bin" / "chromium"
+    r = _render(rs, str(command), "about:blank")
     cause = f"chromium: cannot execute: {os.strerror(errno.ENOEXEC)}"
     assert r.returncode == EX_REFUSED and "Traceback" not in r.stderr, r.stderr
     assert _last_line(r.stderr).endswith(cause)
