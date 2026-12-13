@@ -29,7 +29,7 @@ def test_mission_grant_leaves_an_interrupted_team_start_intact(tmp_path, monkeyp
     assert manifest.read_bytes() == declaration and host.dispatches == dispatches
 
 
-@pytest.mark.parametrize("carrier", ["cli", "owner", "connected"])
+@pytest.mark.parametrize("carrier", ["cli", "owner", "ssh"])
 @pytest.mark.parametrize("target", [None, "bot:sample-manager", "bot:sample-worker", "team"])
 def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsys, carrier, target):
     from claudlobby import resources
@@ -87,8 +87,8 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         if selected:
             body["target"] = selected
         route = "mission-" + op
-        if carrier == "connected":
-            response = post(gateway, route, body)
+        if carrier == "ssh":
+            response = ssh(gateway, monkeypatch, route, body)
         else:
             response = gateway.client.post("/api/owner/actions/" + route, json=body, headers={
                 "Origin": HOST, "X-Claudlobby-Owner": "1", "Cookie": COOKIE_NAME + "=" + session.token})
@@ -100,7 +100,7 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         from claudlobby.plane import owner_mission
         from claudlobby.plane.owner_browser import COOKIE_NAME
         from tests.test_message_write_cli import _human
-        from tests.test_plane_owner_connected_actions_http import HOST, allow, connected_gateway, post
+        from tests.test_plane_owner_connected_actions_http import HOST, allow, connected_gateway, ssh
         from tests.test_plane_owner_workspace import OWNER
 
         _human(monkeypatch, host.installation)
