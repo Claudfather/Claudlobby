@@ -21,7 +21,7 @@ def dispatch(args):
             return CommandOutput({"items": rows}, lines=tuple(f"{r['id']}  {r['root']}" for r in rows)
                                  or ("No disposable canaries.",))
         if args.canary_action == "up":
-            data = canary.up()
+            data = canary.up(with_undeclared_dir=args.with_undeclared_dir)
             return CommandOutput(data, lines=(f"Canary {data['id']} running at {data['root']}",
                                               f"Private CLI {data['cli']}",
                                               f"Remove with claudlobby canary down {data['id']}"))
