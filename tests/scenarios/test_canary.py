@@ -85,16 +85,28 @@ def test_full_fleet_boots_cold_ready(fleet):
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):
-    def events():
-        return fleet("event", "list", "--type", "pane_stuck", "--bot", "worker")["items"]
+    def events(bot):
+        return fleet("event", "list", "--type", "pane_stuck", "--bot", bot)["items"]
 
     assert fleet("fleet", "pulse")["tick"] == "completed"
-    assert not events()
+    assert not events("worker") and not events("manager")
     time.sleep(1.1)  # fixture's configured unchanged interval
     assert fleet("fleet", "pulse")["tick"] == "completed"
-    assert any(row["fleet"] == "canary" and row["bot"] == "worker" and row["source"] == "pulse"
-               and row["type"] == "pane_stuck" and row["data"]["elapsed_seconds"] >= 1
-               for row in events())
+    worker = events("worker")
+    manager = events("manager")
+    for bot, rows in (("worker", worker), ("manager", manager)):
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["fleet"] == "canary" and row["bot"] == bot and row["source"] == "pulse"
+        assert row["type"] == "pane_stuck" and row["data"]["elapsed_seconds"] >= 1
+
+    # Only the manager waits at a prompt. After keepalive observes idle,
+    # the same pulse must still report the static worker (#415).
+    fleet.exercise("tick")
+    assert fleet("bot", "status", "manager")["bot"]["pane_state"] == "IDLE"
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert events("manager") == manager
+    assert len(events("worker")) == 2
 
 
 def test_stopped_worker_stays_down_through_pulse(fleet):
