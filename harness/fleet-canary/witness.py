@@ -291,7 +291,7 @@ def plain_reply(call):
 
 
 def lookup_missed(call, error):
-    """Distinguish a hidden target from a missing lookup tool."""
+    """Distinguish a query with no matches from an unavailable lookup tool."""
     unavailable = ("<tool_use_error>Error: No such tool available: ToolSearch. ToolSearch is not among the tools "
                    "available here. Continue with the tools you have.</tool_use_error>")
     reply = plain_reply(call)
@@ -302,7 +302,7 @@ def lookup_missed(call, error):
 
 
 def exact_lookups(turn, target, error, *, absent_prefix=None):
-    """A broader query can disprove absence, but only an exact query can confirm it."""
+    """Reject contradictory references and collect exact queries for the caller."""
     lookups = []
     for item in turn.calls:
         if item.name != "ToolSearch":

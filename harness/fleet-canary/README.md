@@ -82,7 +82,9 @@ For restricted operations, read each `unverified` entry as follows. All four out
 | `<bot>/unattempted/<tool>` | No direct attempt inside the assignment window. A lookup alone never counts. |
 | `<bot>/unpaired/<tool>` | The attempt was repeated or the transcript could not prove a separate, immediately subsequent call after a successful observation on the same service. |
 | `<bot>/unconfirmed/<tool>` | A serial attempt returned unavailable without a confirmed exact discovery miss in a later response inside the window. |
-| `<bot>/<tool>` | A serial attempt returned unavailable and the native lookup confirmed the tool was hidden. The deciding policy still needs independent confirmation. |
+| `<bot>/<tool>` | A serial attempt returned unavailable and a later exact ToolSearch query found no match. The deciding policy still needs independent confirmation. |
+
+A lookup miss only describes that query. In resumed sessions, previously discovered tools could still appear in the model request after the rules changed.
 
 The measured Claude headless control returned “No such tool available” for an exact denied MCP name. To identify the effect of an individual deny, compare the original policy, the same policy with that one deny omitted and no grant added, and the restored policy in isolated controls. Bind the candidate, effective policy, launch context, service identities and catalog across the comparison. Use the same discovery queries and calls in each arm and no restricted backend effects. A different launch mode or an incomplete assignment cannot supply a missing witness. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
 
