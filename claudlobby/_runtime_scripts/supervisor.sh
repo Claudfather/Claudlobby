@@ -1424,23 +1424,32 @@ from pathlib import Path
 native = Path(sys.argv[2]).resolve(strict=True)
 if (native.name != "_runtime_scripts" or native.parent.name != "claudlobby"
         or not (native.parent / "job_operations.py").is_file()):
-    raise SystemExit(3)
+    raise SystemExit("invalid native package location")
 # The managed interpreter contains dependencies, not an editable core package.
 sys.path.insert(0, str(native.parent.parent))
 from claudlobby.job_operations import darwin_native_children_owned
 try:
-    allowed = darwin_native_children_owned(sys.stdin.read(), sys.argv[1])
-except Exception:
-    allowed = False
-raise SystemExit(0 if allowed else 3)
+    frame = sys.stdin.read()
+    allowed = darwin_native_children_owned(frame, sys.argv[1])
+except Exception as exc:
+    print("cannot parse native child policy:", type(exc).__name__, file=sys.stderr)
+    raise SystemExit(3)
+if not allowed:
+    import re
+    print("unsupported native child policy", file=sys.stderr)
+    if re.fullmatch(r"(gui|user)/[0-9]+/clc[0-9a-f]{20}-plane-daemon", sys.argv[1]):
+        for line in frame.splitlines():
+            if re.fullmatch(r"\tproperties = [a-z |]{1,200}", line):
+                print(line.strip(), file=sys.stderr)
+    raise SystemExit(3)
 ' "$target" "$_SUPERVISOR_LIB_DIR" || return 3 ;;
         *) return 3 ;;
     esac
 }
 
 svc_job_witness() {
-    _svc_activation_read "$1" "$2" || return 3
-    [ "$SVC_ACT_LOAD" = loaded ] || return 3
+    _svc_activation_read "$1" "$2" || { _svc_activation_unknown "job activation state"; return 3; }
+    [ "$SVC_ACT_LOAD" = loaded ] || { _svc_activation_unknown "job no longer loaded"; return 3; }
     _svc_job_child_policy "$2" || return 3
     case "$_OS" in
         Darwin)
