@@ -6891,6 +6891,25 @@ test('team start ride-through: a connection still unconfirmed after the quiet ch
   assert.deepEqual(l.attention.slice(asked).map(event=>event.state),['unavailable'],'then it asks for attention, once');
   assert.equal(partsOf(l.host).hidden,true);
 });
+test('team start ride-through: the quiet checks last at least 40 s in all, so a restart of about 30 s is ridden through with no press',async t=>{
+  assert.ok(RIDE_CHECKS.reduce((a,b)=>a+b,0)>=40000,'the checks cover at least 40 s');
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l);
+  await lapse(l);
+  let elapsed=0,back=false;
+  for(const ms of RIDE_CHECKS){
+    elapsed+=ms;
+    // Down for the first 30 s, then the services are back.
+    if(elapsed>=30000&&!back){r.up();holder.answer=runningAnswer();back=true;}
+    l.h.timer(ms);await flush();
+    if(l.workspace.snapshot().computers[0].state==='ready')break;
+    assert.equal(visibleLeaves(teamStep(l))[0],STARTING,`still starting after ${elapsed} ms`);
+    assert.equal(l.shownText().includes(UNCONFIRMED),false,`no Check connection after ${elapsed} ms`);
+  }
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','back within the checks, with no press');
+  assert.ok(elapsed-30000<=12000,`seen within 12 s of its end (${elapsed} ms)`);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+});
 test('team start ride-through: a check the person asked for that gets no answer is not followed by quiet checks',async t=>{
   const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const r=restart(l);
@@ -6979,4 +6998,130 @@ test('team start ride-through: a ride leaves no timer when the view is disposed 
   assert.notEqual(l.workspace.snapshot().computers[0].state,'unavailable');
   assert.deepEqual(rideTimers(l),[],'disconnected');
   assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+});
+
+// The first connect. Back from a team start, the person reloads the workspace page within seconds, so the page's
+// Connect on open lands inside the computer's restart: Tailscale reaches it, but its challenge gets no answer.
+const challenges=l=>l.h.calls.filter(c=>c.url===landingChallenge).length;
+const CONNECTING='Connecting to a.example.test…';
+const NOT_REACHED='Couldn’t confirm a connection to this computer. Make sure it’s online, then choose Connect again.';
+const lostAnswer=()=>Promise.reject(new Error('restarting'));
+async function openedDuringRestart(t,down=lostAnswer){
+  const {l}=await claudePage(t,runningAnswer(),{mode:'workspace',before:h=>h.overrides.set(landingChallenge,down)});
+  return {l,up:()=>l.h.overrides.delete(landingChallenge)};
+}
+// No answer the relay can give for a computer restarting: a lost answer, a gateway error, or none before the timeout.
+const restartAnswers={lost:lostAnswer,gateway:()=>reply(502,{}),
+  'timed out':init=>new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}))};
+// A challenge left without an answer fails once its request times out.
+const timeOut=async(l,kind)=>{if(kind==='timed out'){l.h.timer(15000);await flush();}};
+const shown=(l,text)=>l.shownText().includes(text);
+test('first connect ride: the workspace page opened while its computer restarts says it is connecting, tries again quietly and opens with no press',async t=>{
+  for(const [kind,down] of Object.entries(restartAnswers)){
+    const {l,up}=await openedDuringRestart(t,down);
+    await timeOut(l,kind);
+    assert.equal(challenges(l),1,kind);
+    assert.equal(l.workspace.snapshot().computers[0].state,'unavailable',kind);
+    assert.ok(shown(l,CONNECTING),kind+': '+l.shownText().join(' | '));
+    assert.equal(shown(l,NOT_REACHED),false,kind+': not an error while it rides');
+    assert.equal(descendants(l.panel()).find(n=>n.textContent===CONNECTING).dataset.tone,'working',kind+': with its ring');
+    assert.match(cardLine(l),/ · Connecting…$/,kind);
+    const asked=l.attention.length;
+    await focusPage(l);
+    assert.equal(challenges(l),1,kind+': a focus sends no second Connect beside the ride');
+    l.h.timer(RIDE_CHECKS[0]);await flush();await timeOut(l,kind);
+    assert.equal(challenges(l),2,kind+': one quiet try');
+    assert.ok(shown(l,CONNECTING),kind+': still restarting: still connecting');
+    up();
+    l.h.timer(RIDE_CHECKS[1]);await flush();
+    assert.equal(challenges(l),3,kind);
+    assert.equal(l.workspace.snapshot().computers[0].state,'ready',kind+': connected, with no press');
+    assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],kind+': its parts read once it is back');
+    assert.deepEqual(rideTimers(l),[],kind+': nothing more is tried');
+    assert.equal(l.attention.length,asked,kind+': and no attention was asked for meanwhile');
+    l.workspace.dispose();
+  }
+});
+test('first connect ride: a computer that never answers ends honestly, with Connect and its reason, and a Connect the person sends is not ridden',async t=>{
+  const {l}=await openedDuringRestart(t);
+  for(const ms of RIDE_CHECKS){assert.ok(shown(l,CONNECTING));l.h.timer(ms);await flush();}
+  assert.equal(challenges(l),1+RIDE_CHECKS.length,'the Connect on open, then one try per wait');
+  assert.deepEqual(rideTimers(l),[]);
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.ok(shown(l,NOT_REACHED),l.shownText().join(' | '));
+  assert.equal(shown(l,CONNECTING),false);
+  assert.doesNotMatch(cardLine(l),/Connecting…/);
+  const connect=buttonOf(l.panel(),'Connect');
+  assert.equal(connect.getAttribute('aria-disabled'),'false');
+  await l.workspace.checkAccount();l.h.timer(30000);await flush();
+  assert.equal(challenges(l),1+RIDE_CHECKS.length,'nothing more is sent by itself');
+  connect.click();await flush();
+  assert.equal(challenges(l),2+RIDE_CHECKS.length,'one press, one Connect');
+  assert.deepEqual(rideTimers(l),[],'its lost answer is the one shown');
+  assert.ok(shown(l,NOT_REACHED));
+});
+test('first connect ride: the setup frame keeps its explicit Connect with the reason at once',async t=>{
+  const l=landing(t);offlineAtOpen(l);await l.workspace.checkAccount();await flush();
+  assert.deepEqual(rideTimers(l),[],'a computer being set up may simply not be ready');
+  assert.equal(stepNode(l.panel(),'connect','setup-hint').textContent,'Could not connect to this computer. Make sure it is on and online, then choose Connect again.');
+});
+test('first connect ride: an answer no try can change is never ridden: a refusal (401, 403) says Access denied at once, as does another release',async t=>{
+  for(const status of [401,403]){
+    const {l}=await openedDuringRestart(t,()=>reply(status,{state:'denied'}));
+    assert.deepEqual(rideTimers(l),[],String(status));
+    assert.equal(challenges(l),1,String(status));
+    assert.match(cardLine(l),/Access denied/,String(status));
+    assert.equal(shown(l,CONNECTING),false,String(status));
+    l.workspace.dispose();
+  }
+  // Mid-ride: the computer answers again, with a refusal or for a release this page cannot verify.
+  const otherRelease=({h:{doc}})=>()=>reply(200,{version:1,state:'ready',expires_in:900,token:'A'.repeat(43),
+    read_profile:{version:2,profile:'direct-owner-read-v1',host_uid:'host_'+'a'.repeat(32)},
+    session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,
+      operational_origin:doc.operational_origin,binding_revision:1,binding_generation:id(6)}});
+  for(const [name,answer,line,notice] of [['refusal',l=>l.h.overrides.set(landingChallenge,()=>reply(403,{state:'denied'})),/Access denied/],
+    ['release',l=>{l.h.overrides.delete(landingChallenge);l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/issue',otherRelease(l));},
+      /Connection unavailable/,/compatibility could not be verified/]]){
+    const {l}=await openedDuringRestart(t);
+    assert.equal(rideTimers(l).length,1,name+': riding');
+    answer(l);
+    l.h.timer(RIDE_CHECKS[0]);await flush();
+    assert.equal(challenges(l),2,name);
+    assert.deepEqual(rideTimers(l),[],name+': no more tries');
+    assert.match(cardLine(l),line,name);
+    if(notice)assert.match(l.workspace.snapshot().computers[0].remediation??'',notice,name);
+    assert.equal(shown(l,CONNECTING),false,name);
+    l.workspace.dispose();
+  }
+});
+test('first connect ride: no try while the view is hidden; seen again, it tries once at once and rides on',async t=>{
+  const {l,up}=await openedDuringRestart(t);
+  l.h.ui.document.visibilityState='hidden';l.h.ui.listeners.get('visibilitychange')();await flush();
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  assert.equal(challenges(l),1,'nothing sent while hidden');
+  assert.deepEqual(rideTimers(l),[],'and nothing more is due until it is seen');
+  l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(challenges(l),2,'one try once seen again, and only one');
+  assert.deepEqual(rideTimers(l).map(x=>x.ms),[RIDE_CHECKS[1]],'still down: it rides on');
+  assert.ok(shown(l,CONNECTING));
+  up();
+  l.h.timer(RIDE_CHECKS[1]);await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  assert.deepEqual(rideTimers(l),[]);
+});
+test('first connect ride: dispose or Disconnect mid-ride leaves no timer and sends nothing more',async t=>{
+  {
+    const {l}=await openedDuringRestart(t);
+    assert.equal(rideTimers(l).length,1);
+    l.workspace.dispose();
+    assert.deepEqual(rideTimers(l),[],'disposed');
+  }
+  const {l}=await openedDuringRestart(t);
+  assert.equal(rideTimers(l).length,1);
+  await l.workspace.act(0,'logout');await flush();
+  assert.deepEqual(rideTimers(l),[],'disconnected');
+  assert.doesNotMatch(cardLine(l),/Connecting…/);
+  assert.equal(shown(l,CONNECTING),false);
+  await focusPage(l);
+  assert.equal(challenges(l),1,'after Disconnect nothing connects by itself');
 });
