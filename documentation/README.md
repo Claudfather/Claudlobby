@@ -13,7 +13,7 @@ Project documentation for claudlobby. Each subdirectory has a specific purpose:
 - `decisions/` — Architecture Decision Records (ADRs)
 - `plans/` — Hand-authored implementation plans, one per PR/feature, dated filenames, `type: plan` frontmatter with a `status` (draft/approved/completed)
 - `planning/` — Dated session output from the `/claudna:audit` lens skills (`tech_debt/`, `security/`, `access-paths/`, `phases/`, `product-vision/`, `investigations/` subdirs) — machine-generated remediation plans, not hand-authored
-- `baselines/` — Dated JSON snapshots consumed by gates such as `naked-bot-observe.py --baseline` (recorded output, not hand-authored)
+- `baselines/` — Dated measurements, including [runtime observation procedures](baselines/runtime-observations.md) and the [Mac watchdog control](baselines/runtime-watchdog-macos-2026-12-13.md). Gates such as `naked-bot-observe.py --baseline` consume recorded JSON snapshots.
 - `screenshots/` — Issue/PR reference images (committed on asset branches for private repos)
 - `integrations/` — External service integration guides
 - `specs/` — Reserved for system specifications
