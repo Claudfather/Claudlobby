@@ -452,7 +452,9 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     assert calls == [["bot", "stop", "manager"]]
 
 
-@pytest.mark.parametrize("case", ["settled", "unresolved", "ownership", "effect", "changed", "linux", "partial"])
+@pytest.mark.parametrize("case", [
+    "settled", "several", "unresolved", "ownership", "effect", "changed", "linux", "partial", "empty",
+])
 def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case):
     manager = "Linux" if case == "linux" else "Darwin"
     native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
@@ -472,12 +474,16 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
         assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]
         calls.append(args)
         cause = "incomplete enrollment inventory: transient.plist: loaded ownership remained unobservable"
+        if case in {"several", "unresolved", "ownership", "empty"}:
+            cause += "; another.plist: loaded ownership remained unobservable"
         if case == "ownership":
             cause += "; other.plist: foreign definition"
+        if case == "empty":
+            cause += "; "
         data = {"members": [{"outcome": "unknown"}]} if case == "effect" else {"cause": cause}
         if case == "changed":
             file.write_text("changed")
-        ok = case == "settled" and len(calls) == 2
+        ok = case in {"settled", "several"} and len(calls) == 2
         response = {"command": "host.supervision.stop", "ok": ok, "data": data,
                     "error": {"code": "unavailable", "message": "operator ancestry could not be verified: " + cause}}
         if case == "partial":
@@ -487,10 +493,10 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
 
     monkeypatch.setattr(canary.subprocess, "run", request)
     monkeypatch.setattr(canary.time, "sleep", lambda _: None)
-    if case == "settled":
+    if case in {"settled", "several"}:
         canary._stop_recorder(private, Manager(), native, file, target, endpoint)
     else:
         with pytest.raises(RuntimeError, match="refused|changed"):
             canary._stop_recorder(private, Manager(), native, file, target, endpoint)
         assert file.exists()
-    assert len(calls) == {"settled": 2, "unresolved": 3}.get(case, 1)
+    assert len(calls) == {"settled": 2, "several": 2, "unresolved": 3}.get(case, 1)

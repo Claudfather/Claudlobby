@@ -1,0 +1,3 @@
+### Fixed — macOS canary teardown (#3070, #3376)
+
+Canary teardown rechecks incomplete ownership when several launch agents disappear during a recorder inventory read. A mixed refusal or an uncertain stop still retains the fixture.
