@@ -13,7 +13,10 @@ The command list moved from the root `CLAUDE.md` ("Key Commands"), which keeps t
 | Which sessions are ready in one fleet? | `claudlobby --fleet F bot list --running` |
 
 **Breaking change.** Move scripts reading authored rosters from `--fleet F bot list`
-to `--fleet F config bots`. Check grants and external scripts before upgrading.
+to `--fleet F config bots`. For seed reads, use `--seed config bots`.
+The JSON command changes from `bot.list` to `config.bots`. Read roster rows
+from `data.items` and the fleet name from `data.fleet`. The old `data.context`
+object is absent. Check grants and external scripts before upgrading.
 Require `data.directory_version == 1` for operational consumers using `--json`.
 The published snapshot excludes pending edits and unrelated vault manifests.
 
@@ -154,7 +157,11 @@ an explicit ID and can only use local operations.
 on the initiating account and a durable request reservation at the destination.
 A storage failure before reservation prevents transport. A later failure can
 leave delivery unknown. An attempted transmission alone is insufficient proof.
-Look for a received message with a delivered integrity verdict.
+
+In text mode, a successful remote send prints a verification command. Run it
+with the full request UUID and look for `receipt=received` and
+`integrity=delivered`. For a remote `request show --json` result, check that
+`data.message.confirmed` is true. `message receipt` uses a local message ID.
 
 After a disconnect, run `claudlobby request pending` from the original account.
 It prints a complete inspection command per unresolved send. Local recovery

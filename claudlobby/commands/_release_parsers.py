@@ -128,7 +128,7 @@ def _route(sub, name, command, help):
 
 
 def register_release_subparsers(sub):
-    host = sub.add_parser("host", help="Host release diagnosis and explicit first activation")
+    host = sub.add_parser("host", help="List known hosts, review SSH routes and manage this installation")
     hosts = host.add_subparsers(dest="host_command", required=True)
     listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")

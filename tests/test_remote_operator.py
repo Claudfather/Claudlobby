@@ -262,6 +262,13 @@ def test_generated_remote_reads_stop_before_contact(channel, monkeypatch, marker
     assert not channel
 
 
+def test_remote_receipt_redirects_to_the_request_without_contact(channel, capsys):
+    assert main(["--json", "--host", "mini", "message", "receipt", "msg_12345678"]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "request show UUID" in error["hint"]
+    assert not channel
+
+
 def test_remote_selector_is_finite_and_unique(channel, capsys):
     for suffix in (["--seed", "fleet", "list"], ["bot", "stop", "worker"],
                    ["host", "list"], ["host", "update", "siblings"]):

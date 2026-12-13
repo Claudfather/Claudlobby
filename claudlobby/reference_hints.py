@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
+REMOTE_REQUEST_SHOW_EXAMPLE = "claudlobby --host HOST --fleet FLEET request show UUID"
+
 #: The read doors (`task show`, `assignment show`, `message show|receipt|wait`,
 #: `request show`, `checkin show`) also take a prefix of an ID: its tag and at
 #: least this many of its hex digits, or a request UUID's first characters

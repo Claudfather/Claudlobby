@@ -90,6 +90,14 @@ def _run(argv: list[str] | None) -> int:
     parser = _CliParser(
         prog="claudlobby",
         description="Compositor for Claude Code agent fleets.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Find a running bot
+  claudlobby host list
+  claudlobby --host HOST fleet list
+  claudlobby --host HOST bot list --running
+
+Omit --host for this machine. Use config bots for the authored roster.
+For delivery and verification, see claudlobby message send --help.""",
     )
     parser.add_argument(
         "--root", action=_RootSelector, help="Mutable host data root (or CLAUDLOBBY_ROOT); package resources come from this CLI's installation"
@@ -120,7 +128,7 @@ def _run(argv: list[str] | None) -> int:
     parser.add_argument("--json", dest="global_json", action="store_true",
                         help="Schema-1 result for migrated public operations")
 
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="cmd", title="commands")
     register_subparsers(sub)
 
     args = parser.parse_args(argv)

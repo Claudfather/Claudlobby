@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -58,7 +59,6 @@ def _run(code, *argv, tmp_path):
 
 
 @pytest.mark.parametrize(("argv", "expected"), [
-    (("--help",), "Compositor for Claude Code agent fleets"),
     (("brief", "--help"), "--boot"),
     (("bot", "automation", "status", "--help"), "BOT"),
     (("bot", "create", "--help"), "--expertise"),
@@ -68,7 +68,6 @@ def _run(code, *argv, tmp_path):
     (("fleet", "setup", "--help"), "--install-directory"),
     (("migration", "workstreams", "--help"), "--archive"),
     (("message", "show", "--help"), "MESSAGE_ID"),
-    (("message", "send", "--help"), "--request-id"),
     (("message", "reply", "--help"), "MESSAGE_ID"),
     (("fleet", "reports", "submit", "--help"), "--summary"),
     (("fleet", "reports", "list", "--help"), "--unacknowledged"),
@@ -83,7 +82,6 @@ def _run(code, *argv, tmp_path):
     (("fleet", "logs", "--help"), "--lines"),
     (("fleet", "uptime", "--help"), "30d"),
     (("assignment", "deliver", "--help"), "--file"),
-    (("request", "show", "--help"), "REQUEST_ID"),
     (("task", "permission", "show", "--help"), "permission_id"),
     (("task", "permission", "approve", "--help"), "--scope-sha256"),
     (("workstream", "open", "--help"), "--request-id"),
@@ -95,6 +93,30 @@ def test_help_needs_only_stdlib(argv, expected, tmp_path):
     result = _run(PARSE, *argv, tmp_path=tmp_path)
     assert result.returncode == 0, result.stderr
     assert expected in result.stdout
+
+
+@pytest.mark.parametrize(("args", "examples"), [
+    ((), ("Compositor for Claude Code agent fleets", "canary", "host list",
+           "--host HOST bot list --running", "config bots", "message send --help")),
+    (("host", "owner"), ("status",)),
+    (("bot", "list"), ("config bots", "--running")),
+    (("message", "send"), ("--request-id", "--host and --fleet", "prefix must match --fleet",
+                           "request show UUID", "request pending")),
+    (("message", "receipt"), ("local message ID", "request show UUID")),
+    (("request", "show"), ("REQUEST_ID", "Full request UUID for remote sends",
+                           "receipt=received", "integrity=delivered", "data.message.confirmed")),
+])
+def test_operator_help_explains_the_remote_path_without_internal_commands(args, examples, tmp_path):
+    result = _run(PARSE, *args, "--help", tmp_path=tmp_path)
+    assert result.returncode == 0, result.stderr
+    help_text = " ".join(result.stdout.split())
+    for example in examples:
+        assert example in help_text
+    if args == ("host", "owner"):
+        assert not re.search(r"\bapi\b", help_text)
+    for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
+                    "_session-export-tick", "_task-recheck-tick"):
+        assert private not in help_text
 
 
 def test_invalid_arguments_refuse_before_loading_commands(tmp_path):
