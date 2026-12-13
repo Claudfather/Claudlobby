@@ -6858,3 +6858,71 @@ test('R69-2: once the page started the team, a parts read lost to the restart st
   l.h.timer(FOLLOW_MS);await flush();
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],'followed to running');
 });
+const rideTimers=l=>l.h.timers.filter(x=>x.active&&RIDE_CHECKS.includes(x.ms));
+const statusURL=landingRefs[0].endpoint_origin+'/api/owner/connected/status';
+const cardLine=l=>l.cards()[0].children[0].textContent;
+test('R69-2: a ride never checks while the view is hidden; seen again, it checks at once and rides on',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l),before=r.statuses();
+  await lapse(l);
+  l.h.ui.document.visibilityState='hidden';l.h.ui.listeners.get('visibilitychange')();await flush();
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  assert.equal(r.statuses(),before+1,'nothing checked while hidden');
+  assert.deepEqual(rideTimers(l),[],'and nothing more is due until it is seen');
+  r.up();holder.answer=runningAnswer();
+  l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','checked once seen again, with no press');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+  assert.deepEqual(rideTimers(l),[]);
+});
+test('R69-2: a ride ends at once when the computer answers for another host or release, with its own notice',async t=>{
+  // Another host: the read client ends the session itself. Another release: the owner transport refuses the profile.
+  for(const [profile,notice] of [[{version:1,profile:'direct-owner-read-v1',host_uid:'host_'+'b'.repeat(32)},/bound identity could not be verified/],
+    [{version:2,profile:'direct-owner-read-v1',host_uid:'host_'+'a'.repeat(32)},/compatibility could not be verified/]]){
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    const r=restart(l),doc=l.h.doc;
+    await lapse(l);
+    assert.equal(rideTimers(l).length,1,'riding');
+    l.h.overrides.set(statusURL,()=>reply(200,{version:1,state:'ready',expires_in:900,read_profile:profile,
+      session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,
+        operational_origin:doc.operational_origin,binding_revision:1,binding_generation:id(6)}}));
+    const before=r.statuses();
+    l.h.timer(RIDE_CHECKS[0]);await flush();
+    assert.equal(r.statuses(),before+1);
+    assert.deepEqual(rideTimers(l),[],'no more quiet checks');
+    assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+    assert.match(l.workspace.snapshot().computers[0].remediation??'',notice);
+    assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+    assert.equal(partsOf(l.host).hidden,true);
+    l.workspace.dispose();
+  }
+});
+test('R69-2: a refusal mid-ride ends it and says so',async t=>{
+  for(const status of [401,403]){
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    restart(l);
+    await lapse(l);
+    l.h.overrides.set(statusURL,()=>reply(status,{state:'denied'}));
+    l.h.timer(RIDE_CHECKS[0]);await flush();
+    assert.deepEqual(rideTimers(l),[],String(status));
+    assert.doesNotMatch(cardLine(l),/Reconnecting…/,String(status));
+    assert.match(cardLine(l),/Access denied/,String(status));
+    l.workspace.dispose();
+  }
+});
+test('R69-2: a ride leaves no timer when the view is disposed or disconnected mid-ride',async t=>{
+  {
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    restart(l);await lapse(l);
+    assert.equal(rideTimers(l).length,1);
+    l.workspace.dispose();
+    assert.deepEqual(rideTimers(l),[],'disposed');
+  }
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  restart(l);await lapse(l);
+  assert.equal(rideTimers(l).length,1);
+  await l.workspace.act(0,'logout');await flush();
+  assert.notEqual(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.deepEqual(rideTimers(l),[],'disconnected');
+  assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+});

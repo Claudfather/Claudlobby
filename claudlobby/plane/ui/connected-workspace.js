@@ -77,9 +77,10 @@ const RECONNECT_RETRY = 10000;
 // A reconnect that admits a session with at least this long left starts a new two-try budget (the read client's
 // shortest automatically refreshed lifetime).
 const SETTLED_SESSION = 40000;
-// A session whose reads lost their answer, and whose status check then got none either (the computer restarting its
-// owner and view services, as a team start does), is checked again by itself after each of these waits while the view
-// keeps what it showed and says it is reconnecting. Still unanswered after the last, it offers Check connection.
+// A session that went unavailable by itself (a read lost its answer and the status check it asked for got none: the
+// computer restarting its owner and view services, as a team start does) is checked again after each of these waits,
+// while the view is visible, keeping what it showed and saying it is reconnecting. Still unanswered after the last, it
+// offers Check connection.
 export const RIDE_CHECKS = Object.freeze([3000, 6000, 12000]);
 const sshOnlyNote = 'This view cannot open Mac computers over SSH. Choose Sign in again on the saved computer in your workspace.';
 
@@ -631,32 +632,38 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (edge && edge !== 'renewing' && edge !== lapse.lapsed) soon(row);
     lapse.lapsed = edge;
   }
-  // Ride-through. A ready session whose reads lost their answer, and whose status check then got none either, is checked
-  // again by itself (RIDE_CHECKS) instead of asking for a press at once: a team start restarts the computer's owner and
-  // view services for a few seconds. Only for a lapse no operation of this view asked for (an explicit check's answer is
-  // the one shown), of a session with time left that needs no new Connect (the quiet reconnect owns those). It ends
-  // once the connection answers, is refused or ends, or after the last check, which leaves Check connection as before.
+  // Ride-through. A session that goes unavailable by itself is checked again (RIDE_CHECKS) instead of asking for a press
+  // at once: a team start restarts the computer's owner and view services for a few seconds. It starts at the first
+  // unavailable edge no operation of this view caused (an explicit check's answer is the one shown), for a session with
+  // time left that needs no new Connect (the quiet reconnect owns those). Like the quiet reconnect, never while hidden:
+  // a check due then waits until the view is seen again. It ends once the connection answers (ready, a refusal, a
+  // sign-out, another host or release), when no check can help, or after the last check, which leaves Check connection.
   function rideChanged(row, before, state) {
     if (state === 'checking') return;
-    if (state !== 'unavailable') { endRide(row); return; }
     const c = row.client.continuity?.();
-    if (row.ride || before === 'unavailable' || pending.has(clients.indexOf(row)) || row.reconnecting || stuck(c)
-        || c.reconnectRequired || c.renewalUnknown || c.connectRequired || !(c.remainingSeconds > 0)) return;
-    row.ride = {checks:0, timer:null};
+    if (state !== 'unavailable' || stuck(c) || c.mismatch || c.reconnectRequired || c.renewalUnknown || c.connectRequired) {
+      endRide(row); return;
+    }
+    if (row.ride || before === 'unavailable' || pending.has(clients.indexOf(row)) || row.reconnecting
+        || !(c.remainingSeconds > 0)) return;
+    row.ride = {checks:0, timer:null, waiting:false};
     rideNext(row);
   }
   function rideNext(row) {
     const ride = row.ride;
     if (ride.checks >= RIDE_CHECKS.length) { row.ride = null; changed(); return; }
-    ride.timer = setTimeout(async () => {
-      ride.timer = null;
-      const index = clients.indexOf(row);
-      if (row.ride !== ride || index === -1) return;
-      ride.checks++;
-      await act(index,'check');
-      if (row.ride === ride) rideNext(row); // a ready answer ended it (rideChanged)
-    }, RIDE_CHECKS[ride.checks]);
+    ride.timer = setTimeout(() => { ride.timer = null; void rideCheck(row, ride); }, RIDE_CHECKS[ride.checks]);
   }
+  async function rideCheck(row, ride) {
+    const index = clients.indexOf(row);
+    if (row.ride !== ride || index === -1) return;
+    ride.waiting = !mount || mount.document.visibilityState !== 'visible'; // seen again: resumeRides()
+    if (ride.waiting) return;
+    ride.checks++;
+    await act(index,'check');
+    if (row.ride === ride) rideNext(row); // an answer ended it (rideChanged)
+  }
+  function resumeRides() { for (const row of clients) if (row.ride?.waiting) void rideCheck(row, row.ride); }
   function endRide(row) { clearTimeout(row.ride?.timer); row.ride = null; }
   function reconnectAll(trigger = 'seen') { for (const row of clients) void maybeReconnect(row, trigger); }
   // trigger: 'seen' (shown, focused, restored, back online, or the second try): any lapse, an incomplete Connect too.
@@ -1156,6 +1163,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const regained = () => {
       if (disposed || phase !== 'ready') return;
       reconnectAll(); // a tab shown again, a window focused, a page restored: a lapsed connection reconnects
+      resumeRides(); // and a ride's check that was due while hidden is sent
       for (const {client,parts,reference} of clients) if (shown(reference) && client.snapshot().state === 'ready') void parts?.refresh();
     };
     const online = () => { if (!disposed && phase === 'ready') reconnectAll(); };

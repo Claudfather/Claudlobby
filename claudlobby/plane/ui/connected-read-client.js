@@ -228,6 +228,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       // For a view's own reconnect: the computer refused this session (only an explicit Connect may try again), a Claude
       // sign-in holds the session, and where the last Connect stopped ('challenge': the computer was not reached).
       refused: accessRejected, held: signinHeld(), connectFailedAt,
+      // The computer answered for another host or a release this page cannot verify (owner-api-client.js).
+      mismatch: handle.mismatch?.() ?? null,
       // No input for IDLE_CAP: renewal stopped, and only the next input or a tab shown again reconnects it.
       idle: lastNow !== null && idle(lastNow) }); // the last good clock reading: presentation never stops the session
   }
