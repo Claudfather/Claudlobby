@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -2129,12 +2130,12 @@ def test_public_continue_attaches_original_operation_without_mutable_application
     assert result["update"].get("initialization_scope") == scope
 
 
-def test_copied_native_runner_verifies_retained_binding_without_src_or_env(update):
-    """Fixture native observations only; no live native manager is called."""
+def _fixture_native_runner(installation):
+    """Put the job's support in the source and answer its native observations from a fixture.
+
+    Returns the native directory. No live native manager is called."""
     import hashlib
     import shlex
-    from claudlobby import git_update as updater
-    installation, _, _, commit = update
     root = Path(__file__).resolve().parents[1] / "claudlobby"
     for name in ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py", "supervision_runtime.py"):
         shutil.copy2(root / name, installation.source / "claudlobby" / name)
@@ -2158,6 +2159,25 @@ def test_copied_native_runner_verifies_retained_binding_without_src_or_env(updat
         "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
         "svc_activation_assert_external() { return 1; }\n")
     (installation.native / "supervisor.sh").write_text(fixture_native)
+    return directory
+
+
+def _bind_fixture_job(store, directory):
+    """Retain the job's support and bind its definition, as a dispatch does at quiesce."""
+    from claudlobby import git_update as updater
+    jobs, independent, adapter = updater._prepare_job_support(store)
+    job = jobs.update_job_definition(independent, manager="Linux", domain="", install_directory=directory)
+    for path in (job.source, job.installed):
+        path.write_bytes(job.content)
+        path.chmod(0o644)
+    assert type(independent) is not type(store.installation)
+    jobs.bind_update_job(store, adapter, directory)
+
+
+def test_copied_native_runner_verifies_retained_binding_without_src_or_env(update):
+    """Fixture native observations only; no live native manager is called."""
+    installation, _, _, commit = update
+    directory = _fixture_native_runner(installation)
     before = commit("Retained fixture native observation provider")
     (installation.source / "templates/candidate.txt").write_text("candidate fixture\n")
     target_commit = commit("Candidate fixture update")
@@ -2168,13 +2188,7 @@ def test_copied_native_runner_verifies_retained_binding_without_src_or_env(updat
         record = prepare(store, target_commit)
         record.update(phase="quiesce", consumers={})
         store.save(record)
-        jobs, independent, adapter = updater._prepare_job_support(store)
-        job = jobs.update_job_definition(independent, manager="Linux", domain="", install_directory=directory)
-        for path in (job.source, job.installed):
-            path.write_bytes(job.content)
-            path.chmod(0o644)
-        assert type(independent) is not type(store.installation)
-        jobs.bind_update_job(store, adapter, directory)
+        _bind_fixture_job(store, directory)
         record = store.load()
         # A mechanical recovery can positively admit its native job without
         # src/env. Missing Git source then refuses safely before publication.
@@ -2191,6 +2205,61 @@ def test_copied_native_runner_verifies_retained_binding_without_src_or_env(updat
     assert retained["request_id"] == record["request_id"]
     assert retained["job_dispatch"]["state"] == "finished"  # Membership gate was passed.
     assert retained["phase"] == "environment" and retained["maintenance"]
+
+
+def _shared_write(top):
+    """Each directory and regular file under top that group or other can write, with its mode."""
+    found = {}
+    for parent, directories, files in os.walk(top):
+        for path in [Path(parent)] + [Path(parent) / name for name in files]:
+            info = path.lstat()
+            if (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) and info.st_mode & 0o022:
+                found[str(path.relative_to(top))] = oct(stat.S_IMODE(info.st_mode))
+    return found
+
+
+def test_native_runner_writes_its_cutover_private_under_a_group_umask(update):
+    """The job inherits its manager's umask, 002 for an Ubuntu account in a group of its own.
+
+    Under it the Git cutover once wrote each changed file 664 and each new directory 775,
+    and the owner guide refused that source. Fixture native observations only."""
+    installation, _, _, commit = update
+    directory = _fixture_native_runner(installation)
+    before = commit("Retained fixture native observation provider")
+    (installation.source / "templates/candidate.txt").write_text("changed by the update\n")
+    (installation.source / "templates/added").mkdir()
+    (installation.source / "templates/added/new.txt").write_text("added by the update\n")
+    target_commit = commit("Candidate fixture update")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    install_updater(installation, interpreter=Path(sys.executable).resolve())
+    with UpdateStore(installation) as store:
+        record = prepare(store, target_commit, consumers={})
+        record["phase"] = "quiesce"
+        store.save(record)
+        _bind_fixture_job(store, directory)
+        record = store.load()
+        # Quiet holds for an empty roster: the job runs the cutover itself.
+        record.update(phase="git", maintenance=True, job_dispatch={"state": "pending", "attempt": 1},
+                      native_install_directory=str(directory))
+        store.save(record)
+    # The fixture's own modes follow the test's umask: start from a tree with no shared write.
+    for parent, _, files in os.walk(installation.source):
+        for path in [Path(parent)] + [Path(parent) / name for name in files]:
+            if not path.is_symlink():
+                path.chmod(stat.S_IMODE(path.lstat().st_mode) & ~0o022)
+    assert not installation.environment.exists()
+    result = subprocess.run([str(installation.bin / "claudlobby-update"), "_run"],
+        env=constructed_env(), capture_output=True, text=True, timeout=60, umask=0o002)
+    # With no environment, publication refuses after the cutover has run.
+    assert result.returncode == 6, result.stderr
+    assert "application stage interpreter is unavailable" in result.stderr
+    retained = read_update(installation)
+    assert retained["git_complete"] and retained["phase"] == "environment"
+    assert _run(["git", "-C", installation.source, "rev-parse", "HEAD"], installation.data_root).strip() == target_commit
+    assert (installation.source / "templates/candidate.txt").read_text() == "changed by the update\n"
+    assert (installation.source / "templates/added/new.txt").read_text() == "added by the update\n"
+    assert _shared_write(installation.source) == {}
 
 
 def test_public_continue_attaches_while_native_runner_holds_update_lock(update, monkeypatch):
