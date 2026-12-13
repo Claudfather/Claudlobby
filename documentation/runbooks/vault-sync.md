@@ -77,7 +77,7 @@ Metric samples per vault (subject `vault:<name>`):
 | `vault.state` | Claudron's `sync --check` verdict, or **`unknown`** when the installed engine has no such flag |
 | `vault.ahead` / `vault.behind` / `vault.uncommitted` | from the `sync --check` output, read before the sync, when it carries them |
 
-Plus one `vault_sync` system event on any failure, carrying the exit code. The engine's own refusal text can name files, so it stays out of the event, the log line and the alert; the check in step 1 below shows it.
+Plus one `vault_sync` system event on any failure, carrying the exit code. The engine's own refusal text can name files, so it stays out of the event, the log line and the alert; running the same sync by hand, as step 1 below says, shows it.
 
 **`unknown` is a real answer, not a gap.** Until Claudron's health door ships,
 the job records `unknown` rather than inventing a state. A fabricated `clean`
@@ -91,9 +91,11 @@ claudron sync failed (rc=<n>) -- run 'claudron sync --check --vault <path>'; thi
 a conflict
 ```
 
-1. **Run the check it names:** `claudron sync --check --vault <path>` (or
-   `claudron sync --vault <path>` on an engine without `--check`), and read the
-   refusal. Name the vault as the job does (#1993). The walk-up form,
+1. **Run the check it names:** `claudron sync --check --vault <path>`. It
+   reports the clone's state, not why the sync failed, so read the refusal by
+   running the same sync by hand: `claudron sync --vault <path>` (the only
+   form on an engine without `--check`). Name the vault as the job does
+   (#1993). The walk-up form,
    `claudron sync --check` run inside the vault, finds nothing on a 0.5.2+
    engine until the vault's `.claudron-vault` identity file is committed.
 2. **The job does not fix anything, by design.** It never resolves a conflict,

@@ -190,10 +190,12 @@ sync_one_vault() {
 
     # 4. What the log line, the vault_sync event and the alert say of the run.
     #    The engine's own text (data.detail, else error) can name files, as a
-    #    refusal over a conflict or a stopped rebase does, so a failed run
-    #    gives its exit code instead, and the operator reads the text with
-    #    'claudron sync --check'. A warning run says its counts and nothing
-    #    more. An ok run keeps the engine's detail ("up to date").
+    #    refusal over a conflict does, so a failed run
+    #    gives its exit code instead. The operator reads that text by running
+    #    the same sync by hand, 'claudron sync --vault <path>', because
+    #    'claudron sync --check' reports the clone's state, not why a sync
+    #    failed. A warning run says its counts and nothing more. An ok run
+    #    keeps the engine's detail ("up to date").
     local said="$detail"
     case "$result" in
         warning) said="" ;;
