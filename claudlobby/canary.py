@@ -565,10 +565,8 @@ def _worker_endpoint(files):
         return "unconfirmed"
 
 
-def _server_binding(canary, row):
-    bot, _, _, endpoint = row
-    directory = canary.install.data_root / "local" / FLEET / "runtime/bots" / bot
-    return directory, endpoint.name, endpoint.parent.parent
+def _server_digest(*fields):
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 def _server(canary, adapter, row, *, require_current=False):
@@ -586,8 +584,8 @@ def _server(canary, adapter, row, *, require_current=False):
     if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid() or node.st_nlink != 1:
         raise CanaryError("invalid canary server socket")
     account = canary.base / "home" / bot
-    binding = _server_binding(canary, row)
-    directory = binding[0]
+    directory = canary.install.data_root / "local" / FLEET / "runtime/bots" / bot
+    binding = directory, endpoint.name, endpoint.parent.parent
     receipt = native_session._binding(native_session.read(directory), *binding, account)
     live = native_session.observe(adapter, *binding, process_start=True)
     provider = native_session._provider_session(directory, account, live)
@@ -600,26 +598,26 @@ def _server(canary, adapter, row, *, require_current=False):
             or not os.path.samestat(node, endpoint.lstat())):
         raise CanaryError("canary server identity changed")
 
-    def digest(*fields):
-        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
-
-    return {"socket": digest(node.st_dev, node.st_ino),
-            "pane": digest(live["process"], live["process_start"])}
+    identity = {"socket": _server_digest(node.st_dev, node.st_ino),
+                "pane": _server_digest(live["process"], live["process_start"])}
+    return identity, binding
 
 
-def _servers(canary, adapter, files, *, crash=False):
+def _servers(canary, adapter, files, *, require_current=False):
     bots = {row[0]: row for row in files if row[0]}
-    manager = _server(canary, adapter, bots["manager"])
-    if not crash and _worker_endpoint(files) in {"absent", "refused"}:
-        return {"manager": manager, "worker": None}
-    worker = _server(canary, adapter, bots["worker"], require_current=crash)
+    manager, _ = _server(canary, adapter, bots["manager"])
+    if not require_current and _worker_endpoint(files) in {"absent", "refused"}:
+        return {"manager": manager, "worker": None}, None
+    worker, binding = _server(canary, adapter, bots["worker"], require_current=require_current)
     if any(worker[key] == manager[key] for key in ("socket", "pane")):
         raise CanaryError("canary servers are not independent")
-    if crash:
-        binding = _server_binding(canary, bots["worker"])
-        if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
-            raise CanaryError("private server stop was not confirmed")
-    return {"manager": manager, "worker": worker}
+    return {"manager": manager, "worker": worker}, binding
+
+
+def _stop_worker_server(canary, adapter, files):
+    _, binding = _servers(canary, adapter, files, require_current=True)
+    if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
+        raise CanaryError("private server stop was not confirmed")
 
 
 def exercise(identifier, action, *, repeat=False, server=False):
@@ -632,12 +630,8 @@ def exercise(identifier, action, *, repeat=False, server=False):
         adapter = Adapter(resources)
         native, files, watchdog = _published(canary, adapter, publication)
         if action == "servers":
-            return {"id": identifier, "servers": _servers(canary, adapter, files)}
-        if action == "crash" and server:
-            if repeat or os.path.lexists(canary.base / "repeat-exit"):
-                raise CanaryError("clear the recurring fault before stopping a server")
-            _servers(canary, adapter, files, crash=True)
-            return {"id": identifier, "outcome": "worker server stop requested"}
+            servers, _ = _servers(canary, adapter, files)
+            return {"id": identifier, "servers": servers}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
@@ -647,6 +641,11 @@ def exercise(identifier, action, *, repeat=False, server=False):
                 fault.unlink()
             return {"id": identifier, "outcome": "fault cleared", "recurring_exits": count}
         if action == "crash":
+            if server:
+                if repeat or os.path.lexists(fault):
+                    raise CanaryError("clear the recurring fault before stopping a server")
+                _stop_worker_server(canary, adapter, files)
+                return {"id": identifier, "outcome": "worker server stop requested"}
             _crash_worker(canary, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":

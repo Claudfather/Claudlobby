@@ -29,8 +29,9 @@ def dispatch(args):
             data = canary.exercise(args.id, args.canary_action, repeat=getattr(args, "repeat", False),
                                    server=getattr(args, "server", False))
             if args.canary_action == "servers":
-                return CommandOutput(data, lines=tuple(f"{name}  {row or 'closed'}"
-                                                       for name, row in data["servers"].items()))
+                lines = tuple(f"{name}  socket={row['socket']}  pane={row['pane']}" if row else f"{name}  closed"
+                              for name, row in data["servers"].items())
+                return CommandOutput(data, lines=lines)
             return CommandOutput(data, lines=(f"Canary {args.id} {data['outcome']}",))
         return CommandOutput(canary.down(args.id), lines=(f"Removed canary {args.id}",))
     except (FileNotFoundError, NotADirectoryError) as exc:

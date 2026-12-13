@@ -28,10 +28,21 @@ def test_no_exercise_without_publication(fixture, action, monkeypatch):
         canary.exercise(fixture.id, action)
 
 
-@pytest.mark.parametrize("bad", [
-    "changed", "pending", "reused", "foreign", "symlink", "unloaded", "shared", "repeat",
+def test_server_crash_refuses_recurring_fault(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    (fixture.base / "repeat-exit").touch()
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="recurring fault"):
+        canary.exercise(fixture.id, "crash", server=True)
+
+
+@pytest.mark.parametrize("bad, reason", [
+    ("changed", "identity changed"), ("pending", "no confirmed current process"),
+    ("reused", "no confirmed current process"), ("foreign", "identity changed"),
+    ("symlink", "invalid canary server socket"), ("unloaded", "not enrolled"),
+    ("shared", "not independent"),
 ])
-def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_env, bad):
+def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_env, bad, reason):
     import socket
     from claudlobby import native_session
 
@@ -42,8 +53,6 @@ def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_
     file.touch()
     rows = [("manager", file, "peer", manager), ("worker", file, "target", worker)]
     fixture.mark("a" * 64)
-    if bad == "repeat":
-        (fixture.base / "repeat-exit").touch()
 
     class Reader:
         def read(self, verb, path, target):
@@ -78,7 +87,7 @@ def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_
             rows[1] = ("worker", file, "target", manager)
         else:
             listener.bind(str(worker))
-        with pytest.raises(canary.CanaryError):
+        with pytest.raises(canary.CanaryError, match=reason):
             canary.exercise(fixture.id, "crash", server=True)
 
 
