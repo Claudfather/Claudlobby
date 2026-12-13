@@ -324,8 +324,24 @@ JOB_PID=-; CALLER_RC=3
 : > "$TRACE"
 expect 3 svc_activation_assert_external "$installed_unit" "$target"
 unchanged
+# Acknowledgement alone cannot authorize removing the definition. Retain
+# it if the target remains loaded or the next observation fails.
+for mode in persistent unreadable; do
+    launched=1; : > "$TRACE"
+    case "$mode" in
+        persistent) DELAY_ON_BOOTOUT=99 ;;
+        unreadable) QUERY_FAIL_ON_BOOTOUT=1 ;;
+    esac
+    expect 3 svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T"
+    [ "$(cat "$TRACE")" = "bootout $target" ]
+    cmp "$source_unit" "$installed_unit"
+    rm -f "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0; QUERY_FAIL=0
+done
+launched=1; : > "$TRACE"; DELAY_ON_BOOTOUT=2
 stop_output=$(svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T")
 [ "$stop_output" = effect-attempted ]
+[ "$(cat "$DELAY_UNLOAD")" = 0 ]
+rm "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0
 [ ! -e "$installed_unit" ]
 [ "$(cat "$TRACE")" = "bootout $target" ]
 JOB_PID=600; CALLER_RC=0

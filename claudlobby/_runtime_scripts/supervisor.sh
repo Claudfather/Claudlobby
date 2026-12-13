@@ -471,7 +471,8 @@ svc_bot_disenroll_exact() {
             ;;
         Darwin:'unchanged loaded '*)
             printf 'effect-attempted\n'
-            launchctl bootout "$target" || return $?
+            _svc_bootout_and_wait "$installed" "$target" || return $?
+            [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
             rm -f "$installed" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
@@ -996,24 +997,7 @@ svc_activation_pause() {
             ;;
         Darwin)
             if [ "$SVC_ACT_LOAD" != unloaded ]; then
-                launchctl bootout "$target" || return $?
-                # launchctl can acknowledge bootout before the exact job leaves
-                # its domain. A first snapshot in that interval is not failure.
-                while :; do
-                    _svc_activation_read "$file" "$target" || {
-                        _svc_activation_unknown "$target state after bootout"; return 3;
-                    }
-                    if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
-                        break
-                    fi
-                    [ "$remaining" -gt 0 ] || {
-                        _svc_activation_unknown "$target did not unload after bootout"; return 3;
-                    }
-                    remaining=$((remaining - 1))
-                    sleep 0.1 || {
-                        _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
-                    }
-                done
+                _svc_bootout_and_wait "$file" "$target" || return $?
             fi
             if [ "$owner" = bot-owned ]; then
                 # The exited launch wrapper can leave its private tmux server
@@ -1438,6 +1422,28 @@ raise SystemExit(0 if allowed else 3)
     esac
 }
 
+# launchd can acknowledge bootout before the job leaves the domain. Issue
+# one stop, then observe only that target. Never infer unload from receipt.
+_svc_bootout_and_wait() {
+    local file="$1" target="$2" remaining=20
+    launchctl bootout "$target" || return $?
+    while :; do
+        _svc_activation_read "$file" "$target" || {
+            _svc_activation_unknown "$target state after bootout"; return 3;
+        }
+        if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
+            return 0
+        fi
+        [ "$remaining" -gt 0 ] || {
+            _svc_activation_unknown "$target did not unload after bootout"; return 3;
+        }
+        remaining=$((remaining - 1))
+        sleep 0.1 || {
+            _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
+        }
+    done
+}
+
 svc_job_witness() {
     _svc_activation_read "$1" "$2" || return 3
     [ "$SVC_ACT_LOAD" = loaded ] || return 3
@@ -1452,7 +1458,7 @@ svc_job_witness() {
 }
 
 svc_job_stop_exact() {
-    local source="$1" installed="$2" target="$3" expected="$4" pid remaining=20
+    local source="$1" installed="$2" target="$3" expected="$4" pid
     case "$source:$installed" in /*:/*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
     [ -f "$source" ] && [ ! -L "$source" ] && [ -f "$installed" ] && [ ! -L "$installed" ] || return 3
@@ -1469,24 +1475,7 @@ svc_job_stop_exact() {
                 svc_activation_assert_external "$installed" "$target" || return 3
             fi
             printf 'effect-attempted\n'
-            launchctl bootout "$target" || return $?
-            # As in activation pause, acknowledgement can precede unload.
-            # Observe only this target; never repeat the native stop effect.
-            while :; do
-                _svc_activation_read "$installed" "$target" || {
-                    _svc_activation_unknown "$target state after bootout"; return 3;
-                }
-                if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
-                    break
-                fi
-                [ "$remaining" -gt 0 ] || {
-                    _svc_activation_unknown "$target did not unload after bootout"; return 3;
-                }
-                remaining=$((remaining - 1))
-                sleep 0.1 || {
-                    _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
-                }
-            done
+            _svc_bootout_and_wait "$installed" "$target" || return $?
             ;;
         Linux)
             case "$target" in *.service|*.timer) ;; *) return 3 ;; esac
