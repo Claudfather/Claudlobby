@@ -7067,6 +7067,60 @@ test('first connect ride: a computer that never answers ends honestly, with Conn
   assert.deepEqual(rideTimers(l),[],'its lost answer is the one shown');
   assert.ok(shown(l,NOT_REACHED));
 });
+const cardButtons=l=>descendants(l.cards()[0]).filter(n=>n.tagName==='BUTTON');
+const cardButton=(l,text)=>cardButtons(l).find(b=>b.textContent===text&&!b.hidden);
+test('ride buttons: Disconnect stays pressable and ends a first-connect ride; Connect waits and is back after give-up',async t=>{
+  {
+    const {l}=await openedDuringRestart(t);
+    assert.ok(shown(l,CONNECTING));
+    const disconnect=cardButton(l,'Disconnect');
+    assert.ok(disconnect,'Disconnect is offered during the ride: '+cardButtons(l).map(b=>b.textContent+(b.hidden?'(hidden)':'')).join(','));
+    assert.equal(disconnect.disabled,false);
+    assert.equal(cardButton(l,'Connect')?.disabled??true,true,'Connect waits');
+    disconnect.click();await flush();
+    assert.deepEqual(rideTimers(l),[],'the press ended the ride');
+    assert.equal(shown(l,CONNECTING),false);
+    assert.doesNotMatch(cardLine(l),/Connecting…/);
+    l.workspace.dispose();
+  }
+  const {l}=await openedDuringRestart(t);
+  for(const ms of RIDE_CHECKS){l.h.timer(ms);await flush();}
+  assert.equal(cardButton(l,'Connect').disabled,false,'enabled again after give-up');
+  l.workspace.dispose();
+});
+test('ride buttons: Disconnect stays pressable and ends a reconnect ride; Check connection waits and is back after give-up',async t=>{
+  {
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    restart(l);await lapse(l);
+    assert.equal(rideTimers(l).length,1);
+    const check=cardButton(l,'Check connection'),disconnect=cardButton(l,'Disconnect');
+    assert.equal(check.disabled,true,'Check connection waits');
+    assert.ok(disconnect,'Disconnect is offered: '+cardButtons(l).map(b=>b.textContent+(b.hidden?'(hidden)':'')).join(','));
+    assert.equal(disconnect.disabled,false);
+    disconnect.click();await flush();
+    assert.deepEqual(rideTimers(l),[],'the press ended the ride');
+    assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+    l.workspace.dispose();
+  }
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  restart(l);await lapse(l);
+  for(const ms of RIDE_CHECKS){l.h.timer(ms);await flush();}
+  assert.equal(cardButton(l,'Check connection').disabled,false,'enabled again after give-up');
+  l.workspace.dispose();
+});
+test('ride buttons: a throw inside a try counts as a failed try; the ride goes on and ends after the last, so Connect never stays disabled',async t=>{
+  const {l}=await openedDuringRestart(t);
+  const doc=l.h.ui.document;let throws=0;
+  Object.defineProperty(doc,'visibilityState',{configurable:true,get(){throws++;throw new Error('boom');}});
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  Object.defineProperty(doc,'visibilityState',{configurable:true,value:'visible',writable:true});
+  assert.ok(throws>0);
+  assert.equal(rideTimers(l).length,1,'the next try is scheduled');
+  for(const ms of RIDE_CHECKS.slice(1)){l.h.timer(ms);await flush();}
+  assert.deepEqual(rideTimers(l),[],'and the ride ends after the last try');
+  assert.equal(cardButton(l,'Connect').disabled,false);
+  l.workspace.dispose();
+});
 test('first connect ride: the setup frame keeps its explicit Connect with the reason at once',async t=>{
   const l=landing(t);offlineAtOpen(l);await l.workspace.checkAccount();await flush();
   assert.deepEqual(rideTimers(l),[],'a computer being set up may simply not be ready');

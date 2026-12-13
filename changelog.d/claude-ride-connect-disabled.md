@@ -1,3 +1,3 @@
-### Fixed — the workspace view's Connect waits while it rides through a computer restart
+### Fixed — the workspace view's Connect and Check connection wait while it rides through a computer restart
 
-While the view retried a connection through a computer restart (the first Connect on opening, or a reconnect), it showed an enabled Connect under its "Connecting…" line, and pressing it started a second connect beside the ride. The button is now disabled while the ride is still trying and comes back when the ride gives up and asks the person to act. The ride's timing and endings are unchanged.
+While the view retried a connection through a computer restart (the first Connect on opening, or a reconnect), it showed an enabled Connect or Check connection under its "Connecting…" line, and pressing it started a second attempt beside the ride. Both buttons are now disabled while the ride is still trying and come back when the ride gives up and asks the person to act. Disconnect stays available and ends the ride. A try that throws now counts as a failed try, so a ride always ends. The ride's timing and endings are unchanged.
