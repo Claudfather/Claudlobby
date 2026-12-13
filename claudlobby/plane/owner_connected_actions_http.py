@@ -15,6 +15,14 @@ from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _heade
 
 PREFIX = "/api/owner/connected/actions/"
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt", *MISSION_ACTIONS})
+# The website's connected road carries messages and reads. Instruction edits and permission
+# answers stay on the local and SSH roads until the workspace carries them as confirmed runs.
+_SSH_PEERS = (("ssh-session", 0), ("ssh-carrier", 0))
+
+
+def _ssh_road(scope):
+    """True only for the host's own SSH carrier, which supplies this fixed peer pair."""
+    return (scope.get("client"), scope.get("server")) == _SSH_PEERS
 
 
 class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
@@ -60,6 +68,8 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
             raise AccessDenied("connected_session_denied")
         reader = await self._admit(scope)
         payload = await asyncio.wait_for(_json(receive, 32768), 5)
+        if type(payload) is dict and payload.get("kind") == "permission" and not _ssh_road(scope):
+            raise AccessDenied("connected_permission_not_carried")
         # Conservative entry fence. Even queued/failed engine calls are unknown
         # unless the engine proves its own ActionNotStarted pre-adapter refusal.
         progress[0] = True
@@ -109,6 +119,9 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         headers["Access-Control-Allow-Origin"] = self.config.operational_origin
         if operation not in _OPERATIONS:
             await JSONResponse({"state": "denied"}, 404, headers=headers)(scope, receive, send)
+            return
+        if operation in MISSION_ACTIONS and not _ssh_road(scope):
+            await JSONResponse({"state": "denied"}, 403, headers=headers)(scope, receive, send)
             return
         if scope["method"] not in {"POST", "OPTIONS"}:
             await JSONResponse({"state": "denied"}, 405, headers={**headers, "Allow": "POST, OPTIONS"})(scope, receive, send)

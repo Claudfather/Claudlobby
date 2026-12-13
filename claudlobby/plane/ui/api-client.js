@@ -25,8 +25,10 @@ export const checkTaskReturnScope = connected?.checkTaskReturnScope;
 export const interactionContext = connected?.interactionContext;
 export const nudgeContext = connected?.nudgeContext;
 export const feedbackContext = connected?.feedbackContext;
-export const missionOperation = connected?.missionOperation;
-export const permissionContext = connected?.permissionContext;
+// Instruction edits and permission answers are carried only by the SSH browser transport.
+// The website's own connection reads and messages; its view offers neither control.
+export const missionOperation = browser ? connected?.missionOperation : undefined;
+export const permissionContext = browser ? connected?.permissionContext : undefined;
 export const prepareAction = connected?.prepareAction;
 export const sendAction = connected?.sendAction;
 export const actionReceipt = connected?.actionReceipt;
