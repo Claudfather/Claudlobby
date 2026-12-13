@@ -185,7 +185,6 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
     assert ssh(fixture, monkeypatch, "context", {"room": "example"}).status_code == 200
 
 
-
 def test_recompose_reports_approval_change_at_guarded_reservation(connected_actions, monkeypatch):
     from claudlobby import mission_edit
 

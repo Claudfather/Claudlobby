@@ -4,7 +4,6 @@ import time
 
 from starlette.responses import JSONResponse, Response
 
-from ..mission_edit import MissionError, MissionReceiptMissing
 from .mission_request import FIELDS as MISSION_ACTIONS
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
@@ -28,7 +27,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         self.actions = OwnerActions(access.root, package=package, authorization=authorization)
 
     def response_seconds(self, scope):
-        return 45 if scope["path"].endswith(("/send", "/mission-recompose")) else 15
+        return 45 if scope["path"].endswith("/send") else 15
 
     def _boundary(self, scope):
         if (_header(scope, b"host") != self.authority
@@ -83,10 +82,6 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         except ActionNotStarted as exc:
             status = 503 if isinstance(exc.refusal, (AccessUnavailable, OperationContextUnavailableError)) else 403
             body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started"}
-        except MissionReceiptMissing:
-            body, status = {"state": "unknown", "code": "mission_operation_unknown"}, 404
-        except MissionError as exc:
-            body, status = {"state": "review_required", "message": str(exc)}, 409
         except AccessPending:
             # Only a message context may say "not yet"; any other operation refuses as before.
             status, body = (409, {"state": "pending", "code": "messages_pending"}) if operation == "context" \
