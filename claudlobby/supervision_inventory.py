@@ -524,9 +524,23 @@ def _key_values(lines) -> dict[str, str]:
     return result
 
 
+def _show_blocks(text):
+    for block in text.split("\n\n"):
+        if block.strip():
+            yield block, _key_values(block.splitlines())
+
+
+def exact_systemd_blocks(text: str, names: tuple[str, ...]) -> dict[str, str]:
+    """Retain raw property blocks only for a complete, ordered set of exact units."""
+    blocks = list(_show_blocks(text))
+    if tuple(values.get("Id") for _, values in blocks) != names or len(set(names)) != len(names):
+        raise InventoryError("incomplete native properties batch")
+    return {values["Id"]: raw for raw, values in blocks}
+
+
 def systemd_show_blocks(text: str) -> list[dict[str, str]]:
     """`systemctl show` of several units: one dict per blank-line-separated block."""
-    return [_key_values(block.splitlines()) for block in text.split("\n\n") if block.strip()]
+    return [values for _, values in _show_blocks(text)]
 
 
 def _properties(text, *, foreign=False, parked=False):

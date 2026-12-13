@@ -6,7 +6,7 @@ Authoring/read-only declaration commands continue to use context.load_context.
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 import hashlib
 import os
@@ -97,15 +97,17 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
                                installation.source / "templates", installation.source, installation.native,
                                installation.source / "claudlobby/system.yaml", "", snapshot["revision"], "",
                                installation)
-    contexts = []
+    by_fleet = {}
     for name, item in snapshot["fleets"].items():
         if not isinstance(name, str) or not name:
             raise PlanError("effective configuration has an invalid fleet name")
-        contexts.append(snapshot_context(installation.data_root, name, item, bot=None, package=package))
+        by_fleet[name] = snapshot_context(installation.data_root, name, item, bot=None, package=package)
     outputs = snapshot["owned_outputs"]
     if not isinstance(outputs, list):
         raise PlanError("effective configuration ownership is invalid")
     seen = set()
+    targets = []
+    contexts = by_fleet.values()
     bot_dirs = {context.paths.bot_runtime(bot_id): (context.fleet, bot_id)
                 for context in contexts for bot_id in context.fleet.bots}
     for output in outputs:
@@ -116,20 +118,19 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
             raise PlanError("effective configuration ownership is invalid")
         seen.add(output["target"])
         target = Path(output["target"])
+        targets.append((target, output["state"]))
         if (".." in target.parts or target.parent.resolve() != target.parent
                 or target.is_relative_to(installation.directory)
                 or not _owned_output(target, output["state"], contexts, installation.data_root, bot_dirs)):
             raise PlanError("effective configuration ownership escapes generated destinations")
     from .config_units import validate_git_units
     validate_git_units(snapshot["units"], installation)
-    by_fleet = {context.fleet.name: context for context in contexts}
     if snapshot["identities"] is not None:
         from .activation_identity import validate_current_identity_bindings
         try:
             validate_current_identity_bindings(installation.data_root, snapshot["identities"], contexts=by_fleet)
         except ActivationError as exc:
             raise PlanError(f"effective configuration identity bindings are invalid: {exc}") from exc
-    targets = [(Path(output["target"]), output["state"]) for output in outputs]
     for unit in snapshot["units"]:
         source = Path(unit["source"])
         context = by_fleet.get(unit["fleet"])
@@ -158,7 +159,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     return by_fleet
 
 
-def _owned_output(target: Path, state: dict, contexts: list[Context], root: Path, bot_dirs: dict) -> bool:
+def _owned_output(target: Path, state: dict, contexts: Iterable[Context], root: Path, bot_dirs: dict) -> bool:
     """Ownership never covers bot-authored trees, secrets or the host state store."""
     kind = state["kind"]
     host = root / "runtime/_host"

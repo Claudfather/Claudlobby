@@ -18,7 +18,7 @@ from .fleet_operations import observe_bound_session
 from .plane.db import open_ro
 from .status import _newest_heartbeat_rows, _latest_heartbeats, presence_by_alias
 from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
-                                    systemd_show_blocks)
+                                    exact_systemd_blocks)
 
 if TYPE_CHECKING:
     from .directory import PublishedDirectory
@@ -76,10 +76,7 @@ class _InventoryStart:
             if self._properties is None:
                 self._properties = {}
                 text = self._read(function, *self._filters)
-                blocks = systemd_show_blocks(text)
-                if tuple(block.get("Id") for block in blocks) == self._filters:
-                    raw = (part for part in text.split("\n\n") if part.strip())
-                    self._properties = dict(zip(self._filters, raw, strict=True))
+                self._properties = exact_systemd_blocks(text, self._filters)
             if args[0] not in self._properties:
                 # Reject the whole batch. The per-unit retry runs in parallel
                 # and must not repeat a stalled request serially here.
