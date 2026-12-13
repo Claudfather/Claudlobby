@@ -82,9 +82,10 @@ def test_remote_text_confirmation_gives_a_working_inspection_command(machines, c
     assert main(_send(root, True, request_id)) == 0
     lines = capsys.readouterr().out.splitlines()
     command, = [line.removeprefix("Verify with ") for line in lines if line.startswith("Verify with ")]
-    assert shlex.split(command) == [
+    argv = shlex.split(command)
+    assert argv == [
         "claudlobby", "--host", "mini", "--fleet", "example", "request", "show", request_id]
-    inspected = _run(capsys, shlex.split(command)[1:])
+    inspected = _run(capsys, argv[1:])
     assert inspected["data"]["message"]["confirmed"]
     assert len(sent) == 1 and not pending_requests._all()
     assert [frame["operation"] for frame in frames] == ["identity", "message.send", "request.show"]

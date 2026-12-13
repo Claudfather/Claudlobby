@@ -1,5 +1,6 @@
 """Dependency-light registration for canonical message observations."""
 
+from ..reference_hints import REMOTE_REQUEST_SHOW_EXAMPLE
 from . import lazy
 
 _dispatch = lazy(".message_read")
@@ -34,7 +35,7 @@ def register_message_read_subparsers(sub):
     observing = _route(children, "receipt", "message.receipt", "Observe final receiver integrity proof")
     observing.description = (
         "Inspect a local message ID. For a remote send, use the request UUID with "
-        "claudlobby --host HOST --fleet FLEET request show UUID."
+        f"{REMOTE_REQUEST_SHOW_EXAMPLE}."
     )
     observing.add_argument("--destination", metavar="BOT", help="Match the recorded recipient exactly")
     observing.add_argument("--wait", type=float, default=0, metavar="SECONDS",

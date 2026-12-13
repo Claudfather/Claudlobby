@@ -91,14 +91,13 @@ def _fleet_move_dispatch(args):
 
 
 def register_orientation_subparsers(sub):
-    for domain, verbs in (("context", ("show",)),
-                          ("bot", ("show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
-                          ("fleet", ("show",)),
-                          ("project", ("list", "show"))):
-        description = {
-            "bot": "List live sessions and manage individual bots",
-            "fleet": "List deployed fleets and inspect their work",
-        }.get(domain, f"Read {domain} declarations and available evidence")
+    for domain, description, verbs in (
+        ("context", "Read context declarations and available evidence", ("show",)),
+        ("bot", "List live sessions and manage individual bots",
+         ("show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
+        ("fleet", "List deployed fleets and inspect their work", ("show",)),
+        ("project", "Read project declarations and available evidence", ("list", "show")),
+    ):
         group = sub.add_parser(domain, help=description)
         children = group.add_subparsers(dest=f"{domain}_command", required=True)
         if domain in {"fleet", "bot"}:

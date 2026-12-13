@@ -1,6 +1,7 @@
 """Dependency-light grammar for the first generated-bot message mutation."""
 
 from ..command_result import SingleSelector
+from ..reference_hints import REMOTE_REQUEST_SHOW_EXAMPLE
 from . import lazy
 
 _dispatch = lazy(".message_write", request_id=True)
@@ -11,7 +12,7 @@ def register_message_write_subparsers(children):
     sending = children.add_parser(
         "send", help="Send one ordinary message to a declared bot",
         description="For remote sends, select both --host and --fleet before message send.",
-        epilog="Verify with claudlobby --host HOST --fleet FLEET request show UUID. "
+        epilog=f"Verify with {REMOTE_REQUEST_SHOW_EXAMPLE}. "
                "If the reply is lost, run claudlobby request pending before attempting another send.",
     )
     sending.add_argument("--json", action="store_true", help="One schema-1 result object")
