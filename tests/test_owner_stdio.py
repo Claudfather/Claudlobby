@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.settle_clock import MOVED, moving_catalog_gate
+
 
 def wire(value):
     return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
@@ -476,7 +478,7 @@ def test_stdio_refuses_nonprofile_root_before_context_or_authority_reads(fixed_p
     args = SimpleNamespace(root=str(home / "other-data"), fleet=None, seed=False, json=False,
                            template="revenue-web-app")
     monkeypatch.setattr(context, "resolve_paths", lambda **_: pytest.fail("resolved an unselected root"))
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_: pytest.fail("observed an unselected root"))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_a, **_k: pytest.fail("observed an unselected root"))
     with pytest.raises(StdioRefused, match="installation_changed"):
         _admit(args, request)
 
@@ -1048,10 +1050,32 @@ def test_darwin_stdio_admits_exact_root_only_after_native_operator_context(darwi
     observed = []
     monkeypatch.setattr(context, "resolve_paths", lambda **_kw: paths)
     monkeypatch.setattr(owner_source, "fresh_owner_setup", lambda *_a, **_kw: observed.append("fresh"))
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_a: observed.append("native"))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_a, **_k: observed.append("native"))
     monkeypatch.setattr(os, "isatty", lambda _fd: False)
     args = SimpleNamespace(root=str(paths.root), fleet=None, seed=False, json=False, template="revenue-web-app")
     assert _admit(args, request) is paths and observed == ["fresh", "native"]
+
+
+def test_the_guide_admission_answers_within_its_settle_budget(darwin_fixed_profile, monkeypatch):
+    """A guide run's admission reads the started computer's gate again for at most
+    ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves: the website's connector sign-in run
+    stops waiting 120 s after it starts, and connecting and the guide's prelude (up to 15 s each) come
+    first. The refusal, naming the units, comes well before that."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import owner_stdio
+    from claudlobby import context
+    paths, request, _home, *_ = darwin_fixed_profile
+    monkeypatch.setattr(context, "resolve_paths", lambda **_kw: paths)
+    monkeypatch.setattr(os, "isatty", lambda _fd: False)
+    (paths.root / "state").mkdir(parents=True, exist_ok=True)
+    (paths.root / "state/config.json").write_text("{}")
+    reads, waits = moving_catalog_gate(monkeypatch, moves=None)
+    args = SimpleNamespace(root=str(paths.root), fleet=None, seed=False, json=False, template="revenue-web-app")
+    with pytest.raises(CommandFailure) as refused:
+        owner_stdio._admit(args, request)
+    assert refused.value.data == {"cause": MOVED} and set(reads) == {paths.root}
+    assert sum(waits) == owner_stdio.ADMISSION_GATE_SETTLE_S == 60
+    assert owner_stdio.ADMISSION_GATE_SETTLE_S + 15 + 15 + 5 < 120
 
 
 def test_darwin_owner_ingress_remains_explicit_native_gate(darwin_fixed_profile, monkeypatch):
@@ -1641,6 +1665,139 @@ def test_link_signal_or_failure_on_the_wire(fixed_profile, monkeypatch, failure,
     word = "cancelled" if failure == "signal" else "internal_error"
     assert code == 4 and [frame["type"] for frame in frames].count("error") == 1
     assert frames[-1]["code"] == ("installed_" if installed else "") + word
+    assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
+    assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
+
+
+# The computer run's team intent: its start key, its two cards and its frames on the wire.
+#: 2000 astral code points: each escapes to 12 bytes, the longest a goal can be on the wire.
+WORST_GOAL = "\U0001F600" * 2000
+
+
+def _computer_console(pipes, **extra):
+    """A computer run's channel after its hello, sent ``extra`` on its start (by a writer thread: the
+    longest start is more than a pipe holds)."""
+    from claudlobby.commands.owner_stdio import OwnerStdio
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    raw = wire(start(hello["session_id"], update_record=None, **extra))
+    threading.Thread(target=os.write, args=(pipes[2], raw), daemon=True).start()
+    return console, hello["session_id"], raw
+
+
+@pytest.mark.parametrize("value", [{"goal": "Build a small page"}, {"goal": WORST_GOAL}, {"goal": "é" * 2000}, {}])
+def test_stdio_computer_start_takes_the_team_intent(pipes, value):
+    from claudlobby.commands.owner_stdio import FRAME_BYTES
+    console, session, raw = _computer_console(pipes, start_team=value)
+    assert console.start(computer=True) == start(session, update_record=None, start_team=value)
+    if value.get("goal") == WORST_GOAL:
+        assert FRAME_BYTES < len(raw) <= 32768
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"start_team": value} for value in (True, False, None, 1, "goal", [], {"goal": ""}, {"goal": "x" * 2001},
+                                          {"goal": "\U0001F600" * 2001}, {"goal": "a\0b"}, {"goal": "a\ud800b"},
+                                          {"goal": 1}, {"goal": None}, {"goal": "x", "name": "human:ada"},
+                                          {"name": "human:ada"})],
+    {"start_team": {"goal": "x"}, "link_claude": True},
+    {"start_team": {}, "link_claude": True},
+])
+def test_stdio_computer_start_refuses_any_other_team_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+@pytest.mark.parametrize("extra", [{"start_team": {}}, {"start_team": {"goal": WORST_GOAL}, "update_record": None}])
+def test_stdio_todays_start_refuses_the_team_key(pipes, extra):
+    """Only the computer run takes the team intent, and only its start may be longer than a frame."""
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    threading.Thread(target=os.write, args=(pipes[2], wire(start(hello["session_id"], **extra))), daemon=True).start()
+    with pytest.raises(StdioRefused) as refused:
+        console.start()
+    assert refused.value.code == "invalid_request"
+
+
+def _team_card_answer(pipes, action, answer):
+    """One team-run card on the computer run's channel, answered with ``answer``'s keys."""
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, start_team={"goal": "Build a small page"})
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve(action, {"goal": "Build a small page"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    assert pending["proposal"]["action"] == action
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], **answer}))
+    thread.join(2)
+    assert not thread.is_alive() and len(outcome) == 1
+    return outcome[0]
+
+
+@pytest.mark.parametrize("action, answer, expected", [
+    *[(action, answer, expected) for action in ("start_team", "finish_team") for answer, expected in (
+        ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
+        ({"approve": False, "actor_alias": None}, "declined"),
+        ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
+        ({"approve": False}, "invalid_request"))],
+    ("start_team", {"approve": True, "actor_alias": "ada-lovelace"}, "sender_name_refused"),
+    ("finish_team", {"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),
+])
+def test_stdio_team_cards_are_always_marked(pipes, action, answer, expected):
+    """Both team-run cards reuse the marked decision: the answer carries actor_alias. The start's name
+    passes the sender rule; the finish's is the start's recorded name, which its caller compares."""
+    from claudlobby.commands.owner_stdio import StdioRefused
+    returned = _team_card_answer(pipes, action, answer)
+    if expected.startswith("human:"):
+        assert returned == expected
+    else:
+        assert isinstance(returned, StdioRefused) and returned.code == expected
+
+
+@pytest.mark.parametrize("sent", [{"goal": "Build a small page"}, {}, None])
+def test_dispatch_carries_the_team_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from uuid import uuid4
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"start_team": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.start_team)
+        if sent is None:
+            return CommandOutput({"state": "computer_ready", "origin": "https://host.example.test"})
+        return CommandOutput({"state": "team_starting" if sent else "team_running", "request_id": str(uuid4())})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent]
+    keys = ["origin"] if sent is None else ["request_id"]
+    assert sorted(frames[-1]) == sorted(["seq", "session_id", "type", "version", "state", *keys])
+    assert frames[-1]["type"] == "result"
+
+
+@pytest.mark.parametrize("refusal", ["not_here", "not_started", "team_start_failed", "not_linked", "team_exists", "busy",
+                                     "use_full_guide", "setup_denied", "goal_format", "project_exists", "declined",
+                                     "expired", "sender_name_refused", "preview_lapsed", "no_team", "goal_unsendable"])
+def test_team_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeypatch, refusal):
+    """A team run's refusal is an error frame with exactly code, state and retry."""
+    from claudlobby.commands import owner_stdio
+    request = dict(fixed_profile[1], update_record=None, start_team={"goal": "Build a small page"})
+
+    def run_computer(*_args, **_kwargs):
+        raise owner_stdio.StdioRefused(refusal)
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == refusal
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
 

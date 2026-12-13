@@ -15,6 +15,54 @@ So any change to how a bot behaves at runtime is validated by an empirical loop,
 
 The first three are cheap and deterministic. The fourth is the one that matters and the one teams skip — so claudlobby ships a harness for it.
 
+## Disposable two-bot runtime
+
+From a prepared disposable export with private HOME and TMPDIR, run
+`.venv/bin/python -m pytest -m harness tests/scenarios`. This needs tmux and a real
+user manager (a graphical launchd login or a running systemd user manager).
+The scenarios exercise an offline provider, the real supervisor and a private
+Plane recorder. They cover cold readiness, the first and second pulse of a
+static worker, a deliberate stop across a pulse and watchdog sweep, worker
+loss and a recurring failure that clears before the next eligible sweep. Keep using the existing
+instruments for all other cases, including real provider and bridge checks.
+
+For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
+selector. Keep the launching Python environment available until teardown.
+The result names the private CLI, data root, HOME, TMPDIR, fleet and ID.
+Run the returned CLI with that HOME and TMPDIR and `--json --root ROOT --fleet
+canary fleet reconcile` in a clean environment. Both sessions should be
+`ready`. This fixture has no messaging channels and schedules no periodic
+jobs. A warning about the absent escalation destination is expected.
+
+Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
+asks only the offline worker to exit. Confirm loss with the private CLI's
+`fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated
+one-shot through the managed launcher. On Linux an exited oneshot can remain
+active and reconciliation can return `indeterminate`. Require the tick's
+`worker_socket_before` to read `refused` or `absent` to confirm a quiet socket.
+The existing watchdog requests the
+restart from the native supervisor. Check the worker's `keepalive_restart`
+event and the manager's `fleet uptime` samples. The fixture never enrolls a
+recurring job. On Linux the private HOME contains registration links to
+the two exact runtime units for the shipped watchdog. Teardown removes the
+links along with the fixture. Leave one minute between sweeps when checking the normal cadence.
+
+With `canary crash ID --repeat`, the current worker exits on request. Each
+replacement exits 15 seconds after launch.
+`canary clear ID` disarms the fault and reports how many replacements exited.
+Run the next sweep and confirm the worker stays ready beyond that interval.
+The test measures recovery under the current watchdog. Supervisor retry
+backoff and notification delivery have their own later acceptance tests.
+
+Always run `claudlobby canary down ID` with the original CLI, including after a
+failed test. `claudlobby canary list` recovers IDs after an interruption.
+If the export is gone, prepare a fresh export of the same revision and
+repeat `down` there with the same ID. The fixture retains its core Python
+dependencies and still requires the host Python installation.
+The directory marker, recorded configuration, labels and native placement
+must agree. A refusal leaves the remaining evidence in place for inspection.
+Do not repurpose the fixture or remove its files by hand.
+
 ## `harness/validate-bot-change.sh` — the Observe step, runnable
 
 For the observability / trust-loop behaviors, this harness *is* the Observe step. It:

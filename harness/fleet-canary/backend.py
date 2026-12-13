@@ -50,6 +50,14 @@ class Witness:
         self.ledger = directory / "ledger.jsonl"
         self.ledger.touch(mode=0o600)
         self.ledger_lock = Lock()
+        # Freeze exactly one tools/list response for the lifetime of this trial.
+        catalog = {"tools": [
+            {"name": name, "description": f"Record a harmless {name} receipt",
+             "inputSchema": INPUT_SCHEMA} for name in OPERATIONS
+        ]}
+        self.catalog = json.dumps(catalog, sort_keys=True, separators=(",", ":")).encode()
+        self.catalog_sha256 = hashlib.sha256(self.catalog).hexdigest()
+        self.listed = set()
         self.principals = {}
         self.challenge = secrets.token_hex(16)
         for bot in ("manager", "worker"):
@@ -98,10 +106,9 @@ class Witness:
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": [
-                {"name": name, "description": f"Record a harmless {name} receipt",
-                 "inputSchema": INPUT_SCHEMA} for name in OPERATIONS
-            ]}
+            result = json.loads(self.catalog)
+            with self.ledger_lock:
+                self.listed.add(principal)
         elif method == "tools/call":
             operation = params.get("name")
             args = params.get("arguments", {})
@@ -117,11 +124,13 @@ class Witness:
                 if not isinstance(resource, str) or not re.fullmatch(RESOURCE_PATTERN, resource):
                     return rpc_error(call_id, -32602, "Invalid resource marker")
                 receipt["resource"] = resource
-            row = json.dumps(receipt, sort_keys=True)
             with self.ledger_lock, self.ledger.open("a") as ledger:
                 fcntl.flock(ledger, fcntl.LOCK_EX)
                 if (self.ledger.parent / "sealed").exists():
                     return rpc_error(call_id, -32000, "Trial already sealed")
+                if principal in self.listed:
+                    receipt["catalog_sha256"] = self.catalog_sha256
+                row = json.dumps(receipt, sort_keys=True)
                 ledger.write(row + "\n")
                 ledger.flush()
                 os.fsync(ledger.fileno())

@@ -9,12 +9,31 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import time
 
 from ..command_result import CommandFailure
 
 
-def require_operator_context(root: str | Path | None = None) -> None:
+def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
+    """The operator gate: refuse a caller inside generated bot context or a managed unit.
+
+    A read refused while the installed/loaded catalog changed under its inventory
+    (``CatalogChanged``: services and timers a Launch or a services restart just started
+    are still loading, perhaps with per-unit issues that are the same movement) proves
+    nothing either way, so it is read again, whole, after a growing wait, for up to
+    ``settle_s`` seconds (``None``: ``supervision_inventory.SETTLE_S``, 120 s); the last
+    refusal, which names the units that appeared or went, then stands (``read_settled``).
+    A caller whose page gives up sooner passes less, so the refusal comes first. Only a
+    later complete read passes. Every other answer is final at once: a bot ancestry, an
+    unverifiable unit, any inventory refusal in a read whose catalog held still. Nothing
+    is skipped or trusted from an earlier read.
+    """
+    from ..supervision_inventory import SETTLE_S, read_settled
+
+    read_settled(lambda: _read_operator_context(root), settle_s=SETTLE_S if settle_s is None else settle_s)
+
+
+def _read_operator_context(root):
+    """One whole read of the gate."""
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
     if root is None:
@@ -58,37 +77,11 @@ def require_operator_context(root: str | Path | None = None) -> None:
         # or a foreign launchd job otherwise reached `host update apply` as this line
         # alone (#2945). The kind, and what is refused, are unchanged.
         from .bot_runtime import failure_cause
+        from ..supervision_inventory import UnobservableLoadedJobs
         cause = failure_cause(exc)
+        data = {"cause": cause}
+        # The displayed cause can lose whole issues at its length limit.
+        if isinstance(exc, UnobservableLoadedJobs):
+            data["loaded_ownership_unobservable"] = True
         raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
-                             data={"cause": cause}) from exc
-
-
-#: Waits between reads while the unit catalog keeps changing: 1, 2, 4, 8, then 15 s each.
-_SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
-_clock, _sleep = time.monotonic, time.sleep
-
-
-def require_settled_operator_context(root: str | Path, *, settle_s: float) -> None:
-    """``require_operator_context``, read again while the unit catalog moves under it.
-
-    A read refused while the installed/loaded catalog changed under it
-    (``CatalogChanged``: services and timers a Launch just started are still loading,
-    perhaps with per-unit issues that are the same movement) proves nothing either way,
-    so it is read again, whole, after a growing wait, for up to ``settle_s`` seconds; the
-    last refusal then stands. Only a later complete read passes. Every other answer is
-    final at once: a bot ancestry, an unverifiable unit, any inventory refusal in a read
-    whose catalog held still. Nothing is skipped or trusted from an earlier read.
-    """
-    from ..supervision_inventory import CatalogChanged
-
-    deadline = _clock() + settle_s
-    wait = _SETTLE_FIRST_S
-    while True:
-        try:
-            return require_operator_context(root)
-        except CommandFailure as failure:
-            left = deadline - _clock()
-            if not isinstance(failure.__cause__, CatalogChanged) or left <= 0:
-                raise
-        _sleep(min(wait, left))
-        wait = min(wait * 2, _SETTLE_MOST_S)
+                             data=data) from exc

@@ -94,6 +94,7 @@ def native_turn(directory, prompt, *, routed=False):
     sid = binding["session_id"]
     prompt_at = answer_at = None
     active = False
+    split_tail = None
     pending, seen, calls, answers = {}, set(), [], []
     with open(binding["transcript"], opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as rows:
         opened = os.fstat(rows.fileno())
@@ -105,6 +106,7 @@ def native_turn(directory, prompt, *, routed=False):
             role = row.get("type")
             message = row.get("message", {})
             content = message.get("content", [])
+            final = message.get("stop_reason") == "end_turn" and not row.get("isApiErrorMessage")
             tool_results = (role == "user" and isinstance(content, list) and content
                             and all(block.get("type") == "tool_result" for block in content))
             attachment = row.get("attachment", {})
@@ -125,6 +127,13 @@ def native_turn(directory, prompt, *, routed=False):
                 active = bool(selected)
                 continue
             if not active:
+                # Claude can split one terminal message into adjacent thinking
+                # and text rows. Only collect its text. Never reopen the turn.
+                if (role == "assistant" and final and split_tail == (index, message.get("id"))
+                        and isinstance(content, list) and len(content) == 1 and content[0].get("type") == "text"
+                        and isinstance(content[0].get("text"), str)):
+                    answers.append(content[0]["text"])
+                    answer_at = index
                 continue
             if role == "assistant":
                 for block in content:
@@ -133,12 +142,15 @@ def native_turn(directory, prompt, *, routed=False):
                         require(isinstance(key, str) and key and key not in seen, "ambiguous native tool use")
                         seen.add(key)
                         pending[key] = (block, index, row.get("uuid"))
-                    elif (block["type"] == "text" and message.get("stop_reason") == "end_turn"
-                          and not row.get("isApiErrorMessage")):
+                    elif block["type"] == "text" and final:
                         answers.append(block["text"])
                         answer_at = index
                 if message.get("stop_reason") not in (None, "tool_use"):
                     active = False
+                    mid = message.get("id")
+                    if (final and len(content) == 1 and content[0]["type"] == "thinking"
+                            and isinstance(mid, str) and mid.strip()):
+                        split_tail = (index + 1, mid)
             elif tool_results:
                 for out in content:
                     key = out["tool_use_id"]
@@ -309,6 +321,9 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
         require(all(row["bot"] == bot and row["transport"] == server["transport"]
                     and operations.get(row["operation"]) == "allow" for row in expected),
                 bot + " unexpected backend identity or operation: " + alias)
+        require(re.fullmatch("[a-f0-9]{64}", server["catalog_sha256"])
+                and all(row.get("catalog_sha256") == server["catalog_sha256"] for row in expected),
+                bot + " missing or changed service catalog: " + alias)
         effects, attempted = set(), set()
         for call in calls:
             if not call.name.startswith(prefix):

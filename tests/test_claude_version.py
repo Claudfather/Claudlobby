@@ -647,6 +647,13 @@ def test_nothing_on_the_launch_path_resolves_to_nothing(tmp_path):
 CHECKS_NOT_READERS = {"rehearse-staged-claude-update.sh"}
 
 
+def test_version_door_measures_the_offline_canary_provider(tmp_path):
+    provider = (REPO / "claudlobby/canary_agent.py").read_text()
+    binary = _stub(tmp_path, "canary", f"#!{sys.executable} -I\n{provider}")
+    result = _door(tmp_path, str(binary))
+    assert (result.returncode, result.stdout) == (0, "2.1.330\n"), result.stderr
+
+
 def test_no_other_script_reads_a_claude_version():
     """A ratchet: the next hand-rolled `--version` read is a failing test, not a
     seventh copy. Behaviour is pinned by the tests above; this stops a new copy."""
@@ -674,6 +681,9 @@ def test_no_other_script_reads_a_claude_version():
         if path.name in {"__main__.py", "installation.py"}:
             continue
         source = path.read_text()
+        if relative == Path("canary_agent.py"):
+            # The offline provider answers the query. Keep scanning for any invocation.
+            source = source.replace('if sys.argv[1:] == ["--version"]:', "", 1)
         if relative == Path("preinstall/linux_system_payload.py"):
             # The sealed Linux setup checks systemd and apt compatibility.
             for argv in ('native([SYSTEMCTL, "--version"])', 'native(["/usr/bin/apt-get", "--version"])'):

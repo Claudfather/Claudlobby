@@ -4495,6 +4495,21 @@ def test_link_begin_refused_after_unused_window(link_signin,monkeypatch):
     assert engine.signin_begin(link.reader,link.approval.generation,attempt)['attempt_id']==attempt
 
 
+def test_link_signin_part_leaves_after_the_whole_approval(link_signin,monkeypatch):
+    """Past the approval's whole allowance nothing more can begin under it: with no attempt running the parts
+    read drops its sign-in, so the view offers Link Claude again instead of a check that can only be refused."""
+    from claudlobby.plane import provider_signin
+    from claudlobby.plane.provider_signin import LINK_SECONDS
+    link=link_signin; engine=link.engine; gen=link.approval.generation
+    _put_row(link.access,gen,'needs_attention','timeout')
+    _age(link,LINK_SECONDS-1)  # one second inside it
+    assert engine.state(link.reader)['provider']['signin']['phase']=='ended'
+    _age(link,1)
+    assert 'signin' not in engine.state(link.reader)['provider'], 'its whole allowance has passed'
+    monkeypatch.setattr(provider_signin,'signin_running',lambda root,*args:True)
+    assert engine.state(link.reader)['provider']['signin']['generation']==gen, 'an attempt still running keeps it'
+
+
 def test_link_cap_per_generation(link_signin):
     from claudlobby.plane.provider_signin import MAX_ATTEMPTS
     link=link_signin; engine=link.engine; gen=link.approval.generation
@@ -4725,7 +4740,7 @@ def _unattended(access, request, monkeypatch, *, gate=None):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(host_owner.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(host_owner, "_terminal", lambda root: pytest.fail("a terminal was opened"))
-    monkeypatch.setattr(operator_context, "require_operator_context", gate or (lambda root=None: None))
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate or (lambda root=None: None))
     return host_owner.dispatch(SimpleNamespace(root=str(access.root), fleet=None, seed=False, json=False,
                                                owner_action="setup", finish_setup=list(request.values()),
                                                target_fleet=None))
@@ -5181,15 +5196,8 @@ def _catalog_gate(changes):
 
 def _gate_clock(monkeypatch):
     """The gate's clock moves only when it waits; returns the waits."""
-    from claudlobby.commands import operator_context
-    now, waits = [0.0], []
-    monkeypatch.setattr(operator_context, "_clock", lambda: now[0])
-
-    def sleep(seconds):
-        waits.append(seconds)
-        now[0] += seconds
-    monkeypatch.setattr(operator_context, "_sleep", sleep)
-    return waits
+    from tests.settle_clock import settle_clock
+    return settle_clock(monkeypatch)
 
 
 def test_unattended_finish_reads_its_gate_again_while_the_launched_units_load(setup_authority, monkeypatch):
@@ -5218,6 +5226,7 @@ def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_aut
     from claudlobby.commands import host_owner_setup as guide, owner_stdio
     from claudlobby.commands.host_owner_setup import _keep
     from claudlobby.context import resolve_paths
+    from claudlobby.supervision_inventory import SETTLE_S
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     _keep(access, grant, {"starter": "computer"}, key="finish")
@@ -5226,7 +5235,7 @@ def test_unattended_finish_that_never_admits_records_the_page_finishes(setup_aut
     gate, calls = _catalog_gate(None)
     with pytest.raises(CommandFailure, match="catalog changed during inventory"):
         _unattended(access, request, monkeypatch, gate=gate)
-    assert sum(waits) == guide.UNATTENDED_GATE_SETTLE_S and len(calls) == len(waits) + 1
+    assert sum(waits) == SETTLE_S and len(calls) == len(waits) + 1
     assert "messages" not in preview_payload(access, grant) and message_grants(access) == []
     status = owner_stdio._status(resolve_paths(root=access.root), access)
     assert status["setup"]["finish"] == {"starter": "page", "reason": "computer_failed"}

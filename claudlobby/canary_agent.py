@@ -1,0 +1,146 @@
+"""Offline provider fixture for the disposable two-bot runtime canary.
+
+Model only the provider's side of launch, including its PID record. The normal
+pending-launch adopter must independently verify the live process in tmux.
+This program never writes Claudlobby's receipt or a readiness marker.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import stat
+import subprocess
+import sys
+import time
+import tty
+
+
+FAULT_EXIT_SECONDS = 15
+
+
+def open_fault(path):
+    return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+@contextmanager
+def locked_fault(path, fd=None):
+    """Take ownership of the open fd and serialize an exit with disarm."""
+    if fd is None:
+        fd = open_fault(path)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        info = os.fstat(fd)
+        # The controller may have cleared this fault after open, or even
+        # armed another one. Never count an exit on the old inode.
+        if not os.path.samestat(info, path.lstat()):
+            raise FileNotFoundError("fault superseded")
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_size > 4096):
+            raise ValueError("invalid recurring fault record")
+        yield fd, info.st_size
+    finally:
+        os.close(fd)
+
+
+def _start():
+    if sys.platform == "darwin":
+        started = subprocess.check_output(
+            ["ps", "-p", str(os.getpid()), "-o", "lstart="],
+            env={"LC_ALL": "C", "TZ": "UTC", "PATH": os.defpath}, text=True,
+        ).strip()
+        return started, "darwin"
+    ticks = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+    machine = Path("/etc/machine-id").read_text().strip()
+    return ticks, f"linux:{machine}:{os.readlink('/proc/self/ns/pid')}"
+
+
+def main():
+    if sys.argv[1:] == ["--version"]:
+        print("2.1.330 (Claude Code fixture)")
+        return
+    base = Path(__file__).resolve().parent
+    directory = Path.cwd()
+    if (Path.home() != base / "home" or directory.name not in {"manager", "worker"}
+            or directory.parent != base / "data/local/canary/runtime/bots"):
+        raise SystemExit("outside canary")
+    account = base / "home" / directory.name
+    flag = "--resume" if "--resume" in sys.argv else "--session-id"
+    sid = sys.argv[sys.argv.index(flag) + 1]
+    from uuid import UUID
+    if str(UUID(sid)) != sid:
+        raise SystemExit("invalid fixture session")
+    transcript = account / "projects" / re.sub("[^A-Za-z0-9]", "-", str(directory)) / (sid + ".jsonl")
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    with transcript.open("a") as output:
+        print(json.dumps({"sessionId": sid, "type": "canary"}), file=output)
+    record = account / "sessions" / f"{os.getpid()}.json"
+    record.parent.mkdir(exist_ok=True)
+    start, domain = _start()
+    # The controller has no PID or signal authority. Only the offline worker
+    # listens to the fixture FIFO, and only while this session is alive.
+    inputs = [0]
+    crash_at = None
+    if directory.name == "worker":
+        # Pin the fault present at launch before accepting new requests.
+        # Hold no lock during the delay, so clear can disarm immediately.
+        try:
+            generation = open_fault(base / "repeat-exit")
+        except FileNotFoundError:
+            pass
+        else:
+            crash_at = time.monotonic() + FAULT_EXIT_SECONDS
+        inputs.append(os.open(base / "worker-exit", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW))
+    record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
+                                      procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
+    tty.setraw(0)
+    # Keep a real non-empty static pane for the pulse detector. No activity
+    # clock or pulse state is manufactured by the fixture.
+    if directory.name == "worker":
+        print("Canary worker waiting", flush=True)
+    else:
+        print("> ", end="", flush=True)
+    pending = bytearray()
+    while True:
+        remaining = None if crash_at is None else max(0, crash_at - time.monotonic())
+        ready, _, _ = select.select(inputs, [], [], remaining)
+        if crash_at is not None and time.monotonic() >= crash_at:
+            try:
+                with locked_fault(base / "repeat-exit", generation) as (fd, _):
+                    os.write(fd, b"x")
+                    os._exit(42)  # release the lock only as the worker exits
+            except FileNotFoundError:
+                crash_at = None
+        if len(inputs) == 2 and inputs[1] in ready:
+            try:
+                if os.read(inputs[1], 1) == b"x":
+                    os._exit(42)
+            except BlockingIOError:
+                pass
+        if 0 not in ready:
+            continue
+        chunk = os.read(0, 4096)
+        if not chunk:
+            return
+        os.write(1, chunk.replace(b"\r", b"\r\n> "))
+        pending.extend(chunk)
+        # tmux submits with CR. Literal LFs are part of the message. Consume
+        # every submission separately, including the initial startup prompt.
+        while b"\r" in pending:
+            raw, _, pending = pending.partition(b"\r")
+            prompt = raw.decode("utf-8", errors="replace")
+            settings = json.loads((directory / ".claude/settings.local.json").read_text())
+            payload = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                  "cwd": str(directory), "prompt": prompt})
+            for group in settings["hooks"]["UserPromptSubmit"]:
+                for hook in group["hooks"]:
+                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
+                                   text=True, stdout=subprocess.DEVNULL, timeout=15)
+
+
+if __name__ == "__main__":
+    main()

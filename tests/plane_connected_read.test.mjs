@@ -8,7 +8,9 @@ const ownerURL = `data:text/javascript;base64,${Buffer.from(ownerText).toString(
 const { isOwnerReadHandle } = await import(ownerURL);
 const actionsURL = `data:text/javascript;base64,${Buffer.from((await readFile(new URL('../claudlobby/plane/ui/connected-actions.js', import.meta.url), 'utf8')).replace('"./action-state.js"', JSON.stringify(new URL('../claudlobby/plane/ui/action-state.js',import.meta.url).href))).toString('base64')}`;
 const clientText = await readFile(new URL('../claudlobby/plane/ui/connected-read-client.js', import.meta.url), 'utf8');
-const { createConnectedReadClient, HIDDEN_GRACE, IDLE_CAP } = await load(clientText.replace('"./owner-api-client.js"', JSON.stringify(ownerURL)).replace('"./connected-actions.js"',JSON.stringify(actionsURL)));
+const { createConnectedReadClient, HIDDEN_GRACE, IDLE_CAP } = await load(clientText.replace('"./owner-api-client.js"', JSON.stringify(ownerURL))
+  .replace('"./connected-actions.js"', JSON.stringify(actionsURL))
+  .replace('"./browser-owner-transport.js"', JSON.stringify(new URL('../claudlobby/plane/ui/browser-owner-transport.js', import.meta.url).href)));
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const HOST = 'host_' + 'a'.repeat(32), NONCE = 'A'.repeat(43), TOKEN = 'B'.repeat(42) + 'A', ROTATED = 'C'.repeat(42) + 'A';
 const ref = { reference_id: uuid(4), endpoint_origin: 'https://host.example.test', revision: 1 };

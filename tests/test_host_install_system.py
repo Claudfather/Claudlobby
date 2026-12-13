@@ -155,8 +155,11 @@ def reader(tmp_path, monkeypatch):
     run = Path(tempfile.mkdtemp(prefix="cl-", dir="/tmp"))  # a unix socket path is short
     relay = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     relay.bind(str(run / "claudlobby-owner-1001.sock"))
+    os.chown(run / "claudlobby-owner-1001.sock", -1, os.getegid())  # this test's group standing in for root's
+    os.chmod(run / "claudlobby-owner-1001.sock", 0o600)
     monkeypatch.setattr(host, "SETTLED", str(module.SETTLED))
     monkeypatch.setattr(host, "SETTLED_OWNER", os.geteuid())
+    monkeypatch.setattr(host, "SETTLED_GROUP", os.getegid())
     monkeypatch.setattr(host, "RELAY_RUN", str(run))
     monkeypatch.setattr(host, "_root_folders", lambda path: None)
     monkeypatch.setattr(host.platform, "system", lambda: "Linux")
@@ -186,11 +189,76 @@ def test_a_note_for_another_account_name_reads_unsettled(reader, monkeypatch):
     assert reader.read() == "unsettled"
 
 
+def _note_names(reader, leaf):
+    """Root's note, as written by a card whose leaf was `leaf`."""
+    note = Path(reader.host.SETTLED) / "1001.json"
+    value = json.loads(note.read_bytes())
+    value["artifact_sha256"] = leaf
+    note.write_bytes(reader.module.canonical(value))
+
+
+EARLIER = "e" * 64
+
+
+def _listing(reader, monkeypatch):
+    """This script's ledger with one earlier leaf listed. The real one is empty whenever
+    CONTRACT last changed; what the read does with an entry is the same for any leaf."""
+    ledger = {**reader.host._ledger(), "SUFFICIENT": {EARLIER: ("b" * 64, "the card's wording")}}
+    monkeypatch.setattr(reader.host, "_ledger", lambda: ledger)
+    return ledger
+
+
+def test_a_note_for_an_earlier_leaf_the_ledger_lists_reads_optional(reader, monkeypatch):
+    """Optional only when asked about the ledger's own leaf: the website asks with the
+    leaf it pins, and only this revision's ledger says what an earlier one leaves."""
+    _note_names(reader, EARLIER)
+    assert EARLIER not in reader.host._ledger()["SUFFICIENT"]
+    assert reader.read(leaf=reader.host._ledger()["LEAF"]) == "unsettled"
+    ledger = _listing(reader, monkeypatch)
+    assert reader.read(leaf=ledger["LEAF"]) == "optional"
+    assert reader.read(leaf="c" * 64) == "unsettled"
+    _note_names(reader, "c" * 64)  # a leaf the ledger does not list
+    assert reader.read(leaf=ledger["LEAF"]) == "unsettled"
+    _note_names(reader, ledger["LEAF"])
+    assert reader.read(leaf=ledger["LEAF"]) == "settled"
+
+
+@pytest.mark.parametrize("change", [{"node": "nodekey:" + "d" * 64}, {"home": "/home/alice"}, {"uid": 1002}])
+def test_an_earlier_leafs_note_for_another_node_home_or_account_reads_unsettled(reader, monkeypatch, change):
+    ledger = _listing(reader, monkeypatch)
+    _note_names(reader, EARLIER)
+    assert reader.read(leaf=ledger["LEAF"], **change) == "unsettled"
+
+
+def test_the_answers_are_the_words_the_website_decodes():
+    """SYSTEM_WORDS and INGRESS_WORDS are what the readers can answer, and a longer
+    system word would need the answer's room recounted."""
+    import ast
+    from tests.test_host_install import BODY
+    host = payload()
+    functions = {node.name: node for node in ast.walk(ast.parse(BODY)) if isinstance(node, ast.FunctionDef)}
+    for name, words in (("system_settled", host.SYSTEM_WORDS), ("ingress", host.INGRESS_WORDS)):
+        returned = [node.value for node in ast.walk(functions[name]) if isinstance(node, ast.Return)]
+        answers = {item.value for value in returned
+                   for item in ((value.body, value.orelse) if isinstance(value, ast.IfExp) else (value,))
+                   if isinstance(item, ast.Constant) and isinstance(item.value, str)}
+        assert answers == set(words), name
+    assert max(len(f',"system":"{word}"') for word in host.SYSTEM_WORDS) == 21
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["exact_leaf", "listed_leaf"])
 @pytest.mark.parametrize("damage", ["writable", "private", "not_roots", "extra_key", "a_string_uid", "removed",
-                                    "no_relay", "relay_not_a_socket", "mac"])
-def test_a_note_or_relay_that_is_not_exactly_roots_reads_unsettled(reader, monkeypatch, damage):
+                                    "no_relay", "relay_not_a_socket", "relay_group", "relay_mode", "mac"])
+def test_a_note_or_relay_that_is_not_exactly_roots_reads_unsettled(reader, monkeypatch, damage, listed):
     note = Path(reader.host.SETTLED) / "1001.json"
     socket_path = reader.run / "claudlobby-owner-1001.sock"
+    leaf = reader.leaf
+    if listed:
+        leaf = _listing(reader, monkeypatch)["LEAF"]
+        _note_names(reader, EARLIER)
+        assert reader.read(leaf=leaf) == "optional"
+    else:
+        assert reader.read() == "settled"
     if damage == "writable":
         note.chmod(0o666)
     elif damage == "private":
@@ -209,9 +277,13 @@ def test_a_note_or_relay_that_is_not_exactly_roots_reads_unsettled(reader, monke
     elif damage == "relay_not_a_socket":
         socket_path.unlink()
         socket_path.write_text("")
+    elif damage == "relay_group":
+        monkeypatch.setattr(reader.host, "SETTLED_GROUP", os.getegid() + 1)
+    elif damage == "relay_mode":
+        socket_path.chmod(0o660)
     else:
         monkeypatch.setattr(reader.host.platform, "system", lambda: "Darwin")
-    assert reader.read() == "unsettled"
+    assert reader.read(leaf=leaf) == "unsettled"
 
 
 def test_the_read_copies_the_root_cards_own_locations():
@@ -256,4 +328,4 @@ def test_the_carrier_document_names_the_system_key_and_its_answers():
     section = carrier.split("## Updating a started computer\n", 1)[1].split("\n## ", 1)[0]
     row = next(line for line in section.splitlines() if line.startswith("| `update-status`"))
     assert "`system_leaf_sha256` (optional, with `ingress_node_key`)" in row
-    assert "`system` (`settled` or `unsettled`)" in row
+    assert "`system` (`settled`, `optional` or `unsettled`)" in row

@@ -17,7 +17,9 @@
 # the action's own keys; their answers carry the action's own names.
 # update-status asked with ingress_node_key also reads, writing nothing, whether
 # Tailscale Serve already holds exactly the route the root ingress card would set;
-# with system_leaf_sha256 too, whether the root system card left its settled note.
+# with system_leaf_sha256 too, whether the root system card left its settled note
+# for that leaf (settled), for an earlier leaf this script's ledger lists as enough
+# for this revision (optional), or neither (unsettled).
 operation=host-install-v1
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -1775,33 +1777,72 @@ def ingress(node_key, home, uid, deadline):
 # that the note is root's and names this account, node and leaf.
 SETTLED = "/var/lib/claudlobby-browser-system-settled"  # linux-system-v1.sh SETTLED
 SETTLED_OWNER = 0
+SETTLED_GROUP = 0
 RELAY_RUN = "/run"  # linux-system-v1.sh RELAY_RUN: the relay socket is /run/claudlobby-owner-<uid>.sock
 SETTLED_LIMIT = 4096
+# The words update-status answers for system and ingress, in one place: the
+# website's decoder is held to these.
+SYSTEM_WORDS = ("settled", "optional", "unsettled")
+INGRESS_WORDS = ("exact", "differs", "unknown")
+
+# The System tools ledger: claudlobby/preinstall/linux_system_ledger.py, the one
+# source, embedded here by pack_linux_system.py (never edited by hand; a test holds
+# it to that file): the earlier leaves whose completed card is enough for this
+# revision. It runs in a namespace of its own, like the predicate.
+_LINUX_SYSTEM_LEDGER_SOURCE = r'''
+# BEGIN LINUX SYSTEM LEDGER
+"""Earlier System tools leaves whose completed card already leaves what this revision
+of Claudlobby needs from root. pack_linux_system.py writes it and copies it into
+host-install-v1.sh; never part of the leaf, which it names. LEAF is sha256 of
+linux-system-v1.sh; CONTRACT fingerprints what the card leaves that this revision
+relies on; SUFFICIENT maps each earlier leaf, newest first, to (its CONTRACT, why
+the change to the next newer leaf is optional). A changed CONTRACT empties it."""
+LEAF = "13b58e8ec822d1f7f9116a3984081ca6227b95d63d54a59f29db366d27231daa"
+CONTRACT = "3327b5c1d83d6952e174edd4d5077bf24fad7349e90b1841621611c3cfe03285"
+SUFFICIENT = {}
+# END LINUX SYSTEM LEDGER
+'''
+
+
+def _ledger():
+    namespace = {"__name__": "_claudlobby_fixed_linux_system_ledger"}
+    exec(compile(_LINUX_SYSTEM_LEDGER_SOURCE, "<linux system ledger>", "exec"), namespace)
+    return namespace
 
 
 def system_settled(leaf, node_key, home, uid):
     """settled: root's note says the system card with exactly these bytes (`leaf`)
     completed for this account (uid, name and home) on this node, and the relay's
-    root-owned socket is in place now; unsettled for anything else, anything that
-    cannot be read, and always off Linux. Never refuses, never writes. A note is
-    root's verification when it completed, not a fresh inspection."""
+    socket is in place now, root's with group 0 and mode 0600; optional: the same,
+    except that the note names an earlier leaf this script's ledger lists as enough
+    for this revision and `leaf` is the ledger's own (running the card would change
+    something, but nothing this revision needs); unsettled for anything else,
+    anything that cannot be read, and always off Linux. Never refuses, never writes.
+    A note is root's verification when it completed, not a fresh inspection."""
     try:
         if platform.system() != "Linux":
             return "unsettled"
         path = Path(SETTLED) / (str(uid) + ".json")
         _root_folders(path)
         value = json.loads(plain_file(path, SETTLED_LIMIT, mode=0o644, owner=SETTLED_OWNER), object_pairs_hook=unique)
-        expected = {"schema_version": 1, "kind": "system", "artifact_sha256": leaf, "account": pwd.getpwuid(uid).pw_name,
+        expected = {"schema_version": 1, "kind": "system", "account": pwd.getpwuid(uid).pw_name,
                     "uid": uid, "home": str(home), "node_key": node_key}
-        if (not isinstance(value, dict) or set(value) != {*expected, "request_id", "completed_at"}
-                or any(type(value[key]) is not type(item) or value[key] != item for key, item in expected.items())):
+        if (not isinstance(value, dict) or set(value) != {*expected, "artifact_sha256", "request_id", "completed_at"}
+                or any(type(value[key]) is not type(item) or value[key] != item for key, item in expected.items())
+                or type(value["artifact_sha256"]) is not str):
             return "unsettled"
         relay = Path(RELAY_RUN) / ("claudlobby-owner-" + str(uid) + ".sock")
         _root_folders(relay)
         info = relay.lstat()
-        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != SETTLED_OWNER:
+        if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != SETTLED_OWNER or info.st_gid != SETTLED_GROUP
+                or stat.S_IMODE(info.st_mode) != 0o600):
             return "unsettled"
-        return "settled"
+        if value["artifact_sha256"] == leaf:
+            return "settled"
+        ledger = _ledger()
+        if leaf == ledger["LEAF"] and value["artifact_sha256"] in ledger["SUFFICIENT"]:
+            return "optional"
+        return "unsettled"
     except Refusal as error:
         if error.code == "existing_installation":  # plain_file's refusal of the note: not root's
             return "unsettled"

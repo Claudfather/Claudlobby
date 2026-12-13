@@ -23,6 +23,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -43,8 +44,32 @@ FIXED_RUNTIME_DIRS = ("/usr", "/bin", "/lib", "/lib64", "/sbin", "/etc/fonts",
                       "/etc/ssl/certs", "/etc/chromium", "/etc/chromium.d")
 
 
+BWRAP_MISSING = ("managed script renders require bubblewrap (bwrap), which is not installed; "
+                 "install it with `sudo apt install bubblewrap`")
+BWRAP_REFUSED = ("bubblewrap is installed, but the system blocks the private user namespace it needs; "
+                 "an administrator must allow it for bwrap (see \"Managed script renders\" in "
+                 "documentation/fleet-yaml-schema.md)")
+# bubblewrap's own strings when the system refuses its user namespace. The second is
+# truncated because releases up to 0.11.0 print "No permissions to creating new
+# namespace" and only newer source says "create a new namespace".
+BWRAP_REFUSAL_OUTPUT = ("setting up uid map", "No permissions to creat",
+                        "Creating new namespace failed")
+
+
 class ManagedRenderError(Exception):
     """The script could not be started safely or did not connect to CDP."""
+
+
+def _bwrap_refusal(bwrap: str) -> bool:
+    """Whether a bare bubblewrap run is refused its private user namespace, by its own output."""
+    try:
+        probe = subprocess.run(
+            [bwrap, "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "--", "/bin/true"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=SETUP_SECONDS,
+            env={"PATH": SYSTEM_PATH}, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode != 0 and any(text in probe.stderr for text in BWRAP_REFUSAL_OUTPUT)
 
 
 class Relay:
@@ -125,7 +150,7 @@ def _sandbox_argv(browser, script, page, proxy_host, proxy_port, control_path):
     """Mount system libraries and the caller's working project, with fresh IPC paths."""
     bwrap = shutil.which("bwrap", path=SYSTEM_PATH)
     if bwrap is None:
-        raise ManagedRenderError("managed script renders require bubblewrap (bwrap)")
+        raise ManagedRenderError(BWRAP_MISSING)
     work = Path.cwd().resolve()
     if len(work.parts) <= 2 or work == Path.home().resolve() or work.parts[1] in (
             "bin", "dev", "etc", "lib", "lib64", "proc", "run", "sbin", "sys", "usr"):
@@ -189,6 +214,8 @@ async def _run_managed(browser, script, page, host, port, report_started):
                 await asyncio.wait({accepted, exited}, timeout=SETUP_SECONDS,
                                    return_when=asyncio.FIRST_COMPLETED)
                 if not accepted.done():
+                    if exited.done() and await loop.run_in_executor(None, _bwrap_refusal, argv[0]):
+                        raise ManagedRenderError(BWRAP_REFUSED)
                     raise ManagedRenderError("bubblewrap did not start a private script namespace")
                 control, _ = accepted.result()
                 control_listener.close()

@@ -1,0 +1,201 @@
+"""Black-box checks on the current runtime. A real user supervisor is required."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import pytest
+
+from claudlobby.canary_agent import FAULT_EXIT_SECONDS
+from tests.conftest import ScratchPlaneEnv, constructed_env
+
+pytestmark = pytest.mark.harness
+
+
+class ChangingInventory(RuntimeError):
+    """A reconcile read straddled a launchd activity transition."""
+
+
+def result(cli, env, *args):
+    run = subprocess.run([cli, "--json", *args], env=env, text=True, capture_output=True)
+    if run.returncode and args[-2:] == ("fleet", "reconcile"):
+        # Read the actual CLI error. Pytest can truncate its rendering of
+        # subprocess stdout in an assertion, including the distinguishing cause.
+        try:
+            cause = json.loads(run.stdout)["data"]["cause"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            cause = None  # keep exit status and stderr for a launcher failure
+        if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
+            raise ChangingInventory(cause)
+    assert run.returncode == 0, (run.stdout, run.stderr)
+    response = json.loads(run.stdout)
+    assert response["ok"] is True
+    return response["data"]
+
+
+@pytest.fixture
+def fleet(test_cli):
+    outer = constructed_env()
+    fixture = result(test_cli, outer, "canary", "up")
+    identifier = fixture["id"]
+    try:
+        listed = result(test_cli, outer, "canary", "list")["items"]
+        assert any(item["id"] == identifier and item["root"] == fixture["root"] for item in listed)
+        root = Path(fixture["root"])
+        # The CLI allocated this single short-lived root for this fixture.
+        scratch = ScratchPlaneEnv(root.parent, test_cli)
+        recording = scratch(root, socket=Path(fixture["socket"]), cli=Path(fixture["cli"]))
+        env = constructed_env(**recording, HOME=fixture["home"], TMPDIR=fixture["tmpdir"],
+                              XDG_CONFIG_HOME=Path(fixture["home"]) / ".config")
+        if sys.platform == "linux":
+            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+
+        def call(*args):
+            return result(fixture["cli"], env, "--root", root, "--fleet", fixture["fleet"], *args)
+
+        def exercise(action, *options):
+            return result(test_cli, outer, "canary", action, identifier, *options)
+
+        call.exercise = exercise
+        yield call
+    finally:
+        removed = result(test_cli, outer, "canary", "down", identifier)
+        assert removed == {"removed": True, "id": identifier}
+        assert all(item["id"] != identifier for item in result(test_cli, outer, "canary", "list")["items"])
+
+
+def roster(fleet):
+    return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
+
+
+def test_full_fleet_boots_cold_ready(fleet):
+    bots = roster(fleet)
+    assert bots.keys() == {"worker", "manager"}
+    for row in bots.values():
+        assert row["enrolled"] and row["state"] == "healthy" and row["session"] == "ready"
+
+
+def test_pane_stuck_fires_on_static_worker(fleet):
+    def events():
+        return fleet("event", "list", "--type", "pane_stuck", "--bot", "worker")["items"]
+
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert not events()
+    time.sleep(1.1)  # fixture's configured unchanged interval
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert any(row["fleet"] == "canary" and row["bot"] == "worker" and row["source"] == "pulse"
+               and row["type"] == "pane_stuck" and row["data"]["elapsed_seconds"] >= 1
+               for row in events())
+
+
+def test_stopped_worker_stays_down_through_pulse(fleet):
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    for sweep in range(2):
+        if sweep:
+            pulse = fleet("fleet", "pulse")
+            assert pulse["tick"] == "completed"
+            assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
+                       for line in pulse["summary"].splitlines())
+            for event in ("unit_missing", "service_down", "session_missing", "crash_loop"):
+                assert not fleet("event", "list", "--bot", "worker", "--type", event)["items"]
+        bots = roster(fleet)
+        assert bots["worker"]["state"] == "stopped"
+        assert not bots["worker"]["enrolled"] and bots["worker"]["session"] == "absent"
+        assert bots["manager"]["session"] == "ready"
+
+
+def assert_watchdog_samples(fleet, ticks, restarts):
+    # Presence and restart events commit independently. Repeat only the
+    # read, never the sweep, and require exact counts even after a delay.
+    deadline = time.monotonic() + 20
+    while True:
+        bots = fleet("fleet", "uptime", "--window", "24h")["bots"]
+        if ((bots["manager"]["24h"]["entries_in_window"] >= ticks
+             and bots["worker"]["24h"]["restart_events"] >= restarts)
+                or time.monotonic() >= deadline):
+            break
+        time.sleep(1)
+    assert bots["manager"]["24h"]["entries_in_window"] == ticks
+    assert bots["manager"]["24h"]["restart_events"] == 0
+    assert bots["worker"]["24h"]["restart_events"] == restarts
+    if restarts == 0:
+        assert bots["worker"]["24h"]["entries_in_window"] == 0
+
+
+def wait_for_session(fleet, state, deadline):
+    # Loss is a setup condition. Allow an in-flight observation to finish,
+    # but never start another poll past its budget. Readiness is a timed
+    # recovery claim and must be confirmed before its deadline.
+    worker = None
+    while time.monotonic() < deadline:
+        try:
+            worker = roster(fleet)["worker"]
+        except ChangingInventory:
+            # Retry only this read, never the crash or sweep.
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+            continue
+        if state == "ready" and worker["session"] == state:
+            assert time.monotonic() < deadline, worker
+            return worker
+        # Linux keeps the oneshot active/exited after tmux dies. An
+        # indeterminate observation alone is never proof of loss. The
+        # upcoming tick must also attest to a closed socket before acting.
+        if (state == "lost" and (worker["session"] == "absent" or
+                (sys.platform == "linux" and worker["native_active"] == "active"
+                 and worker["session"] == "unknown" and worker["state"] == "indeterminate"))):
+            return worker
+        time.sleep(1)
+    raise AssertionError(f"worker did not reach {state} before polling ended. Last read {worker}")
+
+
+def sweep_after_loss(fleet):
+    result = fleet.exercise("tick")
+    assert result["worker_socket_before"] in {"absent", "refused"}
+
+
+def test_killed_session_returns_on_watchdog_tick(fleet):
+    assert roster(fleet)["worker"]["session"] == "ready"
+    deadline = time.monotonic() + 120
+    fleet.exercise("crash")
+    assert wait_for_session(fleet, "lost", deadline)["enrolled"]
+    sweep_after_loss(fleet)
+    assert wait_for_session(fleet, "ready", deadline)["state"] == "healthy"
+    assert_watchdog_samples(fleet, 1, 1)
+    events = fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]
+    assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
+
+
+def test_explicit_stop_survives_watchdog_tick(fleet):
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    time.sleep(60)  # allow one full production interval before the due sweep
+    fleet.exercise("tick")
+    assert_watchdog_samples(fleet, 1, 0)
+    worker = roster(fleet)["worker"]
+    assert not worker["enrolled"] and worker["state"] == "stopped" and worker["session"] == "absent"
+
+
+def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
+    """Today's control is one real supervisor kick per due watchdog sweep."""
+    fleet.exercise("crash", "--repeat")
+    for attempt in (1, 2):
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        started = time.monotonic()
+        sweep_after_loss(fleet)
+        time.sleep(max(0, 60 - (time.monotonic() - started)))
+        events = fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]
+        assert len(events) == attempt
+        assert_watchdog_samples(fleet, attempt, attempt)
+    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+    assert fleet.exercise("clear")["recurring_exits"] == 2
+    deadline = time.monotonic() + 120
+    sweep_after_loss(fleet)
+    assert wait_for_session(fleet, "ready", deadline)["state"] == "healthy"
+    # Stay up past the prior failure interval.
+    time.sleep(FAULT_EXIT_SECONDS + 1)
+    assert roster(fleet)["worker"]["session"] == "ready"
+    assert len(fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]) == 3
+    assert_watchdog_samples(fleet, 3, 3)
