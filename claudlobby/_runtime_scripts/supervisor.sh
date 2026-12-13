@@ -510,6 +510,23 @@ svc_bot_session_observe() (
     case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
     case "$expected" in ''|*[!a-zA-Z0-9_.-]*) return 3 ;; esac
     export TMUX_TMPDIR="$tmpdir"
+    # Directory reads can prove a simple no-bridge binding from the exact
+    # committed bot.conf. A missing socket still needs native quiet evidence.
+    socket="$tmpdir/tmux-$UID/$expected"
+    if [ "${6:-}" = plain ] && [ -S "$socket" ] && [ -O "$socket" ]; then
+        if [ -n "${TMUX_BIN:-}" ] || command -v tmux >/dev/null 2>&1; then
+            pane=$("${TMUX_BIN:-tmux}" -L "$expected" list-panes -s -t "=${bot_dir##*/}:" \
+                -F '#{pane_dead}:#{pane_pid}' 9<&- 2>/dev/null) || pane=""
+            # A clean stop can leave its socket behind. Only the caller's
+            # independent native and socket quiet checks can prove absence.
+            if [[ "$pane" =~ ^0:[1-9][0-9]*$ ]]; then
+                printf 'ready\n'
+            else
+                printf 'unknown\n'
+            fi
+            return 0
+        fi
+    fi
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     declared_tmpdir=$(bot_conf_get_path "$bot_dir" TMUX_TMPDIR "") || return 3
     [ -z "$declared_tmpdir" ] || [ "$declared_tmpdir" = "$tmpdir" ] || return 3
@@ -1270,7 +1287,12 @@ svc_inventory_catalog() {
             for path in "${unit_paths[@]}"; do
                 printf 'directory\t%s\n' "$path"
             done
-            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain) || return 3
+            # Directory reads can restrict the expensive unit-file scan to
+            # exact service names. With no arguments retain the full catalog.
+            for name in "$@"; do
+                [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
+            done
+            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
             done <<EOF
@@ -1305,8 +1327,13 @@ svc_inventory_gui_list() {
 svc_inventory_properties() {
     case "$_OS" in
         Linux)
-            [[ "$1" =~ ^([a-zA-Z0-9_.@:-]|\\x[0-9a-fA-F]{2})+$ ]] || return 3
-            systemctl --user show --property=Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy "$1"
+            local name
+            [ "$#" -gt 0 ] || return 3
+            for name in "$@"; do
+                [[ "$name" =~ ^([a-zA-Z0-9_.@:-]|\\x[0-9a-fA-F]{2})+$ ]] || return 3
+                case "$name" in -*) return 3 ;; esac
+            done
+            systemctl --user show --property=Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy "$@"
             ;;
         Darwin)
             # launchctl list in an Aqua session also reports same-UID user

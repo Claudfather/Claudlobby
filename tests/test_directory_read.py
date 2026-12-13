@@ -34,9 +34,9 @@ def published(current_runtime, monkeypatch):
         if function == "svc_inventory_catalog":
             out = f"manager\tLinux\ndirectory\t{host.directory}\n"
         elif function == "svc_inventory_properties":
-            out = (f"Id={args[0]}\nLoadState=not-found\nActiveState=inactive\n"
-                   "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
-                   "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n")
+            out = "\n".join(f"Id={name}\nLoadState=not-found\nActiveState=inactive\n"
+                            "UnitFileState=\nFragmentPath=\nDropInPaths=\nNeedDaemonReload=no\n"
+                            "Triggers=\nTriggeredBy=\nWorkingDirectory=\nEnvironment=\n" for name in args)
         elif function == "svc_bot_unit_owned_by":
             assert Path(args[0]).parent == Path(args[1])
             out = ""
@@ -71,8 +71,11 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
         ("manager", "manager", "ready", "unknown"), ("worker", "worker", "absent", "down")]
     assert all(row["last_heartbeat"] is None for row in result["items"])
     assert not db_file(root).exists()
-    # One shared catalog, followed by an independent recheck for each unit.
-    assert sum(f == "svc_inventory_catalog" for f, _ in native.calls) == 3
+    # One stable catalog pair and one exact properties read for both bots.
+    names = ["com.example.manager.service", "com.example.worker.service"]
+    assert [sorted(a) for f, a in native.calls if f == "svc_inventory_catalog"] == [names, names]
+    assert [sorted(a) for f, a in native.calls if f == "svc_inventory_properties"] == [names]
+    assert not any(f == "svc_bot_unit_owned_by" for f, _ in native.calls)
     selected.check.assert_called_once_with()
 
 
@@ -123,6 +126,64 @@ def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
     result = directory.observe_bots(selected)
     assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
     assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
+
+
+def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
+    _, selected, _ = published
+    run = Adapter._run
+    quiet = []
+
+    def stalled(command, **kwargs):
+        if command[5] == "svc_activation_quiet":
+            quiet.append(command[7])
+            return _run_child(["/bin/sleep", "30"], **kwargs)
+        result = run(command, **kwargs)
+        if command[5] == "svc_inventory_catalog":
+            result.stdout += "loaded\tcom.example.worker.service\n"
+        return result
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(stalled))
+    result = directory.observe_bots(selected, monotonic() + 1.5)
+    assert quiet and set(quiet) == {"com.example.worker.service"}
+    assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
+def test_missing_owner_reader_keeps_recorded_activity(published, monkeypatch):
+    import importlib
+
+    root, selected, _ = published
+    _land_heartbeats(root, "example", "manager", ["IDLE"])
+    original = importlib.import_module
+
+    def unavailable(name, package=None):
+        if name.endswith("bot-unit-owner"):
+            raise ModuleNotFoundError(name)
+        return original(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", unavailable)
+    result = directory.observe_bots(selected)
+    assert result["coverage"]["unknown"] == 2
+    assert result["items"][0]["activity"] == "idle"
+
+
+def test_blocked_binding_does_not_serialize_peers(published, monkeypatch):
+    from threading import Event
+
+    _, selected, _ = published
+    bound = Event()
+    bind = directory._bind_committed_target
+
+    def delay(root, snapshot, context, bot, *args, **kwargs):
+        if bot == "manager":
+            # GUI or legacy placement can wait for the native manager.
+            if not bound.wait(timeout=2):
+                raise TimeoutError
+        else:
+            bound.set()
+        return bind(root, snapshot, context, bot, *args, **kwargs)
+
+    monkeypatch.setattr(directory, "_bind_committed_target", delay)
+    assert directory.observe_bots(selected)["coverage"]["unknown"] == 0
 
 
 def test_hung_catalog_keeps_recorded_activity(published, monkeypatch):
@@ -227,14 +288,23 @@ def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
     assert all(row["last_heartbeat"] is None for row in result["items"])
 
 
+def test_noncanonical_unit_path_cannot_erase_peers(published):
+    _, selected, _ = published
+    for unit in selected.snapshot["units"]:
+        if unit["platform"] == "Linux" and unit["bot"] == "worker":
+            unit["source"] = unit["source"].replace("/worker/", "/worker/./")
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
 def test_unit_changed_after_publication_is_not_probed(published, monkeypatch):
     _, selected, native = published
     collect = directory.collect_enrollment
 
     def drift(root, declarations, **kwargs):
-        source = declarations[0].source
-        if declarations[0].bot == "manager":
-            source.write_bytes(source.read_bytes() + b"\n# changed\n")
+        for declaration in declarations:
+            if declaration.bot == "manager":
+                source = declaration.source
+                source.write_bytes(source.read_bytes() + b"\n# changed\n")
         return collect(root, declarations, **kwargs)
 
     monkeypatch.setattr(directory, "collect_enrollment", drift)
@@ -340,3 +410,60 @@ def test_replaced_snapshot_cannot_block_the_final_stamp(current_runtime, monkeyp
     with pytest.raises(CommandFailure) as changed:
         selected.check()
     assert changed.value.error.code == "conflict"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "alias", "partial", "duplicate"])
+def test_bad_properties_batch_is_retried_individually(published, monkeypatch, failure):
+    _, selected, native = published
+    run = Adapter._run
+
+    def mixed(command, **kwargs):
+        if command[5] == "svc_inventory_properties" and len(command) == 8:
+            if failure == "timeout":
+                assert kwargs["timeout"] <= 1.0
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            result = run(command, **kwargs)
+            first, second = result.stdout.split("\n\n")
+            result.stdout = {
+                "alias": first.replace("com.example.", "com.foreign.") + "\n\n" + second,
+                "partial": first,
+                "duplicate": first + "\n\n" + first,
+            }[failure]
+            return result
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(mixed))
+    result = directory.observe_bots(selected)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=1, unknown=0)
+    assert sorted(a[0] for f, a in native.calls if f == "svc_inventory_properties" and len(a) == 1) == [
+        "com.example.manager.service", "com.example.worker.service"]
+
+
+def test_composed_session_uses_plain_mode(published):
+    from dataclasses import replace
+    from claudlobby.composer import compose_bot_conf
+    from claudlobby.fleet_operations import _plain_session
+
+    ctx, = published[1].contexts
+    for bot in ctx.fleet.bots.values():
+        config = compose_bot_conf(replace(bot, channels=[]), ctx.fleet, ctx.paths, cascade={}).encode()
+        label = f"{ctx.fleet.service_prefix}.{bot.bot_id}"
+        assert _plain_session(config, label, "/tmp")
+        bridged = compose_bot_conf(bot, ctx.fleet, ctx.paths, cascade={}).encode()
+        assert b"export TELEGRAM_BOT_HANDLE=" in bridged
+        assert not _plain_session(bridged, label, "/tmp")
+        assert not _plain_session(config + b"export TELEGRAM_BOT_HANDLE=example\n", label, "/tmp")
+        assert not _plain_session(config.replace(f"TMUX_SOCKET={label}".encode(), b"TMUX_SOCKET=other"),
+                                  label, "/tmp")
+
+
+def test_plain_pane_requires_an_unambiguous_no_bridge_binding():
+    from claudlobby.fleet_operations import _plain_session
+
+    config = b"export BOT_SERVICE=example.lead\nexport TMUX_TMPDIR=/tmp\n"
+    assert _plain_session(config, "example.lead", "/tmp")
+    assert not _plain_session(config, "other.lead", "/tmp")
+    assert not _plain_session(config, "example.lead", "/other")
+    for extra in (b"TELEGRAM_BOT_HANDLE=test", b"export TMUX_SOCKET=custom",
+                  b"BOT_SERVICE=other", b"export TMUX_TMPDIR='/tmp'", b"\0"):
+        assert not _plain_session(config + extra, "example.lead", "/tmp")
