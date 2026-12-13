@@ -21,6 +21,7 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from ..plane.mission_request import valid_request as valid_mission_request
 from ..stdio_json import unique_object, wire
 from .owner_stdio import StdioRefused
 
@@ -42,9 +43,6 @@ _FIELDS = {
     'setup-launch': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'setup-receipt': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'action-context': ('room',), 'action-send': ('request_id', 'kind', 'scope', 'target', 'submitted_at', 'body'),
-    'action-mission-read': ('room',), 'action-mission-preview': ('room', 'mission'),
-    'action-mission-recompose': ('room', 'mission', 'request_id', 'review'),
-    'action-mission-status': ('room', 'request_id'),
     'action-receipt': ('request_id', 'kind', 'scope', 'target', 'submitted_at'),
     'read-summary': (), 'read-overview': (), 'read-fleets': (), 'read-trust': (),
     'read-channel': ('fleet', 'limit'), 'read-tasks': ('fleet', 'cursor'),
@@ -82,8 +80,12 @@ _UUID = re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-
 
 def operation_request(operation, payload, token, last_event_id):
     """Compile only the existing finite operation schema into an internal route."""
-    if (not isinstance(operation, str) or operation not in _FIELDS or type(payload) is not dict
-            or set(payload) - set(_FIELDS[operation])
+    if not isinstance(operation, str) or type(payload) is not dict:
+        raise ValueError('invalid owner operation')
+    if operation.startswith('action-mission-'):
+        if not valid_mission_request(operation.removeprefix('action-'), payload):
+            raise ValueError('invalid owner operation')
+    elif (operation not in _FIELDS or set(payload) - set(_FIELDS[operation])
             or not operation.startswith('read-') and set(payload) != set(_FIELDS[operation])
             or operation == 'read-task' and 'task_id' not in payload):
         raise ValueError('invalid owner operation')

@@ -693,7 +693,9 @@ class OwnerSetup:
 
 
 class SetupEngine:
-    def __init__(self, access):
+    # live: sampler.team_live over this process's live poll, for team_state; None where there is none.
+    def __init__(self, access, live=None):
+        self.live=live
         self.store=OwnerSetup(access)
         self.root=access.root
         from threading import Lock
@@ -803,7 +805,8 @@ class SetupEngine:
         now (``allowed``: not withdrawn, expired, not yet valid or bound to a changed setup), and the committed
         configuration was read and does not list that approval's team (nothing it set up runs; a ``teams`` of
         0 alone, which an unreadable or absent configuration also gives, never says so); otherwise ``none``.
-        So a computer with no committed configuration yet reads ``none`` even with an approval. Later
+        So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
+        is ``team_state``'s answer, with liveness from this process's live poll. Later
         versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import read_current_config
@@ -838,7 +841,7 @@ class SetupEngine:
                                   and retained.grant.fleet not in fleets)
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
         team="launch_unfinished" if unfinished else "approved" if approved else "none"
-        try: start=team_state(self.store.access,installation)
+        try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
             "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
@@ -911,7 +914,8 @@ class SetupEngine:
         """The parts read's ``provider.signin``: the link approval's sign-in, which a view resumes from alone.
 
         None with no link approval, one that lapsed unused (no attempt has its generation and its
-        ``unused_until`` has passed), or one that cannot be read. Otherwise ``generation`` and ``phase``:
+        ``unused_until`` has passed), one whose whole allowance (``expires_at``) has passed with no attempt
+        running, or one that cannot be read: the view then offers Link Claude again. Otherwise ``generation`` and ``phase``:
         ``approved`` before its first attempt, ``waiting`` while its current attempt runs (a starting or
         waiting row with the sign-in lease held), else ``ended``. Then that attempt's ``attempt_id``,
         ``state`` and ``reason`` (null before one; a starting or waiting row whose lease is free reads
@@ -931,8 +935,12 @@ class SetupEngine:
                     current,_=ProviderSignin._current(conn)
             part={"generation":approval.generation,"phase":"approved","attempt_id":None,"state":None,"reason":None,
                   "code_sent":False,"retryable":False,"unconfirmed":False}
+            now=self.store.access._now()
             if not rows:
-                return None if self.store.access._now()>=approval.unused_until else part
+                return None if now>=approval.unused_until else part
+            # Past the whole allowance nothing more can begin under it: an ended attempt's line gives way to Link
+            # Claude, on purpose, since its Try again or Check again could only be refused.
+            if now>=approval.expires_at and not signin_running(self.root): return None
             part["phase"]="ended"
             if current is None or current["generation"]!=approval.generation: return part
             held=signin_running(self.root)

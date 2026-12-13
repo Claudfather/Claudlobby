@@ -6,7 +6,9 @@ const read = name => readFile(new URL('../claudlobby/plane/ui/'+name,import.meta
 const uri = text => `data:text/javascript;base64,${Buffer.from(text).toString('base64')}`;
 const ownerURL = uri((await read('owner-api-client.js')).replace('"./action-state.js"',JSON.stringify(new URL('../claudlobby/plane/ui/action-state.js',import.meta.url).href)));
 const actionsURL = uri((await read('connected-actions.js')).replace('"./action-state.js"',JSON.stringify(new URL('../claudlobby/plane/ui/action-state.js',import.meta.url).href)));
-const carrierURL = uri((await read('connected-read-client.js')).replace('"./owner-api-client.js"',JSON.stringify(ownerURL)).replace('"./connected-actions.js"',JSON.stringify(actionsURL)));
+const carrierURL = uri((await read('connected-read-client.js')).replace('"./owner-api-client.js"',JSON.stringify(ownerURL))
+  .replace('"./connected-actions.js"', JSON.stringify(actionsURL))
+  .replace('"./browser-owner-transport.js"', JSON.stringify(new URL('../claudlobby/plane/ui/browser-owner-transport.js', import.meta.url).href)));
 const adapterURL = uri((await read('two-source-read.js')).replace('"./owner-api-client.js"',JSON.stringify(ownerURL)));
 const {createWorkspaceReadTransport}=await import(adapterURL);
 const enrollmentURL = uri(await read('workspace-enrollment.js'));
@@ -632,13 +634,13 @@ test('connected mission results carry the receipt scope for the selected compute
     await h.api.jget('/api/overview');
     for (const [index, key] of [sourceA, sourceB].entries()) {
       const result = {room:'team', authority:'a'.repeat(64), receipt_scope:(index ? 'c' : 'b').repeat(64),
-        mission:'Review samples ' + index};
+        mission:'x'.repeat(32769), target:'team', targets:['team']};
       const path = refs[index].endpoint_origin + '/api/owner/connected/actions/mission-read';
       h.overrides.set(path, init => {
-        assert.deepEqual(JSON.parse(init.body), {room:'team'});
+        assert.deepEqual(JSON.parse(init.body), {room:'team', target:'team'});
         return reply(200, result);
       });
-      assert.deepEqual(await h.api.missionOperation(key + ' / team', {action:'read'}),
+      assert.deepEqual(await h.api.missionOperation(key + ' / team', {action:'read', target:'team'}),
         {...result, room:key + ' / team'});
       h.overrides.set(path.replace('mission-read', 'mission-status'), () =>
         reply(404, {state:'unknown', code:'mission_operation_unknown'}));
@@ -2760,18 +2762,32 @@ test('browser mission operations preserve the reviewed request on the selected h
   h.admit();
   await h.bridge.ready;
   const room = 'sample', mission = 'Review sample output', request_id = id(41), review = 'e'.repeat(64);
-  for (const [action, fields] of [['read', {}], ['preview', {mission}],
-    ['recompose', {mission, request_id, review}], ['status', {request_id}]]) {
-    const input = {room, ...fields};
+  const targets = JSON.parse(await readFile(new URL('./fixtures/mission-targets.json', import.meta.url), 'utf8'));
+  async function accepted(action, input, response = {}) {
     const pending = h.host('/api/owner/connected/actions/mission-' + action, input);
     await flush();
     const frame = h.frames.filter(frame => frame.type === 'request').at(-1);
     assert.equal(frame.request.operation, 'action-mission-' + action);
     assert.deepEqual(frame.request.input, input);
     h.send('headers', {id:frame.id, status:200, headers:{'content-type':'application/json'}});
-    h.send('chunk', {id:frame.id, data:'e30='});
+    const bytes = Buffer.from(JSON.stringify(response));
+    for (let offset = 0; offset < bytes.length; offset += 16384) {
+      h.send('chunk', {id:frame.id, data:bytes.subarray(offset, offset + 16384).toString('base64')});
+    }
     h.send('end', {id:frame.id});
-    assert.deepEqual(await (await pending).json(), {});
+    assert.deepEqual(await (await pending).json(), response);
+  }
+  await accepted('read', {room, target:'team'}, {mission:'x'.repeat(32769), target:'team'});
+  await accepted('preview', {room, mission, target:'team'}, {old:'x'.repeat(32769), new:mission});
+  for (const [action, fields] of [['read', {}], ['preview', {mission}],
+    ['recompose', {mission, request_id, review}], ['status', {request_id}]]) {
+    await accepted(action, {room, ...fields});
+    for (const target of [...targets.valid, ...targets.invalid]) {
+      const input = {room, ...fields, target};
+      if (action === 'status' || targets.invalid.includes(target))
+        await assert.rejects(h.host('/api/owner/connected/actions/mission-' + action, input));
+      else await accepted(action, input);
+    }
   }
   await assert.rejects(h.host('/api/owner/connected/actions/mission-read', {room, mission}));
 });
@@ -6618,4 +6634,555 @@ test('the workspace page hides Link Claude, with no error, when the page answers
       assert.equal(stateCalls(l.h).length,reads+1,name);
     }
   }
+});
+
+// The Bots step (team-start.js) on the workspace page: the starter team, Link Claude, then the goal and Start team,
+// from the parts read's team.start; Start team and Send the goal only ask the page (request-run with run 'team').
+const TEAM_RID=id(77);
+const startAnswer=(start={state:'none'},changes={})=>partsAnswer({provider:{state:'not_linked',link:'available'},team:{state:'none',start},...changes});
+const linkedStart=(start={state:'none'},changes={})=>startAnswer(start,{provider:{state:'linked',link:'available'},...changes});
+const teamStep=l=>descendants(partsOf(l.host)).find(n=>n.className==='part-team-start');
+const stepButton=(l,text)=>descendants(teamStep(l)).find(n=>n.tagName==='BUTTON'&&visible(n)&&n.textContent===text);
+const goalField=l=>descendants(teamStep(l)).find(n=>n.tagName==='TEXTAREA');
+const typeGoal=(l,value)=>{const field=goalField(l);field.value=value;field.handlers.input();};
+const draftKey=`claudlobby:team-goal:${documentContext.user_id}:${documentContext.workspace_id}:${landingRefs[0].reference_id}`;
+test('on the workspace page the Bots step shows the starter team, then one Link Claude, which asks the page for the link',async t=>{
+  const {l}=await claudePage(t,startAnswer(),{mode:'workspace',before:h=>h.overrides.set(setupURL+'team',()=>reply(200,STARTER_TEAM))});
+  await flush();
+  const step=teamStep(l),seen=visibleLeaves(step);
+  assert.equal(visible(step),true);
+  assert.ok(seen.includes('Lead')&&seen.indexOf('Lead')<seen.indexOf('Link Claude to start your team'),seen.join(' | '));
+  assert.deepEqual(claudeButtons(l),[],'one Link Claude, in the Bots step: the Claude part offers none');
+  assert.equal(visible(goalField(l)),false,'no goal before Claude');
+  assert.deepEqual(partRows(partsOf(l.host))[1],['provider','not_linked','Claude','Not linked']);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','starter','Bots','Starter team · not started']);
+  stepButton(l,'Link Claude to start your team').click();await flush();
+  assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'link'},SHELL]]);
+  assert.equal(claudeLine(l).textContent,claudeSentences.waiting,'the Claude part says the link is under way');
+  assert.equal(stepButton(l,'Link Claude to start your team'),undefined);
+});
+test('on a plain visit whose page refuses the starter team read, the Bots step still offers Link Claude, with no error',async t=>{
+  const {l}=await claudePage(t,startAnswer(),{mode:'workspace',before:h=>h.overrides.set(setupURL+'team',()=>reply(403,{state:'denied'}))});
+  await flush();
+  assert.equal(descendants(partsOf(l.host)).some(n=>visible(n)&&/\bteam-chart\b/.test(n.className||'')),false);
+  assert.deepEqual(visibleLeaves(teamStep(l)),['Link Claude to start your team']);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','starter','Bots','Starter team · not started']);
+});
+test('once Claude is linked, Start team asks the page with run team and the goal, exactly those keys, and the draft is kept',async t=>{
+  const {l,holder}=await claudePage(t,linkedStart(),{mode:'workspace'});
+  assert.deepEqual(visibleLeaves(teamStep(l)),['What should your team work on?','Start team','You can change this later.']);
+  assert.equal(stepButton(l,'Start team').disabled,true,'nothing to send yet');
+  typeGoal(l,'  Improve checkout tests  ');
+  assert.equal(globalThis.localStorage.getItem(draftKey),'  Improve checkout tests  ','kept in this browser for this computer');
+  stepButton(l,'Start team').click();await flush();
+  assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),
+    [[{type:'claudfather.workspace.request-run',version:1,run:'team',goal:'Improve checkout tests'},SHELL]]);
+  assert.deepEqual(Object.keys(runRequests(l)[0][0]),['type','version','run','goal']);
+  assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
+  // Approved: one fresh read, which says the computer is starting the team; the parts stay shown through the start.
+  holder.answer=linkedStart({state:'launching',request_id:TEAM_RID},{team:{state:'launch_unfinished',start:{state:'launching',request_id:TEAM_RID}}});
+  const reads=stateCalls(l.h).length;
+  deliver(l,runEnded({run:'team',outcome:'approved'}));await flush();
+  assert.equal(stateCalls(l.h).length,reads+1,'one fresh read');
+  assert.equal(partsOf(l.host).hidden,false,'a team start never holds the parts back');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','launching','Bots','Starting']);
+  assert.equal(visibleLeaves(teamStep(l))[0],'Starting your team… This can take a few minutes. You can leave this page.');
+  assert.equal(globalThis.localStorage.getItem(draftKey)||null,null,'the computer has the goal now');
+});
+test('the goal\'s draft survives a reload of the workspace page',async t=>{
+  const first=await claudePage(t,linkedStart(),{mode:'workspace'});
+  typeGoal(first.l,'Ship the new checkout');first.l.workspace.dispose();
+  const second=await claudePage(t,linkedStart(),{mode:'workspace'});
+  assert.equal(goalField(second.l).value,'Ship the new checkout');
+  assert.equal(stepButton(second.l,'Start team').disabled,false);
+});
+test('off the workspace page, or for a core with no team start, the Bots step offers nothing and Link Claude stays in the Claude part',async t=>{
+  for(const [name,answer,mode] of [['the setup frame',startAnswer(),'setup'],['an older core',linkAnswer(),'workspace']]){
+    const {l}=await claudePage(t,answer,{mode});
+    assert.deepEqual(claudeButtons(l),['Link Claude'],name);
+    assert.equal(descendants(teamStep(l)).some(n=>visible(n)&&n.tagName==='BUTTON'),false,name);
+  }
+  for(const [name,answer,mode] of [['the setup frame',linkedStart(),'setup'],['an older core',linkAnswer({state:'linked'}),'workspace']]){
+    const {l}=await claudePage(t,answer,{mode});
+    assert.equal(visible(goalField(l)),false,name+': no Start team here');
+  }
+});
+test('each team start state on the workspace page: the Bots row says it in words, the step says what comes next',async t=>{
+  for(const [start,team,status,first] of [
+    [{state:'planning'},'none','Getting ready','Getting your team ready…'],
+    [{state:'launching',request_id:TEAM_RID},'launch_unfinished','Starting','Starting your team… This can take a few minutes. You can leave this page.'],
+    [{state:'goal_unsent',request_id:TEAM_RID},'none','Goal not sent','Your team is running, but it hasn’t received your goal yet.'],
+    [{state:'failed',request_id:TEAM_RID,line:'This team\'s start stopped before the update began; finish it with Update this computer.'},'launch_unfinished','Needs help','Your team couldn’t start.'],
+    [{state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null},live:'up'},'none','Running','Your team is working on your goal.'],
+    [{state:'resting',request_id:TEAM_RID},'none','Unknown state','Your computer reports a state this page doesn’t know yet.']]){
+    const {l}=await claudePage(t,linkedStart(start,{team:{state:team,start}}),{mode:'workspace'});
+    assert.equal(partsOf(l.host).hidden,false,start.state);
+    assert.deepEqual(partRows(partsOf(l.host))[2],['bots',start.state==='resting'?'unknown':start.state,'Bots',status],start.state);
+    assert.equal(visibleLeaves(teamStep(l))[0],first,start.state);
+    assert.equal(visible(goalField(l)),false,start.state+': no second start');
+  }
+});
+test('Send the goal: a running team that has not received its goal asks the page with run team and no goal',async t=>{
+  const start={state:'goal_unsent',request_id:TEAM_RID};
+  const {l}=await claudePage(t,linkedStart(start,{teams:1}),{mode:'workspace'});
+  stepButton(l,'Send the goal').click();await flush();
+  assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'team'},SHELL]]);
+  assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
+});
+test('a team run\'s answer: core\'s refusal names for the team intent are taken; anything else is not a message to the view',async t=>{
+  const {l}=await claudePage(t,linkedStart(),{mode:'workspace'});
+  typeGoal(l,'Improve checkout tests');stepButton(l,'Start team').click();await flush();
+  const reads=stateCalls(l.h).length,waitingLine='Waiting for your OK on this page…';
+  for(const wrong of [runEnded({run:'team',outcome:'refused',reason:'signin_live'}),{...runEnded({run:'team',outcome:'refused',reason:'goal_format'}),extra:1},
+    runEnded({run:'team',outcome:'approved',reason:'goal_format'}),runEnded({run:'link',outcome:'refused',reason:'goal_format'})]){
+    deliver(l,wrong);await flush();
+    assert.ok(visibleLeaves(teamStep(l)).includes(waitingLine),JSON.stringify(wrong));
+  }
+  assert.equal(stateCalls(l.h).length,reads,'nothing read for them');
+  deliver(l,runEnded({run:'team',outcome:'refused',reason:'goal_format'}));await flush();
+  assert.ok(visibleLeaves(teamStep(l)).includes('Keep your goal to one paragraph, then press Start team again.'));
+  assert.equal(stateCalls(l.h).length,reads+1,'one fresh read');
+  assert.equal(goalField(l).value,'Improve checkout tests','the draft stays');
+  stepButton(l,'Start team').click();await flush();
+  deliver(l,runEnded({run:'team',outcome:'refused',reason:'other'}));await flush();
+  assert.equal(stepButton(l,'Start team'),undefined,'this page cannot run it');
+  assert.ok(visibleLeaves(teamStep(l)).includes('Open your workspace from the Workspace link to start your team.'));
+  assert.equal(stateCalls(l.h).length,reads+1,'nothing ran, so nothing is read');
+  assert.equal(runRequests(l).length,2);
+});
+test('with no team start in the parts read, the Bots row holds only the starter team, as before',async t=>{
+  const w=await partsWorkspace(t,{overrides:[['team',()=>reply(200,STARTER_TEAM)]]});await flush();
+  const bots=descendants(w.parts()).find(n=>n.dataset?.part==='bots'),step=bots.children.find(n=>n.className==='part-team-start');
+  const chart=descendants(step).find(n=>/\bteam-chart\b/.test(n.className||''));
+  assert.deepEqual(step.children.filter(n=>!n.hidden),[chart],'the step\'s own parts stay away');
+  assert.deepEqual(descendants(step).filter(n=>visible(n)&&n.tagName==='BUTTON'&&!descendants(chart).includes(n)),[]);
+});
+
+// A team start from the workspace page. Core's start restarts the computer's owner and view services (a few
+// seconds) and then moves the start from launching to running by itself; the view follows both with no press.
+const {FOLLOW_MS}=await import(partsURL);
+const STARTING='Starting your team… This can take a few minutes. You can leave this page.';
+const UNCONFIRMED='The connection to this computer could not be confirmed. Choose Check connection to look again.';
+const launchingStart={state:'launching',request_id:TEAM_RID};
+const runningStart={state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null},live:'up'};
+const launchingAnswer=()=>linkedStart(launchingStart,{team:{state:'launch_unfinished',start:launchingStart}});
+const runningAnswer=(teams=1)=>linkedStart(runningStart,{teams});
+const followTimers=l=>l.h.timers.filter(x=>x.active&&x.ms===FOLLOW_MS);
+test('team start status: a team start under way is read again while it lasts, so the view says the team runs once it is up, with no reload',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  assert.equal(visibleLeaves(teamStep(l))[0],STARTING);
+  const reads=stateCalls(l.h).length;
+  assert.equal(followTimers(l).length,1,'one follow-up read is due');
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.equal(stateCalls(l.h).length,reads+1,'read again while the start is under way');
+  assert.equal(followTimers(l).length,1,'and again while it still says launching');
+  holder.answer=runningAnswer();
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.equal(stateCalls(l.h).length,reads+2);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],'in words, with its own mark');
+  assert.equal(visibleLeaves(partsOf(l.host)).includes(STARTING),false,'the starting line is gone');
+  assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
+});
+test('team start status: a hidden view reads nothing on the follow-up timer; shown again, it reads once and keeps following',async t=>{
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const reads=stateCalls(l.h).length;
+  l.h.ui.document.visibilityState='hidden';
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.equal(stateCalls(l.h).length,reads,'nothing read while hidden');
+  l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(stateCalls(l.h).length,reads+1,'one read once shown');
+  assert.equal(followTimers(l).length,1,'still launching: it keeps following');
+});
+test('team start status: a running team says so on the Bots row, not "1 team set up" beside an empty ring',async t=>{
+  for(const teams of [1,2]){
+    const {l}=await claudePage(t,runningAnswer(teams),{mode:'workspace'});
+    assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],String(teams));
+    l.workspace.dispose();
+  }
+  // Without a team start in the read the count stays as it was: it says set up, never running.
+  const {l}=await claudePage(t,partsAnswer({teams:1}),{mode:'workspace'});
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up']);
+  const css=(await read('workspace.css')).replace(/\s+/g,' ');
+  assert.match(css,/\.part\[data-state="running"\] \.part-mark \{ border-color:var\(--status-ok-edge\); background:var\(--status-ok-ink\); \}/,'a filled mark');
+});
+// A start's row says it finished, not that its team runs now (a team stopped since keeps it): Running needs the
+// computer's live poll to see the team's bots up (team.start.live).
+const {SETTLE_READS}=await import(partsURL);
+const settledAnswer=(live,teams=1)=>{const start={...runningStart,live};if(live===undefined)delete start.live;return linkedStart(start,{teams});};
+test('team start status: Running only while the computer sees the team\'s bots up; a stopped or unknown team reads its count with an empty ring',async t=>{
+  for(const live of ['down','sampling','unknown',undefined,'awake']){
+    const {l}=await claudePage(t,settledAnswer(live),{mode:'workspace'});
+    assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up'],String(live));
+    assert.ok(!visibleLeaves(partsOf(l.host)).some(text=>/running/i.test(text)),String(live)+': nothing says it runs');
+    assert.equal(followTimers(l).length,['down','sampling'].includes(live)?1:0,String(live)+': read again only while it may still come up');
+    l.workspace.dispose();
+  }
+  // With no team in the count the step says only that the team was started.
+  const {l}=await claudePage(t,settledAnswer('down',0),{mode:'workspace'});
+  assert.notEqual(partRows(partsOf(l.host))[2][1],'running');
+  assert.equal(visibleLeaves(teamStep(l))[0],'Your team was started.');
+  assert.ok(!visibleLeaves(partsOf(l.host)).some(text=>/running/i.test(text)));
+});
+test('team start status: a started team whose bots are not seen up yet is followed until they are, with no reload',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  holder.answer=settledAnswer('sampling');
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up'],'not Running before its bots are seen');
+  assert.equal(visibleLeaves(partsOf(l.host)).includes(STARTING),false,'the starting line is gone');
+  assert.equal(followTimers(l).length,1,'read again');
+  holder.answer=runningAnswer();
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+  assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
+});
+test('team start status: a started team whose bots stay down is read again SETTLE_READS times, then only on a focus or a new connection',async t=>{
+  const {l}=await claudePage(t,settledAnswer('down'),{mode:'workspace'});
+  const reads=stateCalls(l.h).length;
+  for(let i=0;i<SETTLE_READS;i++){assert.equal(followTimers(l).length,1,String(i));l.h.timer(FOLLOW_MS);await flush();}
+  assert.equal(stateCalls(l.h).length,reads+SETTLE_READS);
+  assert.equal(followTimers(l).length,0,'the follow-up reads end');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up']);
+});
+// The computer restarts its view service: a read and the status check it asks for get no answer.
+function restart(l){
+  const a=landingRefs[0].endpoint_origin,down=()=>Promise.reject(new Error('restarting'));
+  const urls=[a+'/api/owner/connected/status',a+'/api/owner/connected/read/overview',a+'/api/owner/connected/setup/state'];
+  const kept=new Map(urls.filter(url=>l.h.overrides.has(url)).map(url=>[url,l.h.overrides.get(url)]));
+  for(const url of urls)l.h.overrides.set(url,down);
+  return {up(){for(const url of urls)if(kept.has(url))l.h.overrides.set(url,kept.get(url));else l.h.overrides.delete(url);},
+    statuses:()=>l.h.calls.filter(c=>c.url===urls[0]).length};
+}
+const lapse=async l=>{await l.workspace.jget('/api/overview');await flush();};
+const {RIDE_CHECKS}=await import(workspaceURL);
+test('team start ride-through: the computer restarting its services during a team start is ridden through: the view keeps saying the team is starting and reconnects with no press',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l),connects=l.h.calls.filter(c=>c.url.endsWith('/challenge')).length,before=r.statuses(),asked=l.attention.length;
+  await lapse(l);
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable','its reads could not be confirmed');
+  assert.equal(r.statuses(),before+1);
+  assert.equal(partsOf(l.host).hidden,false,'the parts stay');
+  assert.equal(visibleLeaves(teamStep(l))[0],STARTING,'and keep saying the team is starting');
+  assert.equal(l.shownText().includes(UNCONFIRMED),false,'no Check connection to press');
+  assert.match(l.cards()[0].children[0].textContent,/ · Reconnecting…$/,'its card says it is reconnecting');
+  assert.equal(l.cards()[0].children[1].children[0].disabled,true,'and its button waits while the ride tries');
+  assert.equal(l.attention.length,asked,'and asks for no attention meanwhile');
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  assert.equal(r.statuses(),before+2,'one quiet status check');
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.equal(visibleLeaves(teamStep(l))[0],STARTING,'still restarting: still starting');
+  r.up();holder.answer=runningAnswer();
+  const reads=stateCalls(l.h).length;
+  l.h.timer(RIDE_CHECKS[1]);await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','back, with no press');
+  assert.equal(l.h.calls.filter(c=>c.url.endsWith('/challenge')).length,connects,'the same session: no new sign-in');
+  assert.equal(stateCalls(l.h).length,reads+1,'the parts are read again once it is back');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+  assert.equal(l.h.timers.some(x=>x.active&&RIDE_CHECKS.includes(x.ms)),false,'nothing more is checked');
+});
+test('team start ride-through: a connection still unconfirmed after the quiet checks offers Check connection, as before',async t=>{
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l),before=r.statuses(),asked=l.attention.length;
+  await lapse(l);
+  for(const ms of RIDE_CHECKS){l.h.timer(ms);await flush();}
+  assert.equal(r.statuses(),before+1+RIDE_CHECKS.length,'a few quiet checks, then no more');
+  assert.equal(l.h.timers.some(x=>x.active&&RIDE_CHECKS.includes(x.ms)),false);
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.ok(l.shownText().includes(UNCONFIRMED),l.shownText().join(' | '));
+  assert.doesNotMatch(l.cards()[0].children[0].textContent,/Reconnecting…/);
+  assert.deepEqual(l.attention.slice(asked).map(event=>event.state),['unavailable'],'then it asks for attention, once');
+  assert.equal(partsOf(l.host).hidden,true);
+});
+test('team start ride-through: the quiet checks last at least 40 s in all, so a restart of about 30 s is ridden through with no press',async t=>{
+  assert.ok(RIDE_CHECKS.reduce((a,b)=>a+b,0)>=40000,'the checks cover at least 40 s');
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l);
+  await lapse(l);
+  let elapsed=0,back=false;
+  for(const ms of RIDE_CHECKS){
+    elapsed+=ms;
+    // Down for the first 30 s, then the services are back.
+    if(elapsed>=30000&&!back){r.up();holder.answer=runningAnswer();back=true;}
+    l.h.timer(ms);await flush();
+    if(l.workspace.snapshot().computers[0].state==='ready')break;
+    assert.equal(visibleLeaves(teamStep(l))[0],STARTING,`still starting after ${elapsed} ms`);
+    assert.equal(l.shownText().includes(UNCONFIRMED),false,`no Check connection after ${elapsed} ms`);
+  }
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','back within the checks, with no press');
+  assert.ok(elapsed-30000<=12000,`seen within 12 s of its end (${elapsed} ms)`);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+});
+test('team start ride-through: a check the person asked for that gets no answer is not followed by quiet checks',async t=>{
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l);
+  await l.workspace.act(0,'check');await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.equal(l.h.timers.some(x=>x.active&&RIDE_CHECKS.includes(x.ms)),false,'its answer is the one shown');
+  assert.ok(l.shownText().includes(UNCONFIRMED));
+  r.up();
+});
+test('team start ride-through: once the page started the team, a parts read lost to the restart still says the team is starting, never Start team again',async t=>{
+  const {l,holder}=await claudePage(t,linkedStart(),{mode:'workspace'});
+  typeGoal(l,'Improve checkout tests');stepButton(l,'Start team').click();await flush();
+  l.h.overrides.set(setupURL+'state',()=>Promise.reject(new Error('restarting')));
+  deliver(l,runEnded({run:'team',outcome:'approved'}));await flush();
+  assert.equal(visibleLeaves(teamStep(l))[0],STARTING);
+  assert.equal(visible(goalField(l)),false,'no second Start team');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','launching','Bots','Starting']);
+  l.h.overrides.set(setupURL+'state',()=>reply(200,holder.answer));holder.answer=runningAnswer();
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],'followed to running');
+});
+const rideTimers=l=>l.h.timers.filter(x=>x.active&&RIDE_CHECKS.includes(x.ms));
+const statusURL=landingRefs[0].endpoint_origin+'/api/owner/connected/status';
+const cardLine=l=>l.cards()[0].children[0].textContent;
+test('team start ride-through: a ride never checks while the view is hidden; seen again, it checks at once and rides on',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l),before=r.statuses();
+  await lapse(l);
+  l.h.ui.document.visibilityState='hidden';l.h.ui.listeners.get('visibilitychange')();await flush();
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  assert.equal(r.statuses(),before+1,'nothing checked while hidden');
+  assert.deepEqual(rideTimers(l),[],'and nothing more is due until it is seen');
+  r.up();holder.answer=runningAnswer();
+  l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','checked once seen again, with no press');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+  assert.deepEqual(rideTimers(l),[]);
+});
+test('team start ride-through: a ride ends at once when the computer answers for another host or release, with its own notice',async t=>{
+  // Another host: the read client ends the session itself. Another release: the owner transport refuses the profile.
+  for(const [profile,notice] of [[{version:1,profile:'direct-owner-read-v1',host_uid:'host_'+'b'.repeat(32)},/bound identity could not be verified/],
+    [{version:2,profile:'direct-owner-read-v1',host_uid:'host_'+'a'.repeat(32)},/compatibility could not be verified/]]){
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    const r=restart(l),doc=l.h.doc;
+    await lapse(l);
+    assert.equal(rideTimers(l).length,1,'riding');
+    l.h.overrides.set(statusURL,()=>reply(200,{version:1,state:'ready',expires_in:900,read_profile:profile,
+      session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,
+        operational_origin:doc.operational_origin,binding_revision:1,binding_generation:id(6)}}));
+    const before=r.statuses();
+    l.h.timer(RIDE_CHECKS[0]);await flush();
+    assert.equal(r.statuses(),before+1);
+    assert.deepEqual(rideTimers(l),[],'no more quiet checks');
+    assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+    assert.match(l.workspace.snapshot().computers[0].remediation??'',notice);
+    assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+    assert.equal(partsOf(l.host).hidden,true);
+    l.workspace.dispose();
+  }
+});
+test('team start ride-through: a refusal mid-ride ends it and says so',async t=>{
+  for(const status of [401,403]){
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    restart(l);
+    await lapse(l);
+    l.h.overrides.set(statusURL,()=>reply(status,{state:'denied'}));
+    l.h.timer(RIDE_CHECKS[0]);await flush();
+    assert.deepEqual(rideTimers(l),[],String(status));
+    assert.doesNotMatch(cardLine(l),/Reconnecting…/,String(status));
+    assert.match(cardLine(l),/Access denied/,String(status));
+    l.workspace.dispose();
+  }
+});
+test('team start ride-through: a ride leaves no timer when the view is disposed or disconnected mid-ride',async t=>{
+  {
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    restart(l);await lapse(l);
+    assert.equal(rideTimers(l).length,1);
+    l.workspace.dispose();
+    assert.deepEqual(rideTimers(l),[],'disposed');
+  }
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  restart(l);await lapse(l);
+  assert.equal(rideTimers(l).length,1);
+  await l.workspace.act(0,'logout');await flush();
+  assert.notEqual(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.deepEqual(rideTimers(l),[],'disconnected');
+  assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+});
+
+// The first connect. Back from a team start, the person reloads the workspace page within seconds, so the page's
+// Connect on open lands inside the computer's restart: Tailscale reaches it, but its challenge gets no answer.
+const challenges=l=>l.h.calls.filter(c=>c.url===landingChallenge).length;
+const CONNECTING='Connecting to a.example.test…';
+const NOT_REACHED='Couldn’t confirm a connection to this computer. Make sure it’s online, then choose Connect again.';
+const lostAnswer=()=>Promise.reject(new Error('restarting'));
+async function openedDuringRestart(t,down=lostAnswer){
+  const {l}=await claudePage(t,runningAnswer(),{mode:'workspace',before:h=>h.overrides.set(landingChallenge,down)});
+  return {l,up:()=>l.h.overrides.delete(landingChallenge)};
+}
+// No answer the relay can give for a computer restarting: a lost answer, a gateway error, or none before the timeout.
+const restartAnswers={lost:lostAnswer,gateway:()=>reply(502,{}),
+  'timed out':init=>new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}))};
+// A challenge left without an answer fails once its request times out.
+const timeOut=async(l,kind)=>{if(kind==='timed out'){l.h.timer(15000);await flush();}};
+const shown=(l,text)=>l.shownText().includes(text);
+test('first connect ride: the workspace page opened while its computer restarts says it is connecting, tries again quietly and opens with no press',async t=>{
+  for(const [kind,down] of Object.entries(restartAnswers)){
+    const {l,up}=await openedDuringRestart(t,down);
+    await timeOut(l,kind);
+    assert.equal(challenges(l),1,kind);
+    assert.equal(l.workspace.snapshot().computers[0].state,'unavailable',kind);
+    assert.ok(shown(l,CONNECTING),kind+': '+l.shownText().join(' | '));
+    assert.equal(shown(l,NOT_REACHED),false,kind+': not an error while it rides');
+    assert.equal(descendants(l.panel()).find(n=>n.textContent===CONNECTING).dataset.tone,'working',kind+': with its ring');
+    assert.match(cardLine(l),/ · Connecting…$/,kind);
+    const asked=l.attention.length;
+    await focusPage(l);
+    assert.equal(challenges(l),1,kind+': a focus sends no second Connect beside the ride');
+    const rideConnect=buttonOf(l.panel(),'Connect');
+    assert.equal(rideConnect.getAttribute('aria-disabled'),'true',kind+': Connect waits while the ride tries');
+    rideConnect.click();await flush();
+    assert.equal(challenges(l),1,kind+': a press mid-ride sends no second Connect');
+    assert.equal(l.cards()[0].children[1].children[0].disabled,true,kind+': nor does the card\'s own Connect');
+    l.h.timer(RIDE_CHECKS[0]);await flush();await timeOut(l,kind);
+    assert.equal(challenges(l),2,kind+': one quiet try');
+    assert.ok(shown(l,CONNECTING),kind+': still restarting: still connecting');
+    up();
+    l.h.timer(RIDE_CHECKS[1]);await flush();
+    assert.equal(challenges(l),3,kind);
+    assert.equal(l.workspace.snapshot().computers[0].state,'ready',kind+': connected, with no press');
+    assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],kind+': its parts read once it is back');
+    assert.deepEqual(rideTimers(l),[],kind+': nothing more is tried');
+    assert.equal(l.attention.length,asked,kind+': and no attention was asked for meanwhile');
+    l.workspace.dispose();
+  }
+});
+test('first connect ride: a computer that never answers ends honestly, with Connect and its reason, and a Connect the person sends is not ridden',async t=>{
+  const {l}=await openedDuringRestart(t);
+  for(const ms of RIDE_CHECKS){assert.ok(shown(l,CONNECTING));l.h.timer(ms);await flush();}
+  assert.equal(challenges(l),1+RIDE_CHECKS.length,'the Connect on open, then one try per wait');
+  assert.deepEqual(rideTimers(l),[]);
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.ok(shown(l,NOT_REACHED),l.shownText().join(' | '));
+  assert.equal(shown(l,CONNECTING),false);
+  assert.doesNotMatch(cardLine(l),/Connecting…/);
+  assert.equal(l.cards()[0].children[1].children[0].disabled,false,'the ride gave up: the card asks for a press');
+  const connect=buttonOf(l.panel(),'Connect');
+  assert.equal(connect.getAttribute('aria-disabled'),'false');
+  await l.workspace.checkAccount();l.h.timer(30000);await flush();
+  assert.equal(challenges(l),1+RIDE_CHECKS.length,'nothing more is sent by itself');
+  connect.click();await flush();
+  assert.equal(challenges(l),2+RIDE_CHECKS.length,'one press, one Connect');
+  assert.deepEqual(rideTimers(l),[],'its lost answer is the one shown');
+  assert.ok(shown(l,NOT_REACHED));
+});
+const cardButtons=l=>descendants(l.cards()[0]).filter(n=>n.tagName==='BUTTON');
+const cardButton=(l,text)=>cardButtons(l).find(b=>b.textContent===text&&!b.hidden);
+test('ride buttons: Disconnect stays pressable and ends a first-connect ride; Connect waits and is back after give-up',async t=>{
+  {
+    const {l}=await openedDuringRestart(t);
+    assert.ok(shown(l,CONNECTING));
+    const disconnect=cardButton(l,'Disconnect');
+    assert.ok(disconnect,'Disconnect is offered during the ride: '+cardButtons(l).map(b=>b.textContent+(b.hidden?'(hidden)':'')).join(','));
+    assert.equal(disconnect.disabled,false);
+    assert.equal(cardButton(l,'Connect')?.disabled??true,true,'Connect waits');
+    disconnect.click();await flush();
+    assert.deepEqual(rideTimers(l),[],'the press ended the ride');
+    assert.equal(shown(l,CONNECTING),false);
+    assert.doesNotMatch(cardLine(l),/Connecting…/);
+    l.workspace.dispose();
+  }
+  const {l}=await openedDuringRestart(t);
+  for(const ms of RIDE_CHECKS){l.h.timer(ms);await flush();}
+  assert.equal(cardButton(l,'Connect').disabled,false,'enabled again after give-up');
+  l.workspace.dispose();
+});
+test('ride buttons: Disconnect stays pressable and ends a reconnect ride; Check connection waits and is back after give-up',async t=>{
+  {
+    const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+    restart(l);await lapse(l);
+    assert.equal(rideTimers(l).length,1);
+    const check=cardButton(l,'Check connection'),disconnect=cardButton(l,'Disconnect');
+    assert.equal(check.disabled,true,'Check connection waits');
+    assert.ok(disconnect,'Disconnect is offered: '+cardButtons(l).map(b=>b.textContent+(b.hidden?'(hidden)':'')).join(','));
+    assert.equal(disconnect.disabled,false);
+    disconnect.click();await flush();
+    assert.deepEqual(rideTimers(l),[],'the press ended the ride');
+    assert.doesNotMatch(cardLine(l),/Reconnecting…/);
+    l.workspace.dispose();
+  }
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  restart(l);await lapse(l);
+  for(const ms of RIDE_CHECKS){l.h.timer(ms);await flush();}
+  assert.equal(cardButton(l,'Check connection').disabled,false,'enabled again after give-up');
+  l.workspace.dispose();
+});
+test('ride buttons: a throw inside a try counts as a failed try; the ride goes on and ends after the last, so Connect never stays disabled',async t=>{
+  const {l}=await openedDuringRestart(t);
+  const doc=l.h.ui.document;let throws=0;
+  Object.defineProperty(doc,'visibilityState',{configurable:true,get(){throws++;throw new Error('boom');}});
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  Object.defineProperty(doc,'visibilityState',{configurable:true,value:'visible',writable:true});
+  assert.ok(throws>0);
+  assert.equal(rideTimers(l).length,1,'the next try is scheduled');
+  for(const ms of RIDE_CHECKS.slice(1)){l.h.timer(ms);await flush();}
+  assert.deepEqual(rideTimers(l),[],'and the ride ends after the last try');
+  assert.equal(cardButton(l,'Connect').disabled,false);
+  l.workspace.dispose();
+});
+test('first connect ride: the setup frame keeps its explicit Connect with the reason at once',async t=>{
+  const l=landing(t);offlineAtOpen(l);await l.workspace.checkAccount();await flush();
+  assert.deepEqual(rideTimers(l),[],'a computer being set up may simply not be ready');
+  assert.equal(stepNode(l.panel(),'connect','setup-hint').textContent,'Could not connect to this computer. Make sure it is on and online, then choose Connect again.');
+});
+test('first connect ride: an answer no try can change is never ridden: a refusal (401, 403) says Access denied at once, as does another release',async t=>{
+  for(const status of [401,403]){
+    const {l}=await openedDuringRestart(t,()=>reply(status,{state:'denied'}));
+    assert.deepEqual(rideTimers(l),[],String(status));
+    assert.equal(challenges(l),1,String(status));
+    assert.match(cardLine(l),/Access denied/,String(status));
+    assert.equal(shown(l,CONNECTING),false,String(status));
+    l.workspace.dispose();
+  }
+  // Mid-ride: the computer answers again, with a refusal or for a release this page cannot verify.
+  const otherRelease=({h:{doc}})=>()=>reply(200,{version:1,state:'ready',expires_in:900,token:'A'.repeat(43),
+    read_profile:{version:2,profile:'direct-owner-read-v1',host_uid:'host_'+'a'.repeat(32)},
+    session_context:{issuer:doc.shell_origin,subject:doc.user_id,workspace_id:doc.workspace_id,
+      operational_origin:doc.operational_origin,binding_revision:1,binding_generation:id(6)}});
+  for(const [name,answer,line,notice] of [['refusal',l=>l.h.overrides.set(landingChallenge,()=>reply(403,{state:'denied'})),/Access denied/],
+    ['release',l=>{l.h.overrides.delete(landingChallenge);l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/issue',otherRelease(l));},
+      /Connection unavailable/,/compatibility could not be verified/]]){
+    const {l}=await openedDuringRestart(t);
+    assert.equal(rideTimers(l).length,1,name+': riding');
+    answer(l);
+    l.h.timer(RIDE_CHECKS[0]);await flush();
+    assert.equal(challenges(l),2,name);
+    assert.deepEqual(rideTimers(l),[],name+': no more tries');
+    assert.match(cardLine(l),line,name);
+    if(notice)assert.match(l.workspace.snapshot().computers[0].remediation??'',notice,name);
+    assert.equal(shown(l,CONNECTING),false,name);
+    l.workspace.dispose();
+  }
+});
+test('first connect ride: no try while the view is hidden; seen again, it tries once at once and rides on',async t=>{
+  const {l,up}=await openedDuringRestart(t);
+  l.h.ui.document.visibilityState='hidden';l.h.ui.listeners.get('visibilitychange')();await flush();
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  assert.equal(challenges(l),1,'nothing sent while hidden');
+  assert.deepEqual(rideTimers(l),[],'and nothing more is due until it is seen');
+  l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
+  assert.equal(challenges(l),2,'one try once seen again, and only one');
+  assert.deepEqual(rideTimers(l).map(x=>x.ms),[RIDE_CHECKS[1]],'still down: it rides on');
+  assert.ok(shown(l,CONNECTING));
+  up();
+  l.h.timer(RIDE_CHECKS[1]);await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  assert.deepEqual(rideTimers(l),[]);
+});
+test('first connect ride: dispose or Disconnect mid-ride leaves no timer and sends nothing more',async t=>{
+  {
+    const {l}=await openedDuringRestart(t);
+    assert.equal(rideTimers(l).length,1);
+    l.workspace.dispose();
+    assert.deepEqual(rideTimers(l),[],'disposed');
+  }
+  const {l}=await openedDuringRestart(t);
+  assert.equal(rideTimers(l).length,1);
+  await l.workspace.act(0,'logout');await flush();
+  assert.deepEqual(rideTimers(l),[],'disconnected');
+  assert.doesNotMatch(cardLine(l),/Connecting…/);
+  assert.equal(shown(l,CONNECTING),false);
+  await focusPage(l);
+  assert.equal(challenges(l),1,'after Disconnect nothing connects by itself');
 });

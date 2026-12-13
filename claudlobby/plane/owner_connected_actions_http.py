@@ -5,7 +5,7 @@ import time
 from starlette.responses import JSONResponse, Response
 
 from ..mission_edit import MissionError, MissionReceiptMissing
-from .owner_mission import FIELDS as MISSION_ACTIONS
+from .mission_request import FIELDS as MISSION_ACTIONS
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
 from .owner_action_authorization import ConnectedActionAuthorization

@@ -30,7 +30,8 @@ def test_mission_grant_leaves_an_interrupted_team_start_intact(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("carrier", ["cli", "owner", "connected"])
-def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsys, carrier):
+@pytest.mark.parametrize("target", [None, "bot:sample-manager", "bot:sample-worker", "team"])
+def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsys, carrier, target):
     from claudlobby import resources
     from claudlobby.__main__ import main
     from claudlobby.git_update import read_update
@@ -39,15 +40,28 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
     host = Case(tmp_path, monkeypatch)
     package = host.package(host.target)
     paths = _fleet(host.root, host.root / "local/sample", "sample", package)
-    original = paths.fleet_yaml.read_bytes().replace(b"sample-worker:", b"engineer:\n      mission: Check samples")
+    original = paths.fleet_yaml.read_bytes()
+    worker = "sample-worker" if target else "engineer"
+    original = original.replace(b"sample-worker:", worker.encode() + b":")
+    names = {"sample-manager", worker}
+    if target == "team":
+        original = original.replace(b"fleet:\n", b"fleet:\n  mission: Check samples\n")
+        affected = names
+    else:
+        name = target[4:] if target else worker
+        member = b"    " + name.encode() + b":"
+        original = original.replace(member, member + b"\n      mission: Check samples")
+        affected = {name}
     paths.fleet_yaml.write_bytes(original)
     host.scope["manifests"] = [str(paths.fleet_yaml)]
     for key, val in scratch_plane_env(host.root).items():
         monkeypatch.setenv(key, str(val))
     host.start()
     first = read_update(host.installation)
-    instructions = paths.bot_runtime("engineer") / "CLAUDE.md"
-    before = instructions.read_bytes()
+    def instructions():
+        return {name: (paths.bot_runtime(name) / "CLAUDE.md").read_bytes() for name in names}
+
+    before = instructions()
     mission = "Review the sample results"
     get_resources = resources.get_resources
     monkeypatch.setattr(resources, "get_resources", lambda **kw: get_resources(**kw) if kw else package)
@@ -60,12 +74,18 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         assert (rc == 0) == result["ok"] == success, result
         return result["data"] if success else result["error"]
 
-    def action(op, fields=None, *, success=True):
+    def action(op, fields=None, *, success=True, selected=target):
+        if op == "status":
+            selected = None
         if carrier == "cli":
             flags = [part for key, value in (fields or {}).items()
                      for part in ("--" + key.replace("_", "-"), value)]
+            if selected:
+                flags += ["--team"] if selected == "team" else ["--bot", selected[4:]]
             return cli(op, *flags, success=success)
         body = {"room": "sample", **(fields or {})}
+        if selected:
+            body["target"] = selected
         route = "mission-" + op
         if carrier == "connected":
             response = post(gateway, route, body)
@@ -93,17 +113,28 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         grant = allow(gateway, "mission")
 
     assert action("read")["mission"] == "Check samples"
+    if target:
+        if carrier != "cli":
+            action("read", selected=None, success=False)
+        choices = action("read", selected=None if carrier == "cli" else "team")
+        assert choices["target"] == "team"
+        assert set(choices["targets"]) == {"team", "bot:sample-manager", "bot:sample-worker"}
+    action("read", success=False, selected="bot:missing")
     preview = action("preview", {"mission": mission})
     assert preview["old"] == "Check samples" and preview["new"] == mission
-    assert set(preview["restart_bots"]) == {"sample/engineer", "sample/sample-manager"}
+    assert set(preview["restart_bots"]) == {"sample/" + name for name in names}
+    assert set(preview["instruction_restart"]) == {"sample/" + name for name in affected}
     assert read_update(host.installation) == first
-    assert paths.fleet_yaml.read_bytes() == original and instructions.read_bytes() == before
+    assert paths.fleet_yaml.read_bytes() == original and instructions() == before
     paths.fleet_yaml.write_bytes(original + b"# a later edit\n")
     fields = {"mission": mission, "request_id": preview["request_id"], "review": preview["review"]}
     assert "edits" in action("recompose", fields, success=False)["message"]
     assert paths.fleet_yaml.read_bytes() == original + b"# a later edit\n"
     assert read_update(host.installation) == first
     paths.fleet_yaml.write_bytes(original)
+    other = "bot:sample-manager" if target == "team" else "team"
+    assert "changed" in action("recompose", fields, success=False, selected=other)["message"]
+    assert read_update(host.installation) == first
     if carrier != "cli":
         host.access.revoke_mission(expected_owner=gateway.owner, fleet_uid=ctx.fleet_uid, expected_grant=grant)
         assert action("recompose", fields, success=False)["state"] == "denied"
@@ -112,10 +143,22 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
         assert read_update(host.installation) == first and paths.fleet_yaml.read_bytes() == original
         fresh = action("preview", {"mission": mission})
         fields.update(request_id=fresh["request_id"], review=fresh["review"])
+    if carrier == "cli" and target == "bot:sample-manager":
+        # A mission grant must never sweep up a local change on a different member.
+        unselected = paths.bot_runtime(worker) / "CLAUDE.md"
+        local = before[worker] + b"\nLocal draft\n"
+        unselected.write_bytes(local)
+        dispatches = list(host.dispatches)
+        assert "local changes" in action("recompose", fields, success=False)["message"]
+        assert host.dispatches == dispatches and paths.fleet_yaml.read_bytes() == original
+        assert unselected.read_bytes() == local
+        unselected.write_bytes(before[worker])
+        fresh = action("preview", {"mission": mission})
+        fields.update(request_id=fresh["request_id"], review=fresh["review"])
     request = fields["request_id"]
     result = action("recompose", fields)
     assert result["request_id"] == request and result["phase"] == "quiesce"
-    assert paths.fleet_yaml.read_bytes() == original and instructions.read_bytes() == before
+    assert paths.fleet_yaml.read_bytes() == original and instructions() == before
     if carrier == "owner":
         session = host.access.open_session(OWNER)
     host.run_job()
@@ -123,7 +166,12 @@ def test_review_apply_and_reopen(tmp_path, monkeypatch, scratch_plane_env, capsy
     assert completed["config_committed"] and not completed["failed_stage"] and not completed["health_errors"]
     assert action("status", {"request_id": request})["phase"] == "done"
     assert action("read")["mission"] == mission
-    assert mission.encode() in instructions.read_bytes()
+    after = instructions()
+    for name in affected:
+        assert mission.encode() in after[name]
+    assert {name for name in names if before[name] != after[name]} == affected
+    assert completed.get("target") == target
+    assert "another preview" in action("recompose", fields, success=False, selected=other)["message"]
     assert paths.fleet_yaml.read_bytes() == original.replace(b"Check samples", b'"Review the sample results"')
     assert read_current_config(host.root, installation=host.installation)["fleets"]["sample"]["fleet"].encode() == paths.fleet_yaml.read_bytes()
     assert action("recompose", fields)["phase"] == "done"

@@ -80,8 +80,10 @@ describes the account and document handoff side.
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
-asked one thing more on a started computer: a link approval for Claude sign-ins
-([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)).
+asked two things more on a started computer, one per run: a link approval for
+Claude sign-ins
+([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)),
+or a team start ([below](#a-team-start)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
 and on the start; without it both are exactly as before, and the run can ask no
 Claude card. The key is only ever `true`, and only the computer run takes it;
@@ -138,12 +140,30 @@ Core adds the first team to a started computer
 ([first-team setup](../first-team-setup.md#a-first-team-on-a-started-computer)).
 The team, the goal as its file carries it, the project folder and the card all
 come from core's plan. The website never composes a team or rewrites a goal: it
-shows the card core returns, and the start names that plan, its fingerprint, the
-same goal and the sender's name. Nothing on the website reaches the team start
-yet; the run that carries it follows. Until then the parts read's `team.start`
-and `revision` let a page say where a start stands
+shows the card core returns, and answers it. The parts read's `team.start` and
+`revision` let a page say where a start stands
 ([owner-connected-read](owner-connected-read.md)), and today's guide answers
 `use_team_run` on a started computer.
+
+The computer run asks for it only with its team intent
+([the contract](../first-team-setup.md#the-computer-runs-team-intent)):
+`start_team: true` on the prelude's first line, and on the start an object,
+`{"goal": "<text>"}` to start a team or `{}` to send the goal of one whose finish
+never sent it. It never comes with `link_claude`. The goal is 1 to 2000 code
+points, well formed and with no NUL, so this one start may be up to 32,768
+bytes, and the relay's input limit must admit it; every other input frame stays
+at 16,384. The prelude's `start_team: true` is advisory: core acts on the
+start's intent alone, so a rule that a connection may not start teams belongs to
+the relay. A team run sends only the hello,
+one card (`start_team` with a goal, `finish_team` without), the result
+`team_starting` or `team_running` (`state` and the start's `request_id`, a
+lowercase UUID) and error frames with `code`, `state` and `retry`. Both cards
+take the marked answer, which carries `actor_alias`; the finish's must be the
+name its card shows. Its longest card line, a 2000-code-point astral goal with
+the whole card, is about 28,000 bytes, inside the 32 KiB output line. Core names
+every refusal; the order and the words are in the contract. `team_start_failed`
+means a start that stopped or failed and needs help the website cannot give
+yet.
 
 ### The Claude part and the two run messages
 

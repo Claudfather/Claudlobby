@@ -7,6 +7,7 @@ import pytest
 
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands.operator_context import require_operator_context
+from tests.settle_clock import settle_clock
 
 
 def test_current_bot_ancestry_refuses_even_without_bot_environment(monkeypatch, tmp_path):
@@ -157,47 +158,65 @@ def _gate_stand_ins(monkeypatch, tmp_path, answers):
     return reads
 
 
-def _clock(monkeypatch):
-    """A clock that moves only when the gate waits; returns the waits."""
-    from claudlobby.commands import operator_context
-    now, waits = [0.0], []
-    monkeypatch.setattr(operator_context, "_clock", lambda: now[0])
-
-    def sleep(seconds):
-        waits.append(seconds)
-        now[0] += seconds
-    monkeypatch.setattr(operator_context, "_sleep", sleep)
-    return waits
+_clock = settle_clock
 
 
-def test_settled_gate_reads_again_while_only_the_catalog_changes(monkeypatch, tmp_path):
-    """The Launch's units still loading change the catalog under the read; a later read passes."""
-    from claudlobby.commands.operator_context import require_settled_operator_context
+@pytest.mark.parametrize("other", [None, "foreign definition", "fake.plist: loaded ownership remained unobservable"])
+def test_recorder_retry_uses_all_issues_before_display_truncation(monkeypatch, tmp_path, other):
+    from claudlobby.commands.operator_context import require_operator_context
+    from claudlobby.supervision_inventory import EnrollmentInventory, InventoryError, _UnobservableJob
+    from claudlobby.canary import _Refusal
+
+    issues = tuple(_UnobservableJob(f"transient.{n}.plist: loaded ownership remained unobservable")
+                   for n in range(15))
+    if other:
+        issues += (other,)
+    with pytest.raises(InventoryError) as failure:
+        EnrollmentInventory(tmp_path, "Darwin", "catalog", (), (), (), issues).require_complete()
+    _gate_stand_ins(monkeypatch, tmp_path, [failure.value])
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path)
+    result = refused.value
+    assert len(result.data["cause"]) == 500 and result.data["cause"].endswith("...")
+    refusal = _Refusal("host supervision", {
+        "ok": False, "command": "host.supervision.stop", "data": result.data,
+        "error": {"code": result.error.code, "message": result.error.message}})
+    assert refusal.transient_recorder_inventory() is (other is None)
+
+
+def test_the_gate_reads_again_while_only_the_catalog_changes(monkeypatch, tmp_path):
+    """Units still loading after a Launch or a services restart change the catalog under the read; a later
+    read passes. Every caller of the gate reads it so: the update's authorize, a team start, Link Claude, the
+    computer run's admission and the setup finish."""
+    from claudlobby.commands.operator_context import require_operator_context
     from claudlobby.supervision_inventory import CatalogChanged
     changed = CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed during inventory")
     reads = _gate_stand_ins(monkeypatch, tmp_path, [changed, changed, None])
     waits = _clock(monkeypatch)
-    require_settled_operator_context(tmp_path, settle_s=120)
+    require_operator_context(tmp_path)
     assert len(reads) == 3 and waits == [1.0, 2.0]
 
 
-def test_settled_gate_gives_up_with_the_same_refusal_when_the_catalog_never_holds_still(monkeypatch, tmp_path):
-    from claudlobby.commands.operator_context import require_settled_operator_context
-    from claudlobby.supervision_inventory import CatalogChanged
-    reads = _gate_stand_ins(monkeypatch, tmp_path, [CatalogChanged(
-        "incomplete enrollment inventory: installed/loaded catalog changed during inventory")])
+def test_the_gate_gives_up_with_the_same_refusal_when_the_catalog_never_holds_still(monkeypatch, tmp_path):
+    """The last refusal stands, naming the units its last read saw appear or go."""
+    from claudlobby.commands.operator_context import require_operator_context
+    from claudlobby.supervision_inventory import SETTLE_S, CatalogChanged
+    moved = "installed/loaded catalog changed during inventory: appeared loaded worker-run.service"
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [CatalogChanged(moved)])
     waits = _clock(monkeypatch)
-    with pytest.raises(CommandFailure, match="operator ancestry could not be verified: incomplete enrollment "
-                                             "inventory: installed/loaded catalog changed during inventory"):
-        require_settled_operator_context(tmp_path, settle_s=120)
-    assert sum(waits) == 120 and waits[:5] == [1.0, 2.0, 4.0, 8.0, 15.0] and max(waits) == 15.0
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path)
+    assert refused.value.error.message == "operator ancestry could not be verified: " + moved
+    assert refused.value.data == {"cause": moved}
+    assert SETTLE_S == 120 and sum(waits) == SETTLE_S
+    assert waits[:5] == [1.0, 2.0, 4.0, 8.0, 15.0] and max(waits) == 15.0
     assert len(reads) == len(waits) + 1
 
 
 @pytest.mark.parametrize("refusal", ["other_issue", "bot_ancestry"])
-def test_settled_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp_path, refusal):
+def test_the_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp_path, refusal):
     """A real refusal stays a refusal: a read whose catalog held still is not read again."""
-    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby.commands.operator_context import require_operator_context
     from claudlobby import supervision_inventory
     answers = [supervision_inventory.InventoryError(
         "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs")
@@ -210,20 +229,20 @@ def test_settled_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp
         monkeypatch.setattr(supervision_inventory, "Adapter", Inside)
     waits = _clock(monkeypatch)
     with pytest.raises(CommandFailure):
-        require_settled_operator_context(tmp_path, settle_s=120)
+        require_operator_context(tmp_path)
     assert len(reads) == 1 and waits == []
 
 
 def test_a_catalog_change_beside_a_unit_issue_is_read_again_until_a_clean_read(monkeypatch, tmp_path):
     """A unit seen half loaded in the read whose catalog moved is the same movement: read again;
     the next read, complete, passes."""
-    from claudlobby.commands.operator_context import require_settled_operator_context
+    from claudlobby.commands.operator_context import require_operator_context
     from claudlobby.supervision_inventory import CatalogChanged
     mixed = CatalogChanged("incomplete enrollment inventory: worker.timer: timer activates a different service; "
                            "installed/loaded catalog changed during inventory")
     reads = _gate_stand_ins(monkeypatch, tmp_path, [mixed, None])
     waits = _clock(monkeypatch)
-    require_settled_operator_context(tmp_path, settle_s=120)
+    require_operator_context(tmp_path)
     assert len(reads) == 2 and waits == [1.0]
 
 
@@ -244,3 +263,61 @@ def test_any_catalog_change_in_the_read_reads_as_catalog_changed(tmp_path):
         still.require_complete()
     assert not isinstance(raised.value, CatalogChanged)
     assert alone.payload()["issues"] == ["installed/loaded catalog changed during inventory"]
+
+
+def test_a_caller_s_settle_budget_bounds_the_gate(monkeypatch, tmp_path):
+    """A caller whose page gives up sooner passes a shorter budget: the gate gives up within it, and its last
+    refusal still names the units that moved."""
+    from claudlobby.commands.operator_context import require_operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    moved = "installed/loaded catalog changed during inventory: went loaded worker-run.service"
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [CatalogChanged(moved)])
+    waits = _clock(monkeypatch)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert refused.value.data == {"cause": moved}
+    assert waits == [1.0, 2.0, 2.0] and len(reads) == 4
+
+
+def test_a_settled_read_finds_a_moved_catalog_at_any_depth_but_only_in_a_refusal(monkeypatch):
+    """A refusal raised from a refusal raised from ``CatalogChanged`` is still the catalog moving; an error that
+    is not a refusal is never read again, whatever it was raised from."""
+    from claudlobby.supervision_inventory import CatalogChanged, InventoryError, read_settled
+    waits = _clock(monkeypatch)
+
+    def deep():
+        try:
+            try:
+                raise CatalogChanged("installed/loaded catalog changed during inventory")
+            except CatalogChanged as moved:
+                raise InventoryError("incomplete enrollment inventory") from moved
+        except InventoryError as refused:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified") from refused
+    answers = [deep, lambda: "admitted"]
+    assert read_settled(lambda: answers.pop(0)()) == "admitted" and waits == [1.0]
+
+    def broken():
+        raise RuntimeError("not a refusal") from CatalogChanged("installed/loaded catalog changed")
+    with pytest.raises(RuntimeError):
+        read_settled(broken)
+    assert waits == [1.0]
+
+
+def test_a_settled_read_reads_again_while_the_inventory_itself_refuses_with_a_moved_catalog(monkeypatch):
+    """The updater's own inventory (its prepare stage) raises ``CatalogChanged`` bare, not inside the
+    gate's refusal: it is read again the same way, and any other inventory refusal stands at once."""
+    from claudlobby.supervision_inventory import CatalogChanged, InventoryError, read_settled
+    answers = [CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed during inventory"),
+               "inventory"]
+    waits = _clock(monkeypatch)
+
+    def read():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    assert read_settled(read) == "inventory" and waits == [1.0]
+    answers[:] = [InventoryError("incomplete enrollment inventory: worker.service: foreign definition")]
+    with pytest.raises(InventoryError, match="foreign definition"):
+        read_settled(read)
+    assert waits == [1.0]

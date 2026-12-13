@@ -35,8 +35,6 @@ from .config_plan import path_state
 from .config_units import current_git_declarations
 from .loader import parse_frontmatter
 from .operation_context import resolve_operation_scope
-from .plane.emit_api import emit_batch
-from .plane.fleet_events import fleet_event_request
 from .runtime_admission import GitCurrentRuntime, RuntimeIdentity, mutation_admission
 from .compact_request import (CompactRequestError, CompactRequestResult,
                               record_own_compaction)
@@ -954,6 +952,8 @@ class _CurrentBotBinding:
                       "sha256": hashlib.sha256(content).hexdigest()}
         if actual != self.configuration:
             raise BotLifecycleError("generated bot.conf differs from selected frozen configuration")
+        if max_bytes is not None:
+            return content
 
 
 def _current_bot_binding(root, current, destination, bot, adapter=None):
@@ -1289,13 +1289,16 @@ def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,
     data = {"by": by, "reason": reason, "request_id": request_id, "changed": changed}
     if remaining_processes is not None:
         data["remaining_processes"] = remaining_processes
-    raw = fleet_event_request(event, fleet=fleet, subject_kind="actor", subject=f"bot:{fleet}/{bot}",
-                              source="lifecycle", key=request_id, data=data)
     try:
+        from .plane.emit_api import emit_batch
+        from .plane.fleet_events import fleet_event_request
+
+        raw = fleet_event_request(event, fleet=fleet, subject_kind="actor", subject=f"bot:{fleet}/{bot}",
+                                  source="lifecycle", key=request_id, data=data)
         recorded = emit_batch(root, [raw], require_commit=True)[0]
+        return "committed" if recorded.status in {"committed", "duplicate"} else "degraded"
     except Exception:
         return "degraded"
-    return "committed" if recorded.status in {"committed", "duplicate"} else "degraded"
 
 
 def _started(root: Path, fleet: str, bot: str, bot_dir: Path, by: str, request_id: str, *,

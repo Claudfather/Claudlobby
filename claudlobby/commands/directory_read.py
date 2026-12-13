@@ -1,16 +1,18 @@
 """Read the published directory without inspecting authored files."""
 
 from datetime import datetime, timezone
+from time import monotonic
 
 from ..command_result import CommandFailure, CommandOutput
 from ..directory import published_directory
 
 
 def local_data(command, root, fleet, running=False):
+    started = monotonic()
     directory = published_directory(root, fleet)
     if command == "bot.list":
-        from ..directory_observations import observe_bots
-        data = observe_bots(directory)
+        from ..directory_observations import LOCAL_SECONDS, observe_bots
+        data = observe_bots(directory, deadline=started + LOCAL_SECONDS)
         if running:
             data["items"] = [row for row in data["items"] if row["session"] == "ready"]
     else:

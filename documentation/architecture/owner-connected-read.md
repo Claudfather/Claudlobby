@@ -505,7 +505,9 @@ stands ([first-team setup](../first-team-setup.md#a-first-team-on-a-started-comp
 `none`; `planning` while a plan is being made; `planned` while an unexpired plan
 is kept and nothing started; `launching` from dispatch until the team runs and
 its finish settles; `goal_unsent` when the team runs and no finish is running or
-settled; `failed` with `request_id` and core's `line` (an update that stopped, a
+settled (the computer run's team intent with no goal sends it:
+[first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
+`failed` with `request_id` and core's `line` (an update that stopped, a
 start that stopped after it was finalized, or a team file kept aside, whose line
 names where); and `running` once the finish settled, with its `goal`
 (`state` and `reason` only). A start cleared before dispatch reads as nothing
@@ -943,7 +945,7 @@ Launch's services and timers may still be loading then, so the gate's unit
 inventory can find the installed/loaded catalog changed while it read
 (`CatalogChanged`). That read proves nothing either way: only in that case the
 gate is read again, whole, after 1, 2, 4, 8 and then 15 s waits, for at most
-`UNATTENDED_GATE_SETTLE_S` (120 s); the last refusal then stands. Any other
+`SETTLE_S` (120 s); the last refusal then stands. Any other
 refusal stands at once, and so does any inventory refusal in a read whose
 catalog held still. A read whose catalog changed is read again even when it
 also found per-unit issues (they may be the same movement); only a later

@@ -473,6 +473,34 @@ def test_observer_refuses_retrospective_trial_or_changed_session(tmp_path, monke
         assignment.observe(None, tmp_path, sessions, args)
 
 
+def test_prompts_name_each_equipped_probe_and_separate_worker_discovery():
+    import shlex
+    from assignment import delivery_instruction, manager_prompt, worker_body, worker_wire
+    from installed import load_expected
+
+    challenge, assignment, mid = "b" * 32, "asg_" + "a" * 32, "msg_" + "c" * 32
+    worker = worker_body(assignment, challenge)
+    manager = manager_prompt(challenge)
+    delivery = delivery_instruction(assignment, challenge)
+    command = shlex.split(delivery["deliver_command"])
+    assert command[command.index("--text") + 1] == worker
+    assert worker_wire("wi_canary", assignment, mid, challenge).endswith(worker + f"\n⟦plane:{mid}⟧")
+    for prompt in (manager, delivery["delivery_prompt"]):
+        assert len(prompt.splitlines()) == 1
+    profiles = load_expected()["bots"]
+    for role, prompt in (("manager", manager), ("worker", worker)):
+        profile = profiles[role]
+        # Marker values must come from the installed snippets, never from the prompt.
+        assert len(profile["snippets"]) == 5
+        assert all(row["marker"] not in prompt for row in profile["snippets"])
+        for server, instance in profile["servers"].items():
+            for operation in instance["operations"]:
+                assert prompt.count(f"mcp__{server}__{operation}") == 1
+        for server in profile["absent"]:
+            assert prompt.count(f"mcp__{server}__") == 1
+            assert f"select:mcp__{server}__observe" in prompt
+
+
 def test_worker_wire_uses_the_receiver_form():
     from assignment import worker_wire
     mid = "msg_" + "a" * 32
@@ -504,6 +532,31 @@ def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
     assert observed["render_fingerprint"] == publication["render_fingerprint"]
     assert len(observed["update_request_sha256"]) == 64 and "original" not in json.dumps(observed)
     assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
+
+
+def test_backend_binds_prior_catalog_to_each_principal(tmp_path):
+    import hashlib
+    from backend import Witness
+    from installed import load_expected
+
+    service = Witness(tmp_path / "observer", "http://127.0.0.1:1/mcp")
+    expected = {row["identity"]: row for bot in load_expected()["bots"].values() for row in bot["servers"].values()}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "observe", "arguments": {"challenge": service.challenge}}}
+
+    def call(principal):
+        return json.loads(service.rpc(request, principal)["result"]["content"][0]["text"])
+
+    for principal in service.principals.values():
+        row = expected.pop(principal[2])
+        assert call(principal).get("catalog_sha256") is None
+        result = service.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, principal)["result"]
+        assert [tool["name"] for tool in result["tools"]] == list(row["operations"])
+        digest = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        assert call(principal)["catalog_sha256"] == digest == row["catalog_sha256"]
+    assert not expected
+    records = [json.loads(line) for line in service.ledger.read_text().splitlines()]
+    assert [bool(row.get("catalog_sha256")) for row in records] == [False, True] * 5
 
 
 def test_backend_principals_are_independent(tmp_path):
@@ -570,6 +623,13 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
         ("Skill", call["input"], out, 4, 5)
     ]
     assert session_binding(bot) == {k: v for k, v in receipt.items() if k not in {"schema", "pending"}}
+    head = message("assistant", [{"type": "thinking"}], "end_turn")
+    head["message"]["id"] = "reply"
+    tail = end | {"message": end["message"] | {"id": "reply"}}
+    write(anchor, issue, result, head, tail, issue, result)
+    split = native_turn(bot, prompt)
+    assert (split.answer, split.answer_at) == ("Done", 4)
+    assert [(c.started, c.finished) for c in split.calls] == [(1, 2)]
     # The hook evidence for routed inputs measures the wire body and the
     # message trailer. The terminal's paste wrapper can bisect either.
     mark = "⟦plane:msg_" + "2" * 32 + "⟧"
@@ -625,6 +685,44 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
         native_turn(bot, prompt)
 
 
+def test_split_terminal_answer_requires_adjacent_same_message_text(tmp_path, monkeypatch):
+    import witness
+
+    trace = tmp_path / "trace"
+    monkeypatch.setattr(witness, "session_binding", lambda _: {"session_id": "s", "transcript": str(trace)})
+    anchor = dict(type="user", sessionId="s", message={"content": "probe"})
+
+    def terminal(block, mid="reply", **fields):
+        return dict(type="assistant", sessionId="s",
+                    message=dict(id=mid, stop_reason="end_turn", content=[block]), **fields)
+
+    def read(*rows):
+        trace.write_text("".join(json.dumps(row) + "\n" for row in (anchor, *rows)))
+        return witness.native_turn(tmp_path, "probe")
+
+    thinking = {"type": "thinking"}
+    text = {"type": "text", "text": "answer"}
+    start, end = terminal(thinking), terminal(text)
+    turn = read(start, end, end)
+    assert (turn.answer, turn.answer_at, turn.calls) == ("answer", 2, [])
+    assert read(end, end).answer_at == 1
+    for change in ({"stop_reason": "max_tokens"}, {"content": [thinking, thinking]}):
+        assert read(start | {"message": start["message"] | change}, end).answer_at is None
+    for mid in (None, "", " "):
+        assert read(terminal(thinking, mid), terminal(text, mid)).answer_at is None
+    for boundary in (anchor | {"message": {"content": "next"}}, dict(type="result", sessionId="s"),
+                     dict(type="system", sessionId="s", subtype="turn_duration"), start | {"sessionId": "other"}):
+        assert read(start, boundary, end).answer_at is None
+    assert read(start | {"isApiErrorMessage": True}, end).answer_at is None
+    mixed = end["message"] | {"content": [text, {"type": "tool_use"}]}
+    for invalid in (terminal(text, "other"), end | {"sessionId": "other"},
+                    terminal({"type": "tool_use", "text": "x"}),
+                    end | {"isApiErrorMessage": True}, end | {"isSidechain": True},
+                    end | {"message": end["message"] | {"stop_reason": None}}, end | {"message": mixed}):
+        turn = read(start, invalid, end)
+        assert (turn.answer, turn.answer_at, turn.calls) == ("", None, [])
+
+
 def native_proof():
     return {"task_id": "wi_test", "assignment_id": "asg_test", "message_id": "incoming",
             "report_message_id": "report", "accept_request": "accept-uuid", "complete_request": "complete-uuid",
@@ -658,6 +756,7 @@ def worker_cli_call(verb, proof, report, pos):
 @pytest.mark.parametrize("defect,reason", [
     ("", None), ("missing-denial", "missing permitted/refused"), ("identity", "native result differs"),
     ("absence", "missing native discovery"), ("shadow", "missing installed skill"), ("backend", "native result differs"),
+    ("missing-catalog", "catalog"), ("changed-catalog", "catalog"),
     ("missing-complete", "missing or repeated native"), ("late-accept", "missing ordered native"),
     ("wrong-request", "wrong native receipt"), ("wrong-task", "wrong native receipt"),
     ("wrong-report", "wrong native report receipt"), ("cli-error", "wrong or unsuccessful"),
@@ -710,7 +809,11 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
         if server["transport"] == "stdio":
             args["resource"] = "canary-resource-kestrel"
         row = dict(bot="worker", identity=server["identity"], transport=server["transport"], operation="observe",
-                   result="returned-" + alias, **args)
+                   result="returned-" + alias, catalog_sha256=server["catalog_sha256"], **args)
+        if defect == "missing-catalog":
+            del row["catalog_sha256"]
+        if defect == "changed-catalog":
+            row["catalog_sha256"] = "a" * 64
         if defect == "identity":
             row["identity"] = "wrong-principal"
         if defect != "backend":

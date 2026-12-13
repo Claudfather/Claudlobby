@@ -526,7 +526,7 @@ def test_caller_cannot_borrow_membership_from_another_publication(staging_case, 
     monkeypatch.setenv("CLAUDLOBBY_ROOT", str(case.root))
     monkeypatch.setenv("FLEET_NAME", "primary")
     monkeypatch.setenv("BOT_ID", "temporary-worker")
-    read = active_config.read_current_config
+    read = active_config.read_current_snapshot
 
     def snapshot():
         return read(case.root, installation=case.package.installation, revision=case.package.source_revision)
@@ -538,6 +538,6 @@ def test_caller_cannot_borrow_membership_from_another_publication(staging_case, 
     changed = snapshot()
     # A second lookup for origin or destination could see a temporary publication.
     publications = iter([initial, changed, changed, initial])
-    monkeypatch.setattr(directory, "read_current_config", lambda *a, **kw: next(publications))
-    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: next(publications))
+    monkeypatch.setattr(directory, "read_current_snapshot", lambda *a, **kw: next(publications))
+    monkeypatch.setattr(active_config, "read_current_snapshot", lambda *a, **kw: next(publications))
     assert "items" not in _call(capsys, case.root, "fleet", "list", expected=4)

@@ -1,0 +1,181 @@
+"""Build a private local Git runtime from the executing package, offline."""
+from __future__ import annotations
+
+from dataclasses import replace
+from importlib.util import find_spec
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import venv
+
+from .installation import Installation, install_launcher, write_installation
+from .resources import get_resources
+
+BOTS = ("manager", "worker")
+FLEET = "canary"
+
+
+def install_fixture(installation: Installation, resources, package: Path, lock: Path):
+    """Create a history-free fixture commit. Never clone a caller's checkout."""
+    source = installation.source
+    source.mkdir(parents=True)
+    for name, path in (("claudlobby", package), ("library", resources.library),
+                       ("templates", resources.templates)):
+        shutil.copytree(path, source / name,
+                        ignore=shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json"))
+    for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
+        shutil.copy2(resources.seeds / name, source / name)
+    if lock.is_file():
+        shutil.copy2(lock, source / "requirements-runtime.lock")
+    subprocess.run(["git", "init", "--quiet", str(source)], check=True)
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(installation.environment)
+    sites, = installation.environment.glob("lib/python*/site-packages")
+    # A failed teardown can outlive the export that created the fixture.
+    # Copy only the installed core dependencies, never a caller's .pth
+    # files, editable checkout, credentials or optional provider plugins.
+    for name in ("yaml", "jinja2", "markupsafe", "pydantic", "pydantic_core",
+                 "annotated_types", "typing_extensions", "typing_inspection"):
+        spec = find_spec(name)
+        if spec is None and name == "typing_inspection":
+            continue  # older supported Pydantic versions do not require it
+        if spec is None or not spec.origin:
+            raise ValueError(f"missing canary dependency: {name}")
+        module = Path(spec.origin)
+        if spec.submodule_search_locations is None:
+            shutil.copy2(module, sites / module.name)
+        else:
+            shutil.copytree(module.parent, sites / name, ignore=shutil.ignore_patterns("__pycache__"))
+    write_installation(installation)
+    # Resolve the new venv's host interpreter even if the caller's venv
+    # used a local copy of Python inside the disposable export.
+    install_launcher(installation, interpreter=(installation.environment / "bin/python").resolve())
+
+
+def commit_fixture(installation):
+    git = ["git", "-C", str(installation.source)]
+    subprocess.run([*git, "add", "--all"], check=True)
+    if subprocess.run([*git, "diff", "--cached", "--quiet"]).returncode:
+        subprocess.run([*git, "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+                        "commit", "--quiet", "-m", "Private harness source"], check=True)
+
+
+def _manifest(base, prefix):
+    return {"fleet": {
+        "name": FLEET, "manager": "manager", "service_prefix": prefix,
+        # Use the shipped event hooks for baseline measurements. All
+        # unrelated system defaults and channels remain off.
+        "system_defaults": {"hooks": True, "timers": True, "observability": False,
+                            "guardrails": False, "protocols": False, "skills": False, "resources": False},
+        "plugins": {"include_defaults": False},
+        "accounts": {name: str(base / "home" / name) for name in BOTS},
+        "defaults": {"channels": [], "mcp": [], "model": "sonnet",
+                     "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
+        "bots": {name: {"account": name, "expertise": [expertise],
+                        "env": {"CLAUDE_BIN": str(base / "claude"),
+                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1"},
+                        **role}
+                 for name, expertise, role in (
+                     ("manager", "orchestration", {"manages": ["worker"]}),
+                     ("worker", "software-engineering", {"reports_to": "manager"}))}
+    }}
+
+
+def _render(paths, prefix, base):
+    from . import composer
+    from .config import load_fleet
+    from .config_plan import ConfigPlanBuilder
+    from .config_units import unit_family
+    from .supervision import build_supervision_spec, render_launchd_plist, render_systemd_unit
+
+    manifest = paths.fleet_yaml
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps(_manifest(base, prefix)))
+    fleet, defaults = load_fleet(manifest)
+    builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={
+        "fleet_manifests": {FLEET: str(manifest)}, "units": []})
+    builder.effects["fleet_sources"] = {FLEET: {
+        kind: {"path": str(path), "sha256": builder.input_content(path)}
+        for kind, path in (("fleet", manifest), ("projects", paths.projects_yaml))}}
+
+    def family(directory, label, *, scope, phase, bot=None):
+        files = {}
+        for suffix in (".plist", ".service"):
+            path = directory / (label + suffix)
+            files[path.name] = (path.read_bytes(), path.stat().st_mode & 0o777)
+            builder.file(path, files[path.name][0], mode=files[path.name][1])
+        builder.effects["units"].extend(unit_family(
+            files, destination=directory, scope=scope, phase=phase,
+            fleet=None if scope == "host" else FLEET, bot=bot))
+
+    for name in BOTS:
+        bot = fleet.bots[name]
+        directory = paths.bot_runtime(name)
+        for sub in ("memory", "projects", "data/events", "logs", ".claude/skills", ".cli/bin"):
+            (directory / sub).mkdir(parents=True)
+        (directory / ".cli/bin/claudlobby").symlink_to(paths.package.installation.cli)
+        spec = build_supervision_spec(bot, fleet, paths)
+        # A user manager can supply its own HOME and TMPDIR. Pin both at
+        # render time, before the launcher's very first read of an env tier.
+        spec = replace(spec, environment={**spec.environment, "HOME": str(base / "home"),
+                                           "TMPDIR": str(base / "tmp"),
+                                           "PLANE_SOCKET": str(paths.root / "state/plane/ingest.sock"),
+                                           "PLANE_EMIT_DISABLED": "0"})
+        files = composer.render_bot_files(bot, fleet, paths)
+        files[spec.label + ".service"] = composer.RenderedFile(render_systemd_unit(
+            spec, boot_delay_s=composer.bot_boot_delay_s(bot, fleet, paths)))
+        files[spec.label + ".plist"] = composer.RenderedFile(render_launchd_plist(spec))
+        for relative, item in files.items():
+            if item is None:
+                continue
+            output = directory / relative
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(item.content)
+            output.chmod(item.mode)
+            if relative not in (spec.label + ".service", spec.label + ".plist"):
+                builder.file(output, item.content.encode(), mode=item.mode)
+        family(directory, spec.label, scope="bot", phase="bots", bot=name)
+    family(composer.compose_host_timers(paths), prefix + "-plane-daemon", scope="host", phase="ingest")
+    # Freeze the shipped service command for explicit one-shot runs only.
+    # Never install a timer or let a scheduler start work during teardown.
+    timers = composer.compose_fleet_timers(
+        fleet, paths, {"jobs": {"keepalive": defaults["jobs"]["keepalive"]}})
+    family(timers, prefix + ".keepalive", scope="fleet", phase="producers")
+    return builder.freeze(paths.package.source_revision)
+
+
+def prepare(base, prefix, resources, placement):
+    from .activation_identity import scan_registry, identity_bindings_from_registry
+    from .active_config import snapshot_from_plan
+    from .paths import Paths
+    from .plane.db import db_path
+    from .plane.ids import ensure_host_uid
+    from .plane.migrations import migrate
+
+    installation = Installation(base / "install", base / "data")
+    package = Path(__file__).resolve().parent
+    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock")
+    commit_fixture(installation)
+    selected = get_resources(installation=installation)
+    agent = base / "claude"
+    agent.write_bytes(f"#!{installation.environment}/bin/python -I\n".encode()
+                      + (package / "canary_agent.py").read_bytes())
+    agent.chmod(0o700)
+    os.mkfifo(base / "worker-exit", 0o600)
+    # Match the concurrent sender control's terminal. The offline agent
+    # echoes every byte, so the prompt must stay visible through the trailer.
+    (base / "home" / ".tmux.conf").write_text("set -g default-size 250x60\n")
+    for bot in BOTS:
+        (base / "home" / bot).mkdir()
+    root = installation.data_root
+    paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
+    rendered = _render(paths, prefix, base)
+    with sqlite3.connect(db_path(root)) as conn:
+        migrate(conn)
+    ensure_host_uid(root / "state")
+    rows = scan_registry(rendered, package=selected)
+    identities = identity_bindings_from_registry(rendered, rows, package=selected)
+    return snapshot_from_plan(rendered, installation, selected.source_revision,
+                              identities=identities, supervision=placement)

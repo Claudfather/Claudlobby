@@ -2122,6 +2122,7 @@ def create_app(
     app = FastAPI(title="observable plane", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=_lifespan)
     app.state.finite_reads = finite_reads
+    app.state.sampler = sampler  # the one live poll; the owner door's parts read asks it whether a team runs
     app.add_middleware(FiniteReadMiddleware, owner=finite_reads)
     started_at = _now_iso()
 
@@ -2461,7 +2462,7 @@ def create_app(
     # the redeploy window it was built for (gauntlet round 2). Ten stats
     # per page load — index() already reads the file per request.
     _UI_FILES = ("index.html", "app.js", "panel-state.js", "api-client.js",
-                 "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js",
+                 "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js", "team-start.js",
                  "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
 
     def asset_token() -> str:
@@ -2546,7 +2547,7 @@ def create_app(
 
     @app.get("/workspace-parts.js")
     def workspace_parts_js():
-        return _busted_js("workspace-parts.js", ("claude-signin.js", "team-chart.js"))
+        return _busted_js("workspace-parts.js", ("claude-signin.js", "team-chart.js", "team-start.js"))
 
     @app.get("/connected-workspace.js")
     def connected_workspace_js():

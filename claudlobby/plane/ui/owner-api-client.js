@@ -36,6 +36,9 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
   let generation = 0, mode = 'checking', busy = false, disposed = false;
   let actionChecking = null, recoveryUsed = false, readRecoveryUsed = false, streamRecoveryUsed = false, readRecoveryTimer = null;
   let mount = null, statusNote = null, readHost = null;
+  // The computer answered, but not for this page: 'release' (its read profile could not be verified) or 'host' (another
+  // host than the one pinned). Until the next pause; no check of this session brings it back.
+  let mismatch = null;
   const reads = new Set(), streams = new Set(), stateListeners = new Set();
   const labels = {
     checking: 'Checking owner session…', ready: 'Owner session · renew before it expires.',
@@ -62,7 +65,7 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
     clearTimeout(readRecoveryTimer); readRecoveryTimer = null;
     generation++;
     mode = next;
-    statusNote = null;
+    statusNote = null; mismatch = null;
     for (const controller of reads) controller.abort();
     for (const stream of streams) stream.pause();
     mount?.onPause();
@@ -74,12 +77,12 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
         profile.version !== 1 || profile.profile !== 'direct-owner-read-v1' ||
         typeof profile.host_uid !== 'string' || profile.host_uid.length !== 37 ||
         !/^host_[0-9a-f]{32}$/.test(profile.host_uid)) {
-      pause('unavailable');
+      pause('unavailable'); mismatch = 'release';
       render('Plane browser/server compatibility could not be verified. Update both to the same release and reload.');
       return false;
     }
     if (readHost !== null && readHost !== profile.host_uid) {
-      pause('unavailable');
+      pause('unavailable'); mismatch = 'host';
       render('The connected host changed. Reopen Plane on the intended host before continuing.');
       return false;
     }
@@ -240,7 +243,11 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       }
       await checkActionSession(gen);
       if (disposed || gen !== generation || mode !== 'ready') throw unknown();
-      if (mission) throw new Error('Mission approval is missing or changed. Reopen Team settings after approval.');
+      if (mission) {
+        const denied = new Error('Mission approval is missing or changed. Reopen Team settings after approval.');
+        if (path === 'mission-read') denied.code = 'mission_read_denied';
+        throw denied;
+      }
       if (path === 'context') throw new ActionContextDenied();
       if (path === 'send' && result.data?.effect === 'not_started') {
         const refusal = new Error('This submission was refused before delivery; your draft is kept.');
@@ -449,7 +456,7 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
     for (const stream of [...streams]) stream.close();
   }
   function readHandle() {
-    const handle = Object.freeze({ jget, createEventSource, dispose, snapshot: readerSnapshot,
+    const handle = Object.freeze({ jget, createEventSource, dispose, snapshot: readerSnapshot, mismatch: () => mismatch,
       start() {
         recoveryUsed = false; readRecoveryUsed = false; streamRecoveryUsed = false;
         return checkSession(); // Explicit read-only Check; never login or replay.

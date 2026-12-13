@@ -1026,6 +1026,61 @@ def test_linux_catalog_keeps_escaped_services_but_skips_non_consumers(tmp_path):
         inventory._catalog(text.replace(r"foo\x2dbar", r"foo\x2gbar"))
 
 
+def _second_catalog(obs, change):
+    """``obs.runner`` with ``change(text)`` applied to every catalog read after the first."""
+    reads = []
+
+    def runner(command, **kwargs):
+        if command[5] == "svc_inventory_catalog":
+            reads.append(command)
+            text = obs.catalog()
+            return subprocess.CompletedProcess(command, 0, change(text) if len(reads) > 1 else text, "")
+        return obs.runner(command, **kwargs)
+    return runner, reads
+
+
+def test_linux_reread_ignores_units_the_inventory_never_reads(tmp_path):
+    """A user manager also lists scope, slice, mount, device and target units, which come and go with
+    sessions, panes, mounts and devices. `_catalog` skips them, so their coming and going between the
+    two reads changes nothing the inventory read, and is no catalog change."""
+    obs = Observations(tmp_path)
+    obs.add("alpha.watch.service", "fleet")
+    runner, reads = _second_catalog(obs, lambda text: text + "".join(
+        f"loaded\t{name}\n" for name in ("tmux-spawn-0a1b.scope", "run-credentials-x.mount", "app.slice",
+                                        r"sys-devices-virtual-net-x\x2d1.device", "timers.target"))
+                                      + "installed\tbackground.target\n")
+    collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner).require_complete()
+    assert len(reads) == 2
+
+
+def test_linux_catalog_change_names_the_units_that_appeared_and_went(tmp_path):
+    """The refusal names what changed between the two reads: unit names only, at most five of each
+    kind each way, the rest counted."""
+    obs = Observations(tmp_path)
+    obs.add("alpha.watch.service", "fleet")
+    added = sorted(f"extra-{index}.service" for index in range(7))
+    runner, _ = _second_catalog(obs, lambda text: text.replace("loaded\talpha.watch.service\n", "")
+                                + "".join(f"loaded\t{name}\n" for name in added) + "installed\tnew.timer\n")
+    with pytest.raises(inventory.CatalogChanged) as changed:
+        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                           runner=runner).require_complete()
+    assert str(changed.value) == (
+        "incomplete enrollment inventory: installed/loaded catalog changed during inventory: "
+        "appeared installed new.timer; appeared loaded " + ", ".join(added[:5]) + ", 2 more; "
+        "went loaded alpha.watch.service")
+    assert str(tmp_path) not in str(changed.value)
+
+
+def test_linux_catalog_change_of_search_paths_names_no_path(tmp_path):
+    obs = Observations(tmp_path)
+    obs.add("alpha.watch.service", "fleet")
+    runner, _ = _second_catalog(obs, lambda text: text.replace(
+        f"directory\t{obs.installed}\n", f"directory\t{tmp_path / 'other'}\ndirectory\t{obs.installed}\n"))
+    with pytest.raises(inventory.CatalogChanged, match="catalog changed during inventory: search paths changed$"):
+        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                           runner=runner).require_complete()
+
+
 def test_linux_native_properties_accepts_only_complete_systemd_escapes():
     prologue = '''
 uname() { printf 'Linux\n'; }
@@ -1280,6 +1335,34 @@ def test_job_stop_effective_launchd_child_policy_uses_captured_properties_only(t
             darwin_native_children_owned(observed, target)
     else:
         assert darwin_native_children_owned(observed, target) is (policy.startswith("false-gui") or policy == "keepalive-gui")
+
+
+@pytest.mark.parametrize("case", [
+    "captured", "other-job", "system-domain", "missing-service", "missing-tle",
+    "extra", "duplicate", "abandon", "no-keepalive",
+])
+def test_hosted_recorder_requires_the_exact_native_policy(tmp_path, case):
+    from claudlobby.job_operations import darwin_native_children_owned
+
+    capture = json.loads((FIXTURES / "launchctl-job-child-policy-native.json").read_text())
+    flags = capture["recorder_hosted"]
+    if case == "missing-service":
+        flags = flags.replace(" | system service", "")
+    elif case == "missing-tle":
+        flags = flags.removesuffix(" | tle system")
+    elif case == "no-keepalive":
+        flags = flags.removeprefix("keepalive | ")
+    elif case in {"extra", "duplicate", "abandon"}:
+        flags += " | " + {"extra": "unknown", "duplicate": "tle system", "abandon": "abandon process group"}[case]
+    label = "other" if case == "other-job" else "fixture-plane-daemon"
+    target = ("system" if case == "system-domain" else "gui/501") + "/" + label
+    source = {"Label": label, "ProgramArguments": ["/bin/true"], "KeepAlive": True,
+              "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
+    frame = observed_print(target, source, tmp_path / (label + ".plist"), active=True)
+    if case == "system-domain":
+        frame = frame.replace("\tdomain = gui/501 [", "\tdomain = system [")
+    frame = frame.replace("\tproperties = <redacted>", "\tproperties = " + flags)
+    assert darwin_native_children_owned(frame, target) is (case == "captured")
 
 
 @pytest.mark.parametrize("policy", ["oneshot", "keepalive", "abandon", "keepalive-abandon"])

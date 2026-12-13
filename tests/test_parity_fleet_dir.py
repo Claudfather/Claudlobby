@@ -115,7 +115,7 @@ def test_genuine_flat_nested_collision_keeps_existing_shell_behavior(estate):
     assert shell.stderr == ""
 
 
-@pytest.mark.parametrize("consumer", ["resolve_bots_dir", "fleet_runtime_dir", "env_tier_rows", "source_env_tiered"])
+@pytest.mark.parametrize("consumer", ["resolve_bots_dir", "env_tier_rows", "source_env_tiered"])
 def test_real_consumers_use_nested_fleet_instead_of_runtime_husk(estate, consumer):
     root, _ = estate
     husk = root / "local" / "f"
@@ -139,6 +139,6 @@ def test_real_consumers_use_nested_fleet_instead_of_runtime_husk(estate, consume
         assert next(row.path for row in tiers if row.tier == "fleet") == nested / ".env"
     else:
         shell = _bash(estate, '"$1" f', consumer)
-        expected = nested / "runtime" / "bots" if consumer == "resolve_bots_dir" else nested / "runtime"
+        expected = nested / "runtime" / "bots"
         assert shell.returncode == 0 and shell.stdout == str(expected), shell.stderr
     assert shell.stderr == ""

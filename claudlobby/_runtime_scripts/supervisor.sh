@@ -427,16 +427,21 @@ svc_bot_enroll_exact() {
     esac
 }
 
+_svc_bot_definition_matches() {
+    local source="$1" installed="$2"
+    [ "${source##*/}" = "${installed##*/}" ] || return 3
+    [ -d "${installed%/*}" ] && [ ! -L "${installed%/*}" ] || return 3
+    [ -f "$source" ] && [ ! -L "$source" ] || return 3
+    [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
+}
+
 svc_bot_disenroll_exact() {
     local source="$1" installed="$2" target="$3" bot_dir="$4" socket="$5" tmpdir="$6" state link
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     case "$bot_dir" in /*) ;; *) return 3 ;; esac
     case "$tmpdir" in /*) ;; *) return 3 ;; esac
-    [ "${source##*/}" = "${installed##*/}" ] || return 3
-    [ -d "${installed%/*}" ] && [ ! -L "${installed%/*}" ] || return 3
-    [ -f "$source" ] && [ ! -L "$source" ] || return 3
-    [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
+    _svc_bot_definition_matches "$source" "$installed" || return 3
     case "$socket" in ''|*[!a-zA-Z0-9_.-]*) return 3 ;; esac
     case "$_OS" in
         Linux) [ "$target" = "${source##*/}" ] && [ "${target##*.}" = service ] || return 3 ;;
@@ -471,7 +476,9 @@ svc_bot_disenroll_exact() {
             ;;
         Darwin:'unchanged loaded '*)
             printf 'effect-attempted\n'
-            launchctl bootout "$target" || return $?
+            _svc_bootout_and_wait "$installed" "$target" || return $?
+            # The installation may have changed while waiting for unload.
+            _svc_bot_definition_matches "$source" "$installed" || return 3
             rm -f "$installed" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
@@ -503,6 +510,23 @@ svc_bot_session_observe() (
     case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
     case "$expected" in ''|*[!a-zA-Z0-9_.-]*) return 3 ;; esac
     export TMUX_TMPDIR="$tmpdir"
+    # Directory reads can prove a simple no-bridge binding from the exact
+    # committed bot.conf. A missing socket still needs native quiet evidence.
+    socket="$tmpdir/tmux-$UID/$expected"
+    if [ "${6:-}" = plain ] && [ -S "$socket" ] && [ -O "$socket" ]; then
+        if [ -n "${TMUX_BIN:-}" ] || command -v tmux >/dev/null 2>&1; then
+            pane=$("${TMUX_BIN:-tmux}" -L "$expected" list-panes -s -t "=${bot_dir##*/}:" \
+                -F '#{pane_dead}:#{pane_pid}' 9<&- 2>/dev/null) || pane=""
+            # A clean stop can leave its socket behind. Only the caller's
+            # independent native and socket quiet checks can prove absence.
+            if [[ "$pane" =~ ^0:[1-9][0-9]*$ ]]; then
+                printf 'ready\n'
+            else
+                printf 'unknown\n'
+            fi
+            return 0
+        fi
+    fi
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
     declared_tmpdir=$(bot_conf_get_path "$bot_dir" TMUX_TMPDIR "") || return 3
     [ -z "$declared_tmpdir" ] || [ "$declared_tmpdir" = "$tmpdir" ] || return 3
@@ -996,24 +1020,7 @@ svc_activation_pause() {
             ;;
         Darwin)
             if [ "$SVC_ACT_LOAD" != unloaded ]; then
-                launchctl bootout "$target" || return $?
-                # launchctl can acknowledge bootout before the exact job leaves
-                # its domain. A first snapshot in that interval is not failure.
-                while :; do
-                    _svc_activation_read "$file" "$target" || {
-                        _svc_activation_unknown "$target state after bootout"; return 3;
-                    }
-                    if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
-                        break
-                    fi
-                    [ "$remaining" -gt 0 ] || {
-                        _svc_activation_unknown "$target did not unload after bootout"; return 3;
-                    }
-                    remaining=$((remaining - 1))
-                    sleep 0.1 || {
-                        _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
-                    }
-                done
+                _svc_bootout_and_wait "$file" "$target" || return $?
             fi
             if [ "$owner" = bot-owned ]; then
                 # The exited launch wrapper can leave its private tmux server
@@ -1280,7 +1287,12 @@ svc_inventory_catalog() {
             for path in "${unit_paths[@]}"; do
                 printf 'directory\t%s\n' "$path"
             done
-            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain) || return 3
+            # Directory reads can restrict the expensive unit-file scan to
+            # exact service names. With no arguments retain the full catalog.
+            for name in "$@"; do
+                [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
+            done
+            output=$(systemctl --user list-unit-files --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'installed\t%s\n' "$name"
             done <<EOF
@@ -1315,8 +1327,13 @@ svc_inventory_gui_list() {
 svc_inventory_properties() {
     case "$_OS" in
         Linux)
-            [[ "$1" =~ ^([a-zA-Z0-9_.@:-]|\\x[0-9a-fA-F]{2})+$ ]] || return 3
-            systemctl --user show --property=Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy "$1"
+            local name
+            [ "$#" -gt 0 ] || return 3
+            for name in "$@"; do
+                [[ "$name" =~ ^([a-zA-Z0-9_.@:-]|\\x[0-9a-fA-F]{2})+$ ]] || return 3
+                case "$name" in -*) return 3 ;; esac
+            done
+            systemctl --user show --property=Id,LoadState,ActiveState,UnitFileState,FragmentPath,WorkingDirectory,Environment,ExecStart,DropInPaths,NeedDaemonReload,Triggers,TriggeredBy "$@"
             ;;
         Darwin)
             # launchctl list in an Aqua session also reports same-UID user
@@ -1438,6 +1455,28 @@ raise SystemExit(0 if allowed else 3)
     esac
 }
 
+# launchd can acknowledge bootout before the job leaves the domain. Issue
+# one stop, then observe only that target. Never infer unload from receipt.
+_svc_bootout_and_wait() {
+    local file="$1" target="$2" remaining=20
+    launchctl bootout "$target" || return $?
+    while :; do
+        _svc_activation_read "$file" "$target" || {
+            _svc_activation_unknown "$target state after bootout"; return 3;
+        }
+        if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
+            return 0
+        fi
+        [ "$remaining" -gt 0 ] || {
+            _svc_activation_unknown "$target did not unload after bootout"; return 3;
+        }
+        remaining=$((remaining - 1))
+        sleep 0.1 || {
+            _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
+        }
+    done
+}
+
 svc_job_witness() {
     _svc_activation_read "$1" "$2" || return 3
     [ "$SVC_ACT_LOAD" = loaded ] || return 3
@@ -1452,7 +1491,7 @@ svc_job_witness() {
 }
 
 svc_job_stop_exact() {
-    local source="$1" installed="$2" target="$3" expected="$4" pid remaining=20
+    local source="$1" installed="$2" target="$3" expected="$4" pid
     case "$source:$installed" in /*:/*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
     [ -f "$source" ] && [ ! -L "$source" ] && [ -f "$installed" ] && [ ! -L "$installed" ] || return 3
@@ -1469,24 +1508,7 @@ svc_job_stop_exact() {
                 svc_activation_assert_external "$installed" "$target" || return 3
             fi
             printf 'effect-attempted\n'
-            launchctl bootout "$target" || return $?
-            # As in activation pause, acknowledgement can precede unload.
-            # Observe only this target; never repeat the native stop effect.
-            while :; do
-                _svc_activation_read "$installed" "$target" || {
-                    _svc_activation_unknown "$target state after bootout"; return 3;
-                }
-                if [ "$SVC_ACT_LOAD" = unloaded ] && [ "$SVC_ACT_ACTIVE" = inactive ]; then
-                    break
-                fi
-                [ "$remaining" -gt 0 ] || {
-                    _svc_activation_unknown "$target did not unload after bootout"; return 3;
-                }
-                remaining=$((remaining - 1))
-                sleep 0.1 || {
-                    _svc_activation_unknown "$target post-bootout wait interrupted"; return 3;
-                }
-            done
+            _svc_bootout_and_wait "$installed" "$target" || return $?
             ;;
         Linux)
             case "$target" in *.service|*.timer) ;; *) return 3 ;; esac

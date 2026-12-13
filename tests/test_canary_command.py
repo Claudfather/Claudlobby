@@ -1,0 +1,505 @@
+"""Boundary cases for the public native canary lifecycle."""
+import json
+import os
+import secrets
+import subprocess
+
+import pytest
+
+from claudlobby import canary
+from tests.conftest import constructed_env
+
+
+@pytest.mark.parametrize("action", [
+    ("up",), ("down", "a" * 20), ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
+])
+def test_refuses_operator_root(test_cli, tmp_path, action):
+    sentinel = tmp_path / "operator"
+    sentinel.write_text("untouched")
+    result = subprocess.run([test_cli, "--json", "--root", tmp_path, "canary", *action],
+                            env=constructed_env(), capture_output=True, text=True)
+    assert result.returncode != 0
+    assert json.loads(result.stdout)["error"]["code"] == "invalid_argument"
+    assert sentinel.read_text() == "untouched"
+
+
+@pytest.mark.parametrize("identifier", ["", ".", "../anything", "a" * 19, "0" * 21, "X" * 20])
+def test_teardown_id_is_never_a_path(identifier):
+    with pytest.raises(canary.CanaryError):
+        canary.down(identifier)
+
+
+@pytest.fixture
+def private(tmp_path, monkeypatch):
+    directory = tmp_path.resolve() / "private"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setattr(canary.Canary, "base", property(lambda self: directory))
+    return canary.Canary(secrets.token_hex(10))
+
+
+def test_no_marker_never_reaches_supervisor(private, monkeypatch):
+    monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
+    with pytest.raises(FileNotFoundError):
+        canary.down(private.id)
+    assert private.base.is_dir()
+
+
+@pytest.mark.parametrize("damage", ["copied", "redirect", "public", "marker_link"])
+def test_reject_unowned_fixture_before_any_effect(private, monkeypatch, damage):
+    private.mark()
+    other = private.base.parent / "other"
+    other.mkdir()
+    if damage == "copied":
+        private.base.rename(other / "old")
+        private.base.mkdir(mode=0o700)
+        private.marker.write_bytes((other / "old/.canary").read_bytes())
+    elif damage == "redirect":
+        (private.base / "data").symlink_to(other)
+    elif damage == "public":
+        private.base.chmod(0o755)
+    else:
+        private.marker.rename(other / "marker")
+        private.marker.symlink_to(other / "marker")
+    monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
+    with pytest.raises(canary.CanaryError):
+        canary.down(private.id)
+    assert other.is_dir() and private.base.is_dir()
+
+
+def test_published_fixture_cannot_be_discarded_as_unprepared(private):
+    private.mark()
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    config = state / "config.json"
+    config.write_text("{}")
+    with pytest.raises(canary.CanaryError, match="fingerprint"):
+        canary.down(private.id)
+    assert config.read_text() == "{}" and private.marker.exists()
+
+
+def test_wrong_roster_retains_root_and_stops_nothing(private, monkeypatch):
+    from claudlobby import active_config
+
+    private.mark("b" * 64)
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    (state / "config.json").write_text("{}")
+    native = canary.Native("Darwin", "gui/1", private.base, (private.base,))
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    record = dict(fingerprint="b" * 64, supervision=native.placement(),
+                  units=[dict(platform="Darwin", source="/foreign.plist", sha256="c" * 64)])
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: record)
+    monkeypatch.setattr(canary.Canary, "command", lambda *_: pytest.fail("stopped a foreign unit"))
+    with pytest.raises(canary.CanaryError, match="roster"):
+        canary._teardown(private, None)
+    assert private.marker.is_file()
+
+
+def test_error_before_enrollment_rolls_back_private_directory(private, monkeypatch):
+    private.base.rmdir()
+    def refuse(adapter):
+        raise canary.CanaryError("no user manager")
+    monkeypatch.setattr(canary.Native, "observe", refuse)
+    before = dict(os.environ)
+    with pytest.raises(canary.CanaryError, match="no user manager"):
+        canary.up()
+    assert not private.base.exists()
+    assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_publication_interruption_requires_native_absence(private, monkeypatch, collision):
+    private.mark("b" * 64)
+    native = canary.Native("Darwin", "gui/1", private.base, (private.base,))
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    checked = []
+
+    def check(*args, **kwargs):
+        checked.append(kwargs["target"])
+        assert kwargs["socket_path"] is not None
+        if collision:
+            raise canary.CanaryError("occupied")
+
+    monkeypatch.setattr(canary, "assert_native_absent", check)
+    monkeypatch.setattr(canary.Canary, "command", lambda *_: pytest.fail("unexpected stop"))
+    if collision:
+        with pytest.raises(canary.CanaryError, match="occupied"):
+            canary._teardown(private, None)
+        assert private.marker.exists()
+    else:
+        canary._teardown(private, None)
+        assert len(checked) == 3 and not private.base.exists()
+
+
+def test_initial_marker_failure_removes_only_the_new_empty_directory(private, monkeypatch):
+    private.base.rmdir()
+
+    def refuse(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(canary.os, "fsync", refuse)
+    with pytest.raises(OSError, match="disk full"):
+        canary.up()
+    assert not private.base.exists()
+
+
+def test_absent_definition_still_requires_session_drain(private, monkeypatch):
+    from claudlobby import active_config
+
+    private.mark("b" * 64)
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    (state / "config.json").write_text("{}")
+    native = canary.Native("Linux", "", private.base, (private.base,))
+    (state / "runtime-use.lock").touch()
+    units = [dict(platform="Linux", source=str(path), sha256="c" * 64)
+             for _, path, _, _ in native.files(private)]
+    snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
+    monkeypatch.setattr(canary, "assert_native_absent", lambda *a, **kw: None)
+
+    class Draining:
+        def call(self, verb, *args, **kwargs):
+            assert verb == "svc_activation_quiet"
+            return subprocess.CompletedProcess([], 1, "", "still exiting")
+
+    with pytest.raises(RuntimeError, match="quiescence|svc_activation_quiet"):
+        canary._teardown(private, Draining())
+    assert private.marker.exists()
+
+
+@pytest.mark.parametrize("manager,state,refusal", [
+    ("Darwin", "unchanged unloaded inactive", None),
+    ("Darwin", "unchanged loaded inactive", None),
+    ("Linux", "enabled loaded failed", None),
+    ("Linux", "disabled loaded inactive", None),
+    ("Darwin", "unchanged unloaded inactive", "held"),
+    ("Darwin", "unchanged loaded inactive", "changed"),
+    ("Linux", "enabled loaded failed", "unproved"),
+    ("Linux", "unknown", "unknown"),
+])
+def test_interrupted_recorder_enrollment(private, manager, state, refusal):
+    import fcntl
+    from claudlobby.plane.daemon import lock_path
+
+    native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
+    _, file, target, endpoint = tuple(native.files(private))[-1]
+    source = private.install.data_root / "runtime/_host/timers" / file.name
+    source.parent.mkdir(parents=True)
+    endpoint.parent.mkdir(parents=True)
+    source.write_text("expected")
+    file.write_text("expected")
+    calls = []
+
+    class Manager:
+        def read(self, verb, *args):
+            calls.append(verb)
+            if verb == "svc_inventory_state":
+                return state
+            if verb == "svc_job_stop_exact":
+                assert args == (source, file, target, "0")
+                return "effect-attempted\nstopped\n"
+            assert verb == "svc_job_reload"
+            return "reloaded\n"
+
+        def call(self, verb, *args, **kwargs):
+            assert verb == "svc_activation_quiet"
+            if refusal == "changed":
+                file.write_text("replaced")
+            return subprocess.CompletedProcess([], int(refusal == "unproved"), "inactive\tno-cgroup-witness", "")
+
+    with lock_path(endpoint).open("x") as lease:
+        os.chmod(lease.name, 0o600)
+        if refusal == "held":
+            fcntl.flock(lease, fcntl.LOCK_EX)
+        if refusal:
+            with pytest.raises((RuntimeError, BlockingIOError)):
+                canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+            assert file.is_file() and "svc_job_stop_exact" not in calls
+        else:
+            canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+            assert not file.exists()
+            assert calls.count("svc_job_stop_exact") == int("unloaded" not in state)
+            assert calls.count("svc_job_reload") == int(manager == "Linux")
+
+
+def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, monkeypatch):
+    import socket
+    import threading
+    import time
+    from claudlobby.plane.daemon import PlaneDaemon
+    from tests.test_plane_dispatch_in import _arrival, _received_row
+    from pathlib import Path
+
+    base = scratch_plane_env.socket_dir().resolve()
+    monkeypatch.setattr(canary.Canary, "base", property(lambda self: base))
+    fixture = canary.Canary(secrets.token_hex(10))
+    resources = canary.get_resources()
+    (base / "tmp").mkdir()
+    (base / "home").mkdir()
+    foreign = base / "other.sock"
+    with socket.socket(socket.AF_UNIX) as sentinel, canary._isolated(fixture):
+        sentinel.bind(str(foreign))
+        sentinel.listen()
+        sentinel.setblocking(False)
+        config = base / "home/.config/claudlobby"
+        config.mkdir(parents=True)
+        (config / "system.yaml").write_text(f"host:\n  unit_prefix: {fixture.prefix}\n")
+        directory = base / "home/Library/LaunchAgents"
+        directory.mkdir(parents=True)
+        native = canary.Native("Darwin", f"gui/{os.getuid()}", directory, (directory,))
+        snapshot = canary.prepare(base, fixture.prefix, resources, native.placement())
+        bots = [unit for unit in snapshot["units"] if unit["scope"] == "bot"]
+        assert len(bots) == 4
+        manager = {"PLANE_SOCKET": str(foreign), "PLANE_EMIT_DISABLED": "1"}
+        root = fixture.install.data_root
+        sock = Path(fixture.describe()["socket"])
+        daemon = PlaneDaemon(root, socket_override=sock)
+        thread = threading.Thread(target=lambda: daemon.serve(install_signals=False), daemon=True)
+        thread.start()
+        probes = ["msg_" + secrets.token_hex(16) for _ in bots]
+        try:
+            deadline = time.monotonic() + 10
+            while not sock.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert sock.is_socket()
+            for unit, msgid in zip(bots, probes):
+                env = constructed_env(**{**manager, **unit["environment"]})
+                assert env["PLANE_EMIT_DISABLED"] == "0"
+                assert env["PLANE_SOCKET"] == fixture.describe()["socket"]
+                assert Path(env["HOME"]) == base / "home"
+                # Replay the provider's real submit hooks with manager defaults.
+                cwd = Path(unit["working_directory"])
+                settings = json.loads((cwd / ".claude/settings.local.json").read_text())
+                env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
+                payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",
+                                          cwd=str(cwd), prompt=_arrival("fixture input", msgid)))
+                for group in settings["hooks"]["UserPromptSubmit"]:
+                    for hook in group["hooks"]:
+                        subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
+                                       env=env, cwd=cwd, text=True, timeout=15, check=True)
+            assert {row["msg_id"] for row in _received_row(root)} == set(probes)
+        finally:
+            daemon.stop()
+            thread.join(timeout=10)
+        with pytest.raises(BlockingIOError):
+            sentinel.accept()
+
+
+@pytest.mark.parametrize("observation", ["missing", "foreign", "unavailable", "bound", "malformed"])
+def test_linux_recorder_copy_before_reload_reobserves_pinned_unit(private, monkeypatch, observation):
+    """Exercise the real adapter's refusal when not-found still has a file."""
+    from tests.conftest import _write_exec
+
+    native = canary.Native("Linux", "", private.base, (private.base,))
+    _, file, target, endpoint = tuple(native.files(private))[-1]
+    source = private.install.data_root / "runtime/_host/timers" / file.name
+    source.parent.mkdir(parents=True)
+    endpoint.parent.mkdir(parents=True)
+    source.write_text("expected")
+    file.write_text("expected")
+    _write_exec(private.base / "uname", "#!/bin/bash\necho Linux\n")
+    _write_exec(private.base / "systemctl", """#!/bin/bash
+set -eu
+case "$2" in
+    daemon-reload) echo reload >> "$TEST_BASE/calls" ;;
+    show)
+        if [ "$OBSERVATION" = unavailable ]; then exit 1; fi
+        case "$3" in
+            *FragmentPath,WorkingDirectory*)
+                load=not-found
+                path=
+                env=
+                case "$OBSERVATION" in
+                    foreign) load=loaded; path=/other/unit.service ;;
+                    bound) env=OTHER=1 ;;
+                    malformed) echo Id=duplicate ;;
+                esac
+                printf 'Id=%s\nLoadState=%s\nActiveState=inactive\nUnitFileState=\nFragmentPath=%s\n' "$4" "$load" "$path"
+                printf 'WorkingDirectory=\nEnvironment=%s\nDropInPaths=\nNeedDaemonReload=no\nTriggers=\nTriggeredBy=\n' "$env"
+                exit 0 ;;
+        esac
+        if [ ! -e "$TEST_BASE/calls" ]; then
+            load=not-found
+            path=
+            if [ "$OBSERVATION" = foreign ]; then load=loaded; path=/other/unit.service; fi
+        else
+            load=loaded
+            path="$TEST_BASE/$4"
+        fi
+        printf 'Id=%s\\nLoadState=%s\\nActiveState=inactive\\nSubState=dead\\n' "$4" "$load"
+        printf 'UnitFileState=disabled\\nFragmentPath=%s\\nControlGroup=\\nMainPID=0\\nControlPID=0\\n' "$path"
+        ;;
+    *) exit 1 ;;
+esac
+""")
+    monkeypatch.setenv("OBSERVATION", observation)
+    monkeypatch.setenv("TEST_BASE", str(private.base))
+    monkeypatch.setenv("PATH", str(private.base) + ":/usr/bin:/bin")
+    adapter = canary.Adapter()
+    with pytest.raises(canary.InventoryError):
+        adapter.read("svc_inventory_state", file, target)
+    if observation != "missing":
+        with pytest.raises(canary.InventoryError):
+            canary._stop_recorder(private, adapter, native, file, target, endpoint)
+        assert not (private.base / "calls").exists()
+        assert file.read_text() == "expected"
+        return
+    # The reloaded unit has an unsupported child policy. Retain it.
+    with pytest.raises(canary.InventoryError, match="svc_job_stop_exact"):
+        canary._stop_recorder(private, adapter, native, file, target, endpoint)
+    assert (private.base / "calls").read_text() == "reload\n"
+    assert file.read_text() == "expected"
+
+
+def test_fixture_dependencies_survive_export_removal(scratch_plane_env):
+    from pathlib import Path
+    from claudlobby.canary_fixture import install_fixture
+    from claudlobby.installation import Installation
+
+    base = scratch_plane_env.socket_dir().resolve()
+    install = Installation(base / "install", base / "data")
+    resources = canary.get_resources()
+    package = Path(canary.__file__).parent
+    install_fixture(install, resources, package, package.parent / "requirements-runtime.lock")
+    # Check the allowlist against every installed core requirement,
+    # including applicable transitive dependencies but no optional extras.
+    from importlib.metadata import distribution
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    sites, = install.environment.glob("lib/python*/site-packages")
+    assert not list(sites.glob("*.pth"))
+    pending = ["claudlobby"]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        dist = distribution(name)
+        if name != "claudlobby":
+            assert any(f.suffix == ".py" and ".." not in f.parts and not f.is_absolute()
+                       and (sites / f).is_file() for f in dist.files), name
+        for spec in dist.requires or ():
+            dep = Requirement(spec)
+            if not dep.marker or dep.marker.evaluate({"extra": ""}):
+                pending.append(canonicalize_name(dep.name))
+
+    # Import the actual teardown owner using only this private environment.
+    subprocess.run([install.environment / "bin/python", "-I", "-c", """
+from pathlib import Path
+import jinja2, pydantic, sys, yaml
+sys.path.insert(0, sys.argv[1])
+from claudlobby.job_operations import stop_job
+from pydantic import BaseModel
+for module in (yaml, jinja2, pydantic):
+    assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+""", install.source], check=True, env=constructed_env(), cwd=base)
+
+
+@pytest.mark.parametrize("case", ["gone", "wrong-target", "still-loaded", "still-running", "refused"])
+def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypatch, case):
+    """A late native inventory failure can follow a successful de-enrollment."""
+    import hashlib
+    from types import SimpleNamespace
+    from claudlobby import active_config
+
+    private.mark("b" * 64)
+    state = private.install.data_root / "state"
+    state.mkdir(parents=True)
+    (state / "config.json").write_text("{}")
+    (state / "runtime-use.lock").touch()
+    native = canary.Native("Darwin", "gui/42", private.base, (private.base,))
+    _, file, target, endpoint = next(native.files(private))
+    file.write_bytes(b"owned")
+    units = [dict(platform=native.manager, source=str(path), sha256=hashlib.sha256(b"owned").hexdigest())
+             for _, path, _, _ in native.files(private)]
+    snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
+    monkeypatch.setattr(canary.Native, "observe", lambda _: native)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
+    calls = []
+
+    def stop(args, **kw):
+        calls.append(args[-3:])
+        file.unlink()
+        response = {"ok": False, "command": "bot.stop",
+                    "data": {"native_outcome": "unknown", "target": "other" if case == "wrong-target" else target},
+                    "error": {"code": "conflict" if case == "refused" else "unavailable",
+                              "message": "unknown stop result"}}
+        return subprocess.CompletedProcess(args, 4, json.dumps(response), "")
+
+    def absent(adapter, **kwargs):
+        if case == "still-loaded" and kwargs["target"] == target:
+            raise RuntimeError("loaded")
+
+    def quiet(adapter, **kwargs):
+        if kwargs["target"] == target:
+            assert kwargs["socket_path"] == endpoint
+            if case == "still-running":
+                raise RuntimeError("not drained")
+        return SimpleNamespace(details={"socket_state": "absent"})
+
+    monkeypatch.setattr(canary.subprocess, "run", stop)
+    monkeypatch.setattr(canary, "assert_native_absent", absent)
+    monkeypatch.setattr(canary, "assert_quiescent", quiet)
+    if case == "gone":
+        canary._teardown(private, object())
+        assert not private.base.exists()
+    else:
+        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained"):
+            canary._teardown(private, object())
+        assert private.marker.exists()
+    assert calls == [["bot", "stop", "manager"]]
+
+
+@pytest.mark.parametrize("case", [
+    "settled", "several", "unresolved", "ownership", "effect", "changed", "linux", "partial", "untyped",
+])
+def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case):
+    manager = "Linux" if case == "linux" else "Darwin"
+    native = canary.Native(manager, "gui/1" if manager == "Darwin" else "", private.base, (private.base,))
+    _, file, target, endpoint = tuple(native.files(private))[-1]
+    source = private.install.data_root / "runtime/_host/timers" / file.name
+    source.parent.mkdir(parents=True)
+    source.write_text("expected")
+    file.write_text("expected")
+    calls = []
+
+    class Manager:
+        def read(self, verb, *args):
+            assert verb == "svc_inventory_state"
+            return "unchanged loaded active"
+
+    def request(args, **kw):
+        assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]
+        calls.append(args)
+        cause = "incomplete enrollment inventory: transient.plist: loaded ownership remained unobservable"
+        if case in {"several", "unresolved", "ownership"}:
+            from claudlobby.commands.bot_runtime import failure_cause
+            cause = failure_cause(ValueError(cause + "; another.plist: loaded ownership remained unobservable" * 12))
+        data = {"cause": cause}
+        if case not in {"ownership", "untyped"}:
+            data["loaded_ownership_unobservable"] = True
+        if case == "effect":
+            data["members"] = [{"outcome": "unknown"}]
+        if case == "changed":
+            file.write_text("changed")
+        ok = case in {"settled", "several"} and len(calls) == 2
+        response = {"command": "host.supervision.stop", "ok": ok, "data": data,
+                    "error": {"code": "unavailable", "message": "operator ancestry could not be verified: " + cause}}
+        if case == "partial":
+            response.pop("command")
+            response["data"] = None
+        return subprocess.CompletedProcess(args, 0 if ok else 4, json.dumps(response), "")
+
+    monkeypatch.setattr(canary.subprocess, "run", request)
+    monkeypatch.setattr(canary.time, "sleep", lambda _: None)
+    if case in {"settled", "several"}:
+        canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+    else:
+        with pytest.raises(RuntimeError, match="refused|changed"):
+            canary._stop_recorder(private, Manager(), native, file, target, endpoint)
+        assert file.exists()
+    assert len(calls) == {"settled": 2, "several": 2, "unresolved": 3}.get(case, 1)

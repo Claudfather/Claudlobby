@@ -1,9 +1,9 @@
 """Inventory of one published configuration generation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .active_config import RuntimeReadStamp, read_current_config, snapshot_context
+from .active_config import RuntimeReadStamp, read_current_snapshot, snapshot_context
 from .command_result import CommandFailure
 from .config_plan import PlanError
 from .context import Context, resolve_paths
@@ -39,8 +39,9 @@ def published_directory(root, fleet=None) -> PublishedDirectory:
     if package.installation is None or not package.source_revision:
         raise CommandFailure("unavailable", "inventory requires a managed installation")
     try:
-        snapshot = read_current_config(paths.root, installation=package.installation,
-                                       revision=package.source_revision, max_bytes=MAX_DIRECTORY_BYTES)
+        snapshot, validated = read_current_snapshot(
+            paths.root, installation=package.installation, revision=package.source_revision,
+            max_bytes=MAX_DIRECTORY_BYTES)
         stamp = RuntimeReadStamp.from_snapshot(snapshot)
         entries = snapshot["fleets"]
 
@@ -56,7 +57,7 @@ def published_directory(root, fleet=None) -> PublishedDirectory:
             if fleet is not None and fleet not in entries:
                 raise CommandFailure("not_found", "fleet is not published here")
             names = sorted(entries) if fleet is None else [fleet]
-            contexts = tuple(snapshot_context(paths.root, name, entries[name], bot=None, package=package)
+            contexts = tuple(replace(validated[name], paths=replace(validated[name].paths, package=package))
                              for name in names)
     except (PlanError, OSError) as exc:
         raise CommandFailure("unavailable", "published inventory unavailable") from exc

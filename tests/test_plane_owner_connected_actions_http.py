@@ -107,13 +107,39 @@ def test_mission_carrier_binds_real_grant_generation_and_selected_team(connected
     room = {"room": "example"}
     binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
                    actor_alias=ctx.caller.alias)
-    monkeypatch.setattr(mission_edit, "read_mission", lambda package, fleet: {"mission": "Review samples"})
+    from tests.test_plane_owner_access import legacy_mission_grant
+
+    def read(package, fleet, *, target):
+        return {"mission": "Review samples", "target": target or "bot:engineer", "targets": ["team", "bot:engineer"]}
+
+    monkeypatch.setattr(mission_edit, "read_mission", read)
     allow(fixture, "message")
     assert post(fixture, "mission-read", room).status_code == 403
-    grant = access.allow_mission(**binding)
+    legacy_mission_grant(access, owner, ctx.fleet_uid, ctx.caller.uid, ctx.caller.alias)
+    legacy = post(fixture, "mission-read", room)
+    assert legacy.status_code == 200
+    assert set(legacy.json()) == {"room", "mission", "authority", "receipt_scope"}
+    assert post(fixture, "mission-read", {**room, "target": "team"}).status_code == 403
+    assert post(fixture, "mission-read", {**room, "target": "bot:sample"}).status_code == 403
+    with monkeypatch.context() as receipts:
+        team_request = str(uuid4())
+
+        def retained(package, fleet, request_id):
+            selector = {"target": "team"} if request_id == team_request else {}
+            return {"request_id": request_id, "phase": "done", **selector}
+
+        receipts.setattr(mission_edit, "mission_status", retained)
+        shared = {**room, "request_id": team_request}
+        assert post(fixture, "mission-status", shared).status_code == 403
+        assert post(fixture, "mission-status", {**room, "request_id": str(uuid4())}).status_code == 200
+        grant = access.allow_mission(**binding)
+        assert post(fixture, "mission-status", shared).json()["target"] == "team"
     first = post(fixture, "mission-read", room)
     assert first.status_code == 200, first.text
     assert first.json()["room"] == "example" and first.json()["mission"] == "Review samples"
+    assert first.json().keys() == legacy.json().keys()
+    shared = post(fixture, "mission-read", {**room, "target": "team"})
+    assert shared.json()["targets"] == ["team", "bot:engineer"]
     assert post(fixture, "mission-read", {**room, "target": "sample"}).status_code == 403
     direct = access.open_session(fixture[-1][0])
     assert post(fixture, "mission-read", room, Authorization="Bearer " + direct.token).status_code == 403
@@ -128,7 +154,8 @@ def test_mission_carrier_binds_real_grant_generation_and_selected_team(connected
     assert missing.json() == {"state": "unknown", "code": "mission_operation_unknown"}
 
 
-def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_actions, monkeypatch):
+@pytest.mark.parametrize("selector", [{}, {"target": "team"}])
+def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_actions, monkeypatch, selector):
     import base64
 
     from claudlobby import mission_edit
@@ -144,16 +171,16 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     monkeypatch.setattr(owner_api_stdio, "OPERATIONAL_ORIGIN", ORIGIN)
     monkeypatch.setattr(owner_service, "action_runtime_identity", lambda package: None)
     verified_roots = []
-    monkeypatch.setattr(operator_context, "require_operator_context", verified_roots.append)
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: verified_roots.append(root))
     request_id, review = str(uuid4()), "a" * 64
-    submitted = {"room": "example", "mission": "Review samples", "request_id": request_id, "review": review}
+    submitted = {**selector, "room": "example", "mission": "Review samples", "request_id": request_id, "review": review}
     calls = []
 
-    def recompose(package, fleet, mission, operation, digest, *, authorize, guard):
+    def recompose(package, fleet, mission, operation, digest, *, authorize, guard, target):
         with guard():
             assert len(authorize()) == 64
-        calls.append((package, fleet, mission, operation, digest))
-        return {"request_id": operation, "phase": "quiesce"}
+        calls.append((package, fleet, mission, operation, digest, target))
+        return {**selector, "request_id": operation, "phase": "quiesce"}
 
     monkeypatch.setattr(mission_edit, "recompose_mission", recompose)
     foreground = post(connected_actions, "mission-recompose", submitted)
@@ -164,10 +191,11 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     client = Client()
     try:
         thread, outcome = run_in_thread(client, app, "action-mission-recompose", submitted, token, origin=HOST)
-        headers, chunk = client.frame(), client.frame()
+        headers, chunk = client.frame(10), client.frame(10)
         assert headers["type"] == "headers" and headers["status"] == 200
         result = json.loads(base64.b64decode(chunk["data"]))
         assert result["request_id"] == request_id and result["phase"] == "quiesce"
+        assert result.get("target") == selector.get("target")
         client.send("ack", chunk_id=chunk["chunk_id"])
         assert client.frame()["type"] == "end"
         thread.join(5)
@@ -175,7 +203,8 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     finally:
         client.settle()
     assert verified_roots == [adapter.root] * 3
-    assert calls == [(adapter.package, "example", submitted["mission"], request_id, review)]
+    assert calls == [(adapter.package, "example", submitted["mission"], request_id, review,
+                      selector.get("target", "bot:engineer"))]
 
 
 def test_recompose_reports_approval_change_at_guarded_reservation(connected_actions, monkeypatch):
@@ -185,7 +214,10 @@ def test_recompose_reports_approval_change_at_guarded_reservation(connected_acti
     authorities = iter(("old-approval", "new-approval"))
     review = "a" * 64
     preview = {"review": review, "changed": True}
-    monkeypatch.setattr(mission_edit, "_review", lambda *args: (preview, {}))
+    intent = {"snapshot": "original", "source": mission_edit._digest(b"declaration")}
+    monkeypatch.setattr(mission_edit, "_review", lambda *args: (preview, intent))
+    monkeypatch.setattr(mission_edit, "_review_inputs",
+                        lambda *args: ({"fingerprint": "original"}, None, b"declaration"))
 
     def prepare(store, *, target, reserve_mission, mission_owner):
         with reserve_mission():
@@ -399,7 +431,7 @@ def test_foreground_launcher_context_preserves_connected_send_and_original_recei
     elif identity == "wrong-root":
         monkeypatch.setenv("CLAUDLOBBY_ROOT", "/wrong-root")
     checks = []
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: checks.append(root))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: checks.append(root))
     calls = receiver(monkeypatch)
     original = row(f, "message")  # Read/grant access alone does not authorize a send.
     sent = post(f, "send", {**original, "body": "Review this private draft"})

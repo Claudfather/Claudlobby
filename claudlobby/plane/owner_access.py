@@ -167,7 +167,9 @@ class OwnerPermissionGrant(FleetActionGrant):
 
 @dataclass(frozen=True)
 class OwnerMissionGrant(FleetActionGrant):
-    """Recompose the selected team's engineer mission."""
+    """Existing grants authorize only the engineer until explicitly broadened."""
+
+    all_missions: bool = False
 
 
 # Fixed internal namespaces. No request or caller chooses a table or grant type.
@@ -454,6 +456,11 @@ class OwnerAccess:
             # neither migrate nor confer any authority in this namespace.
             table, _ = _ACTION_GRANTS[action]
             conn.execute(_MESSAGE_GRANTS_SCHEMA.replace("message_grants", table))
+        if action == "mission" and "all_missions" not in {
+                row["name"] for row in conn.execute("PRAGMA table_info(mission_grants)")}:
+            # Migrating the table must not broaden another fleet's existing approval.
+            conn.execute("ALTER TABLE mission_grants ADD COLUMN all_missions INTEGER NOT NULL "
+                         "DEFAULT 0 CHECK (all_missions IN (0, 1))")
 
     @staticmethod
     def _action_grant(conn: sqlite3.Connection, owner: OwnerGrant,
@@ -475,6 +482,10 @@ class OwnerAccess:
                       OwnerAccess._legacy_generation(conn, row) if action == "message" else None)
         if not isinstance(generation, str) or not _GENERATION.fullmatch(generation):
             raise AccessUnavailable(f"owner {action} grant generation is invalid")
+        if action == "mission" and "all_missions" in row.keys():
+            if row["all_missions"] not in (0, 1):
+                raise AccessUnavailable("owner mission grant scope is invalid")
+            return OwnerMissionGrant(owner, fleet_uid, actor_uid, actor_alias, generation, bool(row["all_missions"]))
         return grant_type(owner, fleet_uid, actor_uid, actor_alias, generation)
 
     def current_grant(self) -> OwnerGrant | None:
@@ -681,8 +692,14 @@ class OwnerAccess:
             if row["actor_uid"] != actor_uid or row["actor_alias"] != actor_alias:
                 raise AccessDenied(f"{action}_binding_changed")
         else:
-            conn.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?)",
+            conn.execute(f"INSERT INTO {table} (owner_revision, fleet_uid, actor_uid, actor_alias, generation) "
+                         "VALUES (?, ?, ?, ?, ?)",
                 (owner.revision, fleet_uid, actor_uid, actor_alias, secrets.token_hex(32)))
+        if action == "mission":
+            # Only explicit approval upgrades a legacy grant. A matching renewal keeps its generation.
+            conn.execute("UPDATE mission_grants SET all_missions = 1, generation = ? "
+                         "WHERE owner_revision = ? AND fleet_uid = ? AND all_missions = 0",
+                         (secrets.token_hex(32), owner.revision, fleet_uid))
         return self._action_grant(conn, owner, fleet_uid, action)
 
     def _current_action(self, action, expected_owner, fleet_uid):

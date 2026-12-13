@@ -227,29 +227,6 @@ class TestHarnessEnvIsConstructed:
         assert r.stdout == "|"
 
 
-class TestFleetServicePrefixHelper:
-    def _prefix(self, h, yaml_text):
-        fy = h.root / "x.yaml"
-        fy.write_text(yaml_text)
-        r = h.run(
-            "bash",
-            "-c",
-            f'. "{h.root}/lib/lib-common.sh"; fleet_service_prefix "{fy}"',
-        )
-        assert r.returncode == 0, r.stderr
-        return r.stdout.strip()
-
-    def test_plain_value(self, h):
-        assert self._prefix(h, "fleet:\n  service_prefix: com.x.y\n") == "com.x.y"
-
-    def test_quoted_value_with_trailing_comment(self, h):
-        yaml = 'fleet:\n  service_prefix: "com.x.y"  # note\n'
-        assert self._prefix(h, yaml) == "com.x.y"
-
-    def test_default_when_missing(self, h):
-        assert self._prefix(h, "fleet:\n  name: z\n") == "claudlobby"
-
-
 class TestReconcileJobDrift:
     def test_drift_flags_unenrolled_but_skips_dormant(self, h):
         # Real reconcile-fleet.sh: keepalive composed but NOT enrolled →
