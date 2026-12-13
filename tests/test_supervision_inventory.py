@@ -1026,6 +1026,61 @@ def test_linux_catalog_keeps_escaped_services_but_skips_non_consumers(tmp_path):
         inventory._catalog(text.replace(r"foo\x2dbar", r"foo\x2gbar"))
 
 
+def _second_catalog(obs, change):
+    """``obs.runner`` with ``change(text)`` applied to every catalog read after the first."""
+    reads = []
+
+    def runner(command, **kwargs):
+        if command[5] == "svc_inventory_catalog":
+            reads.append(command)
+            text = obs.catalog()
+            return subprocess.CompletedProcess(command, 0, change(text) if len(reads) > 1 else text, "")
+        return obs.runner(command, **kwargs)
+    return runner, reads
+
+
+def test_linux_reread_ignores_units_the_inventory_never_reads(tmp_path):
+    """A user manager also lists scope, slice, mount, device and target units, which come and go with
+    sessions, panes, mounts and devices. `_catalog` skips them, so their coming and going between the
+    two reads changes nothing the inventory read, and is no catalog change."""
+    obs = Observations(tmp_path)
+    obs.add("alpha.watch.service", "fleet")
+    runner, reads = _second_catalog(obs, lambda text: text + "".join(
+        f"loaded\t{name}\n" for name in ("tmux-spawn-0a1b.scope", "run-credentials-x.mount", "app.slice",
+                                        r"sys-devices-virtual-net-x\x2d1.device", "timers.target"))
+                                      + "installed\tbackground.target\n")
+    collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner).require_complete()
+    assert len(reads) == 2
+
+
+def test_linux_catalog_change_names_the_units_that_appeared_and_went(tmp_path):
+    """The refusal names what changed between the two reads: unit names only, at most five of each
+    kind each way, the rest counted."""
+    obs = Observations(tmp_path)
+    obs.add("alpha.watch.service", "fleet")
+    added = sorted(f"extra-{index}.service" for index in range(7))
+    runner, _ = _second_catalog(obs, lambda text: text.replace("loaded\talpha.watch.service\n", "")
+                                + "".join(f"loaded\t{name}\n" for name in added) + "installed\tnew.timer\n")
+    with pytest.raises(inventory.CatalogChanged) as changed:
+        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                           runner=runner).require_complete()
+    assert str(changed.value) == (
+        "incomplete enrollment inventory: installed/loaded catalog changed during inventory: "
+        "appeared installed new.timer; appeared loaded " + ", ".join(added[:5]) + ", 2 more; "
+        "went loaded alpha.watch.service")
+    assert str(tmp_path) not in str(changed.value)
+
+
+def test_linux_catalog_change_of_search_paths_names_no_path(tmp_path):
+    obs = Observations(tmp_path)
+    obs.add("alpha.watch.service", "fleet")
+    runner, _ = _second_catalog(obs, lambda text: text.replace(
+        f"directory\t{obs.installed}\n", f"directory\t{tmp_path / 'other'}\ndirectory\t{obs.installed}\n"))
+    with pytest.raises(inventory.CatalogChanged, match="catalog changed during inventory: search paths changed$"):
+        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                           runner=runner).require_complete()
+
+
 def test_linux_native_properties_accepts_only_complete_systemd_escapes():
     prologue = '''
 uname() { printf 'Linux\n'; }

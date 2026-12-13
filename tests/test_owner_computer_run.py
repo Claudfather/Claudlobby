@@ -35,6 +35,7 @@ from tests.no_team_start import Case, _commit
 from tests.test_plane_owner_start import OWNER, _paired
 from tests.test_plane_owner_workspace import ISSUER, ORIGIN, proposed
 from tests.test_package_resources import _run
+from tests.settle_clock import moving_catalog_gate
 
 HOST = "https://host.example.test"
 #: Fork S2-B's cards, in order.
@@ -873,6 +874,17 @@ def test_link_install_then_link_two_cards(tmp_path, monkeypatch):
         approval = LinkStore._read(conn)
     assert result.data == {"state": "link_ready", "generation": approval.generation}
     assert link.gates == [computer.case.root], "the started computer's own gate, before the first card"
+
+
+def test_link_reads_its_gate_again_while_the_unit_catalog_still_moves(tmp_path, monkeypatch):
+    """Link Claude just after a services restart: the started computer's gate reads again until the unit
+    catalog holds still, then the card is asked as before."""
+    link = LinkComputer(tmp_path, monkeypatch)
+    computer = link.computer
+    reads, waits = moving_catalog_gate(monkeypatch)
+    result = link.run()
+    assert result.data["state"] == "link_ready" and computer.channel.cards == ["link_provider"]
+    assert reads == [computer.case.root] * 2 and waits == [1.0]
 
 
 def test_link_one_card_when_installed(tmp_path, monkeypatch):

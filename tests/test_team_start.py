@@ -28,6 +28,7 @@ from claudlobby.plane.provider_signin import _names
 from claudlobby.plane.starter_team import first_team_source, starter_team
 from tests.test_owner_computer_run import HOST, Computer, lasting_service
 from tests.test_plane_owner_setup import ALIAS, FakeCard
+from tests.settle_clock import moving_catalog_gate
 
 GOAL = 'Build a "small" page: it lists my reading, newest first, and nothing else'
 
@@ -144,6 +145,18 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     assert again["messages"] == result["messages"]
     _sent_once(computer)
     assert computer.card.registered == [ALIAS]
+
+
+def test_a_team_start_reads_its_gates_again_while_the_unit_catalog_still_moves(tmp_path, monkeypatch):
+    """Just after an update restarted the computer's services, the unit catalog may still move under the
+    operator gate's inventory: the plan's gate reads again until it holds still, and the team starts."""
+    computer = Started(tmp_path, monkeypatch)
+    reads, waits = moving_catalog_gate(monkeypatch, moves=2)
+    plan = computer.plan()
+    assert reads[:3] == [computer.root] * 3 and waits == [1.0, 2.0]
+    ids = computer.start(plan)
+    assert ids == _ids(read_update(computer.case.installation), plan["plan_id"])
+    assert computer.rows() == [(ids["request_id"], "dispatched")] and waits == [1.0, 2.0]
 
 
 def test_the_finish_applies_only_its_own_start(tmp_path, monkeypatch):

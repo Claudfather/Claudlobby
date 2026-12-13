@@ -1058,6 +1058,23 @@ def _run_stage(store, stage, command, **options):
             raise
 
 
+def _pending(record):
+    """An update that is not over: unfinished, or done with health errors. An entry continues it
+    rather than starting another."""
+    return record is not None and (record["phase"] != "done" or bool(record.get("health_errors")))
+
+
+def _stage_owns(record, stage):
+    """Whether ``stage``'s failure is kept on ``record``, the operation the stage works on.
+
+    Authorization comes before any new operation. Over no record, or a finished one, it decides
+    only whether a new update may start: its failure goes to its caller alone, and a finished
+    record stays as it ended, never read as a failed or unknown update. It continues a pending one,
+    whose record keeps it, as every other stage's record does.
+    """
+    return record is not None and (stage != "authorize" or _pending(record))
+
+
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
                        mission_owner=False):
     """One fixed private stage in a fresh verified application process."""
@@ -1106,7 +1123,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
                             cwd=store.root, env=clean, pass_fds=tuple(inherited))
     except (OSError, subprocess.SubprocessError) as exc:
         record = store.load()
-        if record is None:
+        if not _stage_owns(record, stage):
             raise UpdateError(f"application stage {stage} interrupted before an update operation was recorded") from exc
         # Keep why, as a refusal does: status shows it, and the job's notice names it (#2702).
         record["stage_error"] = {"stage": stage, "detail": _interruption(exc, stage)}
@@ -1114,7 +1131,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         raise UpdateError(f"application stage {stage} interrupted; continue the same operation") from exc
     if result.returncode:
         record = store.load()
-        if record is not None:
+        if _stage_owns(record, stage):
             record["stage_error"] = {"stage": stage, "detail": result.stderr[-2000:]}
             store.save(record)
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
@@ -1918,7 +1935,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     # A one-field approval cannot clear another operation or its authored files.
     record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(store)
     _require_expected_request(record, expected_request_id)
-    pending = record is not None and (record["phase"] != "done" or record.get("health_errors"))
+    pending = _pending(record)
     if record is not None and proposed is not None:
         _check_initialization_intent(record, proposed)
     if mission_owner and (pending or reserve_mission is None or proposed is not None or convert_sealed or from_prepared_remote):
@@ -2067,7 +2084,7 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
     with UpdateStore(installation) as store:
         authorized = _authorize_operator(store)
         record = clear_unfinalized_addition(store, admitted=True)
-        if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
         current = read_current_config(store.root, installation=installation)
         if current["fleets"]:
