@@ -119,7 +119,8 @@ def _sessions(directory, targets, deadline, pool):
     # Share only a complete, stable inventory in the same native domain.
     # On any issue, isolate the units so healthy peers remain observable.
     shared = None
-    group = tuple(d for d in declarations if committed[str(d.source)]["enroll"])
+    group = tuple(declaration for declaration, item in zip(declarations, committed.values(), strict=True)
+                  if item["enroll"])
     placement = snapshot.get("supervision")
     # Cross-domain and legacy placement checks can block per bot. Keep those
     # and loaded launchd jobs (one print each) in the worker pool.

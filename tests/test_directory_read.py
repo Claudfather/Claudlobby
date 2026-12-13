@@ -288,6 +288,14 @@ def test_unreadable_telemetry_does_not_erase_sessions(published, monkeypatch):
     assert all(row["last_heartbeat"] is None for row in result["items"])
 
 
+def test_noncanonical_unit_path_cannot_erase_peers(published):
+    _, selected, _ = published
+    for unit in selected.snapshot["units"]:
+        if unit["platform"] == "Linux" and unit["bot"] == "worker":
+            unit["source"] = unit["source"].replace("/worker/", "/worker/./")
+    assert directory.observe_bots(selected)["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
 def test_unit_changed_after_publication_is_not_probed(published, monkeypatch):
     _, selected, native = published
     collect = directory.collect_enrollment
