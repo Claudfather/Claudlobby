@@ -230,7 +230,8 @@ class Native:
 def _start(canary, adapter, native):
     from .plane.daemon import probe_daemon_info
 
-    _, file, target, endpoint = tuple(native.files(canary))[-1]
+    files = tuple(native.files(canary))
+    _, file, target, endpoint = files[-1]
     source = canary.install.data_root / "runtime/_host/timers" / file.name
     adapter.read("svc_bot_enroll_exact", source, file, target)
     deadline = time.monotonic() + 30
@@ -249,6 +250,8 @@ def _start(canary, adapter, native):
         if outcome["state"] != "running":
             raise CanaryError(f"{bot} did not reach running")
         starts[bot] = round(time.monotonic() - started, 3)
+    if native.manager == "Linux":
+        _register_linux_bots(files)
     return starts
 
 
@@ -535,7 +538,7 @@ def _sweep(canary, row, lock):
 
 
 def _register_linux_bots(files):
-    # The shipped sweep tests registration in the user's config dir.
+    # Both pulse and the watchdog test registration in the user's config dir.
     # Its private HOME sees only links to the two exact runtime units.
     directory = Path.home() / ".config/systemd/user"
     if directory.resolve() != directory:

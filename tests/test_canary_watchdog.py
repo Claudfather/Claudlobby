@@ -201,7 +201,16 @@ def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch
     native = canary.Native("Linux", "", fixture.base, (fixture.base,))
     files = list(native.files(fixture))
     directory = Path.home() / ".config/systemd/user"
-    canary._register_linux_bots(files)
+    # The first pulse can precede any watchdog sweep. Simulate successful
+    # native starts and require the private links before _start returns.
+    from types import SimpleNamespace
+    from claudlobby.plane import daemon
+
+    monkeypatch.setattr(daemon, "probe_daemon_info", lambda _: {
+        "cli": str(fixture.install.cli), "root": str(fixture.install.data_root)})
+    monkeypatch.setattr(canary.Canary, "command", lambda *_: {"state": "running"})
+    canary._start(fixture, SimpleNamespace(read=lambda *_: None), native)
+    assert {entry.readlink() for entry in directory.iterdir()} == {path for bot, path, _, _ in files if bot}
     canary._register_linux_bots(files)
     assert {entry.readlink() for entry in directory.iterdir()} == {path for bot, path, _, _ in files if bot}
     wrong = directory / files[0][1].name
