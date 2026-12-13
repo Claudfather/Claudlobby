@@ -615,9 +615,15 @@ def _servers(canary, adapter, files, *, require_current=False):
 
 
 def _stop_worker_server(canary, adapter, files):
-    _, binding = _servers(canary, adapter, files, require_current=True)
-    if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
-        raise CanaryError("private server stop was not confirmed")
+    from .bot_operations import _operation_lock
+
+    # The fixture lock excludes sweeps and other canary operations. The
+    # private CLI uses the bot lifecycle lock for starts, stops and restarts.
+    # Hold both from the first live observation through the adapter effect.
+    with _operation_lock(canary.install.data_root):
+        _, binding = _servers(canary, adapter, files, require_current=True)
+        if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
+            raise CanaryError("private server stop was not confirmed")
 
 
 def exercise(identifier, action, *, repeat=False, server=False):

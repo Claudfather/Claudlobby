@@ -54,7 +54,7 @@ existing supervisor adapter to stop only the worker server. The read
 reports opaque fingerprints for the socket and its live pane process.
 Wait for the worker to report `null` (endpoint absent or refusing connections).
 After one watchdog sweep expect a new worker pane and the original manager
-socket and pane throughout. A refused read leaves the observation unknown.
+socket and pane at all three observations. A refused read leaves the observation unknown.
 The legacy harness still checks caller-side `send_miss` recording.
 
 With `canary crash ID --repeat`, the current worker exits on request. Each

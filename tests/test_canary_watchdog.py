@@ -46,6 +46,7 @@ def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_
     import socket
     from claudlobby import native_session
 
+    (fixture.install.data_root / "state").mkdir(parents=True)
     directory = scratch_plane_env.socket_dir()
     manager = directory / "manager"
     worker = directory / "worker"
@@ -89,6 +90,45 @@ def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_
             listener.bind(str(worker))
         with pytest.raises(canary.CanaryError, match=reason):
             canary.exercise(fixture.id, "crash", server=True)
+
+
+def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, monkeypatch):
+    from claudlobby.bot_operations import BotLifecycleError, _operation_lock
+
+    fixture.mark("a" * 64)
+    root = fixture.install.data_root
+    (root / "state").mkdir(parents=True)
+    binding = root / "worker", fixture.prefix + ".worker", Path("/tmp")
+    calls = []
+
+    def competing_restart():
+        with pytest.raises(BotLifecycleError, match="another bot lifecycle operation"):
+            with _operation_lock(root):
+                pytest.fail("replacement admitted")
+
+    def observe(*args, require_current):
+        assert require_current
+        competing_restart()
+        calls.append("verified")
+        return {}, binding
+
+    class Adapter:
+        def read(self, verb, *args):
+            assert args == binding
+            competing_restart()  # after verification, at the effect boundary
+            calls.append(verb)
+            return "effect-attempted\n"
+
+    monkeypatch.setattr(canary, "Adapter", lambda _: Adapter())
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    monkeypatch.setattr(canary, "_servers", observe)
+    with _operation_lock(root), pytest.raises(BotLifecycleError):
+        canary.exercise(fixture.id, "crash", server=True)
+    assert not calls
+    canary.exercise(fixture.id, "crash", server=True)
+    assert calls == ["verified", "svc_activation_stop_private_server"]
+    with _operation_lock(root):
+        pass  # released after the single effect
 
 
 def test_crash_requires_a_live_reader_on_the_private_fifo(fixture):
