@@ -45,9 +45,9 @@ def result(cli, env, *args, delivery_failure=False):
 
 
 @pytest.fixture
-def fleet(test_cli):
+def fleet(test_cli, request):
     outer = constructed_env()
-    fixture = result(test_cli, outer, "canary", "up")
+    fixture = result(test_cli, outer, "canary", "up", *getattr(request, "param", ()))
     identifier = fixture["id"]
     try:
         listed = result(test_cli, outer, "canary", "list")["items"]
@@ -97,6 +97,7 @@ def bot_log(fleet, bot, filename):
 def test_full_fleet_boots_cold_ready(fleet):
     bots = roster(fleet)
     assert bots.keys() == {"worker", "manager"}
+    assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == bots.keys()
     for row in bots.values():
         assert row["enrolled"] and row["state"] == "healthy" and row["session"] == "ready"
         assert " READY — non-channel bot" in bot_log(fleet, row["bot"], "startup.log")
@@ -196,6 +197,30 @@ def wait_for_session(fleet, state, deadline):
 def sweep_after_loss(fleet):
     result = fleet.exercise("tick")
     assert result["worker_socket_before"] in {"absent", "refused"}
+
+
+@pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
+def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
+    # Uptime sees directories with bot.conf, reconcile sees declarations.
+    # An empty event list alone would also pass if the fixture were missing.
+    assert roster(fleet).keys() == {"manager", "worker"}
+    before = fleet.exercise("servers")["servers"]
+    fleet.exercise("crash")
+    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert "retired" not in pulse["summary"]
+    assert any(line.split()[:2] == ["worker", "DOWN"] for line in pulse["summary"].splitlines())
+    events = fleet("event", "list", "--source", "pulse")
+    assert events["next_cursor"] is None
+    assert not any(row["bot"] == "retired" for row in events["items"])
+    assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
+    sweep_after_loss(fleet)
+    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
+    assert fleet.exercise("servers")["servers"]["manager"] == before["manager"]
+    assert_watchdog_samples(fleet, 1, 1)
 
 
 def test_killed_session_returns_on_watchdog_tick(fleet):

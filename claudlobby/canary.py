@@ -398,7 +398,7 @@ def _teardown(canary, adapter):
     shutil.rmtree(canary.base)
 
 
-def up():
+def up(*, with_undeclared_dir=False):
     from .active_config import publish_current_config
 
     resources = get_resources()
@@ -422,7 +422,8 @@ def up():
             native.directory.mkdir(parents=True, exist_ok=True)
             if native.directory.stat().st_uid != os.getuid():
                 raise CanaryError("unit directory belongs to another user")
-            snapshot = prepare(canary.base, canary.prefix, resources, native.placement())
+            snapshot = prepare(canary.base, canary.prefix, resources, native.placement(),
+                               with_undeclared_dir=with_undeclared_dir)
             native.absent(canary, adapter, before=True)
             publish_current_config(snapshot, installation=canary.install, expected_previous=None,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))

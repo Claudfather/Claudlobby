@@ -31,6 +31,9 @@ def register_subparsers(sub) -> None:
                               ("tick", "Run one generated watchdog sweep on this fixture"),
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
+        if action == "up":
+            route.add_argument("--with-undeclared-dir", action="store_true",
+                               help="Include an inert leftover directory for the roster check")
         if action in {"down", "servers", "crash", "clear", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "crash":
