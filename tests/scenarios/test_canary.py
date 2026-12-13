@@ -104,7 +104,9 @@ def test_pane_stuck_fires_on_static_worker(fleet):
     # the same pulse must still report the static worker (#415).
     fleet.exercise("tick")
     assert fleet("bot", "status", "manager")["bot"]["pane_state"] == "IDLE"
-    assert fleet("fleet", "pulse")["tick"] == "completed"
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:2] == ["manager", "up"] for line in pulse["summary"].splitlines())
     assert events("manager") == manager
     assert len(events("worker")) == 2
 
