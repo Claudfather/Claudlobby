@@ -80,13 +80,19 @@ def _dispatch_host_supervision(args):
 
 
 def register_mission(commands):
-    mission = commands.add_parser("mission", help="Review and change the engineer's mission")
+    mission = commands.add_parser("mission", help="Review and change a team or member mission")
     actions = mission.add_subparsers(dest="action", required=True)
     for action, help_text in (("read", "Read the current authored mission"),
                               ("preview", "Preview a new mission and restart scope"),
                               ("recompose", "Apply the reviewed mission"),
                               ("status", "Read the original operation")):
         route = actions.add_parser(action, help=help_text)
+        if action != "status":
+            target = route.add_mutually_exclusive_group()
+            target.add_argument("--team", action="store_const", const="team", dest="target",
+                                help="Select the mission shared by every team member")
+            target.add_argument("--bot", dest="target", type="bot:{}".format, metavar="NAME",
+                                help="Select a team member by name")
         if action in ("preview", "recompose"):
             route.add_argument("--mission", required=True)
         if action in ("recompose", "status"):

@@ -53,7 +53,8 @@
       <button id="team-settings" class="pill ghost" type="button" hidden>Team settings</button>
       <dialog id="mission-dialog" aria-labelledby="mission-heading">
         <h2 id="mission-heading">Team settings</h2>
-        <label>Engineer mission <textarea id="mission-field" rows="3" maxlength="2000"></textarea></label>
+        <label id="mission-picker" hidden>Mission for <select id="mission-target"></select></label>
+        <label><span id="mission-label">Mission</span> <textarea id="mission-field" rows="3" maxlength="2000"></textarea></label>
         <p id="mission-review"></p>
         <p id="mission-state" role="status"></p>
         <button id="mission-preview" type="button">Preview</button>

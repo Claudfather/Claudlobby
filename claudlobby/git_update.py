@@ -38,6 +38,25 @@ class UpdateError(ValueError):
     """Current operation is unavailable, changed, or not admitted for cutover."""
 
 
+# Older mission records describe only the engineer. Keep their on-disk shape.
+ENGINEER = "bot:engineer"
+_MISSION_TARGET = re.compile(r"team|bot:[A-Za-z0-9_-]+")
+
+
+def valid_mission_target(target):
+    return isinstance(target, str) and _MISSION_TARGET.fullmatch(target) is not None
+
+
+def mission_target(record):
+    """Only an omitted selector means the original engineer operation."""
+    return record.get("target", ENGINEER)
+
+
+def mission_target_fields(target):
+    """Keep the original preview and receipt shape for engineer clients."""
+    return {} if target == ENGINEER else {"target": target}
+
+
 class MissionConflict(UpdateError):
     """The frozen mission cannot be prepared against current authored inputs."""
 
@@ -453,7 +472,8 @@ def _validate(installation, record):
         uuid.UUID(record["request_id"])
         mission = record.get("mission_edit")
         if mission is not None and (
-                type(mission) is not dict or set(mission) != {"fleet", "snapshot", "mission", "source",
+                type(mission) is not dict or not valid_mission_target(mission_target(mission))
+                or set(mission) - {"target"} != {"fleet", "snapshot", "mission", "source",
                     "proposed", "instructions", "authority", "review"}
                 or not all(_SHA.fullmatch(mission[key]) for key in ("source", "proposed", "instructions",
                                                                      "snapshot", "review"))
@@ -545,9 +565,11 @@ def read_update(installation):
 
 def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
-    return {"request_id": record["request_id"], "fleet": record["mission_edit"]["fleet"],
-            "review": record["mission_edit"]["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
-            "mission_digest": _digest(record["mission_edit"]["mission"].encode()),
+    edit = record["mission_edit"]
+    return {"request_id": record["request_id"], "fleet": edit["fleet"],
+            **mission_target_fields(mission_target(edit)),
+            "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
+            "mission_digest": _digest(edit["mission"].encode()),
             "config_committed": record.get("config_committed", False),
             "dispatch": (record.get("job_dispatch") or {}).get("state"),
             "failed_stage": (record.get("stage_error") or {}).get("stage"),
@@ -570,7 +592,7 @@ def mission_receipt(installation, fleet, request_id):
 
 
 def public_mission_outcome(kept):
-    return {key: kept[key] for key in ("request_id", "fleet", "phase", "config_committed", "dispatch",
+    return {key: kept[key] for key in ("request_id", "fleet", "target", "phase", "config_committed", "dispatch",
                                       "failed_stage", "health_errors") if key in kept}
 
 

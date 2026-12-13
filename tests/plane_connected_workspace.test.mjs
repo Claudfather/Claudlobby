@@ -6,7 +6,9 @@ const read = name => readFile(new URL('../claudlobby/plane/ui/'+name,import.meta
 const uri = text => `data:text/javascript;base64,${Buffer.from(text).toString('base64')}`;
 const ownerURL = uri((await read('owner-api-client.js')).replace('"./action-state.js"',JSON.stringify(new URL('../claudlobby/plane/ui/action-state.js',import.meta.url).href)));
 const actionsURL = uri((await read('connected-actions.js')).replace('"./action-state.js"',JSON.stringify(new URL('../claudlobby/plane/ui/action-state.js',import.meta.url).href)));
-const carrierURL = uri((await read('connected-read-client.js')).replace('"./owner-api-client.js"',JSON.stringify(ownerURL)).replace('"./connected-actions.js"',JSON.stringify(actionsURL)));
+const carrierURL = uri((await read('connected-read-client.js')).replace('"./owner-api-client.js"',JSON.stringify(ownerURL))
+  .replace('"./connected-actions.js"', JSON.stringify(actionsURL))
+  .replace('"./browser-owner-transport.js"', JSON.stringify(new URL('../claudlobby/plane/ui/browser-owner-transport.js', import.meta.url).href)));
 const adapterURL = uri((await read('two-source-read.js')).replace('"./owner-api-client.js"',JSON.stringify(ownerURL)));
 const {createWorkspaceReadTransport}=await import(adapterURL);
 const enrollmentURL = uri(await read('workspace-enrollment.js'));
@@ -632,13 +634,13 @@ test('connected mission results carry the receipt scope for the selected compute
     await h.api.jget('/api/overview');
     for (const [index, key] of [sourceA, sourceB].entries()) {
       const result = {room:'team', authority:'a'.repeat(64), receipt_scope:(index ? 'c' : 'b').repeat(64),
-        mission:'Review samples ' + index};
+        mission:'x'.repeat(32769), target:'team', targets:['team']};
       const path = refs[index].endpoint_origin + '/api/owner/connected/actions/mission-read';
       h.overrides.set(path, init => {
-        assert.deepEqual(JSON.parse(init.body), {room:'team'});
+        assert.deepEqual(JSON.parse(init.body), {room:'team', target:'team'});
         return reply(200, result);
       });
-      assert.deepEqual(await h.api.missionOperation(key + ' / team', {action:'read'}),
+      assert.deepEqual(await h.api.missionOperation(key + ' / team', {action:'read', target:'team'}),
         {...result, room:key + ' / team'});
       h.overrides.set(path.replace('mission-read', 'mission-status'), () =>
         reply(404, {state:'unknown', code:'mission_operation_unknown'}));
@@ -2760,18 +2762,32 @@ test('browser mission operations preserve the reviewed request on the selected h
   h.admit();
   await h.bridge.ready;
   const room = 'sample', mission = 'Review sample output', request_id = id(41), review = 'e'.repeat(64);
-  for (const [action, fields] of [['read', {}], ['preview', {mission}],
-    ['recompose', {mission, request_id, review}], ['status', {request_id}]]) {
-    const input = {room, ...fields};
+  const targets = JSON.parse(await readFile(new URL('./fixtures/mission-targets.json', import.meta.url), 'utf8'));
+  async function accepted(action, input, response = {}) {
     const pending = h.host('/api/owner/connected/actions/mission-' + action, input);
     await flush();
     const frame = h.frames.filter(frame => frame.type === 'request').at(-1);
     assert.equal(frame.request.operation, 'action-mission-' + action);
     assert.deepEqual(frame.request.input, input);
     h.send('headers', {id:frame.id, status:200, headers:{'content-type':'application/json'}});
-    h.send('chunk', {id:frame.id, data:'e30='});
+    const bytes = Buffer.from(JSON.stringify(response));
+    for (let offset = 0; offset < bytes.length; offset += 16384) {
+      h.send('chunk', {id:frame.id, data:bytes.subarray(offset, offset + 16384).toString('base64')});
+    }
     h.send('end', {id:frame.id});
-    assert.deepEqual(await (await pending).json(), {});
+    assert.deepEqual(await (await pending).json(), response);
+  }
+  await accepted('read', {room, target:'team'}, {mission:'x'.repeat(32769), target:'team'});
+  await accepted('preview', {room, mission, target:'team'}, {old:'x'.repeat(32769), new:mission});
+  for (const [action, fields] of [['read', {}], ['preview', {mission}],
+    ['recompose', {mission, request_id, review}], ['status', {request_id}]]) {
+    await accepted(action, {room, ...fields});
+    for (const target of [...targets.valid, ...targets.invalid]) {
+      const input = {room, ...fields, target};
+      if (action === 'status' || targets.invalid.includes(target))
+        await assert.rejects(h.host('/api/owner/connected/actions/mission-' + action, input));
+      else await accepted(action, input);
+    }
   }
   await assert.rejects(h.host('/api/owner/connected/actions/mission-read', {room, mission}));
 });

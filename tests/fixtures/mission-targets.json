@@ -1,0 +1,4 @@
+{
+  "valid": ["team", "bot:sample-lead", "bot:team", "bot:QA_2"],
+  "invalid": ["", "other", "bot:", "bot:bad/name", "bot:two words", null, 1, {}]
+}

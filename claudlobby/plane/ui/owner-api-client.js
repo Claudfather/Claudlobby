@@ -240,7 +240,11 @@ export function createOwnerTransport({ fetch = globalThis.fetch.bind(globalThis)
       }
       await checkActionSession(gen);
       if (disposed || gen !== generation || mode !== 'ready') throw unknown();
-      if (mission) throw new Error('Mission approval is missing or changed. Reopen Team settings after approval.');
+      if (mission) {
+        const denied = new Error('Mission approval is missing or changed. Reopen Team settings after approval.');
+        if (path === 'mission-read') denied.code = 'mission_read_denied';
+        throw denied;
+      }
       if (path === 'context') throw new ActionContextDenied();
       if (path === 'send' && result.data?.effect === 'not_started') {
         const refusal = new Error('This submission was refused before delivery; your draft is kept.');

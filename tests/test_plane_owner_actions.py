@@ -48,7 +48,7 @@ def test_foreground_mission_recompose_refuses_before_updater(browser_actions, mo
     monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
     monkeypatch.setattr(operator_context, "require_operator_context", lambda root: None)
-    monkeypatch.setattr(mission_edit, "read_mission", lambda *_: {"mission": "Current mission"})
+    monkeypatch.setattr(mission_edit, "read_mission", lambda *_, **options: {"mission": "Current mission"})
     monkeypatch.setattr(mission_edit, "recompose_mission", lambda *args, **kwargs: pytest.fail("entered updater"))
 
     room = {"room": "example"}
@@ -83,7 +83,8 @@ def test_enrolled_owner_mission_recompose_admits_core_operation(native_owner_gat
                                  actor_alias=ctx.caller.alias)
     calls = []
 
-    def recompose(package, room, mission, request_id, review, *, authorize, guard):
+    def recompose(package, room, mission, request_id, review, *, authorize, guard, target):
+        assert target == "bot:engineer"
         with guard():
             calls.append((package, room, mission, request_id, review, authorize()))
         return {"request_id": request_id, "phase": "quiesce", "config_committed": False}

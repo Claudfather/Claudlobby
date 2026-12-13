@@ -383,5 +383,6 @@ h2 .hint { text-transform: none; letter-spacing: 0; }
 .host-facts { color: var(--dim); font-size: 11px; padding: 4px 8px; }
 
 #mission-dialog { width: min(32rem, 88vw); }
+#mission-target { display: block; width: 100%; margin: .25rem 0 .75rem; }
 #mission-field { display: block; width: 100%; box-sizing: border-box; }
 #mission-review { white-space: pre-line; overflow-wrap: anywhere; }

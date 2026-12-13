@@ -3445,12 +3445,13 @@ def test_a_launch_still_dispatches_its_own_prepared_team(update, monkeypatch):
         updater.apply_or_continue(installation, expected_request_id=REQUEST)
 
 
-def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollover(update):
+@pytest.mark.parametrize("selector", [{}, {"target": "team"}, {"target": "bot:sample-lead"}])
+def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollover(update, selector):
     installation, revision, other, _ = update
     from uuid import uuid4
 
     request_id = str(uuid4())
-    mission = {"fleet": "example", "authority": "operator", "mission": "Example mission",
+    mission = {**selector, "fleet": "example", "authority": "operator", "mission": "Example mission",
                **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
     interpreter = Path(sys.executable).resolve()
     install_launcher(installation, interpreter=interpreter)
@@ -3472,7 +3473,7 @@ def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollov
         assert payload["command"] == "config.mission.status"
         assert payload["request_id"] == request_id
         assert payload["data"] == {
-            "request_id": request_id, "fleet": "example", "phase": "git",
+            **selector, "request_id": request_id, "fleet": "example", "phase": "git",
             "config_committed": False, "dispatch": None, "failed_stage": None, "health_errors": 0}
         for fleet, request in [("other-fleet", request_id), ("example", str(uuid4())), ("example", "invalid")]:
             result = status(fleet, request)
@@ -3488,6 +3489,7 @@ def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollov
     assert result.returncode == 0, result.stderr
     archived = json.loads(result.stdout)["data"]
     assert archived["phase"] == "done" and archived["config_committed"] is True
+    assert archived.get("target") == selector.get("target")
     assert "review" not in archived and "mission" not in archived
 
 
