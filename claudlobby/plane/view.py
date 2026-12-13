@@ -2122,6 +2122,7 @@ def create_app(
     app = FastAPI(title="observable plane", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=_lifespan)
     app.state.finite_reads = finite_reads
+    app.state.sampler = sampler  # the one live poll; the owner door's parts read asks it whether a team runs
     app.add_middleware(FiniteReadMiddleware, owner=finite_reads)
     started_at = _now_iso()
 

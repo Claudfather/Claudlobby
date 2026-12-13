@@ -412,14 +412,14 @@ def _handed(start, record, fleets):
     return start["state"] == "dispatched" or start["state"] == "prepared" and start["payload"]["fleet"] in fleets
 
 
-def _committed(root, installation):
-    """The committed configuration's teams; none when it cannot be read."""
+def _committed(root, installation, unread=frozenset()):
+    """The committed configuration's teams; ``unread`` when it cannot be read."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
     try:
         return set(read_current_config(root, installation=installation)["fleets"])
     except (PlanError, OSError, ValueError, KeyError, TypeError):
-        return set()
+        return unread
 
 
 def team_added(root, installation, record):
@@ -452,7 +452,7 @@ def team_added(root, installation, record):
         return False
 
 
-def team_state(access, installation):
+def team_state(access, installation, live=None):
     """The parts read's ``team.start``: where a team start on this computer stands. Reads only.
 
     ``none``; ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept and
@@ -460,7 +460,12 @@ def team_state(access, installation):
     update in flight, or the finish running); ``goal_unsent`` when the team runs and no finish is
     running or settled (the team run's finish sends it); ``failed`` with core's line and the request
     id; ``running`` once the finish settled, with its goal's state. A start cleared before it was
-    handed to the updater reads as nothing started.
+    handed to the updater reads as nothing started, and so does a handed start whose team is no longer
+    in the committed configuration (removed or replaced since): it is over, and an older start is read.
+
+    ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
+    by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
+    ``unknown`` (no live poll); the parts view says Running only for ``up``.
     """
     from ..git_update import _unfinished_text, healthy_done, read_update, set_aside_path, unfinalized_addition
     from ..commands.host_owner_setup import _unsettled, card_answer, finish_running
@@ -475,7 +480,8 @@ def team_state(access, installation):
         plans = (conn.execute("SELECT expires_at FROM team_plans").fetchall()
                  if "team_plans" in _names(conn) else [])
         now = access._now()
-    fleets = _committed(root, installation)
+    configured = _committed(root, installation, unread=None)
+    fleets = configured or frozenset()
     for start in starts:
         request_id, value = start["request_id"], start["payload"]
         aside = set_aside_path(Path(value["path"]), request_id)
@@ -495,10 +501,13 @@ def team_state(access, installation):
                 return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
         elif not _handed(start, record, fleets):
             continue
+        if configured is not None and value["fleet"] not in configured:
+            continue  # its team left the committed configuration: this start is over
         messages = value.get("messages")
         if messages is not None and not _unsettled(messages):
             answer = card_answer(access, StartCard(access, start["plan_id"], request_id, value), messages)
-            return {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
+            running = {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
+            return running if live is None else {**running, "live": live(value["fleet"]) or "unknown"}
         if finish_running(root, request_id) or finish_running(root, request_id, "alive"):
             return {"state": "launching", "request_id": request_id}
         return {"state": "goal_unsent", "request_id": request_id}

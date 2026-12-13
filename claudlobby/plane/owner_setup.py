@@ -693,7 +693,9 @@ class OwnerSetup:
 
 
 class SetupEngine:
-    def __init__(self, access):
+    # live: sampler.team_live over this process's live poll, for team_state; None where there is none.
+    def __init__(self, access, live=None):
+        self.live=live
         self.store=OwnerSetup(access)
         self.root=access.root
         from threading import Lock
@@ -803,7 +805,8 @@ class SetupEngine:
         now (``allowed``: not withdrawn, expired, not yet valid or bound to a changed setup), and the committed
         configuration was read and does not list that approval's team (nothing it set up runs; a ``teams`` of
         0 alone, which an unreadable or absent configuration also gives, never says so); otherwise ``none``.
-        So a computer with no committed configuration yet reads ``none`` even with an approval. Later
+        So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
+        is ``team_state``'s answer, with liveness from this process's live poll. Later
         versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import read_current_config
@@ -838,7 +841,7 @@ class SetupEngine:
                                   and retained.grant.fleet not in fleets)
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
         team="launch_unfinished" if unfinished else "approved" if approved else "none"
-        try: start=team_state(self.store.access,installation)
+        try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
             "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},

@@ -6697,7 +6697,7 @@ test('each team start state on the workspace page: the Bots row says it in words
     [{state:'launching',request_id:TEAM_RID},'launch_unfinished','Starting','Starting your team… This can take a few minutes. You can leave this page.'],
     [{state:'goal_unsent',request_id:TEAM_RID},'none','Goal not sent','Your team is running, but it hasn’t received your goal yet.'],
     [{state:'failed',request_id:TEAM_RID,line:'This team\'s start stopped before the update began; finish it with Update this computer.'},'launch_unfinished','Needs help','Your team couldn’t start.'],
-    [{state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null}},'none','Running','Your team is working on your goal.'],
+    [{state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null},live:'up'},'none','Running','Your team is working on your goal.'],
     [{state:'resting',request_id:TEAM_RID},'none','Unknown state','Your computer reports a state this page doesn’t know yet.']]){
     const {l}=await claudePage(t,linkedStart(start,{team:{state:team,start}}),{mode:'workspace'});
     assert.equal(partsOf(l.host).hidden,false,start.state);
@@ -6748,7 +6748,7 @@ const {FOLLOW_MS}=await import(partsURL);
 const STARTING='Starting your team… This can take a few minutes. You can leave this page.';
 const UNCONFIRMED='The connection to this computer could not be confirmed. Choose Check connection to look again.';
 const launchingStart={state:'launching',request_id:TEAM_RID};
-const runningStart={state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null}};
+const runningStart={state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null},live:'up'};
 const launchingAnswer=()=>linkedStart(launchingStart,{team:{state:'launch_unfinished',start:launchingStart}});
 const runningAnswer=(teams=1)=>linkedStart(runningStart,{teams});
 const followTimers=l=>l.h.timers.filter(x=>x.active&&x.ms===FOLLOW_MS);
@@ -6788,6 +6788,44 @@ test('R69-3: a running team says so on the Bots row, not "1 team set up" beside 
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up']);
   const css=(await read('workspace.css')).replace(/\s+/g,' ');
   assert.match(css,/\.part\[data-state="running"\] \.part-mark \{ border-color:var\(--status-ok-edge\); background:var\(--status-ok-ink\); \}/,'a filled mark');
+});
+// A start's row says it finished, not that its team runs now (a team stopped since keeps it): Running needs the
+// computer's live poll to see the team's bots up (team.start.live).
+const {SETTLE_READS}=await import(partsURL);
+const settledAnswer=(live,teams=1)=>{const start={...runningStart,live};if(live===undefined)delete start.live;return linkedStart(start,{teams});};
+test('R69-3: Running only while the computer sees the team\'s bots up; a stopped or unknown team reads its count with an empty ring',async t=>{
+  for(const live of ['down','sampling','unknown',undefined,'awake']){
+    const {l}=await claudePage(t,settledAnswer(live),{mode:'workspace'});
+    assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up'],String(live));
+    assert.ok(!visibleLeaves(partsOf(l.host)).some(text=>/running/i.test(text)),String(live)+': nothing says it runs');
+    assert.equal(followTimers(l).length,['down','sampling'].includes(live)?1:0,String(live)+': read again only while it may still come up');
+    l.workspace.dispose();
+  }
+  // With no team in the count the step says only that the team was started.
+  const {l}=await claudePage(t,settledAnswer('down',0),{mode:'workspace'});
+  assert.notEqual(partRows(partsOf(l.host))[2][1],'running');
+  assert.equal(visibleLeaves(teamStep(l))[0],'Your team was started.');
+  assert.ok(!visibleLeaves(partsOf(l.host)).some(text=>/running/i.test(text)));
+});
+test('R69-3: a started team whose bots are not seen up yet is followed until they are, with no reload',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  holder.answer=settledAnswer('sampling');
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up'],'not Running before its bots are seen');
+  assert.equal(visibleLeaves(partsOf(l.host)).includes(STARTING),false,'the starting line is gone');
+  assert.equal(followTimers(l).length,1,'read again');
+  holder.answer=runningAnswer();
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+  assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
+});
+test('R69-3: a started team whose bots stay down is read again SETTLE_READS times, then only on a focus or a new connection',async t=>{
+  const {l}=await claudePage(t,settledAnswer('down'),{mode:'workspace'});
+  const reads=stateCalls(l.h).length;
+  for(let i=0;i<SETTLE_READS;i++){assert.equal(followTimers(l).length,1,String(i));l.h.timer(FOLLOW_MS);await flush();}
+  assert.equal(stateCalls(l.h).length,reads+SETTLE_READS);
+  assert.equal(followTimers(l).length,0,'the follow-up reads end');
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up']);
 });
 // The computer restarts its view service: a read and the status check it asks for get no answer.
 function restart(l){

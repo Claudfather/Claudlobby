@@ -5,7 +5,7 @@
 // (CLAUDE_TEXT and claude-signin.js's link endings) are final as of 2026-11-26: the owner delegated their words.
 import { createClaudeSignin, SIGNIN_PROGRESS, linkEnding, LINK_ENDING_BUTTONS, LINK_CLOSING } from "./claude-signin.js";
 import { createTeamChart, TEAM_TEXT } from "./team-chart.js";
-import { createTeamStart, stateKind, TEAM_STATUS, TEAM_RUN_REASONS } from "./team-start.js";
+import { createTeamStart, seenRunning, stateKind, TEAM_STATUS, TEAM_RUN_REASONS } from "./team-start.js";
 export { TEAM_RUN_REASONS };
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
@@ -34,6 +34,10 @@ export const STOP_AFTER_MS = 10000;
 // A team start the computer moves on by itself (planning, launching) is read again this often while the view is visible.
 export const FOLLOW_MS = 15000;
 const MOVING = Object.freeze(['planning','launching']);
+// A started team whose bots the computer's live poll has not seen up yet (team.start.live sampling or down) is read again
+// as often, this many times per start: the poll looks for a new team's bots once a minute.
+export const SETTLE_READS = 8;
+const SETTLING = Object.freeze(['sampling','down']);
 // The start shown once the page answered this view's team run approved, until a read answers: the computer may be
 // restarting its services for it, so that read can be lost.
 const LAUNCHING = Object.freeze({state:'launching', request_id:null, line:null, goal:null});
@@ -41,7 +45,8 @@ const LAUNCHING = Object.freeze({state:'launching', request_id:null, line:null, 
 const refusal = error => [400,401,403,409].includes(error?.status);
 // The count is the saved configuration's, also true mid-Launch, after a failed Launch and after a stop, so it says
 // "set up", never "running"; its ring says nothing runs for sure. A team start the read reports (team.start) knows more:
-// while there is one, the bots part says where it stands instead (TEAM_STATUS, with its own mark), Running included.
+// while there is one, the bots part says where it stands instead (TEAM_STATUS, with its own mark), Running only when
+// seenRunning: otherwise the count speaks again.
 // Only one team has a sentence: with more the bots part says nothing (no plural is approved).
 // The embedding page may name the provider, bots and helper parts (part_names in the connected document), never a
 // computer: each computer keeps its own saved name. A name is 1 to 40 ASCII letters and digits in words joined by
@@ -75,7 +80,8 @@ function teamStart(team) {
   if (!has(s, ['state']) || !text(s.state, 60)) return Object.freeze({state:'unreadable', request_id:null, line:null, goal:null});
   return Object.freeze({state:s.state, request_id:uuid(s.request_id) ? s.request_id : null, line:text(s.line, 2000),
     goal:has(s.goal, ['state']) && text(s.goal.state, 60)
-      ? Object.freeze({state:s.goal.state, reason:text(s.goal.reason, 60)}) : null});
+      ? Object.freeze({state:s.goal.state, reason:text(s.goal.reason, 60)}) : null,
+    live:text(s.live, 60)}); // core's live poll (team_start.py team_state); null from a core that does not say
 }
 // The parts read's answer (owner_setup.py SetupEngine.state). Later versions add keys inside a part, so only the
 // keys read here are required; a state this view does not know makes the whole answer unusable, never half drawn.
@@ -129,6 +135,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let queued = null, wake = null, forceQueued = false; // the one fresh read promised to requests made while a read is in flight, its resolver, and whether one of them was a focus refresh
   let held = false; // a read for a ready connection was kept back by hold()
   let followTimer = null; // the next read of a team start under way
+  let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
   // line, a later answer still lands); stopShown: the wait has lasted STOP_AFTER_MS, so Stop waiting is offered (its
   // timer, stopTimer); settling: approvals this view waited for whose read has not answered yet. sg: the lifted sign-in
@@ -205,10 +212,16 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     }
   }
   // A team start under way is read again after FOLLOW_MS, while the view is visible: hidden, it is read once it is shown
-  // again (refresh), and followed on from there.
+  // again (refresh), and followed on from there. So is a started team whose bots are not seen up yet, SETTLE_READS times.
   function follow() {
     clearTimeout(followTimer); followTimer = null;
-    if (disposed || !current || !MOVING.includes(stateKind(current.start))) return;
+    if (disposed || !current) return;
+    const start = current.start, kind = stateKind(start);
+    if (kind === 'running' && SETTLING.includes(start.live)) {
+      if (settle.id !== start.request_id) settle = {id:start.request_id, left:SETTLE_READS};
+      if (settle.left === 0) return;
+      settle.left -= 1;
+    } else if (!MOVING.includes(kind)) return;
     followTimer = setTimeout(() => { followTimer = null; if (!disposed && visible()) void read(); }, FOLLOW_MS);
   }
   const signinKey = () => current?.signin ? `${current.signin.generation}/${current.signin.phase}/${current.signin.attempt_id}` : null;
@@ -419,7 +432,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     set('provider', names?.provider ?? PART_TEXT.provider, linked ? 'linked' : current.provider, linked ? PART_TEXT.linked : PART_TEXT.notLinked);
     // The Bots step shows even where the starter team read is refused.
     const step = botsStep(), here = startsHere(), claude = claudeView();
-    const kind = stateKind(current.start), starting = kind !== 'none' ? TEAM_STATUS[kind] : null;
+    const kind = stateKind(current.start);
+    const starting = kind !== 'none' && (kind !== 'running' || seenRunning(current.start)) ? TEAM_STATUS[kind] : null;
     const starter = wantsTeam() && !!chart?.shown(), named = starter || step && here;
     set('bots', names?.bots ?? PART_TEXT.bots, starting ? kind : current.teams ? 'teams' : named ? 'starter' : 'none',
       starting ?? (current.teams === 1 ? PART_TEXT.oneTeam : current.teams ? '' : named ? PART_TEXT.starter : PART_TEXT.none));

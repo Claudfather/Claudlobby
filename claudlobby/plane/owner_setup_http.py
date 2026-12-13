@@ -26,11 +26,11 @@ NO_GENERATION=frozenset({"context","state","team","instructions"})
 SIGNIN=frozenset({"signin-begin","signin-status","signin-code","signin-cancel"})
 
 class SetupHTTP(ConnectedActionsHTTP):
-    def __init__(self, access, *, config, authority, verify_principal):
+    def __init__(self, access, *, config, authority, verify_principal, live=None):
         # Reuse maintained admission deadlines/owned workers, not action engines.
         from .owner_workspace_http import WorkspaceBootstrapHTTP
         WorkspaceBootstrapHTTP.__init__(self,access,config=config,authority=authority,verify_principal=verify_principal)
-        self.engine=SetupEngine(access)
+        self.engine=SetupEngine(access,live=live)
 
     # Preview runs core's updater: three stage processes and a systemctl check per unit, on a computer that may
     # have two cores, so it gets twice Launch's wait. The browser waits slightly longer (95 s) so it never gives up first.
