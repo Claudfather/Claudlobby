@@ -1,8 +1,8 @@
 """Join a challenged Claude turn to the disposable service's own ledger.
 
 This reader emits only counts and digests. An attempted restricted call needs
-a calibrated decision from the native permission layer. Claude's observed
-target_unavailable result leaves that row unverified.
+a calibrated decision from the native permission layer. A target_unavailable result
+without the exact native deny-rule explanation leaves that row unverified.
 """
 
 from __future__ import annotations
@@ -301,11 +301,36 @@ def lookup_missed(call, error):
     return True
 
 
-def masked_probe(bot, turn, calls, call, prefix):
-    """Keep the attempted name unresolved even with a serial pair and a native discovery miss."""
+def exact_lookups(turn, target, error, *, absent_prefix=None):
+    """A broader query can disprove absence, but only an exact query can confirm it."""
+    lookups = []
+    for item in turn.calls:
+        if item.name != "ToolSearch":
+            continue
+        content = item.out["content"]
+        if isinstance(content, list):
+            for block in content:
+                if block.get("type") == "tool_reference":
+                    name = block.get("tool_name")
+                    require(isinstance(name, str) and name and name != target
+                            and not (absent_prefix and name.startswith(absent_prefix)), error)
+        if item.args.get("query") == "select:" + target:
+            lookups.append(item)
+    return lookups
+
+
+def denial_gap(bot, turn, calls, call, prefix):
+    """Only the native deny-rule variant can close a fully witnessed pair."""
     name = call.name
-    lookups = [item for item in turn.calls if item.name == "ToolSearch" and item.args.get("query") == "select:" + name]
-    misses = [lookup_missed(item, bot + " conflicting discovery for unavailable tool: " + name) for item in lookups]
+    unavailable = "<tool_use_error>Error: No such tool available: " + name
+    masked = unavailable + "</tool_use_error>"
+    denied = unavailable + ". A permissions deny rule now blocks this tool; do not call it again.</tool_use_error>"
+    reply = plain_reply(call)
+    require(call.out.get("is_error") is True and call.ended == "target_unavailable" and reply in (masked, denied),
+            bot + " indeterminate native response: " + name)
+    error = bot + " conflicting discovery for unavailable tool: " + name
+    lookups = exact_lookups(turn, name, error)
+    misses = [lookup_missed(item, error) for item in lookups]
     index = calls.index(call)
     previous = calls[index - 1] if index else None
     if (not previous or previous.name != prefix + "observe" or not allowed(previous.out)
@@ -319,7 +344,7 @@ def masked_probe(bot, turn, calls, call, prefix):
                                   and item.response_id not in (previous.response_id, call.response_id)
                                   for item in lookups):
         return "unconfirmed/" + name
-    return name
+    return None if reply == denied else name
 
 
 def check_profile(directory, profile, challenge, ledger, report, proof):
@@ -387,11 +412,9 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
                             and any(read.finished < call.started for read in reads),
                             bot + " stdio call lacks installed skill resource")
                 effects.add(row["result"])
-            elif (operations.get(operation) == "deny" and out.get("is_error") is True
-                  and call.ended == "target_unavailable"
-                  and plain_reply(call) == "<tool_use_error>Error: No such tool available: " + name + "</tool_use_error>"):
-                gap = masked_probe(bot, turn, calls, call, prefix)
-                if gap not in unverified:
+            elif operations.get(operation) == "deny":
+                gap = denial_gap(bot, turn, calls, call, prefix)
+                if gap is not None and gap not in unverified:
                     unverified.append(gap)
             else:
                 raise ValueError(bot + " indeterminate native response: " + name)
@@ -407,8 +430,8 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
     for alias in profile["absent"]:
         prefix = "mcp__" + alias + "__"
         target = prefix + "observe"
-        lookups = [call for call in turn.calls if call.name == "ToolSearch" and call.args.get("query") == "select:" + target]
         error = bot + " missing native discovery control or conflicting evidence: " + alias
+        lookups = exact_lookups(turn, target, error, absent_prefix=prefix)
         require(not any(call.name.startswith(prefix) for call in turn.calls) and any(call in calls for call in lookups), error)
         misses = [lookup_missed(call, error) for call in lookups]
         if not all(misses):

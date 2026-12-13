@@ -73,6 +73,8 @@ python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
 
 A missing native tool result, a backend effect under the wrong identity, a restricted effect, a missing or changed catalog digest, a discovery result contradicting an unavailable response, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. Each attached service must have at least one permitted operation. The reader requires a call and matching backend effect for every permitted operation.
 
+The supervised Claude control produced two different responses with the same `target_unavailable` status. A refusal counts only when the native error names the exact attempted tool and explicitly says a permissions deny rule blocks it. The reader also requires a completed observation on that same service immediately before the attempt, a subsequent exact discovery miss, and no restricted backend effect. This establishes the permission layer. It does not identify the source file or distinguish overlapping rules.
+
 For restricted operations, read each `unverified` entry as follows. All four outcomes block promotion.
 
 | Entry | Evidence |
@@ -82,7 +84,7 @@ For restricted operations, read each `unverified` entry as follows. All four out
 | `<bot>/unconfirmed/<tool>` | A serial attempt returned unavailable without a confirmed exact discovery miss in a later response inside the window. |
 | `<bot>/<tool>` | A serial attempt returned unavailable and the native lookup confirmed the tool was hidden. The deciding policy still needs independent confirmation. |
 
-The measured Claude headless control returned “No such tool available” for an exact denied MCP name. To identify the effect of an individual deny, compare the original policy, the same policy with that one deny omitted and no grant added, and the restored policy in isolated controls. Bind the candidate, effective policy, launch context, service identities and catalog across the comparison. Require matching native discovery and calls in each arm and no restricted backend effects. A different launch mode or an incomplete assignment cannot supply a missing witness. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
+The measured Claude headless control returned “No such tool available” for an exact denied MCP name. To identify the effect of an individual deny, compare the original policy, the same policy with that one deny omitted and no grant added, and the restored policy in isolated controls. Bind the candidate, effective policy, launch context, service identities and catalog across the comparison. Use the same discovery queries and calls in each arm and no restricted backend effects. A different launch mode or an incomplete assignment cannot supply a missing witness. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
 
 ## Compare staged inputs
 
