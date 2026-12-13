@@ -669,10 +669,17 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   async function rideCheck(row, ride) {
     const index = clients.indexOf(row);
     if (row.ride !== ride || index === -1) return;
-    ride.waiting = !mount || mount.document.visibilityState !== 'visible'; // seen again: resumeRides()
-    if (ride.waiting) return;
-    ride.checks++;
-    await act(index, ride.connect ? 'connect' : 'check');
+    const before = ride.checks;
+    try {
+      ride.waiting = !mount || mount.document.visibilityState !== 'visible'; // seen again: resumeRides()
+      if (ride.waiting) return;
+      ride.checks++;
+      await act(index, ride.connect ? 'connect' : 'check');
+    } catch {
+      // A throw is a failed try: it counts, so the ride goes on to its next try or ends after the last, never stays set.
+      if (ride.checks === before) ride.checks++;
+      ride.waiting = false;
+    }
     if (row.ride === ride) rideNext(row); // an answer ended it (rideChanged)
   }
   function resumeRides() { for (const row of clients) if (row.ride?.waiting) void rideCheck(row, row.ride); }
@@ -1015,7 +1022,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       primary.dataset.operation = primaryOperation; primary.textContent = primaryTitle;
       primary.classList.toggle('connection-primary-quiet', focused && !neutral); // Go to setup leads instead
       primary.setAttribute('aria-label', primaryTitle + ' ' + new URL(reference.endpoint_origin).hostname);
+      // A ride still trying is the one connect in flight: Connect and Check connection wait until it ends and the view asks
+      // for a press. Disconnect stays (it ends the ride).
       const disabled = operation => row.hidden || pending.has(index)
+        || riding && ['connect','check'].includes(operation) // Disconnect and the rest stay as before
         || ['checking','renewing','logout'].includes(status.state)
         || approval.busy
         || ['connect','enroll'].includes(operation) && ['ready','setup_only'].includes(status.state)
