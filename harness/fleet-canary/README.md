@@ -86,6 +86,40 @@ python3 "$KIT/staged_inputs.py" compare "$STAGE" "$APPROVED_SHA256"
 
 The comparison includes relative names, file and directory modes, file contents and internal link targets. The enclosing stage directory is the container. A fresh download or re-render must undergo another comparison. A digest match establishes staged input equality. Production delivery paths require their own enforcement before they can use this measurement to admit an update.
 
+### Check the registered directory and plugin cache
+
+Use a separate isolated Claude profile for this test. The two assignment
+profiles require empty account-level plugin enablement. This check does
+not inspect enablement. Confirm it with the native skill call.
+
+For a Claude user-scope plugin from a local directory marketplace, measure
+the entire private release with `staged_inputs.py measure` before registration.
+Keep that digest with the independent reviewer. Record the expected absolute
+registration path separately, including the selected alias if one is used. Use an absolute path without `..` components.
+A directory plugin can load changed skill bytes from that folder while its
+version and cache still describe the prior release.
+
+With the isolated account quiet and its release protected from changes, run
+the following check for each selected plugin and account. Use the physical
+account configuration directory, the public plugin reference, the exact
+registered directory path and the retained marketplace digest.
+
+```sh
+python3 "$KIT/plugin_source.py" "$PROFILE" "$PLUGIN" "$REGISTERED" "$MARKETPLACE_SHA256"
+```
+
+The check reads the local marketplace and one user installation in the
+version 2 registry. It requires a direct, physical plugin subdirectory written as
+`./name` without a trailing slash, matching versions and cache contents and
+modes matching the source. Measure before the first session, then again
+after shutdown. Extra provider files or changed modes hold the comparison.
+Record those differences separately and preserve the evidence. Keep the
+result with its account, plugin and version in the private trial record. Different scopes, layouts,
+or ambiguous records hold the check. A nonzero result identifies the failed
+step. Independently invoke the skill by name after the relevant read boundary
+and check the returned resource. This filesystem observation does not lock
+publication or prove which bytes a running session loaded.
+
 ## What a result covers
 
 The installed check compares declared and inherited grants, denials, hook registrations, complete role instructions, ordered snippet markers, skill resources, executable tools and MCP wiring. The assignment observer checks native pickup of the named equipment, exact delivery, one acceptance and one linked completion across the two Claude roles. Each command reports its own scope. Release review also needs behavioral witnesses for the remaining grants, isolation boundaries, host limits, update and recovery transitions and each supported OS. Keep those rows open wherever observations are missing. The [runtime validation guide](../../documentation/validating-bot-changes.md) describes native proof and canary teardown.

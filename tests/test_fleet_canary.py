@@ -1040,3 +1040,264 @@ def test_secondary_text_mapping_cannot_identify_main_executable(monkeypatch, dup
                b"ftxt\0D0x1\0i30\0n" + (b"/main" if duplicate else b"/secondary"), b""]
     monkeypatch.setattr(provider_image.subprocess, "check_output", lambda *args, **kw: b"\0\n".join(records))
     assert not provider_image.mapped_on_darwin(42, Path("/main"), SimpleNamespace(st_dev=1, st_ino=30))
+
+
+@pytest.fixture
+def directory_plugin(tmp_path):
+    """A local marketplace whose active folder can differ from the user cache."""
+    from staged_inputs import staged_identity
+
+    profile = tmp_path / "profile"
+    registry = profile / "plugins"
+    active = tmp_path / "active"
+    stage = tmp_path / "approved"
+    source = stage / "sample"
+    active.symlink_to(stage, target_is_directory=True)
+    ref = "sample@fixture"
+    version = "1.0.0"
+    cache = registry / "cache/fixture/sample" / version
+
+    def write(path, body):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(body))
+
+    write(source / ".claude-plugin/plugin.json", {"name": "sample", "version": version})
+    skill = Path("skills/example/SKILL.md")
+    (source / skill).parent.mkdir(parents=True)
+    (source / skill).write_text("A")
+    shutil.copytree(source, cache)
+    write(stage / ".claude-plugin/marketplace.json", {
+        "name": "fixture", "plugins": [{"name": "sample", "version": version, "source": "./sample"}],
+    })
+    write(registry / "known_marketplaces.json", {"fixture": {
+        "source": {"source": "directory", "path": str(active)}, "installLocation": str(active),
+    }})
+    write(registry / "installed_plugins.json", {"version": 2, "plugins": {ref: [
+        {"scope": "user", "installPath": str(cache), "version": version},
+    ]}})
+    return (profile, ref, active, staged_identity(stage)["sha256"]), cache, skill
+
+
+def test_plugin_canary_catches_folder_switch_without_a_cache_update(directory_plugin):
+    from plugin_source import inspect
+    from staged_inputs import staged_identity
+
+    args, cache, skill = directory_plugin
+    profile, _, active, expected = args
+    original = active.resolve()
+    other = profile.parent / "different"
+    shutil.copytree(original, other)
+    (other / "sample" / skill).write_text("B")
+    result = inspect(*args)
+    assert result["marketplace_sha256"] == expected
+    identity = staged_identity(cache)
+    assert result["plugin_sha256"] == identity["sha256"]
+    assert result["plugin_entries"] == identity["entries"]
+    active.unlink()
+    active.symlink_to(other, target_is_directory=True)
+    assert (cache / skill).read_text() == "A"
+    with pytest.raises(ValueError, match="marketplace digest"):
+        inspect(*args)
+    active.unlink()
+    active.symlink_to(original, target_is_directory=True)
+    assert inspect(*args)["marketplace_sha256"] == expected
+
+
+@pytest.mark.parametrize(("problem", "step"), [
+    ("digest", "arguments"), ("relative", "arguments"), ("parent", "arguments"),
+    ("alias", "registration"), ("install", "registration"), ("source", "registration"),
+    ("format", "installed registry"), ("duplicate", "installed registry"),
+    ("location", "installed registry"), ("scope", "installed registry"),
+    ("version", "installed registry"), ("shadow", "installed registry"),
+    ("bytes", "plugin cache"), ("mode", "plugin cache"), ("extra", "plugin cache"),
+    ("redirect", "plugin cache"), ("missing", "plugin cache"), ("root-mode", "plugin cache"),
+])
+def test_plugin_canary_holds_unverified_sources(directory_plugin, problem, step, monkeypatch):
+    from plugin_source import inspect
+
+    args, cache, skill = directory_plugin
+    profile, ref, active, _ = args
+    installed = profile / "plugins/installed_plugins.json"
+    records = json.loads(installed.read_text())
+    entries = records["plugins"][ref]
+    known = profile / "plugins/known_marketplaces.json"
+    markets = json.loads(known.read_text())
+    if problem in {"relative", "parent"}:
+        monkeypatch.chdir(active.parent)
+        if problem == "parent":
+            subdir = active.parent / "subdir"
+            subdir.mkdir()
+            path = subdir / ".." / active.name
+        else:
+            path = Path(active.name)
+        args = (profile, ref, path, args[-1])
+        markets["fixture"]["installLocation"] = str(path)
+        markets["fixture"]["source"]["path"] = str(path)
+    elif problem == "root-mode":
+        cache.chmod(cache.stat().st_mode ^ stat.S_IWGRP)
+    elif problem == "install":
+        markets["fixture"]["installLocation"] = str(active.resolve())
+    elif problem == "format":
+        records["version"] = 1
+    elif problem == "redirect":
+        cache.rename(cache.with_name("elsewhere"))
+        cache.symlink_to(active.resolve() / "sample", target_is_directory=True)
+    elif problem == "digest":
+        args = (*args[:-1], "partial")
+    elif problem == "bytes":
+        (cache / skill).write_text("B")
+    elif problem == "mode":
+        (cache / skill).chmod((cache / skill).stat().st_mode ^ stat.S_IXUSR)
+    elif problem == "extra":
+        (cache / "extra").write_text("extra")
+    elif problem == "scope":
+        entries[0]["scope"] = "local"
+    elif problem == "version":
+        entries[0]["version"] = "2.0.0"
+    elif problem == "alias":
+        markets["fixture"]["source"]["path"] = str(active.resolve())
+    elif problem == "location":
+        entries[0]["installPath"] = str(active.resolve() / "sample")
+    elif problem == "duplicate":
+        installed.write_text('{"version": 1, ' + json.dumps(records)[1:])
+    elif problem == "shadow":
+        entries.append(dict(entries[0], scope="project"))
+    elif problem == "source":
+        markets["fixture"]["source"]["source"] = "github"
+    elif problem == "missing":
+        (cache / skill).unlink()
+    if problem != "duplicate":
+        installed.write_text(json.dumps(records))
+    known.write_text(json.dumps(markets))
+    with pytest.raises(ValueError, match="unverified " + step):
+        inspect(*args)
+
+
+@pytest.mark.parametrize("field", [
+    "market", "source", "plugin", "version", "duplicate", "linked", "trailing", "dot", "nested",
+])
+def test_plugin_canary_holds_bad_descriptor_even_with_matching_digests(directory_plugin, field):
+    from plugin_source import inspect
+    from staged_inputs import staged_identity
+
+    (profile, ref, active, _), cache, _skill = directory_plugin
+    if field == "dot":
+        # The root would otherwise be a valid, matching plugin. A missing
+        # descriptor or a cache mismatch must not cause this refusal.
+        source = active / "sample"
+        shutil.copy2(source / ".claude-plugin/plugin.json", active / ".claude-plugin/plugin.json")
+        declaration = active / ".claude-plugin/marketplace.json"
+        body = json.loads(declaration.read_text())
+        body["plugins"][0]["source"] = "./."
+        declaration.write_text(json.dumps(body))
+        shutil.rmtree(cache)
+        shutil.copytree(active.resolve(), cache)
+    elif field == "linked":
+        (active / "sample").rename(active / "linked")
+        (active / "sample").symlink_to("linked", target_is_directory=True)
+    elif field not in {"plugin", "version"}:
+        path = active / ".claude-plugin/marketplace.json"
+        declaration = json.loads(path.read_text())
+        if field == "market":
+            declaration["name"] = "different"
+        elif field == "duplicate":
+            declaration["plugins"].append(dict(declaration["plugins"][0]))
+        else:
+            if field == "nested":
+                (active / "group").mkdir()
+                (active / "sample").rename(active / "group/sample")
+            declaration["plugins"][0]["source"] = {
+                "source": "sample", "trailing": "./sample/", "nested": "./group/sample",
+            }[field]
+        path.write_text(json.dumps(declaration))
+    else:
+        path = active / "sample/.claude-plugin/plugin.json"
+        descriptor = json.loads(path.read_text())
+        descriptor["name" if field == "plugin" else "version"] = "different"
+        path.write_text(json.dumps(descriptor))
+        shutil.copy2(path, cache / ".claude-plugin/plugin.json")
+    with pytest.raises(ValueError, match="plugin descriptor"):
+        inspect(profile, ref, active, staged_identity(active)["sha256"])
+
+
+@pytest.mark.parametrize("changed", ["folder", "identical", "registry"])
+def test_plugin_canary_rechecks_the_source_after_reading_the_cache(
+    directory_plugin, monkeypatch, changed,
+):
+    import plugin_source
+
+    args, cache, skill = directory_plugin
+    active = args[2]
+    replacement = active.parent / "replacement"
+    shutil.copytree(active.resolve(), replacement)
+    if changed != "identical":
+        (replacement / "sample" / skill).write_text("B")
+    original = plugin_source.compare
+
+    def switch_after_read(directory, digest):
+        observed = original(directory, digest)
+        if directory == cache and changed == "registry":
+            (args[0] / "plugins/installed_plugins.json").write_text("{}")
+        elif directory == cache:
+            active.unlink()
+            active.symlink_to(replacement, target_is_directory=True)
+        return observed
+
+    monkeypatch.setattr(plugin_source, "compare", switch_after_read)
+    with pytest.raises(ValueError, match="source recheck"):
+        plugin_source.inspect(*args)
+
+
+def test_plugin_canary_command_reports_a_held_step_without_private_paths(
+    directory_plugin, monkeypatch, capsys,
+):
+    import plugin_source
+
+    args, cache, skill = directory_plugin
+    monkeypatch.setattr("sys.argv", ["plugin_source.py", *map(str, args)])
+    assert plugin_source.main() == 0
+    output = capsys.readouterr()
+    assert not output.err and str(cache.parent) not in output.out
+    assert json.loads(output.out)["scope"] == "claude-user-directory-plugin"
+    (cache / skill).write_text("private fixture content")
+    assert plugin_source.main() == 1
+    output = capsys.readouterr()
+    assert not output.out and output.err.strip() == "unverified plugin cache"
+
+@pytest.mark.parametrize("bad", ["missing", "object", "list", "remote"])
+def test_plugin_canary_command_redacts_unreadable_records(directory_plugin, monkeypatch, capsys, bad):
+    import plugin_source
+    from staged_inputs import staged_identity
+
+    (profile, ref, active, _), _, _skill = directory_plugin
+    registry = profile / "plugins/installed_plugins.json"
+    step = "installed registry"
+    if bad == "missing":
+        registry.unlink()
+    elif bad == "remote":
+        step = "plugin descriptor"
+        path = active / ".claude-plugin/marketplace.json"
+        body = json.loads(path.read_text())
+        body["plugins"][0]["source"] = {"source": "github", "repo": "fixture/sample"}
+        path.write_text(json.dumps(body))
+    else:
+        registry.write_text("{}" if bad == "object" else "[]")
+    monkeypatch.setattr("sys.argv", [
+        "plugin_source.py", str(profile), ref, str(active), staged_identity(active)["sha256"],
+    ])
+    assert plugin_source.main() == 1
+    output = capsys.readouterr()
+    assert not output.out and output.err.strip() == "unverified " + step
+
+
+def test_plugin_version_can_come_from_the_plugin_manifest(directory_plugin):
+    from plugin_source import inspect
+    from staged_inputs import staged_identity
+
+    (profile, ref, active, _), cache, _skill = directory_plugin
+    path = active / ".claude-plugin/marketplace.json"
+    body = json.loads(path.read_text())
+    del body["plugins"][0]["version"]
+    path.write_text(json.dumps(body))
+    result = inspect(profile, ref, active, staged_identity(active)["sha256"])
+    assert result["plugin_sha256"] == staged_identity(cache)["sha256"]
