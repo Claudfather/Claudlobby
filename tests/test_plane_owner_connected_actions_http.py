@@ -133,7 +133,7 @@ def ssh(fixture, monkeypatch, operation, payload, token=None):
     return namedtuple("Reply", "status_code text json")(headers["status"], body.decode(), lambda: json.loads(body))
 
 
-def test_connected_road_refuses_every_mission_operation_even_with_a_grant(connected_actions, monkeypatch):
+def test_website_roads_refuse_every_mission_operation_even_with_a_grant(connected_actions, monkeypatch):
     from claudlobby import mission_edit
 
     fixture = connected_actions
@@ -150,13 +150,17 @@ def test_connected_road_refuses_every_mission_operation_even_with_a_grant(connec
         for extra in ({}, {"target": "team"}):
             if operation == "mission-status" and extra:
                 continue
-            response = post(fixture, operation, {**payload, **extra})
-            assert response.status_code == 403 and response.json() == {"state": "denied"}, operation
+            body = {**payload, **extra}
+            for response in (post(fixture, operation, body), ssh(fixture, monkeypatch, operation, body)):
+                assert response.status_code == 403 and response.json() == {"state": "denied"}, operation
     assert calls == []
+    fixture.app.connected_actions._stopping = False  # each carrier call ends by shutting the app down
     assert post(fixture, "context", {"room": "example"}).status_code == 200
 
 
-def test_connected_road_refuses_permission_actions_even_with_a_grant(connected_actions):
+def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_actions, monkeypatch):
+    from claudlobby.commands.owner_api_stdio import operation_request
+
     fixture = connected_actions
     _, _, adapter, ctx, options, access, owner, *_ = fixture
     allow(fixture, "message")
@@ -171,115 +175,15 @@ def test_connected_road_refuses_permission_actions_even_with_a_grant(connected_a
         response = post(fixture, operation, proposal)
         assert response.status_code == 403, operation
         assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
+    # The SSH carrier compiles ordinary messages only; a permission payload never reaches the app.
+    for operation in ("action-context", "action-send", "action-receipt"):
+        with pytest.raises(ValueError):
+            operation_request(operation, {**proposal, "room": "example"} if operation == "action-context"
+                              else proposal, "A" * 43, None)
     # The ordinary message road is unchanged beside it.
     assert post(fixture, "context", {"room": "example"}).status_code == 200
+    assert ssh(fixture, monkeypatch, "context", {"room": "example"}).status_code == 200
 
-
-
-def test_ssh_mission_carrier_binds_real_grant_generation_and_selected_team(connected_actions, monkeypatch):
-    from claudlobby import mission_edit
-
-    fixture = connected_actions
-    _, _, _, ctx, _, access, owner, *_ = fixture
-    room = {"room": "example"}
-    binding = dict(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
-                   actor_alias=ctx.caller.alias)
-    from tests.test_plane_owner_access import legacy_mission_grant
-
-    def read(package, fleet, *, target):
-        return {"mission": "Review samples", "target": target or "bot:engineer", "targets": ["team", "bot:engineer"]}
-
-    monkeypatch.setattr(mission_edit, "read_mission", read)
-    allow(fixture, "message")
-    assert ssh(fixture, monkeypatch, "mission-read", room).status_code == 403
-    legacy_mission_grant(access, owner, ctx.fleet_uid, ctx.caller.uid, ctx.caller.alias)
-    legacy = ssh(fixture, monkeypatch, "mission-read", room)
-    assert legacy.status_code == 200
-    assert set(legacy.json()) == {"room", "mission", "authority", "receipt_scope"}
-    assert ssh(fixture, monkeypatch, "mission-read", {**room, "target": "team"}).status_code == 403
-    assert ssh(fixture, monkeypatch, "mission-read", {**room, "target": "bot:sample"}).status_code == 403
-    with monkeypatch.context() as receipts:
-        team_request = str(uuid4())
-
-        def retained(package, fleet, request_id):
-            selector = {"target": "team"} if request_id == team_request else {}
-            return {"request_id": request_id, "phase": "done", **selector}
-
-        receipts.setattr(mission_edit, "mission_status", retained)
-        shared = {**room, "request_id": team_request}
-        assert ssh(fixture, monkeypatch, "mission-status", shared).status_code == 403
-        assert ssh(fixture, monkeypatch, "mission-status", {**room, "request_id": str(uuid4())}).status_code == 200
-        grant = access.allow_mission(**binding)
-        assert ssh(fixture, monkeypatch, "mission-status", shared).json()["target"] == "team"
-    first = ssh(fixture, monkeypatch, "mission-read", room)
-    assert first.status_code == 200, first.text
-    assert first.json()["room"] == "example" and first.json()["mission"] == "Review samples"
-    assert first.json().keys() == legacy.json().keys()
-    shared = ssh(fixture, monkeypatch, "mission-read", {**room, "target": "team"})
-    assert shared.json()["targets"] == ["team", "bot:engineer"]
-    direct = access.open_session(fixture[-1][0])
-    assert ssh(fixture, monkeypatch, "mission-read", room, token=direct.token).status_code == 403
-    access.revoke_mission(expected_owner=owner, fleet_uid=ctx.fleet_uid, expected_grant=grant)
-    assert ssh(fixture, monkeypatch, "mission-read", room).status_code == 403
-    access.allow_mission(**binding)
-    current = ssh(fixture, monkeypatch, "mission-read", room).json()
-    assert current["authority"] != first.json()["authority"]
-    assert current["receipt_scope"] == first.json()["receipt_scope"]
-    missing = ssh(fixture, monkeypatch, "mission-status", {**room, "request_id": str(uuid4())})
-    assert missing.status_code == 404
-    assert missing.json() == {"state": "unknown", "code": "mission_operation_unknown"}
-
-
-@pytest.mark.parametrize("selector", [{}, {"target": "team"}])
-def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_actions, monkeypatch, selector):
-    import base64
-
-    from claudlobby import mission_edit
-    from claudlobby.commands import operator_context, owner_api_stdio
-    from claudlobby.plane import owner_service
-    from tests.test_owner_ssh_api import Client, run_in_thread
-
-    app, _, adapter, ctx, _, access, owner, _, token, _ = connected_actions
-    access.allow_mission(expected_owner=owner, fleet_uid=ctx.fleet_uid,
-                         actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
-    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
-    monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
-    monkeypatch.setattr(owner_api_stdio, "OPERATIONAL_ORIGIN", ORIGIN)
-    monkeypatch.setattr(owner_service, "action_runtime_identity", lambda package: None)
-    verified_roots = []
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: verified_roots.append(root))
-    request_id, review = str(uuid4()), "a" * 64
-    submitted = {**selector, "room": "example", "mission": "Review samples", "request_id": request_id, "review": review}
-    calls = []
-
-    def recompose(package, fleet, mission, operation, digest, *, authorize, guard, target):
-        with guard():
-            assert len(authorize()) == 64
-        calls.append((package, fleet, mission, operation, digest, target))
-        return {**selector, "request_id": operation, "phase": "quiesce"}
-
-    monkeypatch.setattr(mission_edit, "recompose_mission", recompose)
-    foreground = post(connected_actions, "mission-recompose", submitted)
-    assert foreground.status_code == 403 and foreground.json() == {"state": "denied"}
-    assert calls == []
-
-    client = Client()
-    try:
-        thread, outcome = run_in_thread(client, app, "action-mission-recompose", submitted, token, origin=HOST)
-        headers, chunk = client.frame(10), client.frame(10)
-        assert headers["type"] == "headers" and headers["status"] == 200
-        result = json.loads(base64.b64decode(chunk["data"]))
-        assert result["request_id"] == request_id and result["phase"] == "quiesce"
-        assert result.get("target") == selector.get("target")
-        client.send("ack", chunk_id=chunk["chunk_id"])
-        assert client.frame()["type"] == "end"
-        thread.join(5)
-        assert outcome == [None]
-    finally:
-        client.settle()
-    assert verified_roots == [adapter.root] * 2
-    assert calls == [(adapter.package, "example", submitted["mission"], request_id, review,
-                      selector.get("target", "bot:engineer"))]
 
 
 def test_recompose_reports_approval_change_at_guarded_reservation(connected_actions, monkeypatch):
