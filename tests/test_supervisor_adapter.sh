@@ -62,6 +62,10 @@ EOF
 cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
+if [ "$*" = "--user show --property=UnitPath --value" ]; then
+    printf '%s\n' "$HOME/units"
+    exit 0
+fi
 # svc_inventory_failed: FAKE_LISTED is list-units' rows (printf %b), and each
 # unit shown by name prints a failed block.
 if [ "$1" = "--user" ] && [ "$2" = "list-units" ]; then
@@ -525,6 +529,18 @@ stop_xray FAKE_TMUX_NO_SERVER="$T/elsewhere/svc-xray"
 assert_eq "no-server text for another socket: stop refuses" "3" "$xrc"
 assert_eq "no-server text for another socket: .tmux-env kept" "true" "$([ -f "$BOTX/.tmux-env" ] && echo true || echo false)"
 reset_fakes
+
+# A scoped read narrows both systemd listings. Ordinary inventory keeps all units.
+reset_fakes
+as_os Linux
+for names in "" "a.service b.service"; do
+    : > "$FAKE_LOG"
+    svc_inventory_catalog $names >/dev/null
+    assert_eq "Linux catalog file filter: $names" \
+        "--user list-unit-files --no-legend --no-pager --plain${names:+ $names}" "$(sed -n '2p' "$FAKE_LOG")"
+    assert_eq "Linux catalog loaded filter: $names" \
+        "--user list-units --all --no-legend --no-pager --plain${names:+ $names}" "$(sed -n '3p' "$FAKE_LOG")"
+done
 
 # svc_inventory_failed (#2532): the failed-units read. Linux lists the units
 # failed or between states and shows each by name; Darwin prints the catalog's

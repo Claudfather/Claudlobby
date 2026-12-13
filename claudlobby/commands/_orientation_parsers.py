@@ -90,7 +90,7 @@ def _fleet_move_dispatch(args):
                    json_output=args.json)
 
 
-def register_orientation_subparsers(sub):
+def register_orientation_subparsers(sub, *, list_only=None):
     for domain, description, verbs in (
         ("context", "Read context declarations and available evidence", ("show",)),
         ("bot", "List live sessions and manage individual bots",
@@ -98,6 +98,8 @@ def register_orientation_subparsers(sub):
         ("fleet", "List deployed fleets and inspect their work", ("show",)),
         ("project", "Read project declarations and available evidence", ("list", "show")),
     ):
+        if list_only and domain != list_only:
+            continue
         group = sub.add_parser(domain, help=description)
         children = group.add_subparsers(dest=f"{domain}_command", required=True)
         if domain in {"fleet", "bot"}:
@@ -108,6 +110,8 @@ def register_orientation_subparsers(sub):
             if domain == "bot":
                 listing.add_argument("--running", action="store_true", help="Show ready sessions only")
             listing.set_defaults(func=lazy(".directory_read"), public_command=f"{domain}.list", running=False)
+            if list_only:
+                return
         if domain == "fleet":
             notify = children.add_parser("notify", help="Notify this fleet through configured alert channels")
             notify.add_argument("--level", required=True, choices=("alert", "notice"))

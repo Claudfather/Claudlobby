@@ -1287,7 +1287,7 @@ svc_inventory_catalog() {
             for path in "${unit_paths[@]}"; do
                 printf 'directory\t%s\n' "$path"
             done
-            # Directory reads can restrict the expensive unit-file scan to
+            # Directory reads can restrict both systemd listings to
             # exact service names. With no arguments retain the full catalog.
             for name in "$@"; do
                 [[ "$name" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.@:-]*\.service$ ]] || return 3
@@ -1298,7 +1298,7 @@ svc_inventory_catalog() {
             done <<EOF
 $output
 EOF
-            output=$(systemctl --user list-units --all --no-legend --no-pager --plain) || return 3
+            output=$(systemctl --user list-units --all --no-legend --no-pager --plain "$@") || return 3
             while read -r name rest; do
                 [ -z "$name" ] || printf 'loaded\t%s\n' "$name"
             done <<EOF

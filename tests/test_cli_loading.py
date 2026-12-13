@@ -58,6 +58,23 @@ def _run(code, *argv, tmp_path):
     )
 
 
+@pytest.mark.parametrize(("argv", "domain"), [
+    (["--root", "/example", "host", "operator-stdio", "--json"], "host"),
+    (["--host", "bot", "--fleet", "list", "bot", "list", "--running", "--json"], "bot"),
+    (["--json", "fleet", "list"], "fleet"),
+    (["bot", "list", "--help"], None),
+    (["--help", "bot", "list"], None),
+    (["--host", "bot", "list"], None),
+    (["--root", "--help", "fleet", "list"], None),
+    (["message", "send", "--text", "bot", "list"], None),
+    (["fleet", "list", "--running"], None),
+])
+def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, domain):
+    from claudlobby.commands._parsers import _inventory_route
+
+    assert _inventory_route(argv) == domain
+
+
 @pytest.mark.parametrize(("argv", "expected"), [
     (("brief", "--help"), "--boot"),
     (("bot", "automation", "status", "--help"), "BOT"),
