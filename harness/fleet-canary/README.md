@@ -71,7 +71,9 @@ python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
   --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
 
-A missing native tool result, a backend effect under the wrong identity, a restricted effect, a missing or changed catalog digest, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. The measured Claude headless control returned “No such tool available” for an exact denied MCP name. That observation alone leaves rule attribution open. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
+A missing native tool result, a backend effect under the wrong identity, a restricted effect, a missing or changed catalog digest, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. Each attached service must have at least one permitted operation. The reader requires a call and matching backend effect for every permitted operation. In `unverified`, `<bot>/unattempted/<tool>` means the restricted call was missing from the assignment window. A bare `<bot>/<tool>` means the bot tried that tool and Claude reported it unavailable. Both outcomes block promotion.
+
+The measured Claude headless control returned “No such tool available” for an exact denied MCP name. That observation alone leaves rule attribution open. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
 
 ## Compare staged inputs
 
