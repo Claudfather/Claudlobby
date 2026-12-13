@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from importlib.util import find_spec
-import json
 import os
 from pathlib import Path
 import shutil
@@ -84,6 +83,8 @@ def _manifest(base, prefix):
 
 
 def _render(paths, prefix, base):
+    import yaml
+
     from . import composer
     from .config import load_fleet
     from .config_plan import ConfigPlanBuilder
@@ -92,7 +93,9 @@ def _render(paths, prefix, base):
 
     manifest = paths.fleet_yaml
     manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps(_manifest(base, prefix)))
+    # The original supervisor reads the documented block layout. A one-line
+    # JSON manifest makes it fall back to scanning every directory (#415).
+    manifest.write_text(yaml.safe_dump(_manifest(base, prefix), sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={
         "fleet_manifests": {FLEET: str(manifest)}, "units": []})
@@ -146,7 +149,7 @@ def _render(paths, prefix, base):
     return builder.freeze(paths.package.source_revision)
 
 
-def prepare(base, prefix, resources, placement):
+def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -172,6 +175,12 @@ def prepare(base, prefix, resources, placement):
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
     rendered = _render(paths, prefix, base)
+    if with_undeclared_dir:
+        # Model residue outside the plan before publication. No unit, account
+        # or server. Even an accidental probe names a private canary socket.
+        leftover = paths.bot_runtime("retired")
+        leftover.mkdir()
+        (leftover / "bot.conf").write_text(f"TMUX_SOCKET={prefix}.retired\n")
     with sqlite3.connect(db_path(root)) as conn:
         migrate(conn)
     ensure_host_uid(root / "state")

@@ -44,6 +44,16 @@ canary fleet reconcile` in a clean environment. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
 
+For the roster check, start a fresh fixture with
+`claudlobby --json canary up --with-undeclared-dir`. The fixture has an
+inert directory named `retired` with no account, unit or process.
+Before the sweep, confirm that `fleet uptime --window 24h` includes
+`retired` and `fleet reconcile` lists only `manager` and `worker`.
+After the worker exits, run `fleet pulse` once before recovery. Expect
+one worker `session_missing` in `event list --source pulse` and no
+`retired` row in the summary or the events. Use a normal fixture without
+this option for cost and uptime measurements.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated
