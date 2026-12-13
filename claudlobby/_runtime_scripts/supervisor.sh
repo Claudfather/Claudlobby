@@ -507,10 +507,8 @@ svc_bot_session_observe() (
     # committed bot.conf. A missing socket still needs native quiet evidence.
     socket="$tmpdir/tmux-$UID/$expected"
     if [ "${6:-}" = plain ] && [ -S "$socket" ] && [ -O "$socket" ]; then
-        local tmux_bin="${TMUX_BIN:-}"
-        if [ -z "$tmux_bin" ]; then tmux_bin=$(command -v tmux) || tmux_bin=""; fi
-        if [ -n "$tmux_bin" ]; then
-            pane=$("$tmux_bin" -L "$expected" list-panes -s -t "=${bot_dir##*/}:" \
+        if [ -n "${TMUX_BIN:-}" ] || command -v tmux >/dev/null 2>&1; then
+            pane=$("${TMUX_BIN:-tmux}" -L "$expected" list-panes -s -t "=${bot_dir##*/}:" \
                 -F '#{pane_dead}:#{pane_pid}' 9<&- 2>/dev/null) || pane=""
             # A clean stop can leave its socket behind. Only the caller's
             # independent native and socket quiet checks can prove absence.
