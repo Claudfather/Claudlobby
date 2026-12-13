@@ -170,12 +170,15 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_de
     if spec.bot_dir != unit.declaration.working_directory:
         raise InventoryError("selected bot directory differs from native inventory")
     tmpdir = spec.environment["TMUX_TMPDIR"]
-    mode = ("plain",) if verified_config and _plain_session(verified_config, spec.label, tmpdir) else ()
-    observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
-                               tmpdir, entry["installed"], entry["target"], *mode)
-    if observation.returncode or observation.stdout.strip() not in {"ready", "absent", "unknown"}:
-        raise InventoryError("private bot session observation is unavailable")
-    session = observation.stdout.strip()
+    session = None
+    if verified_config and _plain_session(verified_config, spec.label, tmpdir):
+        session = adapter.plain_session(spec.bot_dir, spec.label, tmpdir)
+    if session is None:
+        observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
+                                   tmpdir, entry["installed"], entry["target"])
+        session = observation.stdout.strip()
+        if observation.returncode or session not in {"ready", "absent", "unknown"}:
+            raise InventoryError("private bot session observation is unavailable")
     if session != "ready":
         socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
                   / spec.label)

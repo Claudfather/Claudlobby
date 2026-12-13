@@ -457,6 +457,32 @@ def test_composed_session_uses_plain_mode(published):
                                   label, "/tmp")
 
 
+@pytest.mark.parametrize(("rc", "output", "expected"), [
+    (0, "0:123\n", "ready"), (1, "0:123\n", "unknown"),
+    (0, "1:123\n", "unknown"), (0, "0:123\n0:456\n", "unknown"),
+    (0, "0:0\n", "unknown"), (0, "", "unknown"),
+])
+def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, output, expected):
+    import socket
+    from tempfile import TemporaryDirectory
+
+    def run(argv, *, env, **kwargs):
+        assert argv == ["tmux", "-L", "svc-xray", "list-panes", "-s", "-t", "=xray:",
+                        "-F", "#{pane_dead}:#{pane_pid}"]
+        assert env["TMUX_TMPDIR"] == directory
+        return subprocess.CompletedProcess(argv, rc, output, "")
+
+    monkeypatch.delenv("TMUX_BIN", raising=False)
+    adapter = Adapter(SimpleNamespace(), runner=run)
+    with TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+        endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
+        endpoint.parent.mkdir()
+        args = (tmp_path / "xray", "svc-xray", directory)
+        assert adapter.plain_session(*args) is None
+        server.bind(str(endpoint))
+        assert adapter.plain_session(*args) == expected
+
+
 def test_plain_pane_requires_an_unambiguous_no_bridge_binding():
     from claudlobby.fleet_operations import _plain_session
 

@@ -277,6 +277,36 @@ class Adapter:
         native = self.package.native
         if not native.is_absolute() or not (native / "supervisor.sh").is_file():
             raise InventoryError("selected release has no native supervision adapter")
+        command = ['_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3;',
+                   '. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"']
+        argv = ["/bin/bash", "-c", " ".join(command), "supervision-inventory",
+                str(native), function, *(str(arg) for arg in args)]
+        return self._invoke(argv, timeout)
+
+    def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
+        """Observe an exact unbridged session. Missing sockets need the full observer."""
+        if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
+            raise InventoryError("invalid private session binding")
+        socket = Path(tmpdir) / f"tmux-{os.getuid()}" / label
+        try:
+            info = socket.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        # The colon makes the session selector exact across all its windows.
+        argv = [os.environ.get("TMUX_BIN") or "tmux", "-L", label,
+                "list-panes", "-s", "-t", f"={bot_dir.name}:", "-F", "#{pane_dead}:#{pane_pid}"]
+        try:
+            result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
+        except FileNotFoundError:
+            return None
+        # Stale sockets and failed or ambiguous reads need independent quiet proof.
+        if result.returncode or not re.fullmatch(r"0:[1-9][0-9]*\n?", result.stdout):
+            return "unknown"
+        return "ready"
+
+    def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
         env = dict(os.environ)
         env.pop("BASH_ENV", None)
         env.pop("ENV", None)
@@ -288,10 +318,8 @@ class Adapter:
         # Functions inherited through the environment must not replace uname or
         # the actual manager. Tests use the explicit runner seam instead.
         env = {key: value for key, value in env.items() if not key.startswith("BASH_FUNC_")}
-        command = ['_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3;',
-                   '. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"']
-        argv = ["/bin/bash", "-c", " ".join(command), "supervision-inventory",
-                str(native), function, *(str(arg) for arg in args)]
+        if tmux_tmpdir is not None:
+            env["TMUX_TMPDIR"] = tmux_tmpdir
         if self._selected_gui_uid is not None:
             argv = ["/bin/launchctl", "asuser", str(self._selected_gui_uid), *argv]
         return self.runner(argv,
