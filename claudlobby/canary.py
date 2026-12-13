@@ -250,8 +250,7 @@ def _start(canary, adapter, native):
         if outcome["state"] != "running":
             raise CanaryError(f"{bot} did not reach running")
         starts[bot] = round(time.monotonic() - started, 3)
-    if native.manager == "Linux":
-        _register_linux_bots(files)
+    _register_linux_bots(native.manager, files)
     return starts
 
 
@@ -537,7 +536,9 @@ def _sweep(canary, row, lock):
         raise CanaryError(f"watchdog sweep did not complete (exit {process.returncode}): {tail[-300:]}")
 
 
-def _register_linux_bots(files):
+def _register_linux_bots(manager, files):
+    if manager != "Linux":
+        return
     # Both pulse and the watchdog test registration in the user's config dir.
     # Its private HOME sees only links to the two exact runtime units.
     directory = Path.home() / ".config/systemd/user"
@@ -659,8 +660,8 @@ def exercise(identifier, action, *, repeat=False, server=False):
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")
-        if native.manager == "Linux":
-            _register_linux_bots(files)
+        # Refuse a changed registration before giving the watchdog control.
+        _register_linux_bots(native.manager, files)
         endpoint = _worker_endpoint(files)
         _sweep(canary, watchdog, lock)
         return {"id": identifier, "outcome": "watchdog completed", "worker_socket_before": endpoint}
