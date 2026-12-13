@@ -178,7 +178,7 @@ class TestTheEnvelopeIsParsedNeverGrepped:
         r = _run(root, tmp_path / "bin")
         assert r.returncode == 0, r.stderr
         log = (root / "state" / "vault-sync.log").read_text()
-        assert "ok=0" in log and "rebase is stopped part-way" in log
+        assert "ok=0" in log and "claudron sync failed (rc=1)" in log
 
     def test_a_refusal_whose_envelope_says_ok_true_is_still_not_ok(self, tmp_path):
         """#1970: Claudron before 0.5.3 printed "ok": true for a refused sync,
@@ -194,7 +194,7 @@ class TestTheEnvelopeIsParsedNeverGrepped:
         r = _run(root, tmp_path / "bin")
         assert r.returncode == 0, r.stderr
         log = (root / "state" / "vault-sync.log").read_text()
-        assert "ok=0" in log and "refusing to sync" in log
+        assert "ok=0" in log and "claudron sync failed (rc=1)" in log
 
     def test_an_engine_without_check_records_unknown_and_STILL_SYNCS(self, tmp_path):
         """rc 2 is argparse's usage error — an older engine, not a failing
@@ -426,6 +426,22 @@ def _recorded_run(tmp_path, scratch_plane_env, *, sync_json, sync_rc=0,
     return log, samples, (marks[0].read_text() if marks else None)
 
 
+def _recorded_events(root):
+    """[(event, decoded detail or raw text)] for every system event on the scratch plane."""
+    conn = sqlite3.connect(db_path(root))
+    try:
+        rows = conn.execute("SELECT event, detail FROM events WHERE kind = 'system'").fetchall()
+    finally:
+        conn.close()
+    out = []
+    for event, detail in rows:
+        try:
+            out.append((event, json.loads(detail)))
+        except (TypeError, ValueError):
+            out.append((event, detail))
+    return out
+
+
 def _left_behind_run(**data):
     return json.dumps({"ok": True, "data": {"detail": "", "left_behind": [],
                                             "left_behind_count": 0,
@@ -433,7 +449,7 @@ def _left_behind_run(**data):
 
 
 class TestAWarningIsNeitherOkNorFailed:
-    """#3308: from Claudron 0.11.0 a sync with ok true and exit 0 can leave files
+    """#3308: in current Claudron releases a sync with ok true and exit 0 can leave files
     uncommitted or have a commit that did not take. The job reads that as a warning."""
 
     def test_1_files_left_behind_read_as_a_warning_not_ok(self, tmp_path, scratch_plane_env):
@@ -474,7 +490,7 @@ class TestAWarningIsNeitherOkNorFailed:
         log, samples, marker = _recorded_run(tmp_path, scratch_plane_env,
                                              sync_json=sync, sync_rc=1)
         assert "ok=0" in log
-        assert "rebase is stopped part-way" in log
+        assert "claudron sync failed (rc=1)" in log
         assert "warning=" not in log
         assert samples["vault.sync_ok"] == 0
         assert marker is not None and marker.startswith("bad:")
@@ -525,3 +541,36 @@ class TestAWarningIsNeitherOkNorFailed:
         _, samples, _ = _recorded_run(tmp_path, scratch_plane_env,
                                       sync_json=sync_json, sync_rc=sync_rc)
         assert samples["vault.sync_result"] == want
+
+    def test_8_a_warning_run_logs_no_engine_detail(self, tmp_path, scratch_plane_env):
+        """The engine's detail on a warning run is never appended to the log line."""
+        sync = _left_behind_run(detail="notes/example-private-note.md",
+                                left_behind=["notes/example-private-note.md"],
+                                left_behind_count=1)
+        log, _, marker = _recorded_run(tmp_path, scratch_plane_env, sync_json=sync)
+        assert "result=warning" in log
+        assert "example-private-note" not in log
+        assert "detail=" not in log
+        assert marker == "ok", "a warning must not page"
+
+    @pytest.mark.parametrize("envelope", [
+        {"ok": False, "data": {"detail": "refusing to sync: conflict in notes/example-private-note.md"}},
+        {"ok": False, "error": "refusing to sync: conflict in notes/example-private-note.md",
+         "data": {"detail": ""}},
+    ], ids=["detail", "error"])
+    def test_9_a_failed_run_carries_the_exit_code_never_the_engine_text(
+            self, tmp_path, scratch_plane_env, envelope):
+        """The log, the recorded vault_sync event and the alert name no file of the refusal."""
+        log, _, marker = _recorded_run(tmp_path, scratch_plane_env,
+                                       sync_json=json.dumps(envelope), sync_rc=1)
+        events = _recorded_events(tmp_path / "install")
+        assert "example-private-note" not in log
+        assert "detail=claudron sync failed (rc=1)" in log
+        assert marker is not None and marker.startswith("bad:")
+        synced = [d for e, d in events if e == "vault_sync"]
+        assert len(synced) == 1
+        assert synced[0]["detail"] == "claudron sync failed (rc=1)"
+        alerts = [d for e, d in events if e == "vault_sync_failed"]
+        assert alerts, "the alert must be recorded"
+        for _, detail in events:
+            assert "example-private-note" not in json.dumps(detail)
