@@ -654,7 +654,7 @@ def main(argv):
     from .plane import owner_server
     from .plane.owner_service import admitted_action, check_action_process
     checks = []
-    operator_context.require_operator_context = lambda root: checks.append(root)
+    operator_context.require_operator_context = lambda root, **_k: checks.append(root)
     def serve(root, *, package, **kwargs):
         class Action:
             @admitted_action

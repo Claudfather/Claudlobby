@@ -171,7 +171,7 @@ def test_ssh_mission_recompose_reaches_core_from_verified_foreground(connected_a
     monkeypatch.setattr(owner_api_stdio, "OPERATIONAL_ORIGIN", ORIGIN)
     monkeypatch.setattr(owner_service, "action_runtime_identity", lambda package: None)
     verified_roots = []
-    monkeypatch.setattr(operator_context, "require_operator_context", verified_roots.append)
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: verified_roots.append(root))
     request_id, review = str(uuid4()), "a" * 64
     submitted = {**selector, "room": "example", "mission": "Review samples", "request_id": request_id, "review": review}
     calls = []
@@ -431,7 +431,7 @@ def test_foreground_launcher_context_preserves_connected_send_and_original_recei
     elif identity == "wrong-root":
         monkeypatch.setenv("CLAUDLOBBY_ROOT", "/wrong-root")
     checks = []
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: checks.append(root))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: checks.append(root))
     calls = receiver(monkeypatch)
     original = row(f, "message")  # Read/grant access alone does not authorize a send.
     sent = post(f, "send", {**original, "body": "Review this private draft"})

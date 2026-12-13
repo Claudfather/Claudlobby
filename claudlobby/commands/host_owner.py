@@ -111,13 +111,13 @@ def _unattended_finish(root):
     waiter, after a marked Launch or a team start). The same operator gate as a terminal, on the
     selected root; no terminal is opened. ``run`` then refuses anything but a card-approved Launch's
     finish (``_completed``) or a team start's (``_team_finished``). The whole of it, gate included,
-    runs under ``unattended_deadline``. The gate is read again while only the unit catalog changes
-    under it (the Launch's or the team's units still loading), for at most
-    ``UNATTENDED_GATE_SETTLE_S``; any other refusal stands at once."""
-    from .operator_context import require_settled_operator_context
-    from .host_owner_setup import UNATTENDED_GATE_SETTLE_S, unattended_deadline
+    runs under ``unattended_deadline``. The gate reads itself again while only the unit catalog
+    changes under it (the Launch's or the team's units still loading), for at most
+    ``supervision_inventory.SETTLE_S``; any other refusal stands at once."""
+    from .operator_context import require_operator_context
+    from .host_owner_setup import unattended_deadline
     with unattended_deadline():
-        require_settled_operator_context(root, settle_s=UNATTENDED_GATE_SETTLE_S)
+        require_operator_context(root)
         yield None
 
 

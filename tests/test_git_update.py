@@ -3248,6 +3248,132 @@ def test_application_authorization_failure_without_record_reports_actual_boundar
     assert installation.preflight() == before
 
 
+_CATALOG_MOVED = "incomplete enrollment inventory: installed/loaded catalog changed during inventory"
+
+
+@pytest.mark.parametrize("gate", ["settles", "never_settles", "other_refusal"])
+def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(update, monkeypatch, gate):
+    """The authorize stage's operator gate meets a unit catalog that changed during its inventory: read
+    again, whole, after 1, 2, 4, 8 and then 15 s, for at most 120 s, as the setup finish does; then
+    today's refusal stands. Any other refusal stands at once, read once."""
+    from types import SimpleNamespace
+    from claudlobby import active_config, update_entry
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import operator_context
+    from claudlobby.supervision_inventory import CatalogChanged, InventoryError
+    from tests.settle_clock import settle_clock
+    installation, before, _, _ = update
+    calls, waits = [], settle_clock(monkeypatch)
+
+    def gate_read(root=None):
+        calls.append(root)
+        if gate == "other_refusal":
+            cause = "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs"
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + cause) \
+                from InventoryError(cause)
+        if gate == "never_settles" or len(calls) == 1:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + _CATALOG_MOVED) \
+                from CatalogChanged(_CATALOG_MOVED)
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {
+        "supervision": {"directory": "/native"}, "revision": before})
+    with UpdateStore(installation) as store:
+        package = SimpleNamespace(installation=installation, source_revision=before)
+        if gate == "settles":
+            assert update_entry._authorize_current(store, installation, package) == {
+                "directory": "/native", "revision": before}
+            assert len(calls) == 2 and waits == [1.0]
+        else:
+            with pytest.raises(CommandFailure) as refused:
+                update_entry._authorize_current(store, installation, package)
+            if gate == "never_settles":
+                assert refused.value.error.message.endswith(_CATALOG_MOVED)
+                assert sum(waits) == 120 and waits[:5] == [1.0, 2.0, 4.0, 8.0, 15.0]
+                assert len(calls) == len(waits) + 1
+            else:
+                assert "identity differs" in refused.value.error.message
+                assert len(calls) == 1 and waits == []
+        assert set(calls) == {store.root}
+        assert store.load() is None
+
+
+def _stage_python(installation):
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    environment_python = installation.environment / "bin/python"
+    environment_python.parent.mkdir(parents=True)
+    environment_python.symlink_to(interpreter)
+    return interpreter
+
+
+@pytest.mark.parametrize("failure", ["refusal", "interrupted"])
+def test_an_authorize_refusal_over_a_finished_update_leaves_it_a_plain_done_record(update, monkeypatch, failure):
+    """Authorization comes before any new operation. Over a finished record it decides only whether a new
+    one may start, so its refusal goes to the caller, reason and all, and the finished record stays as it
+    ended: healthy, its browser status a plain done record with no stage error. A later update starts."""
+    from claudlobby import git_update as updater
+    installation, before, target, _ = update
+    _stage_python(installation)
+    refusal = "operator ancestry could not be verified: " + _CATALOG_MOVED
+    stages = []
+
+    def run_stage(store, stage, command, **kwargs):
+        stages.append(stage)
+        if stages == ["authorize"]:
+            if failure == "interrupted":
+                raise subprocess.TimeoutExpired(command, 1200)
+            return subprocess.CompletedProcess(command, 6, "", refusal + "\n")
+        if stage == "authorize":
+            return subprocess.CompletedProcess(command, 0, json.dumps(
+                {"directory": str(installation.data_root), "revision": before}), "")
+        assert stage == "retire-render"
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def candidate(store, **_kwargs):
+        raise UpdateError("the test stops at the candidate render")
+    monkeypatch.setattr(updater, "_run_stage", run_stage)
+    monkeypatch.setattr(updater, "prepare_candidate_render", candidate)
+    with UpdateStore(installation) as store:
+        done = prepare(store, before)
+        done.update(phase="done", maintenance=False, config_committed=True, health_errors={})
+        store.save(done)
+        with pytest.raises(UpdateError) as refused:
+            updater._prepare_update_locked(store, target=target)
+        message = str(refused.value)
+        assert "update operation was recorded" in message and "continue" not in message
+        if failure == "refusal":
+            assert message.startswith(f"application stage authorize refused (exit 6): {refusal};")
+        assert store.load() == done and updater.healthy_done(store.load())
+        visible = json.loads(updater.browser_status(store.load()))["update"]
+        assert visible == {"phase": "done", "target": before, "request_id": done["request_id"],
+                           "maintenance": False, "health_errors": {}}
+        with pytest.raises(UpdateError, match="the test stops at the candidate render"):
+            updater._prepare_update_locked(store, target=target)
+        started = store.load()
+        assert started["phase"] == "prepare" and started["target"] == target
+        assert started["request_id"] != done["request_id"] and "stage_error" not in started
+    assert stages == ["authorize", "authorize", "retire-render"]
+
+
+@pytest.mark.parametrize("pending", ["prepare", "done_unhealthy"])
+def test_an_authorize_refusal_continuing_a_pending_update_stays_on_its_record(update, monkeypatch, pending):
+    """An update not over (unfinished, or done with health errors) is what authorize continues: the
+    refusal stays on its record, as every stage's does, until the same stage succeeds."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        if pending == "done_unhealthy":
+            record.update(phase="done", maintenance=False, health_errors={"example.service": "failed"})
+            store.save(record)
+        monkeypatch.setattr(updater, "_run_stage", lambda *_a, **_k: subprocess.CompletedProcess(
+            [], 6, "", "operator ancestry could not be verified\n"))
+        with pytest.raises(UpdateError, match="^application stage authorize refused; continue the retained operation$"):
+            updater._application_stage(store, "authorize", python=Path(sys.executable).resolve())
+        assert store.load() == {**record, "stage_error": {
+            "stage": "authorize", "detail": "operator ancestry could not be verified\n"}}
+
+
 def test_exact_darwin_browser_preflight_and_update_reestablish_verified_git_environment(tmp_path, monkeypatch):
     from claudlobby import installation as locations, git_update as updater, bootstrap
     from tests.test_host_install import _darwin_policy_fixture
@@ -3502,11 +3628,7 @@ def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(upda
     from claudlobby.config_plan import ConfigPlanBuilder, read_rendered
 
     installation, revision, other, _ = update
-    interpreter = Path(sys.executable).resolve()
-    install_launcher(installation, interpreter=interpreter)
-    environment_python = installation.environment / "bin/python"
-    environment_python.parent.mkdir(parents=True)
-    environment_python.symlink_to(interpreter)
+    interpreter = _stage_python(installation)
     request_id = str(uuid4())
     mission = {"fleet": "example", "authority": "operator", "mission": "Example mission",
                **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}

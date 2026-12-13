@@ -30,6 +30,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 from xml.parsers.expat import ExpatError
 
 from .resources import PackageResources, get_resources
@@ -135,12 +136,56 @@ class CatalogChanged(InventoryError):
     them: something was installed, loaded or unloaded meanwhile (for example the services
     and timers a Launch just started). Any other issue in the same read may only be the
     same movement seen unit by unit. The refusal stands; nothing read is trusted. Only a
-    new, complete read, once the catalog holds still, can pass. A caller may read again.
+    new, complete read, once the catalog holds still, can pass. A caller may read again
+    (``read_settled``).
     """
 
 
 class _ChangedIssue(str):
     """The catalog changing during the read, as an issue; read by `require_complete`."""
+
+
+#: The longest ``read_settled`` reads again, and its waits between reads: 1, 2, 4, 8, then 15 s each.
+SETTLE_S = 120
+_SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
+_clock, _sleep = time.monotonic, time.sleep
+
+
+def read_settled(read, *, settle_s: float = SETTLE_S):
+    """``read()``, read again while it refuses only because the unit catalog moved under it.
+
+    A refusal (``CommandFailure`` or ``InventoryError``) that is ``CatalogChanged``, or was raised
+    from one at any depth (the operator gate wraps it once), proves nothing either way, so ``read``
+    runs again, whole, after a growing wait, until ``settle_s`` seconds after the first read began
+    (the reads count); the last refusal then stands. Only a later complete read passes. Every other
+    refusal, and any error that is not a refusal, is final at once, and nothing is skipped or
+    trusted from an earlier read.
+    """
+    # Here, not at the top: the retained update job loads this module with its own few modules only.
+    from .command_result import CommandFailure
+
+    deadline = _clock() + settle_s
+    wait = _SETTLE_FIRST_S
+    while True:
+        try:
+            return read()
+        except (CommandFailure, InventoryError) as failure:
+            left = deadline - _clock()
+            if not _moved(failure) or left <= 0:
+                raise
+        _sleep(min(wait, left))
+        wait = min(wait * 2, _SETTLE_MOST_S)
+
+
+def _moved(failure):
+    """Whether ``failure`` is ``CatalogChanged`` or was raised from one, however deep."""
+    seen = set()
+    while failure is not None and id(failure) not in seen:
+        if isinstance(failure, CatalogChanged):
+            return True
+        seen.add(id(failure))
+        failure = failure.__cause__
+    return False
 
 
 def remaining_processes(adapter, installed_file: Path, target: str) -> int | None:
@@ -409,6 +454,16 @@ class EnrollmentInventory:
 _NAME = re.compile(r"[A-Za-z0-9_.@:-]+")
 _SYSTEMD_NAME = re.compile(r"(?:[A-Za-z0-9_.@:-]|\\x[0-9a-fA-F]{2})+")
 _SUFFIXES = (".service", ".timer", ".socket", ".path", ".plist")
+#: The catalog rows that name units.
+_LISTED = ("installed", "loaded")
+
+
+def _linux_consumer(name):
+    """A systemd unit of a kind that can be a consumer of this root: service, timer, socket or path.
+    A user manager also lists device, mount, slice, scope and target units; they come and go with
+    logins, terminal panes, mounts and devices, and the inventory never reads them."""
+    return name.endswith(_SUFFIXES[:4])
+
 # systemd template (prefix@.suffix): installable, never itself a loaded unit.
 _TEMPLATE = re.compile(r"(?:[A-Za-z0-9_.:-]|\\x[0-9a-fA-F]{2})+@\.(?:service|timer|socket|path)")
 # One instance of such a template, such as ``prefix@instance.service``; the
@@ -491,10 +546,8 @@ def _catalog(text):
             domain = value
         elif key == "directory" and Path(value).is_absolute():
             directories.append(Path(value))
-        elif key in ("installed", "loaded"):
-            if manager == "Linux" and not value.endswith(_SUFFIXES[:4]):
-                # systemd lists device, mount, slice and scope units too.
-                # These are not supervised command consumers of this root.
+        elif key in _LISTED:
+            if manager == "Linux" and not _linux_consumer(value):
                 continue
             pattern = _SYSTEMD_NAME if manager == "Linux" else _NAME
             if not pattern.fullmatch(value):
@@ -511,6 +564,34 @@ def _catalog(text):
     if manager == "Darwin" and (not launchd_rows or not re.fullmatch(r"(?:gui|user)/[0-9]+", domain)):
         raise InventoryError("unproved launchd domain")
     return manager, domain, directories, names, loaded
+
+
+#: How many unit names a catalog change names, for each kind each way; the rest are counted.
+_CHANGE_NAMES = 5
+
+
+def _consumer_rows(text):
+    """A Linux catalog's rows as ``_catalog`` reads them, as (key, value) pairs in order: without
+    the units ``_linux_consumer`` leaves out."""
+    rows = [tuple(line.split("\t", 1)) for line in text.splitlines()]
+    return [row for row in rows if row[0] not in _LISTED or _linux_consumer(row[-1])]
+
+
+def _catalog_change(old, new):
+    """What differs between two reads of a Linux catalog (``_consumer_rows``), for a refusal: the
+    unit names that appeared and went, by kind, at most ``_CHANGE_NAMES`` each and the rest counted,
+    or that its search paths changed. Unit names only, never a path."""
+    parts = []
+    for word, rows in (("appeared", set(new) - set(old)), ("went", set(old) - set(new))):
+        for kind in _LISTED:
+            names = sorted(row[-1] for row in rows if row[0] == kind)
+            shown = [name for name in names if _SYSTEMD_NAME.fullmatch(name)][:_CHANGE_NAMES]
+            if names:
+                more = len(names) - len(shown)
+                parts.append(f"{word} {kind} " + ", ".join(shown + ([f"{more} more"] if more else [])))
+    if [row for row in old if row[0] not in _LISTED] != [row for row in new if row[0] not in _LISTED]:
+        parts.append("search paths changed")
+    return "; ".join(parts) or "the same units, listed in another order"
 
 
 def _key_values(lines) -> dict[str, str]:
@@ -1399,7 +1480,11 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
         elif only_names is None and updated != catalog:
-            raise CatalogChanged("installed/loaded catalog changed during inventory")
+            # Only what `_catalog` read is compared, and the refusal names what moved.
+            old, new = _consumer_rows(catalog), _consumer_rows(updated)
+            if old != new:
+                raise CatalogChanged("installed/loaded catalog changed during inventory: "
+                                     + _catalog_change(old, new))
         elif only_names is not None:
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if ((next_manager, next_domain, next_directories) != (manager, domain, directories)

@@ -29,6 +29,7 @@ from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
 from tests.test_message_write_cli import _human
+from tests.settle_clock import moving_catalog_gate
 
 
 @pytest.fixture
@@ -749,7 +750,7 @@ def test_foreground_launcher_context_sends_and_inspects_with_external_ancestry(g
     monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(installation.directory))
     checks = []
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: checks.append(root))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: checks.append(root))
     calls = native_receiver(monkeypatch)
     result = adapter.send(reader, **options, text="Review this private draft")
     observed = adapter.inspect(reader, **options)
@@ -758,6 +759,25 @@ def test_foreground_launcher_context_sends_and_inspects_with_external_ancestry(g
     # The call-local proof cannot leak into a later authorization.
     with pytest.raises(AccessDenied, match="generated_context_refused"):
         check_action_process(adapter.root, adapter.package)
+
+
+def test_a_foreground_action_s_gate_answers_within_its_settle_budget(gateway, monkeypatch):
+    """Over the owner API on SSH the page gives up after 15 s (45 s for a send, whose own work needs most of
+    that): a foreground action's gate reads again for at most ``ACTION_GATE_SETTLE_S`` while the unit catalog
+    still moves, then refuses, and nothing is sent."""
+    from claudlobby.plane import owner_service
+    adapter, reader, _, _, options = gateway
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
+    monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
+    reads, waits = moving_catalog_gate(monkeypatch, moves=None)
+    calls = native_receiver(monkeypatch)
+    with pytest.raises(AccessDenied, match="generated_context_refused"):
+        adapter.send(reader, **options, text="Must not send")
+    assert sum(waits) == owner_service.ACTION_GATE_SETTLE_S == 5 and set(reads) == {adapter.root}
+    assert calls == [] and not list((adapter.root / "state/requests").glob("*/*.json"))
+    reads, waits = moving_catalog_gate(monkeypatch, moves=1)
+    result = adapter.send(reader, **options, text="Review this private draft")
+    assert result.data["integrity_verdict"] == "delivered" and waits == [1.0] and len(calls) == 1
 
 
 @pytest.mark.parametrize("carrier,value", [
@@ -776,7 +796,7 @@ def test_foreground_context_refuses_partial_tampered_or_generated_identity(gatew
         monkeypatch.delenv(carrier)
     else:
         monkeypatch.setenv(carrier, value)
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: pytest.fail("invalid context reached ancestry"))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: pytest.fail("invalid context reached ancestry"))
     calls = native_receiver(monkeypatch)
     for method, extra in ((adapter.send, {"text": "Must not send"}), (adapter.inspect, {})):
         with pytest.raises(AccessDenied, match="generated_context_refused"):
@@ -792,7 +812,7 @@ def test_foreground_context_requires_positive_external_ancestry(gateway, monkeyp
     monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
     checks = []
-    def refuse(root):
+    def refuse(root, **_k):
         checks.append(root)
         raise CommandFailure(code, "private native ancestry refusal")
     monkeypatch.setattr(operator_context, "require_operator_context", refuse)
@@ -811,7 +831,7 @@ def test_foreground_context_preserves_message_failure_and_clears_proof(gateway, 
     adapter, reader, _, _, options = gateway
     monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: None)
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: None)
     failure = (CommandFailure("delivery_unknown", "Retain the original request")
                if failure_type == "command" else OSError("Private transport failed"))
     def fail(*args, **kwargs):
