@@ -36,7 +36,7 @@ ADMISSION_GATE_SETTLE_S = 60
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team",
+    "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
     "start_workspace_attachment_login", "seal_workspace_attachment", "enable_workspace_target_enrollment",
     "withdraw_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
@@ -159,7 +159,7 @@ class OwnerStdio:
                 fields |= {"actor_alias"}
             if kind == "start" and "update_record" in self._extra.get("start", ()):
                 # The computer run's intents, each sent only when asked: link and team.
-                fields |= {"link_claude", "start_team"} & value.keys()
+                fields |= {"link_claude", "start_team", "answer"} & value.keys()
             if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
@@ -186,7 +186,8 @@ class OwnerStdio:
         """``computer``: the computer run's start, which also carries ``update_record``:
         null, or the request id and target of the update record the client read; and at
         most one intent: the link intent, ``link_claude``, which is only ever ``true``, or
-        the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
+        the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
+        or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
         formed, no NUL) to start a team, or ``{}`` to send the goal of one that runs.
         That start alone may be ``START_BYTES`` long."""
         if computer:
@@ -261,7 +262,9 @@ class OwnerStdio:
         if computer:
             known = value["update_record"]
             if (value["finish_setup"] is not None or value.get("link_claude", True) is not True
-                    or "start_team" in value and ("link_claude" in value or not _team_intent(value["start_team"]))
+                    or "start_team" in value and ("link_claude" in value or "answer" in value
+                                                  or not _team_intent(value["start_team"]))
+                    or "answer" in value and ("link_claude" in value or not _answer_intent(value["answer"]))
                     or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
                     or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
@@ -282,7 +285,7 @@ class OwnerStdio:
         self._pending = action
         # The team card with the messages mark, and the team run's two cards: the answer carries the
         # name the team will see.
-        self._named = action in ("start_team", "finish_team") or (
+        self._named = action in ("start_team", "finish_team", "answer_request") or (
             action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
             and scope["grant"].get("messages") == {"sender": "card"})
         try:
@@ -293,7 +296,7 @@ class OwnerStdio:
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
-            if action in ("actor_alias", "finish_team"):  # finish_team: its caller compares the start's name
+            if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
                 from ..operation_context import _valid_human_alias
                 if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
                     raise StdioRefused()
@@ -387,6 +390,15 @@ def _team_intent(value):
     goal = value["goal"]
     return (isinstance(goal, str) and 1 <= len(goal) <= 2000 and "\0" not in goal
             and not any(0xD800 <= ord(char) <= 0xDFFF for char in goal))
+
+
+def _answer_intent(value):
+    """The start's answer intent: exactly ``{"permission_id", "decision"}``, a permission id and
+    ``approve`` or ``decline``. One request per run."""
+    return (type(value) is dict and set(value) == {"permission_id", "decision"}
+            and isinstance(value["permission_id"], str)
+            and re.fullmatch(r"perm_[0-9a-f]{32}", value["permission_id"]) is not None
+            and value["decision"] in ("approve", "decline"))
 
 
 def _selectors(args):
@@ -665,6 +677,7 @@ def dispatch(args):
                 configured.update_record = request["update_record"]
                 configured.link_claude = request.get("link_claude") is True
                 configured.start_team = request.get("start_team")
+                configured.answer = request.get("answer")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

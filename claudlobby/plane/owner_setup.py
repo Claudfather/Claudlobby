@@ -845,8 +845,24 @@ class SetupEngine:
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
             "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
-            "team":{"state":team,"start":start},
+            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package)},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
+
+    def _requests_waiting(self,package):
+        """``team.requests_waiting``: the team requests waiting for an answer, up to 99 (0 when unreadable)."""
+        from .team_answer import waiting_count
+        return waiting_count(self.store.access,package)
+
+    def requests(self,reader):
+        """The requests read: what the teams on this computer wait to be answered. Reads only.
+
+        Admitted by a connected session alone, like ``state``. At most 20 rows, newest first, each with its
+        permission id, team, kind, who asked, the task's title (the bot's own words), when, and whether this
+        computer can show it on a card. No scope, reason or review text: only a card carries those.
+        """
+        from .team_answer import waiting
+        self.store.session(reader)
+        return waiting(self.store.access,managed_setup(self.root))
 
     def _starter_shown(self, installation):
         """Whether the workspace may show the starter team: nothing configured, launching or launched. Reads only.

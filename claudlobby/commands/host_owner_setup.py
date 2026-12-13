@@ -1719,6 +1719,42 @@ def _finish_team(paths, store, package, current, *, consent):
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 
+def _answer_run(paths, store, package, state, answer, *, consent, ssh):
+    """The computer run with the answer intent (``answer``: ``{"permission_id", "decision"}``): one team
+    request, answered from the workspace on one confirmation.
+
+    Reached only after the run's own admission, as the team intent is. Refused first ``not_here`` (not
+    Linux, or over SSH) and ``not_started``; then, before any card and in this order, ``no_team``,
+    ``request_gone``, ``not_waiting``, ``no_alias``, ``request_unreadable``, ``branch_moved`` (a merge
+    asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
+    (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
+    told. A "Not yet" shows no card and records a decline. The run never does the approved work, and
+    reads or writes no standing grant."""
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_answer
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    permission_id, decision = answer["permission_id"], answer["decision"]
+    try:
+        plan = team_answer.plan_answer(store, package, permission_id, decision)
+        if plan.card is not None:
+            alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
+            if alias != plan.alias:
+                raise StdioRefused("invalid_request")
+            consent.check_cancel()
+            plan.stands()
+        recorded = team_answer.answer(store, package, plan)
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
+    return CommandOutput({"state": "answered", **recorded})
+
+
 def _installed_ending(exc):
     """A link run's ending after it installed Claude and wrote no approval: ``installed_`` and the word
     the run would have ended with otherwise (``owner_stdio.dispatch``'s mapping), within the client's
@@ -1755,7 +1791,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     ``computer_ready`` in the process that dispatched a start. No Claude card is
     asked without the link intent (``args.link_claude``, only ever ``True``),
     which goes to ``_link_claude`` instead, and no team card without the team
-    intent (``args.start_team``, a dict), which goes to ``_team_run``. A start
+    intent (``args.start_team``, a dict), which goes to ``_team_run``, and no answer card without the
+    answer intent (``args.answer``, a dict), which goes to ``_answer_run``. A start
     carries at most one. ``ssh`` is as for ``run``.
     """
     from . import host_owner as console
@@ -1784,12 +1821,16 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         raise StdioRefused("use_full_guide")
     team = getattr(args, "start_team", None)
     team = team if type(team) is dict else None  # anything else is no intent, as for the link
+    answer = getattr(args, "answer", None)
+    answer = answer if type(answer) is dict else None
+    if sum(intent is not None for intent in (team, answer)) + (getattr(args, "link_claude", False) is True) > 1:
+        raise StdioRefused("invalid_request")
     if getattr(args, "link_claude", False) is True:
-        if team is not None:
-            raise StdioRefused("invalid_request")
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh)
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
+    if answer is not None:
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

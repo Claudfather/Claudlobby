@@ -1,0 +1,392 @@
+"""A team's request answered from the workspace: the card from the computer's own records, and the answer.
+
+The records are real (tests/test_task_operations.py's estate: tasks, assignments, reports and
+permissions in a real Plane database, and a real shared git repository). The owner's access, the
+configuration and the runtime admission are stand-ins, since nothing here is about them.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from claudlobby import git_projects as gp, task_operations as tasks, task_permissions as permissions
+from claudlobby.config import BotConfig, GitProject
+from claudlobby.plane import team_answer as answer_module
+from claudlobby.plane.identity import resolve_party
+from claudlobby.plane.owner_access import AccessDenied
+from claudlobby.report_payload import ReportPayload
+from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
+from tests.test_project_create import git
+from tests.test_releases import installed  # noqa: F401
+from tests.test_task_operations import _manager_route, estate  # noqa: F401
+from tests.test_task_write_cli import active  # noqa: F401
+
+ALIAS = "human:owner"
+CARD_COMMON = {"alias", "asked_by", "expires_at", "fleet", "kind", "lead_words", "limits", "permission_id", "task"}
+MERGE_KEYS = CARD_COMMON | {"project", "branch", "commit", "review", "copy"}
+OTHER_KEYS = CARD_COMMON | {"target"}
+REVIEW_KEYS = {"state", "by", "verdict", "text", "at"}
+
+
+class Team:
+    """A project team: the lead (the fleet's manager), an engineer, a reviewer, one shared repository."""
+
+    def __init__(self, estate, tmp_path, monkeypatch):
+        ctx, self.conn = estate
+        for bot in ("reviewer", "engineer"):
+            actor = tasks.TaskActor(resolve_party(self.conn, "bot:example/" + bot, now="2026-12-12T00:00:00Z",
+                                                  fleet_uid=ctx.fleet_uid), "bot:example/" + bot)
+            ctx = replace(ctx, bots={**ctx.bots, bot: actor})
+            ctx.context.fleet.bots[bot] = BotConfig(bot, bot, [])
+        self.lead = ctx
+        self.engineer, self.reviewer = (replace(ctx, caller=ctx.bots[bot]) for bot in ("engineer", "reviewer"))
+        uid = resolve_party(self.conn, ALIAS, now="2026-12-12T00:00:00Z", fleet_uid=ctx.fleet_uid)
+        self.human = replace(ctx, caller=tasks.TaskActor(uid, ALIAS), caller_fleet_uid=None)
+        self.bare = Path.home().resolve() / "claudfather-projects" / f"shop-{uuid4().hex[:8]}.git"
+        gp.create_local_project(self.bare, "shop")
+        self.work = tmp_path / "work"
+        assert git("clone", "--quiet", str(self.bare), str(self.work)).returncode == 0
+        self.project = GitProject("shop", local=str(self.bare))
+        self.requests = tmp_path / "requests"
+        self.sent = []
+        self.stamp = SimpleNamespace(check=lambda root, *, package, message=None: None)
+        self.owner = ("owner-revision", "binding-1")
+        self.aliases = {"example": ALIAS}
+        self._patch(monkeypatch)
+
+    def _patch(self, monkeypatch):
+        from claudlobby import application_messages, message_context, runtime_admission
+        from claudlobby.commands import operator_context
+        from claudlobby.plane import owner_source
+        monkeypatch.setattr(answer_module, "_aliases", lambda access, installation: (dict(self.aliases), {"example"}))
+        monkeypatch.setattr(answer_module, "_bindings", lambda root, package, fleet: (self.lead.host_uid, self.lead.fleet_uid))
+        monkeypatch.setattr(answer_module, "_context", lambda root, package, fleet, alias: self.human)
+        monkeypatch.setattr(answer_module, "_owner", lambda access: self.owner)
+        monkeypatch.setattr(answer_module, "_declared", lambda ctx, requester: {"shop": self.project})
+        monkeypatch.setattr(owner_source, "admit_source", lambda conn, host: None)
+        monkeypatch.setattr(operator_context, "require_operator_context", lambda root=None, **kw: None)
+        monkeypatch.setattr("claudlobby.git_update.read_update", lambda installation: None)
+        monkeypatch.setattr("claudlobby.active_config.runtime_read_stamp", lambda root, *, package=None: self.stamp)
+
+        @contextmanager
+        def admission(root, **kwargs):
+            yield SimpleNamespace()
+        monkeypatch.setattr(runtime_admission, "mutation_admission", admission)
+        monkeypatch.setattr(runtime_admission.RuntimeIdentity, "current", classmethod(lambda cls: None))
+        route = SimpleNamespace(host_uid=self.lead.host_uid, selected_fleet_uid=self.lead.fleet_uid,
+                                peer_fleet_uid=self.lead.fleet_uid, caller=self.human.caller,
+                                peer=self.lead.caller, caller_fleet_uid=None, release_id=None, revision=None,
+                                config_fingerprint=None)
+        monkeypatch.setattr(message_context, "resolve_message_route", lambda *a, **k: route)
+        monkeypatch.setattr(application_messages, "deliver_bound_message",
+                            lambda route, **kwargs: self.sent.append(kwargs["request_id"]))
+        self.access = SimpleNamespace(root=self.lead.root, path=self.lead.root / "owner.db", _now=lambda: 1000.0)
+        self.package = SimpleNamespace(installation=None)
+
+    def commit(self, branch, name="page", text="page"):
+        git("fetch", "-q", "origin", cwd=self.work)
+        if git("rev-parse", "--verify", "-q", branch, cwd=self.work).returncode:
+            git("switch", "-qc", branch, "origin/main", cwd=self.work)
+        else:
+            git("switch", "-q", branch, cwd=self.work)
+        (self.work / name).write_text(text)
+        git("add", name, cwd=self.work)
+        git("commit", "-qm", "Change " + name, cwd=self.work)
+        assert git("push", "-q", "origin", branch, cwd=self.work).returncode == 0
+        return git("rev-parse", "HEAD", cwd=self.work).stdout.strip()
+
+    def task(self, title="Add the shop page"):
+        task = tasks.admit(self.lead, str(uuid4()), title=title)
+        tasks.assign(self.lead, str(uuid4()), task.task_id, bot_id="engineer")
+        return task
+
+    def review(self, task, text, bot="reviewer", reassign=True):
+        """The task goes to ``bot``, which reports ``text``; the lead then takes it back."""
+        assigned = tasks.reassign(self.lead, str(uuid4()), task.task_id, bot_id=bot, reason="Review it")
+        who = self.reviewer if bot == "reviewer" else self.engineer
+        tasks.progress(who, str(uuid4()), assigned.assignment_id, ReportPayload("progress", summary=text),
+                       route=_manager_route(who))
+        return assigned
+
+    def report(self, task, text):
+        """The reviewer's next report on the assignment it holds."""
+        from claudlobby.task_queries import show_task
+        current = show_task(self.conn, task.task_id, fleet_uid=self.lead.fleet_uid).current_assignment
+        tasks.progress(self.reviewer, str(uuid4()), current.assignment_id, ReportPayload("progress", summary=text),
+                       route=_manager_route(self.reviewer))
+
+    def ask_merge(self, task, branch, commit, reason="Reviewer approved: the shop page"):
+        return gp.request_merge(self.lead, str(uuid4()), self.project, task_id=task.task_id, branch=branch,
+                                commit=commit, reason=reason, requests_dir=self.requests)[0].permission
+
+    def ask(self, task, action, target, constraints="Up to the stated limits"):
+        scope = permissions.PermissionScope(action, target, constraints)
+        return permissions.request_permission(self.lead, str(uuid4()), task.task_id, scope=scope,
+                                              reason="Needed for the release").permission
+
+    def plan(self, permission, decision="approve"):
+        return answer_module.plan_answer(self.access, self.package, permission.permission_id, decision)
+
+    def refused(self, permission, code, decision="approve"):
+        with pytest.raises(AccessDenied) as refused:
+            self.plan(permission, decision)
+        assert refused.value.code == code
+
+    def decisions(self):
+        rows = self.conn.execute("SELECT event, subject_alias FROM events WHERE emitter=? AND event!='permission_requested'",
+                                 (permissions.EMITTER,)).fetchall()
+        return [tuple(row) for row in rows]
+
+
+@pytest.fixture
+def team(estate, tmp_path, monkeypatch):
+    return Team(estate, tmp_path, monkeypatch)
+
+
+def _merge_request(team, verdict=None):
+    task = team.task()
+    commit = team.commit("task/shop-page")
+    if verdict is not None:
+        team.review(task, verdict.format(commit=commit))
+    return task, commit, team.ask_merge(task, "task/shop-page", commit)
+
+
+def test_a_merge_card_carries_exactly_the_records_keys_and_the_reviewers_own_report(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit} adds the shop page")
+    plan = team.plan(permission)
+    card = plan.card
+    assert set(card) == MERGE_KEYS and set(card["review"]) == REVIEW_KEYS and card["copy"] is None
+    assert (card["project"], card["branch"], card["commit"], card["kind"]) == ("shop", "task/shop-page", commit, "merge")
+    assert card["alias"] == ALIAS and card["asked_by"] == "manager" and card["fleet"] == "example"
+    assert card["task"] == {"id": task.task_id, "title": "Add the shop page"}
+    assert card["lead_words"] == "Reviewer approved: the shop page" and card["limits"] == gp.MERGE_CONSTRAINTS
+    assert card["review"]["state"] == "found" and card["review"]["by"] == "reviewer"
+    assert card["review"]["verdict"] == "approve" and card["review"]["text"] == f"APPROVE {commit} adds the shop page"
+    assert card["expires_at"] == plan.expires_at == 1000.0 + 600
+
+
+def test_the_card_has_no_review_when_the_reviewer_wrote_about_another_commit(team):
+    task, commit, _ = _merge_request(team, "APPROVE {commit} fine")
+    other = team.commit("task/shop-page", "more", "more")
+    permission = team.ask_merge(task, "task/shop-page", other)
+    assert team.plan(permission).card["review"] == {key: "none" if key == "state" else None for key in REVIEW_KEYS}
+
+
+@pytest.mark.parametrize("who", ["engineer", "lead"])
+def test_the_engineers_or_leads_report_naming_the_commit_is_no_review(team, who):
+    task = team.task()
+    commit = team.commit("task/shop-page")
+    if who == "engineer":
+        team.review(task, f"APPROVE {commit} looks fine to me", bot="engineer")
+    else:
+        team.review(task, "nothing to say yet")
+    permission = team.ask_merge(task, "task/shop-page", commit, reason=f"APPROVE {commit} (the lead's own words)")
+    assert team.plan(permission).card["review"]["state"] == "none"
+
+
+def test_a_note_without_a_clear_verdict_is_unclear_and_the_newest_report_wins(team):
+    task, commit, _ = _merge_request(team, "I looked at {commit}; one nit")
+    permission = team.ask_merge(task, "task/shop-page", commit)
+    review = team.plan(permission).card["review"]
+    assert review["state"] == "found" and review["verdict"] == "unclear"
+    team.report(task, f"CHANGES {commit} fix the nit")
+    assert team.plan(permission).card["review"]["verdict"] == "changes"
+    team.report(task, f"APPROVE {'0' * 40} is another commit; {commit}")
+    assert team.plan(permission).card["review"]["verdict"] == "unclear"
+    team.report(task, "APPROVE " + commit + "\n" + "z" * 600)
+    review = team.plan(permission).card["review"]
+    assert review["verdict"] == "approve" and len(review["text"]) == 400
+
+
+def test_a_fleet_without_a_reviewer_bot_reads_none(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    team.human = replace(team.human, bots={k: v for k, v in team.human.bots.items() if k != "reviewer"})
+    assert team.plan(permission).card["review"]["state"] == "none"
+
+
+@pytest.mark.parametrize(("action", "target"), [("deploy", "the shop to production"), ("spend", "40 USD on hosting"),
+                                                 ("delete", "the old uploads folder")])
+def test_other_requests_carry_the_leads_words_and_no_review(team, action, target):
+    task = team.task()
+    permission = team.ask(task, action, target, "only once")
+    card = team.plan(permission).card
+    assert set(card) == OTHER_KEYS and card["kind"] == action
+    assert (card["target"], card["limits"], card["lead_words"]) == (target, "only once", "Needed for the release")
+
+
+def test_the_refusals_come_before_any_card_in_order(team, monkeypatch):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    team.aliases.clear()
+    team.refused(permission, "no_team")
+    team.aliases["other"] = "human:other"
+    team.refused(permission, "no_alias")
+    team.aliases.pop("other")
+    team.aliases["example"] = ALIAS
+    with pytest.raises(AccessDenied) as gone:
+        answer_module.plan_answer(team.access, team.package, "perm_" + "0" * 32, "approve")
+    assert gone.value.code == "request_gone"
+    team.commit("task/shop-page", "later", "later")
+    team.refused(permission, "branch_moved")
+    team.plan(permission, "decline")  # a "Not yet" does not need the branch to stand still
+    monkeypatch.setattr("claudlobby.git_update.read_update", lambda installation: {"phase": "running"})
+    team.refused(permission, "busy", "decline")
+
+
+def test_a_target_that_does_not_parse_is_unreadable_for_a_yes_but_can_be_declined(team):
+    task = team.task()
+    permission = team.ask(task, "merge", "everything into main", gp.MERGE_CONSTRAINTS)
+    team.refused(permission, "request_unreadable")
+    assert team.plan(permission, "decline").card is None
+
+
+def test_a_closed_task_cannot_be_said_yes_to_but_can_be_declined(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="No longer needed")
+    team.refused(permission, "not_waiting")
+    assert team.plan(permission, "decline").card is None
+
+
+def test_an_answered_request_is_not_waiting(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    team_answer = answer_module.answer(team.access, team.package, team.plan(permission))
+    assert team_answer == {"decision": "approve", "notified": False}
+    team.refused(permission, "not_waiting")
+    team.refused(permission, "not_waiting", "decline")
+
+
+def test_a_copy_that_the_request_does_not_name_refuses_a_merge(team, monkeypatch):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    assert team.plan(permission).card["copy"] is None
+    monkeypatch.setattr(answer_module, "project_copy", lambda project: {"to": "owner/shop"})
+    team.refused(permission, "request_unreadable")
+
+
+def _lapses(plan):
+    with pytest.raises(AccessDenied) as lapsed:
+        plan.stands()
+    assert lapsed.value.code == "preview_lapsed"
+
+
+def test_a_card_stands_until_anything_it_was_built_from_changes(team, monkeypatch):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    plan = team.plan(permission)
+    plan.stands()
+    team.owner = ("owner-revision-2", "binding-1")
+    _lapses(plan)
+    team.owner = ("owner-revision", "binding-2")
+    _lapses(plan)
+    team.owner = ("owner-revision", "binding-1")
+    plan.stands()
+    plan.binding["stamp"] = SimpleNamespace(check=lambda root, *, package: (_ for _ in ()).throw(AccessDenied("x")))
+    _lapses(plan)
+    plan.binding["stamp"] = SimpleNamespace(check=lambda root, *, package: None)
+    team.aliases["example"] = "human:renamed"
+    _lapses(plan)
+    team.aliases["example"] = ALIAS
+    plan.stands()
+    # A new reviewer report on the commit, a moved branch tip, and a closed task each lapse it.
+    team.report(task, f"CHANGES {commit} on second thought")
+    _lapses(plan)
+    fresh = team.plan(permission)
+    team.commit("task/shop-page", "moved", "moved")
+    _lapses(fresh)
+    tip = gp.branch_tip(team.bare, "task/shop-page")
+    git("--git-dir", str(team.bare), "update-ref", "refs/heads/task/shop-page", commit, tip)
+    fresh.stands()
+    tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="No longer needed")
+    _lapses(fresh)
+
+
+def test_a_yes_records_one_decision_under_the_name_and_the_lead_is_told_once(team, monkeypatch):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    from claudlobby import application_permissions
+    monkeypatch.setattr(application_permissions, "inspect_permission_notification", lambda *a: "received")
+    plan = team.plan(permission)
+    recorded = answer_module.answer(team.access, team.package, plan)
+    assert recorded == {"decision": "approve", "notified": True}
+    assert team.decisions() == [("permission_approved", ALIAS)] and len(team.sent) == 1
+    # The same answer again is the same request: it replays and never decides or tells twice.
+    assert answer_module.answer(team.access, team.package, plan) == recorded
+    assert team.decisions() == [("permission_approved", ALIAS)] and len(team.sent) == 1
+    state = permissions.read_permission(team.conn, permission.permission_id, root=team.lead.root,
+                                        host_uid=team.lead.host_uid, fleet_uid=team.lead.fleet_uid)
+    assert state.state == "approved" and state.decision_reason == "Answered from the workspace."
+    assert state.decided_by.alias == ALIAS
+
+
+def test_not_yet_records_a_decline_with_no_card_and_the_lead_is_told(team):
+    task, commit, permission = _merge_request(team)
+    plan = team.plan(permission, "decline")
+    assert plan.card is None
+    assert answer_module.answer(team.access, team.package, plan)["decision"] == "decline"
+    assert team.decisions() == [("permission_declined", ALIAS)] and len(team.sent) == 1
+
+
+def test_a_yes_to_a_card_that_lapsed_records_nothing(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    plan = team.plan(permission)
+    team.commit("task/shop-page", "moved", "moved")
+    with pytest.raises(AccessDenied) as lapsed:
+        answer_module.answer(team.access, team.package, plan)
+    assert lapsed.value.code == "preview_lapsed" and team.decisions() == [] and team.sent == []
+
+
+def test_no_grant_is_read_or_written_by_an_answer(team, monkeypatch):
+    from claudlobby.plane import owner_access
+    for name in ("allow_permissions", "authorize_permission"):
+        if hasattr(owner_access.OwnerAccess, name):
+            monkeypatch.setattr(owner_access.OwnerAccess, name,
+                                lambda *a, **k: pytest.fail("an answer touched a permission grant"))
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    answer_module.answer(team.access, team.package, team.plan(permission))
+    for source in ("claudlobby/plane/team_answer.py",):
+        text = (Path(__file__).resolve().parent.parent / source).read_text()
+        assert "allow_permissions" not in text and "authorize_permission" not in text and "mission_grant" not in text
+
+
+def test_the_list_has_waiting_requests_only_with_no_scope_reason_or_review_text(team):
+    task, commit, merge = _merge_request(team, "APPROVE {commit}")
+    deploy = team.ask(team.task("Ship it"), "deploy", "the shop to production")
+    declined = team.ask(team.task("Not this"), "spend", "100 USD")
+    answer_module.answer(team.access, team.package, team.plan(declined, "decline"))
+    listed = answer_module.waiting(team.access, team.package)
+    assert listed["version"] == 1 and listed["more"] is False
+    assert [row["permission_id"] for row in listed["requests"]] == [deploy.permission_id, merge.permission_id]
+    for row in listed["requests"]:
+        assert set(row) == {"permission_id", "fleet", "kind", "asked_by", "task_title", "asked_at", "answerable"}
+        assert row["answerable"] is True and row["fleet"] == "example" and row["asked_by"] == "manager"
+    assert [row["task_title"] for row in listed["requests"]] == ["Ship it", "Add the shop page"]
+    assert answer_module.waiting_count(team.access, team.package) == 2
+
+
+def test_a_row_is_not_answerable_without_a_name_or_a_target_that_parses_or_a_current_task(team):
+    task, commit, merge = _merge_request(team)
+    odd = team.ask(team.task("Odd one"), "merge", "everything into main", gp.MERGE_CONSTRAINTS)
+    closing = team.ask(team.task("Closing"), "deploy", "somewhere")
+    tasks.withdraw(team.lead, str(uuid4()), closing.task_id, reason="No longer needed")
+    rows = {row["permission_id"]: row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]}
+    assert rows == {merge.permission_id: True, odd.permission_id: False, closing.permission_id: False}
+    team.aliases.clear()
+    assert {row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]} == {False}
+
+
+def test_the_list_is_bounded_and_says_when_there_is_more(team):
+    task = team.task()
+    for number in range(23):
+        team.ask(task, "deploy", f"release {number}")
+    listed = answer_module.waiting(team.access, team.package)
+    assert len(listed["requests"]) == 20 and listed["more"] is True
+    assert listed["requests"][0]["asked_at"] >= listed["requests"][-1]["asked_at"]
+    assert answer_module.waiting_count(team.access, team.package) == 23
+
+
+def test_the_count_stops_at_99(team, monkeypatch):
+    rows = [("2026-12-12T00:00:00Z", {})] * 150
+    monkeypatch.setattr(answer_module, "_waiting_rows", lambda access, package, limit: (rows, True))
+    assert answer_module.waiting_count(team.access, team.package) == 99

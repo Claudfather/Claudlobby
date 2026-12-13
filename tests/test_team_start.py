@@ -343,12 +343,13 @@ def test_the_parts_read_carries_the_start_and_the_revision(tmp_path, monkeypatch
     monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
     engine = SetupEngine(computer.access)
     before = engine.state(object())
-    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}}
+    assert before["revision"] == computer.computer.revision and before["team"] == {"state": "none", "start": {"state": "none"}, "requests_waiting": 0}
     ids = computer.start()
     computer.case.run_job()
     after = engine.state(object())
     assert after["computer"] == "started" and after["teams"] == 1 and after["provider"]["state"] == "linked"
-    assert after["team"] == {"state": "none", "start": {"state": "goal_unsent", "request_id": ids["request_id"]}}
+    assert after["team"] == {"state": "none", "start": {"state": "goal_unsent", "request_id": ids["request_id"]},
+                             "requests_waiting": 0}
 
 
 def test_the_computer_run_keeps_a_computer_whose_team_was_added(tmp_path, monkeypatch):

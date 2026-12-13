@@ -560,3 +560,163 @@ def test_today_s_guide_still_answers_use_team_run(started, monkeypatch):
             engine.launch(object(), *request)
         if state == "started":
             _run(computer, {"goal": GOAL})
+
+
+# The computer run's answer intent: one team request answered from the workspace. The card and the
+# recording are tests/test_team_answer.py's; here: the run's admission, its refusals and its one card.
+PERMISSION = "perm_" + "0123456789abcdef" * 2
+
+
+class FakePlan:
+    """What ``team_answer.plan_answer`` hands the run: a card (None for a "Not yet") and its checks."""
+
+    def __init__(self, decision, alias="human:ada-lovelace"):
+        self.decision, self.alias = decision, alias
+        self.card = {"permission_id": PERMISSION} if decision == "approve" else None
+        self.expires_at = 4102444800.0
+        self.stood = 0
+
+    def stands(self):
+        self.stood += 1
+
+
+def _answering(monkeypatch, plan, calls, recorded=None):
+    from claudlobby.plane import team_answer
+
+    def plan_answer(access, package, permission_id, decision):
+        calls.append(("plan", permission_id, decision))
+        return plan
+
+    def answer(access, package, given):
+        calls.append(("answer", given.decision))
+        return recorded or {"decision": given.decision, "notified": True}
+    monkeypatch.setattr(team_answer, "plan_answer", plan_answer)
+    monkeypatch.setattr(team_answer, "answer", answer)
+
+
+def _answer_run(computer, intent, channel, **kwargs):
+    computer.channel = channel
+    return guide.run_computer(SimpleNamespace(update_record=None, answer=intent, **kwargs),
+                              computer.computer.paths(), computer.access, consent=StdioGuideConsent(channel),
+                              profile=computer.computer.profile).data
+
+
+def test_a_yes_shows_one_card_checks_it_again_and_records_the_answer(started, monkeypatch):
+    calls, plan = [], FakePlan("approve")
+    _answering(monkeypatch, plan, calls)
+    channel = Channel(answer="human:ada-lovelace")
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert data == {"state": "answered", "decision": "approve", "notified": True}
+    assert channel.cards == ["answer_request"] and channel.scopes == [plan.card] and channel.expiries == [plan.expires_at]
+    assert calls == [("plan", PERMISSION, "approve"), ("answer", "approve")] and plan.stood == 1
+
+
+def test_not_yet_shows_no_card_and_records_a_decline(started, monkeypatch):
+    calls = []
+    _answering(monkeypatch, FakePlan("decline"), calls, {"decision": "decline", "notified": False})
+    channel = Channel()
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "decline"}, channel)
+    assert data == {"state": "answered", "decision": "decline", "notified": False}
+    assert channel.cards == [] and calls == [("plan", PERMISSION, "decline"), ("answer", "decline")]
+
+
+@pytest.mark.parametrize("ending", ["declined", "expired", "cancelled"])
+def test_no_yes_records_nothing(started, monkeypatch, ending):
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+
+    def ended():
+        raise StdioRefused(ending)
+    with pytest.raises(StdioRefused) as refused:
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(during=ended))
+    assert refused.value.code == ending and calls == [("plan", PERMISSION, "approve")]
+
+
+def test_a_yes_under_another_name_records_nothing(started, monkeypatch):
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    with pytest.raises(StdioRefused, match="^invalid_request$"):
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(answer="human:someone-else"))
+    assert calls == [("plan", PERMISSION, "approve")]
+
+
+@pytest.mark.parametrize("code", ["no_team", "request_gone", "not_waiting", "no_alias", "request_unreadable",
+                                  "branch_moved", "busy", "preview_lapsed"])
+def test_a_refusal_of_the_plan_or_the_yes_is_the_runs_own_code(started, monkeypatch, code):
+    from claudlobby.plane import team_answer
+    from claudlobby.plane.owner_access import AccessDenied
+
+    def refuse(*_args, **_kwargs):
+        raise AccessDenied(code)
+    monkeypatch.setattr(team_answer, "plan_answer", refuse)
+    channel = Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert refused.value.code == code and channel.cards == []
+    plan = FakePlan("approve")
+    plan.stands = refuse
+    monkeypatch.setattr(team_answer, "plan_answer", lambda *args: plan)
+    with pytest.raises(StdioRefused) as refused:
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel())
+    assert refused.value.code == code
+
+
+def test_the_answer_run_asks_the_operator_gate_before_anything(started, monkeypatch):
+    from claudlobby.commands import operator_context
+    from claudlobby.command_result import CommandFailure
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+
+    def gate(*_args, **_kwargs):
+        raise CommandFailure("conflict", "operation requires an operator shell")
+    monkeypatch.setattr(operator_context, "require_operator_context", gate)
+    with pytest.raises(CommandFailure):
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "decline"}, Channel())
+    assert calls == []
+
+
+@pytest.mark.parametrize("state, refusal", [("fresh", "not_started"), ("starting", "not_started"),
+                                            ("other", "use_full_guide")])
+def test_an_answer_on_a_computer_not_started_refuses_before_any_card(tmp_path, monkeypatch, state, refusal):
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    if state == "starting":
+        computer.run()
+    elif state == "other":
+        (computer.case.root / "state/config.json").write_text("{}")
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    channel = Channel()
+    with pytest.raises(StdioRefused, match=f"^{refusal}$"):
+        _answer_run(view, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert channel.cards == []
+
+
+def test_an_answer_is_not_here_over_ssh_or_off_linux(started, monkeypatch):
+    computer = started
+    channel = Channel()
+    with pytest.raises(StdioRefused, match="^not_here$"):
+        guide._answer_run(computer.computer.paths(), computer.access,
+                          computer.case.package(computer.computer.revision), "started",
+                          {"permission_id": PERMISSION, "decision": "approve"},
+                          consent=StdioGuideConsent(channel), ssh=object())
+    assert channel.cards == []
+    from claudlobby.plane import owner_setup
+    monkeypatch.setattr(owner_setup, "_linux", lambda: False)
+    with pytest.raises(StdioRefused, match="^not_here$"):
+        _answer_run(computer, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+
+
+def test_the_answer_intent_never_goes_with_another_intent(started):
+    channel = Channel()
+    for extra in ({"start_team": {}}, {"link_claude": True}):
+        with pytest.raises(StdioRefused, match="^invalid_request$"):
+            _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel, **extra)
+    assert channel.cards == []
+
+
+def test_an_answered_result_is_no_launch_hand_off(started):
+    """R8: the computer's own finish starts only after a Launch's hand-off, never after an answer."""
+    from claudlobby.commands.host_owner_setup import start_computer_finish
+    assert start_computer_finish(started.computer.paths(), started.access,
+                                 {"state": "answered", "decision": "approve", "notified": True}) is None
+    assert started.waiters == []

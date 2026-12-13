@@ -16,7 +16,7 @@ const fields = {
   'action-receipt':['request_id','kind','scope','target','submitted_at'],
   pair:[], 'workspace-challenge':[], 'workspace-stage':['nonce','assertion'],
   'session-challenge':[], 'session-issue':['nonce','assertion'], 'session-status':[], 'session-renew':[], 'session-logout':[],
-  'setup-context':[], 'setup-state':[], 'setup-team':[], 'setup-instructions':['bot'], 'setup-signin-begin':['generation','attempt_id'], 'setup-signin-status':['generation','attempt_id'],
+  'setup-context':[], 'setup-state':[], 'setup-team':[], 'setup-requests':[], 'setup-instructions':['bot'], 'setup-signin-begin':['generation','attempt_id'], 'setup-signin-status':['generation','attempt_id'],
   'setup-signin-cancel':['generation','attempt_id'], 'setup-signin-code':['generation','attempt_id','code'],
   'setup-preview':['generation','goal'], 'setup-launch':['generation','request_id','config_fingerprint','source_revision'],
   'setup-receipt':['generation','request_id','config_fingerprint','source_revision'],

@@ -69,8 +69,9 @@ branch, and reports `assignment progress` naming the branch and full commit.
 `git diff origin/main...<commit>`. To run the tests, it exports the commit
 instead of checking it out:
 `mkdir -p "$TMPDIR/review-<task-id>" && git archive <commit> | tar -x -C "$TMPDIR/review-<task-id>"`.
-It never commits or pushes. Its verdict, in `assignment progress`, names the
-commit and gives a one-line summary of the change.
+It never commits or pushes. Its verdict, in `assignment progress`, starts with
+`APPROVE <full commit>` or `CHANGES <full commit>` (the full commit id, then a
+one-line summary of the change).
 
 **The lead**, after an approving verdict:
 

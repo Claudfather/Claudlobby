@@ -425,3 +425,51 @@ def test_permission_show_refuses_uninitialized_current_identities(cold, capsys):
     assert result["error"]["code"] == "conflict"
     assert "identities are not initialized" in result["error"]["message"]
     assert _counts(root) == before
+
+
+def test_list_waiting_permissions_keeps_pending_requests_newest_first_and_bounded(estate):
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    first, second, third, fourth = (_request(worker, task) for _ in range(4))
+    _decision(human, second)
+    _decision(human, third, "decline")
+    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [fourth, first] and more is False
+    assert all(item[0].state == "pending" and isinstance(item[1], str) for item in items)
+    items, more = permissions.list_waiting_permissions(conn, limit=1, **options)
+    assert [item[0] for item in items] == [fourth] and more is True
+    # Another fleet's requests are not listed.
+    assert permissions.list_waiting_permissions(conn, limit=20, **{**options, "fleet_uid": "fleet_" + "0" * 32}) == ((), False)
+    # An answered request leaves the list, whichever way it was answered; nothing is a standing grant.
+    _decision(human, fourth)
+    _decision(human, first, "decline")
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%grant%'").fetchall() == []
+
+
+def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    proven, forged = _request(worker, task), _request(worker, task)
+    conn.execute("UPDATE events SET detail_truncated=1 WHERE source_ref=? AND event='permission_requested'",
+                 ("permission:" + forged.permission_id,))
+    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [proven] and more is False
+
+
+def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
+    ctx, conn, worker, human, task = _setup(estate)
+    _request(worker, task)
+    seen = []
+    real = conn.execute
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def execute(self, sql, params=()):
+            seen.append(sql)
+            return real(sql, params)
+    permissions.list_waiting_permissions(Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    assert any("LIMIT 1001" in sql for sql in seen)

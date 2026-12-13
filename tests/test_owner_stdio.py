@@ -1832,3 +1832,126 @@ def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypat
         return
     assert code == 0 and result["type"] == "result"
     assert result["state"] == ("workspace_connector_status" if operation == "status" else "workspace_connector_absent")
+
+
+# The computer run's answer intent: one team request answered, its key, its card and its frames on the wire.
+PERMISSION = "perm_" + "0123456789abcdef" * 2
+
+
+@pytest.mark.parametrize("decision", ["approve", "decline"])
+def test_stdio_computer_start_takes_the_answer_intent(pipes, decision):
+    value = {"permission_id": PERMISSION, "decision": decision}
+    console, session, _raw = _computer_console(pipes, answer=value)
+    assert console.start(computer=True) == start(session, update_record=None, answer=value)
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"answer": value} for value in (True, None, 1, "approve", [], {}, {"decision": "approve"},
+                                      {"permission_id": PERMISSION},
+                                      {"permission_id": PERMISSION, "decision": "revoke"},
+                                      {"permission_id": PERMISSION, "decision": "Approve"},
+                                      {"permission_id": PERMISSION, "decision": True},
+                                      {"permission_id": "perm_" + "0" * 31, "decision": "approve"},
+                                      {"permission_id": "perm_" + "A" * 32, "decision": "approve"},
+                                      {"permission_id": PERMISSION + "0", "decision": "approve"},
+                                      {"permission_id": 1, "decision": "approve"},
+                                      {"permission_id": PERMISSION, "decision": "approve", "reason": "ok"},
+                                      {"permission_id": PERMISSION, "decision": "approve", "alias": "human:ada"})],
+    {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "link_claude": True},
+    {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "start_team": {}},
+    {"answer": {"permission_id": PERMISSION, "decision": "approve"}, "start_team": {"goal": "Build a small page"}},
+])
+def test_stdio_computer_start_refuses_any_other_answer_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+def test_stdio_todays_start_refuses_the_answer_key(pipes):
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    answer = {"permission_id": PERMISSION, "decision": "approve"}
+    threading.Thread(target=os.write, args=(pipes[2], wire(start(hello["session_id"], answer=answer))), daemon=True).start()
+    with pytest.raises(StdioRefused) as refused:
+        console.start()
+    assert refused.value.code == "invalid_request"
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"approve": True, "actor_alias": "human:ada-lovelace"}, "human:ada-lovelace"),
+    ({"approve": False, "actor_alias": None}, "declined"),
+    ({"approve": True}, "invalid_request"),  # always marked: a yes without the name is no answer
+    ({"approve": False}, "invalid_request"),
+    ({"approve": True, "actor_alias": "ada-lovelace"}, "invalid_request"),  # the caller compares the start's own name
+])
+def test_stdio_the_answer_card_is_marked_like_the_finish_card(pipes, answer, expected):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, answer={"permission_id": PERMISSION, "decision": "approve"})
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve("answer_request", {"permission_id": PERMISSION}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    assert pending["proposal"]["action"] == "answer_request"
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], **answer}))
+    thread.join(2)
+    assert not thread.is_alive() and len(outcome) == 1
+    if expected.startswith("human:"):
+        assert outcome[0] == expected
+    else:
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected
+
+
+@pytest.mark.parametrize("sent", [{"permission_id": PERMISSION, "decision": "approve"},
+                                  {"permission_id": PERMISSION, "decision": "decline"}, None])
+def test_dispatch_carries_the_answer_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"answer": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.answer)
+        if sent is None:
+            return CommandOutput({"state": "computer_ready", "origin": "https://host.example.test"})
+        return CommandOutput({"state": "answered", "decision": sent["decision"], "notified": True})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent] and frames[-1]["type"] == "result"
+    if sent is not None:
+        assert frames[-1]["state"] == "answered" and frames[-1]["notified"] is True
+
+
+def test_an_answered_result_starts_no_computer_finish(monkeypatch):
+    """The computer's own finish starts only after a Launch's hand-off; an answer is not one."""
+    from claudlobby.commands import host_owner_setup
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("an answer started a finish")
+    monkeypatch.setattr(host_owner_setup, "OwnerSetup", fail)
+    for data in ({"state": "answered", "decision": "approve", "notified": True},
+                 {"state": "answered", "decision": "decline", "notified": False}):
+        assert host_owner_setup.start_computer_finish(None, None, data) is None
+
+
+@pytest.mark.parametrize("refusal", ["not_here", "not_started", "no_team", "request_gone", "not_waiting", "no_alias",
+                                     "request_unreadable", "branch_moved", "busy", "use_full_guide", "declined",
+                                     "expired", "preview_lapsed"])
+def test_answer_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeypatch, refusal):
+    from claudlobby.commands import owner_stdio
+    request = dict(fixed_profile[1], update_record=None, answer={"permission_id": PERMISSION, "decision": "approve"})
+
+    def run_computer(*_args, **_kwargs):
+        raise owner_stdio.StdioRefused(refusal)
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == refusal
+    assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
