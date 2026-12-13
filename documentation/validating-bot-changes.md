@@ -21,10 +21,11 @@ From a prepared disposable export with private HOME and TMPDIR, run
 `.venv/bin/python -m pytest -m harness tests/scenarios`. This needs tmux and a real
 user manager (a graphical launchd login or a running systemd user manager).
 The scenarios exercise an offline provider, the real supervisor and a private
-Plane recorder. They cover cold readiness, a static worker that keeps raising
-`pane_stuck` while the idle manager stops raising it after a watchdog sweep,
-a deliberate stop across a pulse and watchdog sweep, worker
-loss and a recurring failure that clears before the next eligible sweep. Keep using the existing
+Plane recorder. The first pulse is quiet. The second raises `pane_stuck` for
+both static panes. After a watchdog sweep, the manager reads `IDLE` and
+only the worker raises it again. Other scenarios check cold readiness, a
+deliberate stop across a pulse and watchdog sweep, worker loss and a
+recurring failure that clears before the next eligible sweep. Keep using the existing
 instruments for all other cases, including real provider and bridge checks.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
