@@ -157,10 +157,11 @@ an explicit ID and can only use local operations.
 on the initiating account and a durable request reservation at the destination.
 A storage failure before reservation prevents transport. A later failure can
 leave delivery unknown. An attempted transmission alone is insufficient proof.
-Look for a received message with a delivered integrity verdict.
 
-A successful remote send prints a verification command. Run it with the full
-request UUID to check delivery. `message receipt` uses a local message ID.
+In text mode, a successful remote send prints a verification command. Run it
+with the full request UUID and look for `receipt=received` and
+`integrity=delivered`. For a remote `request show --json` result, check that
+`data.message.confirmed` is true. `message receipt` uses a local message ID.
 
 After a disconnect, run `claudlobby request pending` from the original account.
 It prints a complete inspection command per unresolved send. Local recovery

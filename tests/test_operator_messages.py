@@ -76,10 +76,13 @@ def test_interactive_confirmation_precedes_id_and_success_clears_reference(machi
     assert "Request " in capsys.readouterr().out and len(sent) == 2
 
 
-def test_remote_text_confirmation_gives_a_working_inspection_command(machines, capsys):
+@pytest.mark.parametrize("recipient", ["worker", "example/worker"])
+def test_remote_text_confirmation_gives_a_working_inspection_command(machines, capsys, recipient):
     root, frames, sent = machines
     request_id = str(uuid4())
-    assert main(_send(root, True, request_id)) == 0
+    args = _send(root, True, request_id)
+    args[args.index("--to") + 1] = recipient
+    assert main(args) == 0
     lines = capsys.readouterr().out.splitlines()
     command, = [line.removeprefix("Verify with ") for line in lines if line.startswith("Verify with ")]
     argv = shlex.split(command)

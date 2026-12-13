@@ -17,7 +17,7 @@ def register_message_write_subparsers(children):
     )
     sending.add_argument("--json", action="store_true", help="One schema-1 result object")
     sending.add_argument("--to", action=SingleSelector, required=True, metavar="BOT",
-                         help="Bot name in the selected fleet. Local sends also accept FLEET/BOT.")
+                         help="BOT or FLEET/BOT. For remote sends, the prefix must match --fleet.")
     content = sending.add_mutually_exclusive_group(required=True)
     content.add_argument("--text", metavar="TEXT")
     content.add_argument("--file", metavar="FILE")
