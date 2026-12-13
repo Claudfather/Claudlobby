@@ -423,7 +423,10 @@ jobs:
             # EXPERIMENT: -n 3 (xdist); --store-durations dropped (pytest-split
             # cannot store durations across xdist workers). durations.json stays
             # the copied .test_durations.
-            .venv/bin/python -m pytest -v -n 3 --maxfail=20 --junitxml=pytest-results.xml \
+            # EXPERIMENT: xdist nests each worker's temp dirs one level deeper
+            # (popen-gwN), which pushed Unix socket paths past macOS's 104-byte
+            # limit (AF_UNIX path too long); a short base keeps them under it.
+            .venv/bin/python -m pytest -v -n 3 --basetemp "$(mktemp -d /tmp/pt.XXXX)" --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
               --durations-path durations.json 2>&1 | tee pytest.log
