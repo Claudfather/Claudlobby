@@ -911,7 +911,8 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
     "claudlobby/_runtime_scripts/supervisor.sh": ["$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
-    "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
+    # The admitted interpreter loads the installed sibling decision reader.
+    "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI", "$CLAUDLOBBY_NATIVE_PYTHON"],
 }
 NEW_TOOL = ("If Claudlobby needs this on Linux and only root can install it, add its package to SEEDS. "
             "That changes the contract: a required root change.")

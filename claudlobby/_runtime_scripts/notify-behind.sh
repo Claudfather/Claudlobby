@@ -192,7 +192,7 @@ PY
 
 # update_hint <repo> <ref>
 # The remedy a source_behind notice names. A sibling runs from its checkout,
-# so it is pulled. The data root's code is the managed installation's
+# so it follows the host review setting. The data root's code is the managed installation's
 # checkout, which only the updater moves: the operator applies the commit the
 # count was taken against, the Git update flow in
 # documentation/fleet-update-lifecycle.md ("Managed Git delivery"), and a pull
@@ -200,7 +200,13 @@ PY
 update_hint() {
     local commit
     if [ "$1" != "$root_checkout" ]; then
-        printf 'git -C %s pull --ff-only' "$1"
+        local state="$CLAUDLOBBY_ROOT/state"
+        if [ -e "$state/canary-promotion" ] || [ -L "$state/canary-promotion" ] ||
+            [ -e "$state/claude-review-required" ] || [ -L "$state/claude-review-required" ]; then
+            printf 'review the sibling set, then run claudlobby --root %s host update siblings --dry-run before applying' "$CLAUDLOBBY_ROOT"
+        else
+            printf 'git -C %s pull --ff-only' "$1"
+        fi
         return 0
     fi
     commit=$(git -C "$1" rev-parse --verify --quiet "$2^{commit}" 2>/dev/null || true)
