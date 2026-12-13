@@ -635,7 +635,7 @@ host timer enters that same selected operation before the private updater runs.
 **Reviewing the staged binary.** On an isolated managed Git installation, the operator can supply a tested standalone executable. First verify the independent reviewer's findings, the canary results, the portable inputs and the local substitutions. Use a trusted operator account. Processes with the same user ID can replace these files. The updater trusts the operator's evidence references and cannot authenticate the reviewer.
 
 1. Confirm the installed software supports this feature and staged updates are enabled in the host policy and the installed timer. Check each bot's `env`, `secret_files` and every environment tier. The check includes declarations shadowed by a later assignment. An explicit `CLAUDE_BIN`, a conflicting `CLAUDE_UPDATE_VERSION` or a website-owned pin blocks publication. Only the updater process can request a version. A different bot-level declaration is treated as conflicting intent.
-2. Pause the update timer and let any in-flight update finish before enrollment. An in-place installation already in progress cannot be recalled. Under the data root create `state/canary-promotion` with mode `0700`. **This directory enrolls the binary updater**, including when created for a different publication check. The next runtime update with a fleet records a permanent requirement at `state/claude-review-required`. A missing decision then holds the update. Keep both paths in place.
+2. Pause the binary and sibling timers and let any in-flight updates finish before enrollment. An in-place installation already in progress cannot be recalled. Under the data root create `state/canary-promotion` with mode `0700`. **This directory enrolls both updaters.** An armed [sibling job](#reviewing-editable-sibling-updates) holds until it has a valid `siblings.json` even if you originally enrolled only for binary review. The next runtime update with a fleet records a permanent requirement at `state/claude-review-required`. A missing decision then holds the update. Keep both paths in place.
 3. Put the reviewed executable at `claude` inside the directory, owned by the operator with mode `0555` or `0755`. Atomically publish a single private regular file `claude.json` with mode `0600`. Its JSON object has exactly these fields.
 
 | Field | Required value |
@@ -672,6 +672,29 @@ fleet:
 ```
 
 **Loud-failure contract:** a worker that doesn't come back raises `emit_failure_alert`, same as Mechanism 1.
+
+### Reviewing editable sibling updates
+
+The `update-siblings` timer remains opt-in. Its manual equivalent is `claudlobby host update siblings`. Both share the [staged binary enrollment](#mechanism-2--weekly-lossless-worker-restart-binary). Pause and drain both jobs before creating `state/canary-promotion`. Preparing a sibling update there also records the permanent review requirement for the binary job, including on a dry run. Git backup retains that requirement under the existing marker. Restoring an enrolled installation requires fresh decisions.
+
+For review, discovery uses the forge organization in the completed installation preparation receipt. An installation prepared from a local path alone cannot establish this organization. The updater holds that case. The daily notice on a Git data directory points enrolled operators to the sibling review process. Configure credentials for the job account. A new private clone cannot see a helper or SSH command configured only in the working checkout. Use an HTTPS remote without embedded credentials or a `git@host:owner/repository` remote. The operator must verify the origin, host-local paths, working files, credentials, installed dependencies, release contents, allowed local substitutions and the independent canary evidence. Use trusted checkouts without checkout transformations or hooks that change the installed files.
+
+Write a private operator-owned file named `siblings.json` in the enrollment directory. Use atomic replacement, mode `0600` and exactly these JSON fields.
+
+| Field | Reviewed value |
+|---|---|
+| `purpose` | `approve-sibling-update-v1` |
+| `source_revision`, `config_fingerprint` | Full committed installation values |
+| `canary_inputs_sha256`, `canary_evidence_sha256` | Full lowercase SHA-256 digests of the tested inputs and retained evidence |
+| `repositories` | One object per discovered sibling, including any already current |
+
+Each object contains the absolute local checkout `path`, its full starting commit `before`, the selected release `ref` such as `v1.2.0`, its full peeled commit `target` and that commit's full Git `tree` identifier. A repository without version tags uses its default remote branch such as `origin/main`. Use separate host-local approvals for different installation paths.
+
+First run `claudlobby host update siblings --dry-run`. It stages the repositories privately and checks the entire selection. Inspect the discovered paths in `state/update-siblings.log` before applying. Discovery checks the data directory’s `.venv` and the `python3` on the job’s path. Verify the first scheduled run separately since its environment can differ from the manual dry run. The applying command stages again, checks the decision and fast-forwards from those private copies by commit ID. Local tracking references and tags stay unchanged. Verify each checkout's HEAD, working files and the actual CLI version after application. Keep all consumers paused until those observations agree with the approved inventory.
+
+A hold can mean a moved release, changed membership, unpushed work, a dirty checkout or a stale decision. Check command output or the timer journal first. A decision rejected before discovery leaves no updater log entry. Monitor the job status directly since a hold does not guarantee a notification. After discovery inspect the log and each checkout. A checkout ahead of its selected release holds the set. Preserve the checkout and wait for a reviewed release containing that work. Publication is per repository. Earlier fast-forwards may have completed when a later repository fails. Correct the cause and retry the same approved set. A checkout already at its approved target can stay there. A different release requires fresh qualification and approval. Older updater versions do not enforce this check.
+
+If the command reports an unknown outcome, pause the timer, withdraw `siblings.json` and let child processes finish. A fast-forward already in progress can still finish. Check each HEAD and the working files before restoring the reviewed decision. If an upstream tag has moved, the separate daily notifier may log a failed fetch and skip its hint. Compare the retained tag and the approved commit before deciding whether to reconcile the local tag. The updater never overwrites it.
 
 ## Native conversation continuation
 

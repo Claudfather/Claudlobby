@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import stat
 import subprocess
 
 from .active_config import snapshot_context
@@ -20,7 +19,8 @@ from .runtime_admission import (mutation_admission, bound_runtime_release,
                                 runtime_release_id, runtime_provenance)
 from .host_job_operations import _bind_git_job, HostJobError
 from .stdio_json import unique_object
-from .supervision_inventory import InventoryError, read_bounded_regular
+from .publication_review import read_decision, record_enrollment
+from .supervision_inventory import InventoryError
 
 
 class HostUpdateError(RuntimeError):
@@ -37,20 +37,6 @@ class HostUpdateResult:
     outcome: str = "tick_completed"
     source_revision: str | None = None
     config_fingerprint: str | None = None
-
-
-BINARY_REVIEW_MARKER = "claude-review-required"
-
-
-def binary_review_required(root: Path) -> bool:
-    """Retain the restriction even if the operator directory is lost."""
-    for name in ("canary-promotion", BINARY_REVIEW_MARKER):
-        try:
-            (root / "state" / name).lstat()
-        except FileNotFoundError:
-            continue
-        return True
-    return False
 
 
 def _check_pins(env, approved):
@@ -78,22 +64,10 @@ def _runtime_review(release, package, env):
     key = "CLAUDLOBBY_RUNTIME_REVIEW"
     env.pop(key, None)
     root = release.installation.data_root
-    directory = root / "state/canary-promotion"
     try:
-        if not binary_review_required(root):
+        if not record_enrollment(root):
             return
-        # Remember enrollment before reading even an incomplete decision.
-        try:
-            (root / "state" / BINARY_REVIEW_MARKER).open("xb").close()
-        except FileExistsError:
-            pass
-        info = directory.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700
-                or info.st_uid != os.getuid()):
-            raise HostUpdateError("binary review requires a private operator directory")
-        info, raw = read_bounded_regular(directory / "claude.json", 4096)
-        if stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise HostUpdateError("binary review requires a single private decision file")
+        raw = read_decision(root, "claude.json", 4096)
     except (OSError, InventoryError) as exc:
         raise HostUpdateError("cannot read binary review or record enrollment") from exc
 
@@ -148,6 +122,12 @@ def run_host_update(root: Path, action: str, *, dry_run: bool = False,
                 raise HostUpdateError("scheduled host update has no verified committed job") from exc
             selected_service = {"environment": dict(service.environment)}
         env = {**os.environ, **native_environment(paths, current=release)}
+        if action == "siblings":
+            from .sibling_review import bind_review
+            try:
+                bind_review(release.installation, env, runtime_provenance(release))
+            except (OSError, ValueError, TypeError, InventoryError, RecursionError) as exc:
+                raise HostUpdateError("sibling review is missing, invalid or stale") from exc
         script = paths.package.runtime_native / ("update-claude-code.sh" if action == "runtime" else "update-siblings.sh")
         for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_NAME",
                     "CLAUDLOBBY_FLEET", "FLEET_ROOT", "CLAUDLOBBY_UPDATE_SCHEDULED"):

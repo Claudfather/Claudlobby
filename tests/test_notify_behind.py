@@ -356,6 +356,21 @@ class TestASiblingCheckout:
         assert (f"is 2 commit(s) behind origin/main — apply with: git -C {os.path.realpath(sibling)} "
                 "pull --ff-only") in msg, msg
 
+    @pytest.mark.parametrize("marker", ["canary-promotion", "claude-review-required"])
+    def test_reviewed_siblings_are_never_told_to_pull(self, tmp_path, marker, monkeypatch, *, scratch_plane_env):
+        h = Harness(tmp_path, behind=0, scratch_plane_env=scratch_plane_env)
+        self._sibling(h, tmp_path, monkeypatch, behind=2)
+        path = tmp_path / "root/state" / marker
+        path.parent.mkdir(exist_ok=True)
+        if marker == "canary-promotion":
+            path.mkdir()
+        else:
+            path.touch()
+        result = h.run()
+        assert result.returncode == 0, result.stderr
+        (msg,) = h.messages()
+        assert "host update siblings --dry-run" in msg and "pull --ff-only" not in msg
+
 
 class TestTgPostStateDirResolution:
     """tg-post.sh must not go mute when the per-bot channel dir was never

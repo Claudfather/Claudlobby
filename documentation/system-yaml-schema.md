@@ -185,8 +185,11 @@ An operator can request a single `claudlobby host update siblings --dry-run` or
 execution still requires the host override and selected unit. `claudlobby host
 update runtime` requests one binary update using the host/root staged-update
 switch; the native updater verifies the resulting binary and restarts no bot.
-The siblings preview may fetch remote tags and refs, but does not merge a
-checkout or send movement notices.
+The siblings preview never merges a checkout or sends movement notices.
+By default it can fetch tags and refs into the checkout. With
+[publication review](fleet-update-lifecycle.md#reviewing-editable-sibling-updates)
+it stages privately, leaves checkout refs untouched and records the permanent
+review requirement, even if a decision is missing.
 
 Run `claudlobby host doctor --switches` for the live version of this table with
 each row's current state and the tier that set it.

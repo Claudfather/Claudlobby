@@ -180,7 +180,7 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
     if package.installation is not None:
         from .active_config import read_current_config
         from .git_update import read_update
-        from .host_update_operations import binary_review_required
+        from .publication_review import review_required as enrolled
         from .installation import _runtime_lock
         from .runtime_versions import SQL_SCHEMA_VERSION
 
@@ -189,7 +189,7 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
         try:
             snapshot = read_current_config(root, installation=installation, revision=package.source_revision)
             update = read_update(installation)
-            review_required = binary_review_required(root)
+            review_required = enrolled(root)
             recovery = {}
             for name, record in (("config.json", snapshot), ("update.json", update)):
                 if record is not None:
@@ -202,7 +202,7 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
             sources, inputs = _git_source_files(root, snapshot)
             def recheck():
                 if (read_current_config(root, installation=installation, revision=package.source_revision) != snapshot
-                        or binary_review_required(root) != review_required
+                        or enrolled(root) != review_required
                         or read_update(installation) != update
                         or any(path_state(path, source=True) != before for path, before in inputs.items())
                         or any((root / "state" / name).read_bytes() != content for name, content in recovery.items())):
@@ -360,8 +360,8 @@ def restore_backup(bundle: Path, root: Path, *, replacing_retired_host: bool) ->
             if _file_digest(target) != recorded["sha256"]:
                 raise ActivationRefusal("backup changed during restore")
         if manifest.get("claude_review_required"):
-            from .host_update_operations import BINARY_REVIEW_MARKER
-            _write(staging / "state" / BINARY_REVIEW_MARKER, b"")
+            from .publication_review import REVIEW_MARKER
+            _write(staging / "state" / REVIEW_MARKER, b"")
         _write(staging / "state/host-uid", (manifest["host_uid"] + "\n").encode())
         host_uid = read_host_uid(staging / "state")
         conn = sqlite3.connect(db_file(staging))

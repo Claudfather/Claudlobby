@@ -72,7 +72,7 @@
 #     defect wearing better clothes.
 #
 # Usage: update-siblings.sh [<fleet-name>] [--dry-run]
-#   --dry-run reports what it would do and touches nothing.
+#   --dry-run leaves working files unchanged. Enrolled reviews record enrollment.
 
 set -euo pipefail
 
@@ -117,6 +117,163 @@ setup_log_dir "$LOG"
 
 log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 
+# The operator decision is bound by the same public command for both entry
+# points. Discovery runs against the managed source, never an unrelated Git
+# ancestor of the data directory. Keep all release resolution private.
+decision="${CLAUDLOBBY_SIBLING_REVIEW:-}"
+review_required() {
+    local state="$CLAUDLOBBY_ROOT/state"
+    [ -n "$decision" ] || [ -e "$state/canary-promotion" ] || [ -L "$state/canary-promotion" ] ||
+        [ -e "$state/claude-review-required" ] || [ -L "$state/claude-review-required" ]
+}
+
+hold() {
+    log "HELD ${repo:-discovery} — $1"
+    exit 1
+}
+
+check_review() {
+    # The managed interpreter contains dependencies only, just as in the launcher.
+    "$CLAUDLOBBY_NATIVE_PYTHON" -IB -c '
+import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_module("claudlobby.sibling_review", run_name="__main__")
+' "$CLAUDLOBBY_SIBLING_SOURCE" "$@" 2>>"$LOG" ||
+        hold "sibling selection differs from the reviewed set"
+}
+
+# The local origin refs intentionally remain untouched. Check the same clean
+# tree, branch and no-unpushed-work conditions against the staged remote. A
+# stale local tracking ref would misclassify our previous fast-forward.
+check_checkout() {
+    local repo="$1" candidate="$2" before="$3" branch="$4" origin="$5" dirty
+    [ "$(git -C "$repo" symbolic-ref --quiet --short HEAD)" = "$branch" ] &&
+        [ "$(git -C "$repo" config --get remote.origin.url)" = "$origin" ] ||
+        hold "sibling branch or origin changed"
+    # The approved tag may be on a release branch. Ancestry of the staged
+    # target proves publication, even when the tracking branch is behind.
+    git -C "$candidate" rev-parse --quiet --verify "refs/remotes/origin/$branch^{commit}" >/dev/null ||
+        hold "missing sibling upstream"
+    dirty=$(git --no-optional-locks -C "$repo" status --porcelain) || hold "unreadable sibling status"
+    [ -z "$dirty" ] && [ "$(git -C "$repo" rev-parse HEAD)" = "$before" ] ||
+        hold "sibling changed or has pending work"
+    # with_lock runs in a subshell. As in reload-fleet, start no new step
+    # once the invoking script has timed out or stopped.
+    kill -0 "$$" 2>/dev/null || hold "invoking shell exited before publication"
+}
+
+reviewed_update() {
+    local source data org loc top repo count i before candidate origin ref full target tree name after branch
+    local -a checkouts targets references branches origins starts
+    checkouts=()
+    targets=()
+    references=()
+    branches=()
+    origins=()
+    starts=()
+    source=$(git -C "$CLAUDLOBBY_SIBLING_SOURCE" rev-parse --show-toplevel) || hold "missing managed source"
+    data=$(git -C "$CLAUDLOBBY_ROOT" rev-parse --show-toplevel 2>/dev/null || true)
+    org="${CLAUDLOBBY_SIBLING_ORG:-}"
+    [ -n "$org" ] || hold "missing managed source organization"
+    # Keep interpreter discovery rooted at DATA. Unlike legacy discovery the
+    # organization comes from bootstrap and neither root is a sibling.
+    # Editable file URIs encode spaces. Decode before testing the directory.
+    _editable_project_locations | "$CLAUDLOBBY_NATIVE_PYTHON" -IB -c '
+import sys
+from urllib.parse import unquote
+for raw in sys.stdin:
+    path = unquote(raw.rstrip("\n"), errors="strict")
+    if any(c in path for c in "\n\r\0"):
+        sys.exit(1)
+    print(path)
+' >"$_LC_TMPDIR/editables" || hold "invalid editable paths"
+    while IFS= read -r top; do
+        checkouts+=("$top")
+    done < <(
+        while IFS= read -r loc; do
+            [ -d "$loc" ] || continue
+            top=$(git -C "$loc" rev-parse --show-toplevel 2>/dev/null) || continue
+            [ "$top" != "$source" ] && [ "$top" != "$data" ] || continue
+            if [ "$(repo_remote_org "$top")" = "$org" ]; then printf '%s\n' "$top"; fi
+        done <"$_LC_TMPDIR/editables" | LC_ALL=C sort -u
+    )
+    count=${#checkouts[@]}
+    log "START dry_run=$DRY_RUN discovered $count sibling checkouts"
+    [ "$count" -gt 0 ] || hold "no approved editable dependencies discovered"
+    for repo in "${checkouts[@]}"; do log "discovered $repo"; done
+    # Check the entire set before touching any shared checkout, including its
+    # remote-tracking refs. A remote tag can change while the job is running.
+    for ((i=0; i<count; i++)); do
+        repo="${checkouts[$i]}"
+        before=$(git -C "$repo" rev-parse HEAD) || hold "missing sibling HEAD"
+        check_review "$repo" "$count" "$before"
+        origin=$(git -C "$repo" config --get remote.origin.url) || hold "missing sibling remote"
+        case "$origin" in
+            *://*@*|*\?*|*\#*) hold "use a credential helper for the sibling remote" ;;
+            https://*|git@*:*) ;;
+            *) hold "expected a forge remote" ;;
+        esac
+        branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD) || hold "detached sibling"
+        candidate="$_LC_TMPDIR/sibling-$i"
+        with_timeout 120 git clone --quiet --no-local --no-checkout -- "$origin" "$candidate" >/dev/null 2>&1 ||
+            hold "could not stage sibling release (exit $?)"
+        check_checkout "$repo" "$candidate" "$before" "$branch" "$origin"
+        ref=$(repo_newest_tag "$candidate")
+        if [ -n "$ref" ]; then
+            full="refs/tags/$ref"
+        else
+            full=$(git -C "$candidate" symbolic-ref --quiet refs/remotes/origin/HEAD) ||
+                hold "missing sibling default branch"
+            ref="${full#refs/remotes/}"
+        fi
+        target=$(git -C "$candidate" rev-parse --verify "$full^{commit}") || hold "unresolved sibling release"
+        tree=$(git -C "$candidate" rev-parse "$target^{tree}") || hold "unresolved sibling tree"
+        check_review "$repo" "$count" "$before" "$ref" "$target" "$tree"
+        git -C "$candidate" merge-base --is-ancestor "$before" "$target" ||
+            hold "sibling update requires a fast-forward"
+        starts+=("$before")
+        branches+=("$branch")
+        origins+=("$origin")
+        references+=("$ref")
+        targets+=("$target")
+    done
+    if [ "$DRY_RUN" = 1 ]; then
+        log "DRY-RUN — reviewed $count sibling checkouts"
+        return 0
+    fi
+    for ((i=0; i<count; i++)); do
+        repo="${checkouts[$i]}"
+        candidate="$_LC_TMPDIR/sibling-$i"
+        target="${targets[$i]}"
+        name=$(basename "$repo")
+        before="${starts[$i]}"
+        branch="${branches[$i]}"
+        origin="${origins[$i]}"
+        tree=$(git -C "$candidate" rev-parse "$target^{tree}") || hold "missing staged sibling tree"
+        check_review "$repo" "$count" "$before" "${references[$i]}" "$target" "$tree"
+        check_checkout "$repo" "$candidate" "$before" "$branch" "$origin"
+        [ "$before" != "$target" ] || continue
+        git -C "$repo" fetch --quiet --no-tags --no-write-fetch-head "$candidate" "$target" 2>>"$LOG" ||
+            hold "cannot fetch the staged sibling commit"
+        check_review "$repo" "$count" "$before" "${references[$i]}" "$target" "$tree"
+        check_checkout "$repo" "$candidate" "$before" "$branch" "$origin"
+        git -C "$repo" merge --ff-only --no-overwrite-ignore "$target" >>"$LOG" 2>&1 || hold "sibling fast-forward failed"
+        after=$(git -C "$repo" rev-parse HEAD)
+        [ "$after" = "$target" ] || hold "published sibling differs from approval"
+        log "[$name] UPDATED $before -> $after (review $decision)"
+        notify_currency "$name" "sibling_updated" "$target" \
+            "$name on $(hostname) fast-forwarded to reviewed commit $target"
+    done
+    log "DONE"
+}
+
+if review_required; then
+    [ -n "$decision" ] && [ "${CLAUDLOBBY_NATIVE_ADMITTED:-}" = 1 ] &&
+        [ -n "${CLAUDLOBBY_SIBLING_SOURCE:-}" ] || hold "use the managed sibling updater for review"
+    with_lock "$STATE_DIR/siblings.lock" reviewed_update
+    exit 0
+fi
+
 if ! git -C "$CLAUDLOBBY_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     log "SKIP — $CLAUDLOBBY_ROOT is not a git checkout"
     exit 0
@@ -139,6 +296,7 @@ for repo in "${WATCHED[@]}"; do
         continue
     fi
 
+    if review_required; then hold "review required before fetch"; fi
     if ! with_timeout 120 git -C "$repo" fetch --quiet --tags origin 2>>"$LOG"; then
         log "[$name] FETCH FAILED — skipped"
         emit_script_error "" "update-siblings.sh" 1 \
@@ -192,6 +350,7 @@ for repo in "${WATCHED[@]}"; do
     # rebase/merge behaviour, and a repo with pull.rebase=true would rebase the
     # checkout instead of refusing. merge --ff-only cannot do anything but
     # fast-forward or fail.
+    if review_required; then hold "review required before fast-forward"; fi
     if ! git -C "$repo" merge --ff-only "$target" >>"$LOG" 2>&1; then
         # A DISTINCT type from sibling_update_blocked, and the distinction is
         # load-bearing rather than cosmetic. "We refused, because a person is
