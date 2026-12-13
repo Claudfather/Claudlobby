@@ -48,13 +48,11 @@ class _Refusal(CanaryError):
         # Only the pre-effect operator check emits this exact cause. An
         # uncertain stop instead reports member outcomes. Never replay it.
         cause = self.data.get("cause")
-        prefix = "incomplete enrollment inventory: "
         return (self.command == "host.supervision.stop" and self.code == "unavailable"
-                and isinstance(cause, str) and self.data == {"cause": cause}
-                and self.message == f"operator ancestry could not be verified: {cause}"
-                and cause.startswith(prefix)
-                and all(re.fullmatch(r"[\w.@+-]+\.plist: loaded ownership remained unobservable", item)
-                        for item in cause[len(prefix):].split("; ")))
+                and isinstance(cause, str) and bool(cause)
+                and self.data.keys() == {"cause", "loaded_ownership_unobservable"}
+                and self.data["loaded_ownership_unobservable"] is True
+                and self.message == f"operator ancestry could not be verified: {cause}")
 
 
 def _prefix():

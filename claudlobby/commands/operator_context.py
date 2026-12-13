@@ -77,6 +77,11 @@ def _read_operator_context(root):
         # or a foreign launchd job otherwise reached `host update apply` as this line
         # alone (#2945). The kind, and what is refused, are unchanged.
         from .bot_runtime import failure_cause
+        from ..supervision_inventory import UnobservableLoadedJobs
         cause = failure_cause(exc)
+        data = {"cause": cause}
+        # The displayed cause can lose whole issues at its length limit.
+        if isinstance(exc, UnobservableLoadedJobs):
+            data["loaded_ownership_unobservable"] = True
         raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
-                             data={"cause": cause}) from exc
+                             data=data) from exc

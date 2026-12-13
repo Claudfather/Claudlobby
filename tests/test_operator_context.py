@@ -161,6 +161,29 @@ def _gate_stand_ins(monkeypatch, tmp_path, answers):
 _clock = settle_clock
 
 
+@pytest.mark.parametrize("other", [None, "foreign definition", "fake.plist: loaded ownership remained unobservable"])
+def test_recorder_retry_uses_all_issues_before_display_truncation(monkeypatch, tmp_path, other):
+    from claudlobby.commands.operator_context import require_operator_context
+    from claudlobby.supervision_inventory import EnrollmentInventory, InventoryError, _UnobservableJob
+    from claudlobby.canary import _Refusal
+
+    issues = tuple(_UnobservableJob(f"transient.{n}.plist: loaded ownership remained unobservable")
+                   for n in range(15))
+    if other:
+        issues += (other,)
+    with pytest.raises(InventoryError) as failure:
+        EnrollmentInventory(tmp_path, "Darwin", "catalog", (), (), (), issues).require_complete()
+    _gate_stand_ins(monkeypatch, tmp_path, [failure.value])
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path)
+    result = refused.value
+    assert len(result.data["cause"]) == 500 and result.data["cause"].endswith("...")
+    refusal = _Refusal("host supervision", {
+        "ok": False, "command": "host.supervision.stop", "data": result.data,
+        "error": {"code": result.error.code, "message": result.error.message}})
+    assert refusal.transient_recorder_inventory() is (other is None)
+
+
 def test_the_gate_reads_again_while_only_the_catalog_changes(monkeypatch, tmp_path):
     """Units still loading after a Launch or a services restart change the catalog under the read; a later
     read passes. Every caller of the gate reads it so: the update's authorize, a team start, Link Claude, the
