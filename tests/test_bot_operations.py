@@ -1710,6 +1710,15 @@ def test_a_stop_that_did_not_happen_reads_unverified_without_waiting(cold, monke
     assert worker.native.actions == ["stop"] and waits == []
 
 
+def test_missing_recorder_does_not_obscure_completed_stop(monkeypatch, tmp_path):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "claudlobby.plane.emit_api", None)
+    assert bot_operations._record_lifecycle(
+        tmp_path, "example", "worker", "bot_stopped", by="operator", reason=None,
+        request_id="example", changed=True) == "degraded"
+
+
 def _plane_rows(monkeypatch, *, refuse=False):
     """The rows the lifecycle door hands the plane, or a plane that refuses them."""
     rows = []

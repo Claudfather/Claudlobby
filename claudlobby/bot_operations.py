@@ -1286,19 +1286,19 @@ def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,
     when the plane did not take it. Never raises: a stop must not depend on the plane,
     and the sweep reads the local stop record, not this row. A stop whose session was
     still exiting when its wait ended says how many processes were left (#2981)."""
-    from .plane.emit_api import emit_batch
-    from .plane.fleet_events import fleet_event_request
-
     data = {"by": by, "reason": reason, "request_id": request_id, "changed": changed}
     if remaining_processes is not None:
         data["remaining_processes"] = remaining_processes
-    raw = fleet_event_request(event, fleet=fleet, subject_kind="actor", subject=f"bot:{fleet}/{bot}",
-                              source="lifecycle", key=request_id, data=data)
     try:
+        from .plane.emit_api import emit_batch
+        from .plane.fleet_events import fleet_event_request
+
+        raw = fleet_event_request(event, fleet=fleet, subject_kind="actor", subject=f"bot:{fleet}/{bot}",
+                                  source="lifecycle", key=request_id, data=data)
         recorded = emit_batch(root, [raw], require_commit=True)[0]
+        return "committed" if recorded.status in {"committed", "duplicate"} else "degraded"
     except Exception:
         return "degraded"
-    return "committed" if recorded.status in {"committed", "duplicate"} else "degraded"
 
 
 def _started(root: Path, fleet: str, bot: str, bot_dir: Path, by: str, request_id: str, *,

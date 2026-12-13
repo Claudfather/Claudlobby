@@ -510,10 +510,16 @@ svc_bot_session_observe() (
         local tmux_bin="${TMUX_BIN:-}"
         if [ -z "$tmux_bin" ]; then tmux_bin=$(command -v tmux) || tmux_bin=""; fi
         if [ -n "$tmux_bin" ]; then
-            pane=$("$tmux_bin" -L "$expected" list-panes -t "=${bot_dir##*/}:" \
-                -F '#{pane_dead}:#{pane_pid}' 9<&- 2>/dev/null) || return 3
-            [[ "$pane" =~ ^0:[1-9][0-9]*$ ]] || return 3
-            printf 'ready\n'; return 0
+            pane=$("$tmux_bin" -L "$expected" list-panes -s -t "=${bot_dir##*/}:" \
+                -F '#{pane_dead}:#{pane_pid}' 9<&- 2>/dev/null) || pane=""
+            # A clean stop can leave its socket behind. Only the caller's
+            # independent native and socket quiet checks can prove absence.
+            if [[ "$pane" =~ ^0:[1-9][0-9]*$ ]]; then
+                printf 'ready\n'
+            else
+                printf 'unknown\n'
+            fi
+            return 0
         fi
     fi
     . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3

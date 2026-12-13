@@ -137,11 +137,21 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
 
 def _plain_session(config: bytes, label: str, tmpdir: str) -> bool:
     """Only the literal composer form can skip shell config and bridge reads."""
-    if b"TELEGRAM_BOT_HANDLE" in config or b"TMUX_SOCKET" in config or b"\0" in config:
+    if b"\0" in config:
         return False
-    lines = config.split(b"\n")
-    return all(config.count(key + b"=") == 1 and b"export " + key + b"=" + value.encode() in lines
-               for key, value in ((b"BOT_SERVICE", label), (b"TMUX_TMPDIR", tmpdir)))
+    expected = {b"BOT_SERVICE": label.encode(), b"TMUX_SOCKET": label.encode(),
+                b"TMUX_TMPDIR": tmpdir.encode()}
+    seen = set()
+    for line in config.split(b"\n"):
+        key, _, value = line.removeprefix(b"export ").partition(b"=")
+        if key == b"TELEGRAM_BOT_HANDLE":
+            return False
+        if key in expected:
+            if key in seen or value != expected[key]:
+                return False
+            seen.add(key)
+    # Older snapshots can omit TMUX_SOCKET and use BOT_SERVICE directly.
+    return b"BOT_SERVICE" in seen and b"TMUX_TMPDIR" in seen
 
 
 def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_deadline=None, verified_config=None):

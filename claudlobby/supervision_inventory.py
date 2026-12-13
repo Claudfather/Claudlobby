@@ -1050,7 +1050,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             # parser on those bytes without reopening a path in a new process.
             from importlib import import_module
 
-            reader = import_module("._runtime_scripts.bot-unit-owner", __package__)
+            try:
+                reader = import_module("._runtime_scripts.bot-unit-owner", __package__)
+            except ImportError as exc:
+                raise InventoryError("native unit ownership reader unavailable") from exc
             return reader.owner_status(Path(saved.path), saved.content, str(directory)) == 0
         return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
 

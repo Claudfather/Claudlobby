@@ -128,6 +128,64 @@ def test_unreadable_worker_unit_does_not_erase_manager(published, monkeypatch):
     assert [a[1] for f, a in native.calls if f == "svc_bot_session_observe"] == ["com.example.manager"]
 
 
+def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
+    _, selected, _ = published
+    run = Adapter._run
+    quiet = []
+
+    def stalled(command, **kwargs):
+        if command[5] == "svc_activation_quiet":
+            quiet.append(command[7])
+            return _run_child(["/bin/sleep", "30"], **kwargs)
+        result = run(command, **kwargs)
+        if command[5] == "svc_inventory_catalog":
+            result.stdout += "loaded\tcom.example.worker.service\n"
+        return result
+
+    monkeypatch.setattr(Adapter, "_run", staticmethod(stalled))
+    result = directory.observe_bots(selected, monotonic() + 1.5)
+    assert quiet and set(quiet) == {"com.example.worker.service"}
+    assert result["coverage"] == dict(declared=2, ready=1, absent=0, unknown=1)
+
+
+def test_missing_owner_reader_keeps_recorded_activity(published, monkeypatch):
+    import importlib
+
+    root, selected, _ = published
+    _land_heartbeats(root, "example", "manager", ["IDLE"])
+    original = importlib.import_module
+
+    def unavailable(name, package=None):
+        if name.endswith("bot-unit-owner"):
+            raise ModuleNotFoundError(name)
+        return original(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", unavailable)
+    result = directory.observe_bots(selected)
+    assert result["coverage"]["unknown"] == 2
+    assert result["items"][0]["activity"] == "idle"
+
+
+def test_blocked_binding_does_not_serialize_peers(published, monkeypatch):
+    from threading import Event
+
+    _, selected, _ = published
+    bound = Event()
+    bind = directory._bind_committed_target
+
+    def delay(root, snapshot, context, bot, *args, **kwargs):
+        if bot == "manager":
+            # GUI or legacy placement can wait for the native manager.
+            if not bound.wait(timeout=2):
+                raise TimeoutError
+        else:
+            bound.set()
+        return bind(root, snapshot, context, bot, *args, **kwargs)
+
+    monkeypatch.setattr(directory, "_bind_committed_target", delay)
+    assert directory.observe_bots(selected)["coverage"]["unknown"] == 0
+
+
 def test_hung_catalog_keeps_recorded_activity(published, monkeypatch):
     root, selected, _ = published
     _land_heartbeats(root, "example", "manager", ["IDLE"])
@@ -235,9 +293,10 @@ def test_unit_changed_after_publication_is_not_probed(published, monkeypatch):
     collect = directory.collect_enrollment
 
     def drift(root, declarations, **kwargs):
-        source = declarations[0].source
-        if declarations[0].bot == "manager":
-            source.write_bytes(source.read_bytes() + b"\n# changed\n")
+        for declaration in declarations:
+            if declaration.bot == "manager":
+                source = declaration.source
+                source.write_bytes(source.read_bytes() + b"\n# changed\n")
         return collect(root, declarations, **kwargs)
 
     monkeypatch.setattr(directory, "collect_enrollment", drift)
@@ -370,6 +429,24 @@ def test_bad_properties_batch_is_retried_individually(published, monkeypatch, fa
     assert result["coverage"] == dict(declared=2, ready=1, absent=1, unknown=0)
     assert sorted(a[0] for f, a in native.calls if f == "svc_inventory_properties" and len(a) == 1) == [
         "com.example.manager.service", "com.example.worker.service"]
+
+
+def test_composed_session_uses_plain_mode(published):
+    from dataclasses import replace
+    from claudlobby.composer import compose_bot_conf
+    from claudlobby.fleet_operations import _plain_session
+
+    ctx, = published[1].contexts
+    for bot in ctx.fleet.bots.values():
+        config = compose_bot_conf(replace(bot, channels=[]), ctx.fleet, ctx.paths, cascade={}).encode()
+        label = f"{ctx.fleet.service_prefix}.{bot.bot_id}"
+        assert _plain_session(config, label, "/tmp")
+        bridged = compose_bot_conf(bot, ctx.fleet, ctx.paths, cascade={}).encode()
+        assert b"export TELEGRAM_BOT_HANDLE=" in bridged
+        assert not _plain_session(bridged, label, "/tmp")
+        assert not _plain_session(config + b"export TELEGRAM_BOT_HANDLE=example\n", label, "/tmp")
+        assert not _plain_session(config.replace(f"TMUX_SOCKET={label}".encode(), b"TMUX_SOCKET=other"),
+                                  label, "/tmp")
 
 
 def test_plain_pane_requires_an_unambiguous_no_bridge_binding():

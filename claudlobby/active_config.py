@@ -108,8 +108,14 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     seen = set()
     targets = []
     contexts = by_fleet.values()
-    bot_dirs = {context.paths.bot_runtime(bot_id): (context.fleet, bot_id)
-                for context in contexts for bot_id in context.fleet.bots}
+    bot_dirs = {}
+    access_files = set()
+    for context in contexts:
+        for bot_id, bot in context.fleet.bots.items():
+            bot_dirs[context.paths.bot_runtime(bot_id)] = (context.fleet, bot_id)
+            if bot.telegram is not None and bot.telegram.handle:
+                from .composer import telegram_channel_rel
+                access_files.add(Path.home() / telegram_channel_rel(bot.telegram.handle) / "access.json")
     for output in outputs:
         if (not isinstance(output, dict) or set(output) != {"target", "state"}
                 or not isinstance(output["target"], str)
@@ -121,7 +127,7 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
         targets.append((target, output["state"]))
         if (".." in target.parts or target.parent.resolve() != target.parent
                 or target.is_relative_to(installation.directory)
-                or not _owned_output(target, output["state"], contexts, installation.data_root, bot_dirs)):
+                or not _owned_output(target, output["state"], contexts, installation.data_root, bot_dirs, access_files)):
             raise PlanError("effective configuration ownership escapes generated destinations")
     from .config_units import validate_git_units
     validate_git_units(snapshot["units"], installation)
@@ -159,7 +165,8 @@ def _validate_snapshot(snapshot: dict, installation: Installation, revision: str
     return by_fleet
 
 
-def _owned_output(target: Path, state: dict, contexts: Iterable[Context], root: Path, bot_dirs: dict) -> bool:
+def _owned_output(target: Path, state: dict, contexts: Iterable[Context], root: Path,
+                  bot_dirs: dict, access_files: set[Path]) -> bool:
     """Ownership never covers bot-authored trees, secrets or the host state store."""
     kind = state["kind"]
     host = root / "runtime/_host"
@@ -167,18 +174,15 @@ def _owned_output(target: Path, state: dict, contexts: Iterable[Context], root: 
             host / "mention-allowlist", host / "bot-handles"}:
         return True
     for context in contexts:
-        paths, fleet = context.paths, context.fleet
+        paths = context.paths
         if target == paths.runtime / "composed.json" or target.is_relative_to(paths.runtime_fleet / "timers"):
             return True
         if paths.shared_docs is not None and kind == "directory" and target in {
                 paths.shared_docs / name for name in
                 ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks")}:
             return True
-        for bot in fleet.bots.values():
-            if bot.telegram is not None and bot.telegram.handle:
-                from .composer import telegram_channel_rel
-                if target == Path.home() / telegram_channel_rel(bot.telegram.handle) / "access.json":
-                    return kind == "file"
+    if target in access_files:
+        return kind == "file"
     for directory in (target, *target.parents):
         if directory in bot_dirs:
             fleet, bot_id = bot_dirs[directory]

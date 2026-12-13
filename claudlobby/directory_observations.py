@@ -110,17 +110,6 @@ def _sessions(directory, targets, deadline, pool):
     except _UNAVAILABLE:
         return {}
 
-    bindings = {}
-    for context, bot in targets:
-        if monotonic() >= deadline:
-            return {}
-        try:
-            bindings[context.fleet.name, bot] = _bind_committed_target(
-                context.paths.root, snapshot, context, bot, adapter, catalog, declarations,
-                max_unit_bytes=MAX_CONFIG_BYTES)
-        except _UNAVAILABLE:
-            continue
-
     def enroll(group, native):
         return collect_enrollment(
             targets[0][0].paths.root, group, adapter=native,
@@ -130,19 +119,28 @@ def _sessions(directory, targets, deadline, pool):
     # Share only a complete, stable inventory in the same native domain.
     # On any issue, isolate the units so healthy peers remain observable.
     shared = None
-    group = tuple(b.declaration for b in bindings.values() if b.adapter is adapter)
-    # A loaded launchd job requires its own print call. Keep those parallel.
-    loaded = catalog[4]
-    if len(group) > 1 and (filters or not any(item.source.name in loaded for item in group)):
+    group = tuple(d for d in declarations if committed[str(d.source)]["enroll"])
+    placement = snapshot.get("supervision")
+    # Cross-domain and legacy placement checks can block per bot. Keep those
+    # and loaded launchd jobs (one print each) in the worker pool.
+    if (len(group) > 1 and placement and placement["domain"] == catalog[1]
+            and (filters or not any(d.source.name in catalog[4] for d in group))):
         try:
-            shared = enroll(group, _InventoryStart(adapter, initial, filters))
+            # Reserve at least half the remaining native budget for peers
+            # if a stopped unit hangs while proving its cgroup is quiet.
+            batch = _adapter(package, (monotonic() + deadline) / 2)
+            shared = enroll(group, _InventoryStart(batch, initial, filters))
         except _UNAVAILABLE:
             pass
 
-    def probe(fleet, bot, binding):
+    def probe(context, bot):
+        fleet = context.fleet.name
         if monotonic() >= deadline:
             return "unknown", False
         try:
+            binding = _bind_committed_target(
+                context.paths.root, snapshot, context, bot, adapter, catalog, declarations,
+                max_unit_bytes=MAX_CONFIG_BYTES)
             inventory = shared if binding.adapter is adapter else None
             if inventory is None:
                 native = binding.adapter
@@ -171,7 +169,7 @@ def _sessions(directory, targets, deadline, pool):
         except _UNAVAILABLE:
             return "unknown", False
 
-    return {key: pool.submit(probe, *key, binding) for key, binding in bindings.items()}
+    return {(ctx.fleet.name, bot): pool.submit(probe, ctx, bot) for ctx, bot in targets}
 
 
 def _heartbeats(context, deadline):
