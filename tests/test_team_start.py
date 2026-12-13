@@ -467,7 +467,7 @@ def test_today_s_guide_checks_the_session_before_naming_the_team_run(tmp_path, m
     assert getattr(refused.value, "code", None) != "use_team_run"
 
 
-# R69: the parts read's team.start says Running only while core can back it up. A start's row is kept for good and
+# The parts read's team.start says Running only while core can back it up. A start's row is kept for good and
 # says the start finished, not that its team runs now: a team removed from the committed configuration ends it,
 # and the owner process's live poll (sampler.team_live) says whether its bots run.
 

@@ -6742,7 +6742,7 @@ test('with no team start in the parts read, the Bots row holds only the starter 
   assert.deepEqual(descendants(step).filter(n=>visible(n)&&n.tagName==='BUTTON'&&!descendants(chart).includes(n)),[]);
 });
 
-// R69: a team start from the workspace page. Core's start restarts the computer's owner and view services (a few
+// A team start from the workspace page. Core's start restarts the computer's owner and view services (a few
 // seconds) and then moves the start from launching to running by itself; the view follows both with no press.
 const {FOLLOW_MS}=await import(partsURL);
 const STARTING='Starting your team… This can take a few minutes. You can leave this page.';
@@ -6752,7 +6752,7 @@ const runningStart={state:'running',request_id:TEAM_RID,goal:{state:'sent',reaso
 const launchingAnswer=()=>linkedStart(launchingStart,{team:{state:'launch_unfinished',start:launchingStart}});
 const runningAnswer=(teams=1)=>linkedStart(runningStart,{teams});
 const followTimers=l=>l.h.timers.filter(x=>x.active&&x.ms===FOLLOW_MS);
-test('R69-3: a team start under way is read again while it lasts, so the view says the team runs once it is up, with no reload',async t=>{
+test('team start status: a team start under way is read again while it lasts, so the view says the team runs once it is up, with no reload',async t=>{
   const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   assert.equal(visibleLeaves(teamStep(l))[0],STARTING);
   const reads=stateCalls(l.h).length;
@@ -6767,7 +6767,7 @@ test('R69-3: a team start under way is read again while it lasts, so the view sa
   assert.equal(visibleLeaves(partsOf(l.host)).includes(STARTING),false,'the starting line is gone');
   assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
 });
-test('R69-3: a hidden view reads nothing on the follow-up timer; shown again, it reads once and keeps following',async t=>{
+test('team start status: a hidden view reads nothing on the follow-up timer; shown again, it reads once and keeps following',async t=>{
   const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const reads=stateCalls(l.h).length;
   l.h.ui.document.visibilityState='hidden';
@@ -6777,7 +6777,7 @@ test('R69-3: a hidden view reads nothing on the follow-up timer; shown again, it
   assert.equal(stateCalls(l.h).length,reads+1,'one read once shown');
   assert.equal(followTimers(l).length,1,'still launching: it keeps following');
 });
-test('R69-3: a running team says so on the Bots row, not "1 team set up" beside an empty ring',async t=>{
+test('team start status: a running team says so on the Bots row, not "1 team set up" beside an empty ring',async t=>{
   for(const teams of [1,2]){
     const {l}=await claudePage(t,runningAnswer(teams),{mode:'workspace'});
     assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],String(teams));
@@ -6793,7 +6793,7 @@ test('R69-3: a running team says so on the Bots row, not "1 team set up" beside 
 // computer's live poll to see the team's bots up (team.start.live).
 const {SETTLE_READS}=await import(partsURL);
 const settledAnswer=(live,teams=1)=>{const start={...runningStart,live};if(live===undefined)delete start.live;return linkedStart(start,{teams});};
-test('R69-3: Running only while the computer sees the team\'s bots up; a stopped or unknown team reads its count with an empty ring',async t=>{
+test('team start status: Running only while the computer sees the team\'s bots up; a stopped or unknown team reads its count with an empty ring',async t=>{
   for(const live of ['down','sampling','unknown',undefined,'awake']){
     const {l}=await claudePage(t,settledAnswer(live),{mode:'workspace'});
     assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up'],String(live));
@@ -6807,7 +6807,7 @@ test('R69-3: Running only while the computer sees the team\'s bots up; a stopped
   assert.equal(visibleLeaves(teamStep(l))[0],'Your team was started.');
   assert.ok(!visibleLeaves(partsOf(l.host)).some(text=>/running/i.test(text)));
 });
-test('R69-3: a started team whose bots are not seen up yet is followed until they are, with no reload',async t=>{
+test('team start status: a started team whose bots are not seen up yet is followed until they are, with no reload',async t=>{
   const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   holder.answer=settledAnswer('sampling');
   l.h.timer(FOLLOW_MS);await flush();
@@ -6819,7 +6819,7 @@ test('R69-3: a started team whose bots are not seen up yet is followed until the
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
   assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
 });
-test('R69-3: a started team whose bots stay down is read again SETTLE_READS times, then only on a focus or a new connection',async t=>{
+test('team start status: a started team whose bots stay down is read again SETTLE_READS times, then only on a focus or a new connection',async t=>{
   const {l}=await claudePage(t,settledAnswer('down'),{mode:'workspace'});
   const reads=stateCalls(l.h).length;
   for(let i=0;i<SETTLE_READS;i++){assert.equal(followTimers(l).length,1,String(i));l.h.timer(FOLLOW_MS);await flush();}
@@ -6838,7 +6838,7 @@ function restart(l){
 }
 const lapse=async l=>{await l.workspace.jget('/api/overview');await flush();};
 const {RIDE_CHECKS}=await import(workspaceURL);
-test('R69-2: the computer restarting its services during a team start is ridden through: the view keeps saying the team is starting and reconnects with no press',async t=>{
+test('team start ride-through: the computer restarting its services during a team start is ridden through: the view keeps saying the team is starting and reconnects with no press',async t=>{
   const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const r=restart(l),connects=l.h.calls.filter(c=>c.url.endsWith('/challenge')).length,before=r.statuses(),asked=l.attention.length;
   await lapse(l);
@@ -6862,7 +6862,7 @@ test('R69-2: the computer restarting its services during a team start is ridden 
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
   assert.equal(l.h.timers.some(x=>x.active&&RIDE_CHECKS.includes(x.ms)),false,'nothing more is checked');
 });
-test('R69-2: a connection still unconfirmed after the quiet checks offers Check connection, as before',async t=>{
+test('team start ride-through: a connection still unconfirmed after the quiet checks offers Check connection, as before',async t=>{
   const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const r=restart(l),before=r.statuses(),asked=l.attention.length;
   await lapse(l);
@@ -6875,7 +6875,7 @@ test('R69-2: a connection still unconfirmed after the quiet checks offers Check 
   assert.deepEqual(l.attention.slice(asked).map(event=>event.state),['unavailable'],'then it asks for attention, once');
   assert.equal(partsOf(l.host).hidden,true);
 });
-test('R69-2: a check the person asked for that gets no answer is not followed by quiet checks',async t=>{
+test('team start ride-through: a check the person asked for that gets no answer is not followed by quiet checks',async t=>{
   const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const r=restart(l);
   await l.workspace.act(0,'check');await flush();
@@ -6884,7 +6884,7 @@ test('R69-2: a check the person asked for that gets no answer is not followed by
   assert.ok(l.shownText().includes(UNCONFIRMED));
   r.up();
 });
-test('R69-2: once the page started the team, a parts read lost to the restart still says the team is starting, never Start team again',async t=>{
+test('team start ride-through: once the page started the team, a parts read lost to the restart still says the team is starting, never Start team again',async t=>{
   const {l,holder}=await claudePage(t,linkedStart(),{mode:'workspace'});
   typeGoal(l,'Improve checkout tests');stepButton(l,'Start team').click();await flush();
   l.h.overrides.set(setupURL+'state',()=>Promise.reject(new Error('restarting')));
@@ -6899,7 +6899,7 @@ test('R69-2: once the page started the team, a parts read lost to the restart st
 const rideTimers=l=>l.h.timers.filter(x=>x.active&&RIDE_CHECKS.includes(x.ms));
 const statusURL=landingRefs[0].endpoint_origin+'/api/owner/connected/status';
 const cardLine=l=>l.cards()[0].children[0].textContent;
-test('R69-2: a ride never checks while the view is hidden; seen again, it checks at once and rides on',async t=>{
+test('team start ride-through: a ride never checks while the view is hidden; seen again, it checks at once and rides on',async t=>{
   const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const r=restart(l),before=r.statuses();
   await lapse(l);
@@ -6913,7 +6913,7 @@ test('R69-2: a ride never checks while the view is hidden; seen again, it checks
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
   assert.deepEqual(rideTimers(l),[]);
 });
-test('R69-2: a ride ends at once when the computer answers for another host or release, with its own notice',async t=>{
+test('team start ride-through: a ride ends at once when the computer answers for another host or release, with its own notice',async t=>{
   // Another host: the read client ends the session itself. Another release: the owner transport refuses the profile.
   for(const [profile,notice] of [[{version:1,profile:'direct-owner-read-v1',host_uid:'host_'+'b'.repeat(32)},/bound identity could not be verified/],
     [{version:2,profile:'direct-owner-read-v1',host_uid:'host_'+'a'.repeat(32)},/compatibility could not be verified/]]){
@@ -6935,7 +6935,7 @@ test('R69-2: a ride ends at once when the computer answers for another host or r
     l.workspace.dispose();
   }
 });
-test('R69-2: a refusal mid-ride ends it and says so',async t=>{
+test('team start ride-through: a refusal mid-ride ends it and says so',async t=>{
   for(const status of [401,403]){
     const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
     restart(l);
@@ -6948,7 +6948,7 @@ test('R69-2: a refusal mid-ride ends it and says so',async t=>{
     l.workspace.dispose();
   }
 });
-test('R69-2: a ride leaves no timer when the view is disposed or disconnected mid-ride',async t=>{
+test('team start ride-through: a ride leaves no timer when the view is disposed or disconnected mid-ride',async t=>{
   {
     const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
     restart(l);await lapse(l);
