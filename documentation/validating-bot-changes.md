@@ -21,9 +21,11 @@ From a prepared disposable export with private HOME and TMPDIR, run
 `.venv/bin/python -m pytest -m harness tests/scenarios`. This needs tmux and a real
 user manager (a graphical launchd login or a running systemd user manager).
 The scenarios exercise an offline provider, the real supervisor and a private
-Plane recorder. They cover cold readiness, the first and second pulse of a
-static worker, a deliberate stop across a pulse and watchdog sweep, worker
-loss and a recurring failure that clears before the next eligible sweep. Keep using the existing
+Plane recorder. The first pulse is quiet. The second raises `pane_stuck` for
+both static panes. After a watchdog sweep, the manager reads `IDLE` and
+only the worker raises it again. Other scenarios check cold readiness, a
+deliberate stop across a pulse and watchdog sweep, worker loss and a
+recurring failure that clears before the next eligible sweep. Keep using the existing
 instruments for all other cases, including real provider and bridge checks.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
@@ -43,9 +45,19 @@ active and reconciliation can return `indeterminate`. Require the tick's
 The existing watchdog requests the
 restart from the native supervisor. Check the worker's `keepalive_restart`
 event and the manager's `fleet uptime` samples. The fixture never enrolls a
-recurring job. On Linux the private HOME contains registration links to
-the two exact runtime units for the shipped watchdog. Teardown removes the
+recurring job. On Linux, startup links the two runtime units into the
+private HOME so the first pulse and the watchdog both see registration. Teardown removes the
 links along with the fixture. Leave one minute between sweeps when checking the normal cadence.
+
+To check server isolation, run `claudlobby --json canary servers ID` before
+and after `claudlobby canary crash ID --server`. This fault requires the
+confirmed offline worker and two distinct private servers. It uses the
+existing supervisor adapter to stop only the worker server. The read
+reports opaque fingerprints for the socket and its live pane process.
+Wait for the worker to report `null` (endpoint absent or refusing connections).
+After one watchdog sweep expect a new worker pane and the original manager
+socket and pane at all three observations. A refused read leaves the observation unknown.
+The legacy harness still checks caller-side `send_miss` recording.
 
 With `canary crash ID --repeat`, the current worker exits on request. Each
 replacement exits 15 seconds after launch.

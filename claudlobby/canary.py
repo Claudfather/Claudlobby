@@ -230,7 +230,8 @@ class Native:
 def _start(canary, adapter, native):
     from .plane.daemon import probe_daemon_info
 
-    _, file, target, endpoint = tuple(native.files(canary))[-1]
+    files = tuple(native.files(canary))
+    _, file, target, endpoint = files[-1]
     source = canary.install.data_root / "runtime/_host/timers" / file.name
     adapter.read("svc_bot_enroll_exact", source, file, target)
     deadline = time.monotonic() + 30
@@ -249,6 +250,7 @@ def _start(canary, adapter, native):
         if outcome["state"] != "running":
             raise CanaryError(f"{bot} did not reach running")
         starts[bot] = round(time.monotonic() - started, 3)
+    _register_linux_bots(native.manager, files)
     return starts
 
 
@@ -534,8 +536,10 @@ def _sweep(canary, row, lock):
         raise CanaryError(f"watchdog sweep did not complete (exit {process.returncode}): {tail[-300:]}")
 
 
-def _register_linux_bots(files):
-    # The shipped sweep tests registration in the user's config dir.
+def _register_linux_bots(manager, files):
+    if manager != "Linux":
+        return
+    # Both pulse and the watchdog test registration in the user's config dir.
     # Its private HOME sees only links to the two exact runtime units.
     directory = Path.home() / ".config/systemd/user"
     if directory.resolve() != directory:
@@ -565,14 +569,79 @@ def _worker_endpoint(files):
         return "unconfirmed"
 
 
-def exercise(identifier, action, *, repeat=False):
+def _server_digest(*fields):
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def _server(canary, adapter, row, *, require_current=False):
+    """Bind a private socket to its live offline provider, without exposing host IDs."""
+    from . import native_session
+
+    bot, file, target, endpoint = row
+    if not file.is_file() or not adapter.read("svc_inventory_state", file, target).strip().endswith(
+            (" loaded active", " loaded inactive")):
+        raise CanaryError("canary bot is not enrolled")
+    parent = endpoint.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+        raise CanaryError("untrusted canary socket directory")
+    node = endpoint.lstat()
+    if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid() or node.st_nlink != 1:
+        raise CanaryError("invalid canary server socket")
+    account = canary.base / "home" / bot
+    directory = canary.install.data_root / "local" / FLEET / "runtime/bots" / bot
+    binding = directory, endpoint.name, endpoint.parent.parent
+    receipt = native_session._binding(native_session.read(directory), *binding, account)
+    live = native_session.observe(adapter, *binding, process_start=True)
+    provider = native_session._provider_session(directory, account, live)
+    # A watchdog launch can still be pending. It may be observed from the
+    # exact provider record, but never targeted until its receipt confirms.
+    if require_current and (receipt["pending"] or receipt["process"] != live["process"]
+                            or receipt.get("provider_start") != live["process_start"]):
+        raise CanaryError("worker has no confirmed current process")
+    if (provider["sessionId"] != receipt["session_id"] or receipt != native_session.read(directory)
+            or not os.path.samestat(node, endpoint.lstat())):
+        raise CanaryError("canary server identity changed")
+
+    identity = {"socket": _server_digest(node.st_dev, node.st_ino),
+                "pane": _server_digest(live["process"], live["process_start"])}
+    return identity, binding
+
+
+def _servers(canary, adapter, files, *, require_current=False):
+    bots = {row[0]: row for row in files if row[0]}
+    manager, _ = _server(canary, adapter, bots["manager"])
+    if not require_current and _worker_endpoint(files) in {"absent", "refused"}:
+        return {"manager": manager, "worker": None}, None
+    worker, binding = _server(canary, adapter, bots["worker"], require_current=require_current)
+    if any(worker[key] == manager[key] for key in ("socket", "pane")):
+        raise CanaryError("canary servers are not independent")
+    return {"manager": manager, "worker": worker}, binding
+
+
+def _stop_worker_server(canary, adapter, files):
+    from .bot_operations import _operation_lock
+
+    # The fixture lock excludes sweeps and other canary operations. The
+    # private CLI uses the bot lifecycle lock for starts, stops and restarts.
+    # Hold both from the first live observation through the adapter effect.
+    with _operation_lock(canary.install.data_root):
+        _, binding = _servers(canary, adapter, files, require_current=True)
+        if adapter.read("svc_activation_stop_private_server", *binding) != "effect-attempted\n":
+            raise CanaryError("private server stop was not confirmed")
+
+
+def exercise(identifier, action, *, repeat=False, server=False):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked() as lock, _isolated(canary):
         publication = canary.check()
         if not publication:
             raise CanaryError("canary has no publication")
-        native, files, watchdog = _published(canary, Adapter(resources), publication)
+        adapter = Adapter(resources)
+        native, files, watchdog = _published(canary, adapter, publication)
+        if action == "servers":
+            servers, _ = _servers(canary, adapter, files)
+            return {"id": identifier, "servers": servers}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
@@ -582,12 +651,17 @@ def exercise(identifier, action, *, repeat=False):
                 fault.unlink()
             return {"id": identifier, "outcome": "fault cleared", "recurring_exits": count}
         if action == "crash":
+            if server:
+                if repeat or os.path.lexists(fault):
+                    raise CanaryError("clear the recurring fault before stopping a server")
+                _stop_worker_server(canary, adapter, files)
+                return {"id": identifier, "outcome": "worker server stop requested"}
             _crash_worker(canary, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")
-        if native.manager == "Linux":
-            _register_linux_bots(files)
+        # Refuse a changed registration before giving the watchdog control.
+        _register_linux_bots(native.manager, files)
         endpoint = _worker_endpoint(files)
         _sweep(canary, watchdog, lock)
         return {"id": identifier, "outcome": "watchdog completed", "worker_socket_before": endpoint}

@@ -4,10 +4,12 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import canary
+from claudlobby.plane import daemon
 from tests.conftest import constructed_env
 
 
@@ -21,11 +23,114 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
         canary.exercise(fixture.id, action)
+
+
+def test_server_crash_refuses_recurring_fault(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    (fixture.base / "repeat-exit").touch()
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="recurring fault"):
+        canary.exercise(fixture.id, "crash", server=True)
+
+
+@pytest.mark.parametrize("bad, reason", [
+    ("changed", "identity changed"), ("pending", "no confirmed current process"),
+    ("reused", "no confirmed current process"), ("foreign", "identity changed"),
+    ("symlink", "invalid canary server socket"), ("unloaded", "not enrolled"),
+    ("shared", "not independent"),
+])
+def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_env, bad, reason):
+    import socket
+    from claudlobby import native_session
+
+    (fixture.install.data_root / "state").mkdir(parents=True)
+    directory = scratch_plane_env.socket_dir()
+    manager = directory / "manager"
+    worker = directory / "worker"
+    file = fixture.base / "unit"
+    file.touch()
+    rows = [("manager", file, "peer", manager), ("worker", file, "target", worker)]
+    fixture.mark("a" * 64)
+
+    class Reader:
+        def read(self, verb, path, target):
+            assert verb == "svc_inventory_state"
+            if bad == "unloaded" and target == "target":
+                return "unchanged unloaded inactive"
+            return "unchanged loaded active"
+
+    def read(bot):
+        worker = bot.name == "worker"
+        return {"session_id": bot.name, "pending": worker and bad == "pending",
+                "process": bot.name, "provider_start": "old" if worker and bad == "reused" else "live"}
+
+    def provider(bot, account, live):
+        if bad == "changed" and bot.name == "worker":
+            worker.unlink()
+            worker.touch()
+        return {"sessionId": "other" if bad == "foreign" and bot.name == "worker" else bot.name}
+
+    monkeypatch.setattr(canary, "Adapter", lambda _: Reader())
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, rows, {}))
+    monkeypatch.setattr(native_session, "read", read)
+    monkeypatch.setattr(native_session, "_binding", lambda receipt, *args: receipt)
+    monkeypatch.setattr(native_session, "_provider_session", provider)
+    monkeypatch.setattr(native_session, "observe", lambda adapter, bot, *args, **kw: {
+        "process": bot.name, "process_start": "live"})
+    with socket.socket(socket.AF_UNIX) as peer, socket.socket(socket.AF_UNIX) as listener:
+        peer.bind(str(manager))
+        if bad == "symlink":
+            worker.symlink_to(manager)
+        elif bad == "shared":
+            rows[1] = ("worker", file, "target", manager)
+        else:
+            listener.bind(str(worker))
+        with pytest.raises(canary.CanaryError, match=reason):
+            canary.exercise(fixture.id, "crash", server=True)
+
+
+def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, monkeypatch):
+    from claudlobby.bot_operations import BotLifecycleError, _operation_lock
+
+    fixture.mark("a" * 64)
+    root = fixture.install.data_root
+    (root / "state").mkdir(parents=True)
+    binding = root / "worker", fixture.prefix + ".worker", Path("/tmp")
+    calls = []
+
+    def competing_restart():
+        with pytest.raises(BotLifecycleError, match="another bot lifecycle operation"):
+            with _operation_lock(root):
+                pytest.fail("replacement admitted")
+
+    def observe(*args, require_current):
+        assert require_current
+        competing_restart()
+        calls.append("verified")
+        return {}, binding
+
+    class Adapter:
+        def read(self, verb, *args):
+            assert args == binding
+            competing_restart()  # after verification, at the effect boundary
+            calls.append(verb)
+            return "effect-attempted\n"
+
+    monkeypatch.setattr(canary, "Adapter", lambda _: Adapter())
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    monkeypatch.setattr(canary, "_servers", observe)
+    with _operation_lock(root), pytest.raises(BotLifecycleError):
+        canary.exercise(fixture.id, "crash", server=True)
+    assert not calls
+    canary.exercise(fixture.id, "crash", server=True)
+    assert calls == ["verified", "svc_activation_stop_private_server"]
+    with _operation_lock(root):
+        pass  # released after the single effect
 
 
 def test_crash_requires_a_live_reader_on_the_private_fifo(fixture):
@@ -98,14 +203,21 @@ def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch
     native = canary.Native("Linux", "", fixture.base, (fixture.base,))
     files = list(native.files(fixture))
     directory = Path.home() / ".config/systemd/user"
-    canary._register_linux_bots(files)
-    canary._register_linux_bots(files)
-    assert {entry.readlink() for entry in directory.iterdir()} == {path for bot, path, _, _ in files if bot}
+    # The first pulse can precede any watchdog sweep. Simulate successful
+    # native starts and require the private links before _start returns.
+    monkeypatch.setattr(daemon, "probe_daemon_info", lambda _: {
+        "cli": str(fixture.install.cli), "root": str(fixture.install.data_root)})
+    monkeypatch.setattr(canary.Canary, "command", lambda *_: {"state": "running"})
+    canary._start(fixture, SimpleNamespace(read=lambda *_: None), native)
+    expected = {path for bot, path, _, _ in files if bot}
+    assert {entry.readlink() for entry in directory.iterdir()} == expected
+    canary._register_linux_bots(native.manager, files)
+    assert {entry.readlink() for entry in directory.iterdir()} == expected
     wrong = directory / files[0][1].name
     wrong.unlink()
     wrong.write_text("unowned")
     with pytest.raises(canary.CanaryError, match="unexpected bot registration"):
-        canary._register_linux_bots(files)
+        canary._register_linux_bots(native.manager, files)
     assert wrong.read_text() == "unowned"
 
 

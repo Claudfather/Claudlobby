@@ -25,15 +25,18 @@ def register_subparsers(sub) -> None:
     actions = canary.add_subparsers(dest="canary_action", required=True)
     for action, help_text in (("up", "Create a new two-bot fixture with its own recorder"),
                               ("list", "List this user's marked disposable fixtures"),
+                              ("servers", "Observe both private canary servers"),
                               ("crash", "Make the offline worker exit once"),
                               ("clear", "Disarm recurring offline worker exits"),
                               ("tick", "Run one generated watchdog sweep on this fixture"),
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
-        if action in {"down", "crash", "clear", "tick"}:
+        if action in {"down", "servers", "crash", "clear", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "crash":
-            route.add_argument("--repeat", action="store_true", help="Also exit after each launch until cleared")
+            fault = route.add_mutually_exclusive_group()
+            fault.add_argument("--server", action="store_true", help="Stop only the private tmux server of the offline worker")
+            fault.add_argument("--repeat", action="store_true", help="Also exit after each launch until cleared")
         route.add_argument("--json", action="store_true", help="One schema-1 result")
         route.set_defaults(func=lazy(".canary"), public_command=f"canary.{action}")
 
