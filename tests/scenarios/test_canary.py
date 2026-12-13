@@ -262,15 +262,17 @@ def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
         ready.wait()
         started = time.monotonic()
         sent = fleet("message", "send", "--to", "manager", "--text", text, "--request-id", request)
-        return started, time.monotonic(), sent
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        pair = list(pool.map(send, ("A", "B")))
-    assert max(start for start, _, _ in pair) < min(end for _, end, _ in pair)
-    assert len({sent["message_id"] for _, _, sent in pair}) == 2
-    for _, _, sent in pair:
+        finished = time.monotonic()
         assert sent["recording"] == "committed" and sent["delivery"] == "received"
         receipt = fleet("message", "receipt", sent["message_id"])
         assert receipt["message_id"] == sent["message_id"]
         assert receipt["receipt_observation"] == "received"
         assert receipt["integrity_verdict"] == "delivered"
+        return started, finished, sent["message_id"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(send, ("A", "B"))
+    a_start, a_end, a_id = first
+    b_start, b_end, b_id = second
+    assert max(a_start, b_start) < min(a_end, b_end)
+    assert a_id != b_id
