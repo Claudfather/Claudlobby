@@ -957,9 +957,10 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 #: it starts. What it waits for is bounded, and the longest is the goal's send (``deliver_bound_message``):
 #: the box read (5 s), the native send (30 s, then up to 3 s to stop it), the receipt wait (10 s) and at
 #: most two Enter repairs (15 s press, 12 s recheck each): about 110 s, plus 5 s for each busy Plane
-#: connection on the way. Twice that, rounded up, plus the operator gate's own settle time
-#: (``supervision_inventory.SETTLE_S``, 120 s: the Launch's services and timers may still be loading when
-#: the waiter sees the update DONE). The page's and a terminal's finish have no deadline.
+#: connection on the way. Twice that, rounded up, plus the settle time of its one operator gate, in
+#: ``_unattended_finish`` (``supervision_inventory.SETTLE_S``, 120 s: the Launch's services and timers may
+#: still be loading when the waiter sees the update DONE); nothing later in the finish reads the gate again.
+#: The page's and a terminal's finish have no deadline.
 UNATTENDED_FINISH_DEADLINE_S = 360
 _DEADLINE_EXIT = 124
 

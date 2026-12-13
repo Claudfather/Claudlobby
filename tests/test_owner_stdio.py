@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.settle_clock import MOVED, moving_catalog_gate
+
 
 def wire(value):
     return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
@@ -476,7 +478,7 @@ def test_stdio_refuses_nonprofile_root_before_context_or_authority_reads(fixed_p
     args = SimpleNamespace(root=str(home / "other-data"), fleet=None, seed=False, json=False,
                            template="revenue-web-app")
     monkeypatch.setattr(context, "resolve_paths", lambda **_: pytest.fail("resolved an unselected root"))
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_: pytest.fail("observed an unselected root"))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_a, **_k: pytest.fail("observed an unselected root"))
     with pytest.raises(StdioRefused, match="installation_changed"):
         _admit(args, request)
 
@@ -1048,10 +1050,32 @@ def test_darwin_stdio_admits_exact_root_only_after_native_operator_context(darwi
     observed = []
     monkeypatch.setattr(context, "resolve_paths", lambda **_kw: paths)
     monkeypatch.setattr(owner_source, "fresh_owner_setup", lambda *_a, **_kw: observed.append("fresh"))
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_a: observed.append("native"))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *_a, **_k: observed.append("native"))
     monkeypatch.setattr(os, "isatty", lambda _fd: False)
     args = SimpleNamespace(root=str(paths.root), fleet=None, seed=False, json=False, template="revenue-web-app")
     assert _admit(args, request) is paths and observed == ["fresh", "native"]
+
+
+def test_the_guide_admission_answers_within_its_settle_budget(darwin_fixed_profile, monkeypatch):
+    """A guide run's admission reads the started computer's gate again for at most
+    ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves: the website's connector sign-in run
+    stops waiting 120 s after it starts, and connecting and the guide's prelude (up to 15 s each) come
+    first. The refusal, naming the units, comes well before that."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import owner_stdio
+    from claudlobby import context
+    paths, request, _home, *_ = darwin_fixed_profile
+    monkeypatch.setattr(context, "resolve_paths", lambda **_kw: paths)
+    monkeypatch.setattr(os, "isatty", lambda _fd: False)
+    (paths.root / "state").mkdir(parents=True, exist_ok=True)
+    (paths.root / "state/config.json").write_text("{}")
+    reads, waits = moving_catalog_gate(monkeypatch, moves=None)
+    args = SimpleNamespace(root=str(paths.root), fleet=None, seed=False, json=False, template="revenue-web-app")
+    with pytest.raises(CommandFailure) as refused:
+        owner_stdio._admit(args, request)
+    assert refused.value.data == {"cause": MOVED} and set(reads) == {paths.root}
+    assert sum(waits) == owner_stdio.ADMISSION_GATE_SETTLE_S == 60
+    assert owner_stdio.ADMISSION_GATE_SETTLE_S + 15 + 15 + 5 < 120
 
 
 def test_darwin_owner_ingress_remains_explicit_native_gate(darwin_fixed_profile, monkeypatch):

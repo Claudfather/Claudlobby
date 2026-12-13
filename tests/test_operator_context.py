@@ -242,6 +242,44 @@ def test_any_catalog_change_in_the_read_reads_as_catalog_changed(tmp_path):
     assert alone.payload()["issues"] == ["installed/loaded catalog changed during inventory"]
 
 
+def test_a_caller_s_settle_budget_bounds_the_gate(monkeypatch, tmp_path):
+    """A caller whose page gives up sooner passes a shorter budget: the gate gives up within it, and its last
+    refusal still names the units that moved."""
+    from claudlobby.commands.operator_context import require_operator_context
+    from claudlobby.supervision_inventory import CatalogChanged
+    moved = "installed/loaded catalog changed during inventory: went loaded worker-run.service"
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [CatalogChanged(moved)])
+    waits = _clock(monkeypatch)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert refused.value.data == {"cause": moved}
+    assert waits == [1.0, 2.0, 2.0] and len(reads) == 4
+
+
+def test_a_settled_read_finds_a_moved_catalog_at_any_depth_but_only_in_a_refusal(monkeypatch):
+    """A refusal raised from a refusal raised from ``CatalogChanged`` is still the catalog moving; an error that
+    is not a refusal is never read again, whatever it was raised from."""
+    from claudlobby.supervision_inventory import CatalogChanged, InventoryError, read_settled
+    waits = _clock(monkeypatch)
+
+    def deep():
+        try:
+            try:
+                raise CatalogChanged("installed/loaded catalog changed during inventory")
+            except CatalogChanged as moved:
+                raise InventoryError("incomplete enrollment inventory") from moved
+        except InventoryError as refused:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified") from refused
+    answers = [deep, lambda: "admitted"]
+    assert read_settled(lambda: answers.pop(0)()) == "admitted" and waits == [1.0]
+
+    def broken():
+        raise RuntimeError("not a refusal") from CatalogChanged("installed/loaded catalog changed")
+    with pytest.raises(RuntimeError):
+        read_settled(broken)
+    assert waits == [1.0]
+
+
 def test_a_settled_read_reads_again_while_the_inventory_itself_refuses_with_a_moved_catalog(monkeypatch):
     """The updater's own inventory (its prepare stage) raises ``CatalogChanged`` bare, not inside the
     gate's refusal: it is read again the same way, and any other inventory refusal stands at once."""

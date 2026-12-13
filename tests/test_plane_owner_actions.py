@@ -47,7 +47,7 @@ def test_foreground_mission_recompose_refuses_before_updater(browser_actions, mo
     _, client, adapter, _, owner, ctx, _, _ = browser_actions
     monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
     monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
-    monkeypatch.setattr(operator_context, "require_operator_context", lambda root: None)
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: None)
     monkeypatch.setattr(mission_edit, "read_mission", lambda *_, **options: {"mission": "Current mission"})
     monkeypatch.setattr(mission_edit, "recompose_mission", lambda *args, **kwargs: pytest.fail("entered updater"))
 

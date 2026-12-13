@@ -13,22 +13,23 @@ from pathlib import Path
 from ..command_result import CommandFailure
 
 
-def require_operator_context(root: str | Path | None = None) -> None:
+def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
     """The operator gate: refuse a caller inside generated bot context or a managed unit.
 
     A read refused while the installed/loaded catalog changed under its inventory
     (``CatalogChanged``: services and timers a Launch or a services restart just started
     are still loading, perhaps with per-unit issues that are the same movement) proves
     nothing either way, so it is read again, whole, after a growing wait, for up to
-    ``supervision_inventory.SETTLE_S`` (120 s); the last refusal, which names the units
-    that appeared or went, then stands (``read_settled``). Only a later complete read
-    passes. Every other answer is final at once: a bot ancestry, an unverifiable unit,
-    any inventory refusal in a read whose catalog held still. Nothing is skipped or
-    trusted from an earlier read.
+    ``settle_s`` seconds (``None``: ``supervision_inventory.SETTLE_S``, 120 s); the last
+    refusal, which names the units that appeared or went, then stands (``read_settled``).
+    A caller whose page gives up sooner passes less, so the refusal comes first. Only a
+    later complete read passes. Every other answer is final at once: a bot ancestry, an
+    unverifiable unit, any inventory refusal in a read whose catalog held still. Nothing
+    is skipped or trusted from an earlier read.
     """
-    from ..supervision_inventory import read_settled
+    from ..supervision_inventory import SETTLE_S, read_settled
 
-    read_settled(lambda: _read_operator_context(root))
+    read_settled(lambda: _read_operator_context(root), settle_s=SETTLE_S if settle_s is None else settle_s)
 
 
 def _read_operator_context(root):

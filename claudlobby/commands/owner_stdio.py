@@ -28,6 +28,11 @@ MAX_FRAMES = 128
 TOTAL_BYTES = 262144
 IDLE_SECONDS = 300
 ADMISSION_SECONDS = 1800
+#: How long a guide run's admission reads a started computer's operator gate again while the unit catalog
+#: still moves under it. The website's connector sign-in run stops waiting 120 s after it starts, before its
+#: first card, and connecting and the guide's prelude (up to 15 s each) come first: the gate's refusal comes
+#: well before that. Other guide runs have no deadline, and their own later gates read for the full time.
+ADMISSION_GATE_SETTLE_S = 60
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
@@ -419,7 +424,7 @@ def _admit(args, request):
         fresh_owner_setup(paths.root, allow_absent=True)
         require_operator_context()
     else:
-        require_operator_context(paths.root)
+        require_operator_context(paths.root, settle_s=ADMISSION_GATE_SETTLE_S)
     return paths
 
 

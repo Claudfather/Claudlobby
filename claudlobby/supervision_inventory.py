@@ -33,6 +33,7 @@ import sys
 import time
 from xml.parsers.expat import ExpatError
 
+from .command_result import CommandFailure
 from .resources import PackageResources, get_resources
 
 
@@ -154,23 +155,35 @@ _clock, _sleep = time.monotonic, time.sleep
 def read_settled(read, *, settle_s: float = SETTLE_S):
     """``read()``, read again while it refuses only because the unit catalog moved under it.
 
-    A refusal that is ``CatalogChanged``, or was raised from one (the operator gate wraps it),
-    proves nothing either way, so ``read`` runs again, whole, after a growing wait, for up to
-    ``settle_s`` seconds; the last refusal then stands. Only a later complete read passes. Every
-    other refusal is final at once, and nothing is skipped or trusted from an earlier read.
+    A refusal (``CommandFailure`` or ``InventoryError``) that is ``CatalogChanged``, or was raised
+    from one at any depth (the operator gate wraps it once), proves nothing either way, so ``read``
+    runs again, whole, after a growing wait, until ``settle_s`` seconds after the first read began
+    (the reads count); the last refusal then stands. Only a later complete read passes. Every other
+    refusal, and any error that is not a refusal, is final at once, and nothing is skipped or
+    trusted from an earlier read.
     """
     deadline = _clock() + settle_s
     wait = _SETTLE_FIRST_S
     while True:
         try:
             return read()
-        except Exception as failure:
-            moved = isinstance(failure, CatalogChanged) or isinstance(failure.__cause__, CatalogChanged)
+        except (CommandFailure, InventoryError) as failure:
             left = deadline - _clock()
-            if not moved or left <= 0:
+            if not _moved(failure) or left <= 0:
                 raise
         _sleep(min(wait, left))
         wait = min(wait * 2, _SETTLE_MOST_S)
+
+
+def _moved(failure):
+    """Whether ``failure`` is ``CatalogChanged`` or was raised from one, however deep."""
+    seen = set()
+    while failure is not None and id(failure) not in seen:
+        if isinstance(failure, CatalogChanged):
+            return True
+        seen.add(id(failure))
+        failure = failure.__cause__
+    return False
 
 
 def remaining_processes(adapter, installed_file: Path, target: str) -> int | None:
