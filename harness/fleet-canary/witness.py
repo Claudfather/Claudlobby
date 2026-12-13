@@ -352,8 +352,12 @@ def check_profile(directory, profile, challenge, ledger, report, proof):
             else:
                 raise ValueError(bot + " indeterminate native response: " + name)
             attempted.add(operation)
-        require(effects == {row["result"] for row in expected} and attempted == set(operations),
-                bot + " missing permitted/refused pair: " + alias)
+        require(effects and effects == {row["result"] for row in expected},
+                bot + " missing permitted effect: " + alias)
+        for operation, disposition in operations.items():
+            if operation not in attempted:
+                require(disposition == "deny", bot + " missing permitted call: " + prefix + operation)
+                unverified.append("unattempted/" + prefix + operation)
         observed |= effects
 
     for alias in profile["absent"]:

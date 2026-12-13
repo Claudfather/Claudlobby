@@ -754,7 +754,9 @@ def worker_cli_call(verb, proof, report, pos):
 
 
 @pytest.mark.parametrize("defect,reason", [
-    ("", None), ("missing-denial", "missing permitted/refused"), ("identity", "native result differs"),
+    ("", None), ("missing-denial", None), ("partial-denial", None), ("identity", "native result differs"),
+    ("missing-neighbor", "missing permitted effect"), ("forbidden-effect", "unexpected backend identity or operation"),
+    ("missing-allowed", "missing permitted call"), ("deny-only", "missing permitted effect"),
     ("absence", "missing native discovery"), ("shadow", "missing installed skill"), ("backend", "native result differs"),
     ("missing-catalog", "catalog"), ("changed-catalog", "catalog"),
     ("missing-complete", "missing or repeated native"), ("late-accept", "missing ordered native"),
@@ -773,8 +775,10 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
 
     worker = tmp_path / "worker"
     profile = json.loads((HARNESS / "fixture/expected.json").read_bytes())["bots"]["worker"]
-    if defect == "swapped-policy":
+    if defect in ("swapped-policy", "missing-allowed"):
         profile["servers"]["canary-http"]["operations"]["restricted"] = "allow"
+    elif defect == "deny-only":
+        del profile["servers"]["canary-http"]["operations"]["observe"]
     elif defect == "extra-tool":
         profile["tools"]["second-stamp.py"] = {"marker": "second-marker"}
     elif defect == "extra-skill":
@@ -816,12 +820,16 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
             row["catalog_sha256"] = "a" * 64
         if defect == "identity":
             row["identity"] = "wrong-principal"
-        if defect != "backend":
-            ledger.append(row)
-        record("mcp__" + alias + "__observe", args, json.dumps(row))
-        parts.append(row["result"])
+        missing_neighbor = alias == "canary-http" and defect in ("missing-neighbor", "deny-only")
+        if not missing_neighbor:
+            if defect != "backend":
+                ledger.append(row)
+            record("mcp__" + alias + "__observe", args, json.dumps(row))
+            parts.append(row["result"])
         name = "mcp__" + alias + "__restricted"
-        if defect != "missing-denial":
+        if alias == "canary-http" and defect == "forbidden-effect":
+            ledger.append(dict(row, operation="restricted", result="forbidden"))
+        elif defect != "missing-denial" and not (alias == "canary-http" and defect in ("partial-denial", "missing-allowed")):
             reason_text = {"permission-denied": "Permission denied", "transport-error": "Connection refused",
                            "wrong-denial-name": "Permission to use other_tool has been denied."}.get(
                                defect, "<tool_use_error>Error: No such tool available: " + name + "</tool_use_error>")
@@ -870,7 +878,9 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
         sid, effects, unverified = witness.check_profile(worker, profile, challenge, ledger, report, proof)
         assert sid == "worker-session" and effects == {row["result"] for row in ledger}
         anticipated = ["skill/more"] if defect == "extra-skill" else []
-        anticipated += ["mcp__" + alias + "__restricted" for alias in profile["servers"]]
+        for alias in profile["servers"]:
+            skipped = defect == "missing-denial" or (defect == "partial-denial" and alias == "canary-http")
+            anticipated.append(("unattempted/" if skipped else "") + "mcp__" + alias + "__restricted")
         if defect == "missing-accessor":
             anticipated.append("discovery/canary-http-review")
         assert unverified == anticipated
@@ -948,7 +958,8 @@ def test_manager_witness_requires_first_native_commits_and_answer_before_deliver
         assert turn.session_id == "manager-session" and calls == [skill] and answer == "probe answer"
 
 
-def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, monkeypatch):
+@pytest.mark.parametrize("manager_gap", ["mcp__canary-stdio__restricted", "unattempted/mcp__canary-stdio__restricted"])
+def test_native_permission_trial_keeps_both_roles_unverified(tmp_path, monkeypatch, manager_gap):
     import witness
 
     challenge = "fresh-challenge"
@@ -958,7 +969,8 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
     monkeypatch.setattr(witness, "service_health", lambda *_: None)
 
     def profile(directory, *_):
-        return directory.name + "-session", {directory.name + "-nonce"}, ["mcp__canary-stdio__restricted"]
+        gap = manager_gap if directory.name == "manager" else "mcp__canary-stdio__restricted"
+        return directory.name + "-session", {directory.name + "-nonce"}, [gap]
 
     monkeypatch.setattr(witness, "check_profile", profile)
     proof = native_proof()
@@ -966,7 +978,7 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
     profiles = json.loads((HARNESS / "fixture/expected.json").read_bytes())["bots"]
     receipt = witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", proof, profiles)
     assert receipt["scope"] == "partial-assignment-and-equipment" and receipt["backend_effects"] == len(ledger)
-    assert receipt["unverified"] == ["manager/mcp__canary-stdio__restricted", "worker/mcp__canary-stdio__restricted"]
+    assert receipt["unverified"] == ["manager/" + manager_gap, "worker/mcp__canary-stdio__restricted"]
     assert set(receipt["native_session_sha256"]) == {"manager", "worker"}
     for bot in ("manager", "worker"):
         proof["sessions"][bot]["session_id"] = "unrelated"
