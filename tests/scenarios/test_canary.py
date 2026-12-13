@@ -84,11 +84,23 @@ def roster(fleet):
     return {row["bot"]: row for row in fleet("fleet", "reconcile")["bots"]}
 
 
+def bot_log(fleet, bot, filename):
+    # The public read groups several logs in one item. A line echoed in
+    # another log must not stand in for the startup or watchdog record.
+    item, = fleet("bot", "logs", bot)["items"]
+    assert item["bot"] == bot and item["status"] == "read"
+    _, header, tail = item["text"].partition(f"=== [canary] {bot}/{filename} — ")
+    assert header, (bot, filename)
+    return tail.partition("\n")[2].partition("\n=== [")[0]
+
+
 def test_full_fleet_boots_cold_ready(fleet):
     bots = roster(fleet)
     assert bots.keys() == {"worker", "manager"}
     for row in bots.values():
         assert row["enrolled"] and row["state"] == "healthy" and row["session"] == "ready"
+        assert " READY — non-channel bot" in bot_log(fleet, row["bot"], "startup.log")
+    assert not fleet("event", "list", "--type", "rc_timeout")["items"]
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):
@@ -194,6 +206,7 @@ def test_killed_session_returns_on_watchdog_tick(fleet):
     sweep_after_loss(fleet)
     assert wait_for_session(fleet, "ready", deadline)["state"] == "healthy"
     assert_watchdog_samples(fleet, 1, 1)
+    assert " RESTART — session dead" in bot_log(fleet, "worker", "keepalive.log")
     events = fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]
     assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
 
