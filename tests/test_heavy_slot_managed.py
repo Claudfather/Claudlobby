@@ -260,13 +260,15 @@ def _fake_bwrap(tmp_path, stderr, status):
 
 
 def _run_with_failing_bwrap(monkeypatch, fake):
+    # The fake exits before connecting. A stream listener on macOS exercises
+    # the same wait for child exit without requiring Linux packet sockets.
+    if sys.platform == "darwin":
+        monkeypatch.setattr(managed, "socket", SimpleNamespace(
+            socket=socket.socket, AF_UNIX=socket.AF_UNIX, SOCK_SEQPACKET=socket.SOCK_STREAM))
     monkeypatch.setattr(managed, "_sandbox_argv", lambda *args: [str(fake)])
     monkeypatch.setattr(managed, "SYSTEM_PATH", "/usr/bin:/bin")
     return managed._run_managed(["/usr/bin/chromium"], ["python3"], "about:blank", None, None,
                                 lambda pid: None)
-
-
-linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the private control socket is Linux only")
 
 
 @pytest.mark.parametrize(("stderr", "status", "refused"), [
@@ -285,7 +287,6 @@ def test_bubblewrap_refusal_is_read_from_its_own_failure_output(monkeypatch, tmp
     assert managed._bwrap_refusal(str(fake)) is refused
 
 
-@linux_only
 @pytest.mark.parametrize("stderr", [
     "bwrap: setting up uid map: Permission denied",
     "bwrap: No permissions to creating new namespace, likely because the kernel does not allow "
@@ -303,7 +304,6 @@ def test_installed_bubblewrap_refused_its_namespace_says_an_administrator_must_a
         "documentation/fleet-yaml-schema.md)")
 
 
-@linux_only
 def test_other_bubblewrap_failures_keep_the_generic_message(monkeypatch, tmp_path):
     fake = _fake_bwrap(tmp_path, "bwrap: something else went wrong", 1)
     with pytest.raises(managed.ManagedRenderError, match="did not start a private script namespace"):
