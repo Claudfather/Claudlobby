@@ -77,6 +77,11 @@ const RECONNECT_RETRY = 10000;
 // A reconnect that admits a session with at least this long left starts a new two-try budget (the read client's
 // shortest automatically refreshed lifetime).
 const SETTLED_SESSION = 40000;
+// A session that went unavailable by itself (a read lost its answer and the status check it asked for got none: the
+// computer restarting its owner and view services, as a team start does) is checked again after each of these waits,
+// while the view is visible, keeping what it showed and saying it is reconnecting. Still unanswered after the last, it
+// offers Check connection.
+export const RIDE_CHECKS = Object.freeze([3000, 6000, 12000]);
 const sshOnlyNote = 'This view cannot open Mac computers over SSH. Choose Sign in again on the saved computer in your workspace.';
 
 export function createConnectedWorkspace({ documentContext, documentOrigin = globalThis.location?.origin,
@@ -224,7 +229,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const stop of unsubscribes) stop(); unsubscribes = [];
     for (const row of clients) {
       const {client,enrollment,setup,parts} = row;
-      clearTimeout(row.lapse?.timer); parts?.dispose(); setup?.dispose(); enrollment?.dispose(); client.dispose();
+      clearTimeout(row.lapse?.timer); endRide(row); parts?.dispose(); setup?.dispose(); enrollment?.dispose(); client.dispose();
     }
     transport?.dispose(); transport = null;
     for (const stream of streams) stream.detach();
@@ -383,7 +388,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           // The goal's draft, on this origin, for this account, workspace and computer: only the workspace page has one.
           teamKey:browserTransport && mode === 'workspace' ? `claudlobby:team-goal:${doc.user_id}:${doc.workspace_id}:${reference.reference_id}` : null,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
-          hold:() => browserTransport && row.setup?.following(), name:() => row.label || computerLabel(reference)});
+          hold:() => browserTransport && row.setup?.following(), riding:() => !!row.ride, name:() => row.label || computerLabel(reference)});
         row.actions = row.client.createActions({key:row.key,
           onPause:(...args) => invoke(mount?.onActionPause,...args),
           onSourceChange:() => { row.actionRecoveryPending = {}; invoke(mount?.onActionSourceChange,row.key); }});
@@ -400,7 +405,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         const {client,actions,key,setup,parts,reference} = row;
         let previous = client.snapshot();
         nextSubscriptions.push(client.subscribe(state => {
-          lapseChanged(row);
+          lapseChanged(row); rideChanged(row, previous.state, state.state);
           if (!state.readOnly) setup?.connectionChanged(state);
           if (shown(reference)) parts?.connectionChanged(state); // a computer the carrier cannot reach is never read
           if (state.epoch !== previous.epoch || state.state !== previous.state) {
@@ -611,6 +616,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // per computer, two tries per lapse (the second 10 s after a first that could not reach the computer), then the
   // Reconnect button. Never while hidden, after a refusal, an end, Disconnect, while a Claude sign-in holds the session,
   // or while a renewal is still settling (its end tries instead).
+  // No quiet recovery for this session: it ended, was refused, a Claude sign-in holds it, or a renewal is settling.
+  const stuck = c => !c || c.ended || c.refused || c.held || c.renewing;
   function lapseOf(row) { return row.lapse ??= {tries:0, timer:null, gaveUp:false, lapsed:null}; }
   // After the current call stack, as a lapse seen during an operation or a client callback.
   const soon = row => void Promise.resolve().then(() => maybeReconnect(row, 'lapse'));
@@ -625,6 +632,39 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (edge && edge !== 'renewing' && edge !== lapse.lapsed) soon(row);
     lapse.lapsed = edge;
   }
+  // Ride-through. A session that goes unavailable by itself is checked again (RIDE_CHECKS) instead of asking for a press
+  // at once: a team start restarts the computer's owner and view services for a few seconds. It starts at the first
+  // unavailable edge no operation of this view caused (an explicit check's answer is the one shown), for a session with
+  // time left that needs no new Connect (the quiet reconnect owns those). Like the quiet reconnect, never while hidden:
+  // a check due then waits until the view is seen again. It ends once the connection answers (ready, a refusal, a
+  // sign-out, another host or release), when no check can help, or after the last check, which leaves Check connection.
+  function rideChanged(row, before, state) {
+    if (state === 'checking') return;
+    const c = row.client.continuity?.();
+    if (state !== 'unavailable' || stuck(c) || c.mismatch || c.reconnectRequired || c.renewalUnknown || c.connectRequired) {
+      endRide(row); return;
+    }
+    if (row.ride || before === 'unavailable' || pending.has(clients.indexOf(row)) || row.reconnecting
+        || !(c.remainingSeconds > 0)) return;
+    row.ride = {checks:0, timer:null, waiting:false};
+    rideNext(row);
+  }
+  function rideNext(row) {
+    const ride = row.ride;
+    if (ride.checks >= RIDE_CHECKS.length) { row.ride = null; changed(); return; }
+    ride.timer = setTimeout(() => { ride.timer = null; void rideCheck(row, ride); }, RIDE_CHECKS[ride.checks]);
+  }
+  async function rideCheck(row, ride) {
+    const index = clients.indexOf(row);
+    if (row.ride !== ride || index === -1) return;
+    ride.waiting = !mount || mount.document.visibilityState !== 'visible'; // seen again: resumeRides()
+    if (ride.waiting) return;
+    ride.checks++;
+    await act(index,'check');
+    if (row.ride === ride) rideNext(row); // an answer ended it (rideChanged)
+  }
+  function resumeRides() { for (const row of clients) if (row.ride?.waiting) void rideCheck(row, row.ride); }
+  function endRide(row) { clearTimeout(row.ride?.timer); row.ride = null; }
   function reconnectAll(trigger = 'seen') { for (const row of clients) void maybeReconnect(row, trigger); }
   // trigger: 'seen' (shown, focused, restored, back online, or the second try): any lapse, an incomplete Connect too.
   // 'lapse' (the lapse itself as it happens, or as the operation that held it ends): a session that ran out or a
@@ -638,7 +678,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         || row.reconnecting || lapse.timer || lapse.gaveUp || lapse.tries >= 2 || pending.has(index)
         || row.enrollment?.snapshot().busy || ['ready','setup_only'].includes(row.client.snapshot().state)) return false;
     let c = row.client.continuity?.();
-    if (!c || c.ended || c.refused || c.held || c.renewing || trigger !== 'input' && c.idle
+    if (stuck(c) || trigger !== 'input' && c.idle
         || !(c.reconnectRequired || trigger !== 'input' && c.renewalUnknown || trigger === 'seen' && c.connectRequired)) return false;
     const at = sequence;
     lapse.tries++; lapse.gaveUp = false; clearTimeout(lapse.timer); lapse.timer = null;
@@ -859,7 +899,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       const connection = client.connectionState?.() || status.state;
       // Ran out, or our own lost renewal's token was refused (the handle then says denied): either way a fresh Connect.
       const expired = ['unavailable','denied'].includes(status.state) && !!continuity?.reconnectRequired && !continuity?.refused;
-      const {reconnecting} = clients[index], gaveUp = !!clients[index].lapse?.gaveUp && !['ready','setup_only'].includes(status.state);
+      const riding = !!clients[index].ride, reconnecting = clients[index].reconnecting || riding, gaveUp = !!clients[index].lapse?.gaveUp && !['ready','setup_only'].includes(status.state);
       // Its Connect reads Reconnect. A read-only refresh lost while the session still reads leaves it Connected.
       const lapse = expired || !!continuity?.renewalUnknown && status.state !== 'ready' || gaveUp;
       const name = clients[index].label || computerLabel(reference);
@@ -885,7 +925,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // A refusal or a sign-out ends the lapse, even one whose follow-up check was lost. Other ends bring back the
       // setup form too: a check of a live session that does not end ready (its answer lost included), a Connect that
       // finds another computer or binding, and a parts answer with no team.
-      const lapsed = pending.has(index) || !['denied','disconnected','signed_out'].includes(connection)
+      const lapsed = pending.has(index) || riding || !['denied','disconnected','signed_out'].includes(connection)
         && (['renewing','checking'].includes(status.state)
           || !!(continuity?.renewing || continuity?.reconnectRequired || continuity?.renewalUnknown || continuity?.connectRequired)
           || status.state === 'ready' && !parts.answered());
@@ -932,7 +972,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // It renews by itself while visible, so no warning shows; only a failed renewal asks for Keep connected.
       const refreshFailed = !!continuity?.refreshFailure && status.state === 'ready';
       detail.textContent = refreshFailed ? continuity.refreshFailure
-        : reconnecting && continuity?.renewalUnknown ? 'Checking the connection…'
+        : reconnecting && continuity?.renewalUnknown || riding ? 'Checking the connection…'
         : gaveUp && !continuity?.refused ? 'Couldn’t reconnect. Check that the computer is on, then choose Reconnect.'
         : continuity?.renewalUnknown && status.state === 'unavailable' ? 'Couldn’t confirm the connection. Choose Reconnect.'
         : status.state === 'setup_only' ? focused ? toPanel
@@ -981,6 +1021,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         const reading = parts.checking();
         const operation = connected ? readOnly ? 'check' : 'parts' : primaryOperation === 'check' ? 'check' : 'connect';
         const text = busy === 'connect' && !connected ? 'Connecting…'
+          : riding ? 'Reconnecting…'
           : busy === 'check' ? 'Checking connection…'
           : busy || reading ? 'Checking this computer’s workspace…'
           : connected && readOnly ? 'Connected for workspace reads.'
@@ -997,15 +1038,15 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         const operation = primaryOperation === 'check' ? 'check' : 'connect';
         controls.panelOperation = operation;
         clients[index].setup.showConnect?.({operation, disabled:disabled(operation),
-          busy:pending.get(index) || (status.state === 'checking' ? 'check' : null),
-          hint:connectHint(status, connection, continuity, expired)});
+          busy:pending.get(index) || (riding || status.state === 'checking' ? 'check' : null),
+          hint:riding ? '' : connectHint(status, connection, continuity, expired)});
       }
       // A computer that is not listed does not ask for attention. One that asked and is now ready says it cleared
       // (below, once the computers are marked).
       if (!row.hidden && connection === 'ready') {
         if (controls.attentionState) attentionCleared.push({source:clients[index].key,state:connection});
         controls.attentionState = null;
-      } else if (!row.hidden && ['setup_only','not_connected','denied','unavailable'].includes(connection)
+      } else if (!row.hidden && !riding && ['setup_only','not_connected','denied','unavailable'].includes(connection)
           && controls.attentionState !== connection) {
         controls.attentionState = connection;
         invoke(mount.onConnectionAttention,{source:clients[index].key,state:connection});
@@ -1122,6 +1163,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const regained = () => {
       if (disposed || phase !== 'ready') return;
       reconnectAll(); // a tab shown again, a window focused, a page restored: a lapsed connection reconnects
+      resumeRides(); // and a ride's check that was due while hidden is sent
       for (const {client,parts,reference} of clients) if (shown(reference) && client.snapshot().state === 'ready') void parts?.refresh();
     };
     const online = () => { if (!disposed && phase === 'ready') reconnectAll(); };

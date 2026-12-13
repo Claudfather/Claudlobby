@@ -465,3 +465,93 @@ def test_today_s_guide_checks_the_session_before_naming_the_team_run(tmp_path, m
     with pytest.raises(Exception) as refused:
         engine.preview(SimpleNamespace(token="x", principal="x"), "00000000-0000-4000-8000-000000000001", GOAL)
     assert getattr(refused.value, "code", None) != "use_team_run"
+
+
+# The parts read's team.start says Running only while core can back it up. A start's row is kept for good and
+# says the start finished, not that its team runs now: a team removed from the committed configuration ends it,
+# and the owner process's live poll (sampler.team_live) says whether its bots run.
+
+def _running(computer):
+    """A team started, run and finished: its start reads running."""
+    ids = computer.start()
+    computer.case.run_job()
+    computer.finish(ids, unattended=True)
+    assert computer.team() == {"state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}}
+    return ids
+
+
+def _committed_now(monkeypatch, fleets):
+    """The committed configuration as a later change left it: these teams; None for one that cannot be read."""
+    from claudlobby import active_config
+    from claudlobby.config_plan import PlanError
+    real = active_config.read_current_config
+
+    def read(root, **kwargs):
+        if fleets is None:
+            raise PlanError("effective configuration is missing or invalid")
+        return {**real(root, **kwargs), "fleets": {name: {} for name in fleets}}
+    monkeypatch.setattr(active_config, "read_current_config", read)
+
+
+def test_a_started_team_removed_from_the_configuration_is_over(tmp_path, monkeypatch):
+    """Its start reads as nothing started, in the parts read too, so the view never says it runs."""
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    _running(computer)
+    _committed_now(monkeypatch, set())
+    assert computer.team() == {"state": "none"}
+    asked = []
+    after = SetupEngine(computer.access, live=lambda fleet: asked.append(fleet) or "up").state(object())
+    assert after["teams"] == 0 and after["team"]["start"] == {"state": "none"}
+    assert asked == [], "an ended start asks nothing of the live poll"
+
+
+def test_an_older_settled_start_with_a_newer_team_configuration(tmp_path, monkeypatch):
+    """A configuration that replaced the team ends its start; one that still lists it beside another keeps it."""
+    computer = Started(tmp_path, monkeypatch)
+    ids = _running(computer)
+    _committed_now(monkeypatch, {"web-app", "another-team"})
+    assert computer.team()["state"] == "running"
+    _committed_now(monkeypatch, {"another-team"})
+    assert computer.team() == {"state": "none"}
+    # A configuration that cannot be read says nothing of the team: the start stands, and only liveness says it runs.
+    _committed_now(monkeypatch, None)
+    assert team_start.team_state(computer.access, computer.case.installation, live=lambda fleet: None) == {
+        "state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}, "live": "unknown"}
+
+
+def test_a_started_team_that_stopped_says_so_by_the_owner_door_s_live_poll(tmp_path, monkeypatch):
+    """The owner door's parts read carries the view's own live poll: up, then down once the team's bots stop."""
+    from tests.test_owner_ssh_api import canonical_app
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    ids = _running(computer)
+    app = canonical_app(computer.access, monkeypatch)
+    sampler = app.read_app.app.state.sampler
+    engine = app.connected_setup.engine
+    running = {"state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}}
+    for panes, live in [([], "sampling"), ([{"fleet": "web-app", "bot": "lead", "status": "up"}], "up"),
+                        ([{"fleet": "web-app", "bot": "lead", "status": "down"},
+                          {"fleet": "other", "bot": "lead", "status": "up"}], "down")]:
+        sampler._panes = panes
+        assert engine.state(object())["team"]["start"] == {**running, "live": live}, live
+    # Without a live poll (today's guide, the stdio run) the start says nothing of liveness, as before.
+    assert computer.team() == running
+
+
+def test_team_live_reads_the_live_poll_s_cache_for_one_team():
+    from claudlobby.plane.sampler import team_live
+    from tests.test_plane_two_fleets import _Sampler
+
+    up, down, sampling = ({"fleet": "web-app", "bot": bot, "status": status}
+                          for bot, status in [("lead", "up"), ("coder", "down"), ("tester", "sampling")])
+    assert team_live(_Sampler([down, up]), "web-app") == "up"
+    assert team_live(_Sampler([down]), "web-app") == "down"
+    assert team_live(_Sampler([down, sampling]), "web-app") == "sampling", "no evidence is not down"
+    assert team_live(_Sampler([{**up, "fleet": "other"}]), "web-app") == "sampling", "not found yet"
+    stopped, no_tmux, broken = _Sampler([up]), _Sampler([up]), _Sampler([up])
+    stopped.snapshot = lambda: {"panes": [up], "sampler_running": False}
+    no_tmux.available = False
+    broken.snapshot = lambda: {}["no cache"]
+    for poll in (stopped, no_tmux, broken):
+        assert team_live(poll, "web-app") is None, "no live poll runs"

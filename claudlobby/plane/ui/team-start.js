@@ -27,6 +27,7 @@ export const TEAM_STATE_TEXT = Object.freeze({
   failedHelp:'This page can’t fix it yet. Copy the details below; you’ll need them to get help.',
   running:'Your team is working on your goal.',
   runningOnly:'Your team is running.',
+  started:'Your team was started.',
   unknown:'Your computer reports a state this page doesn’t know yet.',
   unknownNext:'Reload this page. If it stays, update your computer.'});
 export const TEAM_STATUS = Object.freeze({planning:'Getting ready', launching:'Starting', goal_unsent:'Goal not sent',
@@ -93,6 +94,9 @@ const NEEDS_PERSON = Object.freeze(['launching','goal_unsent','failed','unknown'
 const KNOWN = Object.freeze(['none','planned','planning',...DISPATCHED]);
 // none and planned (a card nobody answered, which a new start replaces) both draw the Bots step.
 export const stateKind = start => !start ? 'none' : !KNOWN.includes(start.state) ? 'unknown' : start.state === 'planned' ? 'none' : start.state;
+// Running is said only while the computer's live poll sees the team's bots up (team.start.live): a start that
+// finished says nothing of a team stopped since.
+export const seenRunning = start => start?.state === 'running' && start.live === 'up';
 export const SLOW_AFTER = 900; // seconds of launching before "taking longer than usual"
 const DRAFT_LIMIT = 8192; // UTF-16 units kept in storage; a longer field is still shown, only not saved
 let fields = 0; // each goal field's hint has its own id in the document
@@ -279,7 +283,8 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
     }
     if (kind === 'failed') { second = TEAM_STATE_TEXT.failedHelp; if (start.line) lines.push(start.line); }
     if (kind === 'running') {
-      main = start.goal?.state === 'sent' ? TEAM_STATE_TEXT.running : TEAM_STATE_TEXT.runningOnly;
+      main = !seenRunning(start) ? TEAM_STATE_TEXT.started
+        : start.goal?.state === 'sent' ? TEAM_STATE_TEXT.running : TEAM_STATE_TEXT.runningOnly;
       const words = GOAL_WORDS[start.goal?.state];
       if (words) lines.push(words);
       if (start.goal?.reason) lines.push('Reason: ' + start.goal.reason);

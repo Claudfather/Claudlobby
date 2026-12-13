@@ -173,9 +173,13 @@ test('each start state says where it stands and what comes next, with details in
     [{state:'failed', request_id:RID, line:'This team\'s start stopped before the update began; finish it with Update this computer.'},
       ['Your team couldn’t start.', 'This page can’t fix it yet. Copy the details below; you’ll need them to get help.', 'Details'],
       ['This team\'s start stopped before the update began; finish it with Update this computer.', 'Request: ' + RID, 'Copy details']],
-    [{state:'running', request_id:RID, goal:{state:'sent', reason:null}}, ['Your team is working on your goal.', 'Details'], ['Goal: sent to your team.', 'Request: ' + RID]],
-    [{state:'running', request_id:RID, goal:{state:'not_sent', reason:'no_room'}}, ['Your team is running.', 'Details'],
+    [{state:'running', request_id:RID, goal:{state:'sent', reason:null}, live:'up'}, ['Your team is working on your goal.', 'Details'], ['Goal: sent to your team.', 'Request: ' + RID]],
+    [{state:'running', request_id:RID, goal:{state:'not_sent', reason:'no_room'}, live:'up'}, ['Your team is running.', 'Details'],
       ['Goal: not sent.', 'Reason: no_room', 'Request: ' + RID]],
+    // A start that finished says nothing of a team stopped since: running only while its bots are seen up.
+    [{state:'running', request_id:RID, goal:{state:'not_sent', reason:'no_room'}, live:'down'}, ['Your team was started.', 'Details'],
+      ['Goal: not sent.', 'Reason: no_room', 'Request: ' + RID]],
+    [{state:'running', request_id:RID, goal:{state:'sent', reason:null}, live:null}, ['Your team was started.', 'Details'], ['Goal: sent to your team.']],
     [{state:'paused', request_id:null}, ['Your computer reports a state this page doesn’t know yet.',
       'Reload this page. If it stays, update your computer.', 'Details'], ['State: paused']],
   ];
@@ -357,7 +361,7 @@ test('busy and team_exists before any card: once the read says the team is launc
   for (const [reason, start, teams, line] of [
     ['busy', {state:'launching', request_id:RID}, 0, TEAM_STATE_TEXT.launching],
     ['team_exists', {state:'goal_unsent', request_id:RID}, 1, TEAM_STATE_TEXT.goal_unsent],
-    ['team_exists', {state:'running', request_id:RID, goal:{state:'pending', reason:null}}, 1, TEAM_STATE_TEXT.runningOnly]]) {
+    ['team_exists', {state:'running', request_id:RID, goal:{state:'pending', reason:null}, live:'up'}, 1, TEAM_STATE_TEXT.runningOnly]]) {
     const h = harness(); h.type('Improve checkout tests'); button(h.root, 'Start team').click();
     h.ts.runEnded({run:'team', outcome:'refused', reason});
     assert.ok(leaves(h.root).includes(TEAM_REASON_TEXT[reason]), reason + ': said at once');

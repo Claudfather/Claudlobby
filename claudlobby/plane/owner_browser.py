@@ -224,9 +224,12 @@ class _OwnerBrowser:
             from .owner_connected_actions_http import ConnectedActionsHTTP
             self.connected_actions = ConnectedActionsHTTP(self.access, config=workspace_bootstrap,
                 authority=self.authority, verify_principal=self.verify_principal, package=package)
+            from functools import partial
             from .owner_setup_http import SetupHTTP
+            from .sampler import team_live
             self.connected_setup = SetupHTTP(self.access, config=workspace_bootstrap,
-                authority=self.authority, verify_principal=self.verify_principal)
+                authority=self.authority, verify_principal=self.verify_principal,
+                live=partial(team_live, self.read_app.app.state.sampler))
 
     async def _principal(self, scope: Scope) -> PrincipalRef:
         principal = await self.verify_principal(scope)
