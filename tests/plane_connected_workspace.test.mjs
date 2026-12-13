@@ -6891,6 +6891,25 @@ test('team start ride-through: a connection still unconfirmed after the quiet ch
   assert.deepEqual(l.attention.slice(asked).map(event=>event.state),['unavailable'],'then it asks for attention, once');
   assert.equal(partsOf(l.host).hidden,true);
 });
+test('team start ride-through: the quiet checks last at least 40 s in all, so a restart of about 30 s is ridden through with no press',async t=>{
+  assert.ok(RIDE_CHECKS.reduce((a,b)=>a+b,0)>=40000,'the checks cover at least 40 s');
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  const r=restart(l);
+  await lapse(l);
+  let elapsed=0,back=false;
+  for(const ms of RIDE_CHECKS){
+    elapsed+=ms;
+    // Down for the first 30 s, then the services are back.
+    if(elapsed>=30000&&!back){r.up();holder.answer=runningAnswer();back=true;}
+    l.h.timer(ms);await flush();
+    if(l.workspace.snapshot().computers[0].state==='ready')break;
+    assert.equal(visibleLeaves(teamStep(l))[0],STARTING,`still starting after ${elapsed} ms`);
+    assert.equal(l.shownText().includes(UNCONFIRMED),false,`no Check connection after ${elapsed} ms`);
+  }
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready','back within the checks, with no press');
+  assert.ok(elapsed-30000<=12000,`seen within 12 s of its end (${elapsed} ms)`);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+});
 test('team start ride-through: a check the person asked for that gets no answer is not followed by quiet checks',async t=>{
   const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const r=restart(l);
