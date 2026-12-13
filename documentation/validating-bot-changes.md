@@ -47,6 +47,16 @@ recurring job. On Linux the private HOME contains registration links to
 the two exact runtime units for the shipped watchdog. Teardown removes the
 links along with the fixture. Leave one minute between sweeps when checking the normal cadence.
 
+To check server isolation, run `claudlobby --json canary servers ID` before
+and after `claudlobby canary crash ID --server`. This fault requires the
+confirmed offline worker and two distinct private servers. It uses the
+existing supervisor adapter to stop only the worker server. The read
+reports opaque fingerprints for the socket and its live pane process.
+Wait for the worker to report `null` (endpoint absent or refusing connections).
+After one watchdog sweep expect a new worker pane and the original manager
+socket and pane throughout. A refused read leaves the observation unknown.
+The legacy harness still checks caller-side `send_miss` recording.
+
 With `canary crash ID --repeat`, the current worker exits on request. Each
 replacement exits 15 seconds after launch.
 `canary clear ID` disarms the fault and reports how many replacements exited.

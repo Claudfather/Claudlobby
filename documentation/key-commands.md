@@ -42,6 +42,8 @@ claudlobby bot create --interactive  # author a bot; this does not start it
 claudlobby --json canary up  # allocates its own root and starts two offline agents
 claudlobby canary list  # this user's marked fixtures
 claudlobby canary crash <ID>  # request one offline worker exit
+claudlobby --json canary servers <ID>  # compare private socket and pane identities
+claudlobby canary crash <ID> --server  # stop only the offline worker's private tmux server
 claudlobby canary tick <ID>  # one sweep through the generated watchdog command
 claudlobby canary clear <ID>  # disarm a crash --repeat before the next sweep
 claudlobby canary down <ID>  # only the ID printed by up or list

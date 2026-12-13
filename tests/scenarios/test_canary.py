@@ -169,6 +169,20 @@ def test_killed_session_returns_on_watchdog_tick(fleet):
     assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
 
 
+def test_losing_one_private_server_spares_its_peer(fleet):
+    before = fleet.exercise("servers")["servers"]
+    assert before["manager"]["socket"] != before["worker"]["socket"]
+    fleet.exercise("crash", "--server")
+    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    sweep_after_loss(fleet)
+    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
+    after = fleet.exercise("servers")["servers"]
+    assert after["manager"] == before["manager"]
+    assert after["worker"]["pane"] != before["worker"]["pane"]
+    assert_watchdog_samples(fleet, 1, 1)
+
+
 def test_explicit_stop_survives_watchdog_tick(fleet):
     assert fleet("bot", "stop", "worker")["state"] == "stopped"
     time.sleep(60)  # allow one full production interval before the due sweep

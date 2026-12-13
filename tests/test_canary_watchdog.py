@@ -21,11 +21,65 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
         canary.exercise(fixture.id, action)
+
+
+@pytest.mark.parametrize("bad", [
+    "changed", "pending", "reused", "foreign", "symlink", "unloaded", "shared", "repeat",
+])
+def test_unproved_server_never_reaches_stop(fixture, monkeypatch, scratch_plane_env, bad):
+    import socket
+    from claudlobby import native_session
+
+    directory = scratch_plane_env.socket_dir()
+    manager = directory / "manager"
+    worker = directory / "worker"
+    file = fixture.base / "unit"
+    file.touch()
+    rows = [("manager", file, "peer", manager), ("worker", file, "target", worker)]
+    fixture.mark("a" * 64)
+    if bad == "repeat":
+        (fixture.base / "repeat-exit").touch()
+
+    class Reader:
+        def read(self, verb, path, target):
+            assert verb == "svc_inventory_state"
+            if bad == "unloaded" and target == "target":
+                return "unchanged unloaded inactive"
+            return "unchanged loaded active"
+
+    def read(bot):
+        worker = bot.name == "worker"
+        return {"session_id": bot.name, "pending": worker and bad == "pending",
+                "process": bot.name, "provider_start": "old" if worker and bad == "reused" else "live"}
+
+    def provider(bot, account, live):
+        if bad == "changed" and bot.name == "worker":
+            worker.unlink()
+            worker.touch()
+        return {"sessionId": "other" if bad == "foreign" and bot.name == "worker" else bot.name}
+
+    monkeypatch.setattr(canary, "Adapter", lambda _: Reader())
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, rows, {}))
+    monkeypatch.setattr(native_session, "read", read)
+    monkeypatch.setattr(native_session, "_binding", lambda receipt, *args: receipt)
+    monkeypatch.setattr(native_session, "_provider_session", provider)
+    monkeypatch.setattr(native_session, "observe", lambda adapter, bot, *args, **kw: {
+        "process": bot.name, "process_start": "live"})
+    with socket.socket(socket.AF_UNIX) as peer, socket.socket(socket.AF_UNIX) as listener:
+        peer.bind(str(manager))
+        if bad == "symlink":
+            worker.symlink_to(manager)
+        elif bad == "shared":
+            rows[1] = ("worker", file, "target", manager)
+        else:
+            listener.bind(str(worker))
+        with pytest.raises(canary.CanaryError):
+            canary.exercise(fixture.id, "crash", server=True)
 
 
 def test_crash_requires_a_live_reader_on_the_private_fifo(fixture):
