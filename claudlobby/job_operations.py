@@ -60,8 +60,12 @@ def darwin_native_children_owned(text: str, target: str) -> bool:
     if (not tokens or len(tokens) != len(set(tokens))
             or "abandon process group" in tokens):
         return False
+    # The hosted Mac reported both extra properties on all seven private
+    # recorders. Accept that complete capture only for a user recorder.
+    # Neither flag is generally allowed on other jobs or in other combinations.
+    if lines[0] == "keepalive | runatload | inferred program | system service | tle system":
+        return re.fullmatch(r"(gui|user)/[0-9]+/[a-zA-Z0-9_.-]+-plane-daemon", target) is not None
     # KeepAlive restarts a resident; it does not abandon its native children.
-    # Only the non-abandoning GUI flag vocabulary captured live is accepted.
     return bool(set(tokens) <= {"keepalive", "runatload", "inferred program"}
                 and "inferred program" in tokens)
 

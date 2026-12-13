@@ -779,8 +779,10 @@ families, ambiguous ownership and unsupported native policy also refuse.
 
 Darwin also checks the loaded top-level native properties, rather than
 inferring child ownership from the installed plist. Only the captured
-non-abandoning GUI flag vocabulary is supported; missing, malformed, duplicate
-or unknown policy refuses. The true-policy token was captured from an
+non-abandoning flag vocabulary is supported. A user recorder may also
+report the exact hosted Mac combination `keepalive | runatload | inferred
+program | system service | tle system`. Neither extra flag is accepted
+alone. Missing, malformed, duplicate or unknown policy refuses. The true-policy token was captured from an
 OS-delivered system-domain job and the false policy from GUI jobs; this source
 check is not a native Mac teardown acceptance claim.
 

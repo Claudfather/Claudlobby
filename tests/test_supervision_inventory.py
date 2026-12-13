@@ -1337,6 +1337,34 @@ def test_job_stop_effective_launchd_child_policy_uses_captured_properties_only(t
         assert darwin_native_children_owned(observed, target) is (policy.startswith("false-gui") or policy == "keepalive-gui")
 
 
+@pytest.mark.parametrize("case", [
+    "captured", "other-job", "system-domain", "missing-service", "missing-tle",
+    "extra", "duplicate", "abandon", "no-keepalive",
+])
+def test_hosted_recorder_requires_the_exact_native_policy(tmp_path, case):
+    from claudlobby.job_operations import darwin_native_children_owned
+
+    capture = json.loads((FIXTURES / "launchctl-job-child-policy-native.json").read_text())
+    flags = capture["recorder_hosted"]
+    if case == "missing-service":
+        flags = flags.replace(" | system service", "")
+    elif case == "missing-tle":
+        flags = flags.removesuffix(" | tle system")
+    elif case == "no-keepalive":
+        flags = flags.removeprefix("keepalive | ")
+    elif case in {"extra", "duplicate", "abandon"}:
+        flags += " | " + {"extra": "unknown", "duplicate": "tle system", "abandon": "abandon process group"}[case]
+    label = "other" if case == "other-job" else "fixture-plane-daemon"
+    target = ("system" if case == "system-domain" else "gui/501") + "/" + label
+    source = {"Label": label, "ProgramArguments": ["/bin/true"], "KeepAlive": True,
+              "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
+    frame = observed_print(target, source, tmp_path / (label + ".plist"), active=True)
+    if case == "system-domain":
+        frame = frame.replace("\tdomain = gui/501 [", "\tdomain = system [")
+    frame = frame.replace("\tproperties = <redacted>", "\tproperties = " + flags)
+    assert darwin_native_children_owned(frame, target) is (case == "captured")
+
+
 @pytest.mark.parametrize("policy", ["oneshot", "keepalive", "abandon", "keepalive-abandon"])
 def test_darwin_job_child_policy_imports_exact_source_in_isolated_child(tmp_path, policy):
     """A managed dependency-only interpreter has no editable core .pth file."""
