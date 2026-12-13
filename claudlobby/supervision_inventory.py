@@ -33,7 +33,6 @@ import sys
 import time
 from xml.parsers.expat import ExpatError
 
-from .command_result import CommandFailure
 from .resources import PackageResources, get_resources
 
 
@@ -162,6 +161,9 @@ def read_settled(read, *, settle_s: float = SETTLE_S):
     refusal, and any error that is not a refusal, is final at once, and nothing is skipped or
     trusted from an earlier read.
     """
+    # Here, not at the top: the retained update job loads this module with its own few modules only.
+    from .command_result import CommandFailure
+
     deadline = _clock() + settle_s
     wait = _SETTLE_FIRST_S
     while True:
