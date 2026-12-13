@@ -1,15 +1,18 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Barrier
 import time
 from uuid import uuid4
 
 import pytest
 
 from claudlobby.canary_agent import FAULT_EXIT_SECONDS
+from harness.cost_baseline import prime_recipient
 from tests.conftest import ScratchPlaneEnv, constructed_env
 
 pytestmark = pytest.mark.harness
@@ -65,6 +68,10 @@ def fleet(test_cli):
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
 
+        def prime_manager():
+            prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
+
+        call.prime_manager = prime_manager
         call.exercise = exercise
         yield call
     finally:
@@ -243,3 +250,30 @@ def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
     assert roster(fleet)["worker"]["session"] == "ready"
     assert len(fleet("event", "list", "--bot", "worker", "--type", "keepalive_restart")["items"]) == 3
     assert_watchdog_samples(fleet, 3, 3)
+
+
+def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
+    """Two overlapping public sends of the numbered payloads from #2036."""
+    fleet.prime_manager()
+    ready = Barrier(2, timeout=30)
+
+    def send(letter):
+        text = "".join(f"{letter}{i:04d} " for i in range(1, 301))
+        request = str(uuid4())
+        ready.wait()
+        started = time.monotonic()
+        sent = fleet("message", "send", "--to", "manager", "--text", text, "--request-id", request)
+        finished = time.monotonic()
+        assert sent["recording"] == "committed" and sent["delivery"] == "received"
+        receipt = fleet("message", "receipt", sent["message_id"])
+        assert receipt["message_id"] == sent["message_id"]
+        assert receipt["receipt_observation"] == "received"
+        assert receipt["integrity_verdict"] == "delivered"
+        return started, finished, sent["message_id"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(send, ("A", "B"))
+    a_start, a_end, a_id = first
+    b_start, b_end, b_id = second
+    assert max(a_start, b_start) < min(a_end, b_end)
+    assert a_id != b_id
