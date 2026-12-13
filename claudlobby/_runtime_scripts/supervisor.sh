@@ -427,16 +427,21 @@ svc_bot_enroll_exact() {
     esac
 }
 
+_svc_bot_definition_matches() {
+    local source="$1" installed="$2"
+    [ "${source##*/}" = "${installed##*/}" ] || return 3
+    [ -d "${installed%/*}" ] && [ ! -L "${installed%/*}" ] || return 3
+    [ -f "$source" ] && [ ! -L "$source" ] || return 3
+    [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
+}
+
 svc_bot_disenroll_exact() {
     local source="$1" installed="$2" target="$3" bot_dir="$4" socket="$5" tmpdir="$6" state link
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     case "$bot_dir" in /*) ;; *) return 3 ;; esac
     case "$tmpdir" in /*) ;; *) return 3 ;; esac
-    [ "${source##*/}" = "${installed##*/}" ] || return 3
-    [ -d "${installed%/*}" ] && [ ! -L "${installed%/*}" ] || return 3
-    [ -f "$source" ] && [ ! -L "$source" ] || return 3
-    [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
+    _svc_bot_definition_matches "$source" "$installed" || return 3
     case "$socket" in ''|*[!a-zA-Z0-9_.-]*) return 3 ;; esac
     case "$_OS" in
         Linux) [ "$target" = "${source##*/}" ] && [ "${target##*.}" = service ] || return 3 ;;
@@ -472,7 +477,8 @@ svc_bot_disenroll_exact() {
         Darwin:'unchanged loaded '*)
             printf 'effect-attempted\n'
             _svc_bootout_and_wait "$installed" "$target" || return $?
-            [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
+            # The installation may have changed while waiting for unload.
+            _svc_bot_definition_matches "$source" "$installed" || return 3
             rm -f "$installed" || return $?
             ;;
         Darwin:'unchanged unloaded inactive')
