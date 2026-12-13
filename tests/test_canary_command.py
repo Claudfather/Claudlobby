@@ -455,7 +455,7 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
 
 
 @pytest.mark.parametrize("case", [
-    "settled", "several", "unresolved", "ownership", "effect", "changed", "linux", "partial", "empty",
+    "settled", "several", "unresolved", "ownership", "effect", "changed", "linux", "partial", "untyped",
 ])
 def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case):
     manager = "Linux" if case == "linux" else "Darwin"
@@ -476,13 +476,14 @@ def test_recorder_rechecks_only_pre_effect_inventory(private, monkeypatch, case)
         assert args[-5:] == ["host", "supervision", "stop", "--host-job", "plane-daemon"]
         calls.append(args)
         cause = "incomplete enrollment inventory: transient.plist: loaded ownership remained unobservable"
-        if case in {"several", "unresolved", "ownership", "empty"}:
-            cause += "; another.plist: loaded ownership remained unobservable"
-        if case == "ownership":
-            cause += "; other.plist: foreign definition"
-        if case == "empty":
-            cause += "; "
-        data = {"members": [{"outcome": "unknown"}]} if case == "effect" else {"cause": cause}
+        if case in {"several", "unresolved", "ownership"}:
+            from claudlobby.commands.bot_runtime import failure_cause
+            cause = failure_cause(ValueError(cause + "; another.plist: loaded ownership remained unobservable" * 12))
+        data = {"cause": cause}
+        if case not in {"ownership", "untyped"}:
+            data["loaded_ownership_unobservable"] = True
+        if case == "effect":
+            data["members"] = [{"outcome": "unknown"}]
         if case == "changed":
             file.write_text("changed")
         ok = case in {"settled", "several"} and len(calls) == 2

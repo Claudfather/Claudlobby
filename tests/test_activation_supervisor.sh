@@ -6,7 +6,7 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TEST_DIR/../claudlobby/_runtime_scripts/supervisor.sh"
 T="$(mktemp -d "${TMPDIR:?}/activation-supervisor.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 TRACE="$T/trace"; : > "$TRACE"
-DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0
+DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0; REPLACE_ON_BOOTOUT=0
 file="$T/worker.service"; target=worker.service; : > "$file"
 CALLER_RC=0; QUERY_FAIL=0; FAIL_ACTION=""; SHADOW=0; TEST_MANAGER=Aqua; JOB_PID=600
 enabled=enabled; load=loaded; active=active; group=/user.slice/worker.service
@@ -73,6 +73,9 @@ launchctl() {
             if [ "$1" = bootout ]; then
                 launched=0
                 QUERY_FAIL="$QUERY_FAIL_ON_BOOTOUT"
+                if [ "$REPLACE_ON_BOOTOUT" = 1 ]; then
+                    printf 'changed' > "$installed_unit"
+                fi
                 if [ "$DELAY_ON_BOOTOUT" -gt 0 ]; then
                     printf '%s' "$DELAY_ON_BOOTOUT" > "$DELAY_UNLOAD"
                 fi
@@ -324,8 +327,30 @@ JOB_PID=-; CALLER_RC=3
 : > "$TRACE"
 expect 3 svc_activation_assert_external "$installed_unit" "$target"
 unchanged
+# Acknowledgement alone cannot authorize removing the definition. Retain
+# it if the target remains loaded or the next observation fails.
+for mode in persistent unreadable; do
+    launched=1; : > "$TRACE"
+    case "$mode" in
+        persistent) DELAY_ON_BOOTOUT=99 ;;
+        unreadable) QUERY_FAIL_ON_BOOTOUT=1 ;;
+    esac
+    expect 3 svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T"
+    [ "$(cat "$TRACE")" = "bootout $target" ]
+    cmp "$source_unit" "$installed_unit"
+    rm -f "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0; QUERY_FAIL=0
+done
+launched=1; : > "$TRACE"; REPLACE_ON_BOOTOUT=1
+expect 3 svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T"
+[ "$(cat "$TRACE")" = "bootout $target" ]
+[ "$(cat "$installed_unit")" = changed ]
+REPLACE_ON_BOOTOUT=0
+cp "$source_unit" "$installed_unit"
+launched=1; : > "$TRACE"; DELAY_ON_BOOTOUT=2
 stop_output=$(svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T")
 [ "$stop_output" = effect-attempted ]
+[ "$(cat "$DELAY_UNLOAD")" = 0 ]
+rm "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0
 [ ! -e "$installed_unit" ]
 [ "$(cat "$TRACE")" = "bootout $target" ]
 JOB_PID=600; CALLER_RC=0

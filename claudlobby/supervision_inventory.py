@@ -91,6 +91,14 @@ class InventoryError(ValueError):
     """Coverage or binding could not be proved; activation must not continue."""
 
 
+class UnobservableLoadedJobs(InventoryError):
+    """Every issue was a loaded Darwin job whose ownership could not be observed."""
+
+
+class _UnobservableJob(str):
+    """One such issue, distinct from arbitrary text in a native refusal."""
+
+
 class SessionExiting(InventoryError):
     """The inventory refused only because stopped bots' sessions are still exiting (#2981).
 
@@ -409,6 +417,8 @@ class EnrollmentInventory:
     def require_complete(self):
         if self.issues or (not self.units and not self.bootstrap_empty):
             message = "incomplete enrollment inventory: " + "; ".join(self.issues)
+            if self.issues and all(isinstance(issue, _UnobservableJob) for issue in self.issues):
+                raise UnobservableLoadedJobs(message)
             if self.issues and all(isinstance(issue, _ExitingIssue) for issue in self.issues):
                 # Only stopped sessions still exiting: the same read passes once they have gone (#2981).
                 raise SessionExiting(message, {issue.unit: issue.processes for issue in self.issues})
@@ -1467,7 +1477,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 next_loaded = {name: state for name, state in next_loaded.items() if name in only_names}
             for name in sorted(missing_foreign):
                 if name in next_loaded:
-                    issues.append(f"{name}: loaded ownership remained unobservable")
+                    issues.append(_UnobservableJob(f"{name}: loaded ownership remained unobservable"))
             for name in expected:
                 if (name in next_loaded) != (name in loaded) or (name in loaded and next_loaded[name] != loaded[name]):
                     issues.append(f"{name}: declared launchd activity changed during inventory")
