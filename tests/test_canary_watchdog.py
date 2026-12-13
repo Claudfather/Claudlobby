@@ -4,10 +4,12 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import canary
+from claudlobby.plane import daemon
 from tests.conftest import constructed_env
 
 
@@ -201,14 +203,21 @@ def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch
     native = canary.Native("Linux", "", fixture.base, (fixture.base,))
     files = list(native.files(fixture))
     directory = Path.home() / ".config/systemd/user"
-    canary._register_linux_bots(files)
-    canary._register_linux_bots(files)
-    assert {entry.readlink() for entry in directory.iterdir()} == {path for bot, path, _, _ in files if bot}
+    # The first pulse can precede any watchdog sweep. Simulate successful
+    # native starts and require the private links before _start returns.
+    monkeypatch.setattr(daemon, "probe_daemon_info", lambda _: {
+        "cli": str(fixture.install.cli), "root": str(fixture.install.data_root)})
+    monkeypatch.setattr(canary.Canary, "command", lambda *_: {"state": "running"})
+    canary._start(fixture, SimpleNamespace(read=lambda *_: None), native)
+    expected = {path for bot, path, _, _ in files if bot}
+    assert {entry.readlink() for entry in directory.iterdir()} == expected
+    canary._register_linux_bots(native.manager, files)
+    assert {entry.readlink() for entry in directory.iterdir()} == expected
     wrong = directory / files[0][1].name
     wrong.unlink()
     wrong.write_text("unowned")
     with pytest.raises(canary.CanaryError, match="unexpected bot registration"):
-        canary._register_linux_bots(files)
+        canary._register_linux_bots(native.manager, files)
     assert wrong.read_text() == "unowned"
 
 

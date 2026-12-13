@@ -53,8 +53,8 @@ active and reconciliation can return `indeterminate`. Require the tick's
 The existing watchdog requests the
 restart from the native supervisor. Check the worker's `keepalive_restart`
 event and the manager's `fleet uptime` samples. The fixture never enrolls a
-recurring job. On Linux the private HOME contains registration links to
-the two exact runtime units for the shipped watchdog. Teardown removes the
+recurring job. On Linux, startup links the two runtime units into the
+private HOME so the first pulse and the watchdog both see registration. Teardown removes the
 links along with the fixture. Leave one minute between sweeps when checking the normal cadence.
 
 To check server isolation, run `claudlobby --json canary servers ID` before

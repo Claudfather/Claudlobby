@@ -96,13 +96,14 @@ def test_pane_stuck_fires_on_static_worker(fleet):
         return fleet("event", "list", "--type", "pane_stuck", "--bot", bot)["items"]
 
     assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert not fleet("event", "list", "--type", "unit_missing")["items"]
     assert not events("worker") and not events("manager")
     time.sleep(1.1)  # fixture's configured unchanged interval
     assert fleet("fleet", "pulse")["tick"] == "completed"
     worker = events("worker")
     manager = events("manager")
     for bot, rows in (("worker", worker), ("manager", manager)):
-        assert len(rows) == 1
+        assert len(rows) == 1, (bot, rows)
         row = rows[0]
         assert row["fleet"] == "canary" and row["bot"] == bot and row["source"] == "pulse"
         assert row["type"] == "pane_stuck" and row["data"]["elapsed_seconds"] >= 1
