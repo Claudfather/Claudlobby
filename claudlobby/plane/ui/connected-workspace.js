@@ -1015,7 +1015,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       primary.dataset.operation = primaryOperation; primary.textContent = primaryTitle;
       primary.classList.toggle('connection-primary-quiet', focused && !neutral); // Go to setup leads instead
       primary.setAttribute('aria-label', primaryTitle + ' ' + new URL(reference.endpoint_origin).hostname);
-      const disabled = operation => row.hidden || pending.has(index)
+      // A ride still trying is the one connect in flight; its button waits until the ride ends and the view asks for a press.
+      const disabled = operation => row.hidden || pending.has(index) || riding
         || ['checking','renewing','logout'].includes(status.state)
         || approval.busy
         || ['connect','enroll'].includes(operation) && ['ready','setup_only'].includes(status.state)

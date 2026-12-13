@@ -6864,6 +6864,7 @@ test('team start ride-through: the computer restarting its services during a tea
   assert.equal(visibleLeaves(teamStep(l))[0],STARTING,'and keep saying the team is starting');
   assert.equal(l.shownText().includes(UNCONFIRMED),false,'no Check connection to press');
   assert.match(l.cards()[0].children[0].textContent,/ · Reconnecting…$/,'its card says it is reconnecting');
+  assert.equal(l.cards()[0].children[1].children[0].disabled,true,'and its button waits while the ride tries');
   assert.equal(l.attention.length,asked,'and asks for no attention meanwhile');
   l.h.timer(RIDE_CHECKS[0]);await flush();
   assert.equal(r.statuses(),before+2,'one quiet status check');
@@ -7029,6 +7030,11 @@ test('first connect ride: the workspace page opened while its computer restarts 
     const asked=l.attention.length;
     await focusPage(l);
     assert.equal(challenges(l),1,kind+': a focus sends no second Connect beside the ride');
+    const rideConnect=buttonOf(l.panel(),'Connect');
+    assert.equal(rideConnect.getAttribute('aria-disabled'),'true',kind+': Connect waits while the ride tries');
+    rideConnect.click();await flush();
+    assert.equal(challenges(l),1,kind+': a press mid-ride sends no second Connect');
+    assert.equal(l.cards()[0].children[1].children[0].disabled,true,kind+': nor does the card\'s own Connect');
     l.h.timer(RIDE_CHECKS[0]);await flush();await timeOut(l,kind);
     assert.equal(challenges(l),2,kind+': one quiet try');
     assert.ok(shown(l,CONNECTING),kind+': still restarting: still connecting');
@@ -7051,6 +7057,7 @@ test('first connect ride: a computer that never answers ends honestly, with Conn
   assert.ok(shown(l,NOT_REACHED),l.shownText().join(' | '));
   assert.equal(shown(l,CONNECTING),false);
   assert.doesNotMatch(cardLine(l),/Connecting…/);
+  assert.equal(l.cards()[0].children[1].children[0].disabled,false,'the ride gave up: the card asks for a press');
   const connect=buttonOf(l.panel(),'Connect');
   assert.equal(connect.getAttribute('aria-disabled'),'false');
   await l.workspace.checkAccount();l.h.timer(30000);await flush();
