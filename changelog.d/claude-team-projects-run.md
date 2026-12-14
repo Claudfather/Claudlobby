@@ -1,4 +1,4 @@
-### Added — add, start or remove a team's project from the workspace, one confirmation each
+### Added — add, start or remove a team's project from the workspace, one confirmation each (#3434)
 
 A project team on this computer can now gain or lose a project from the workspace, on the computer's own run, one change per run. Add takes a repository already in `~/claudfather-projects/`; New starts an empty one there; Remove takes a project off the team and leaves its repository in place. Each shows one card that the computer builds from its own records: the team, the project, where it lives, the team's projects after the change, and every bot the change restarts. The yes goes through the same reviewed update a team's mission edit uses, and the update's record says how it went (`setup-projects` and `team.projects_change` in `setup-state` read it).
 
