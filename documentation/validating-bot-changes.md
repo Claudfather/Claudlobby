@@ -39,8 +39,11 @@ splits the lock and counts individual submissions.
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
 The result names the private CLI, data root, HOME, TMPDIR, fleet and ID.
-Run the returned CLI with that HOME and TMPDIR and `--json --root ROOT --fleet
-canary fleet reconcile` in a clean environment. Both sessions should be
+Start **every** private CLI command, including reload and pulse, from an
+empty environment. Supply only a trusted PATH, a UTF-8 locale, the returned
+HOME and TMPDIR, and on Linux the user manager's XDG_RUNTIME_DIR. Inherited
+escalation settings can route alerts outside the fixture.
+Run `--json --root ROOT --fleet canary fleet reconcile`. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
 
@@ -78,10 +81,7 @@ It refuses other fixture options.
 This adds a second roster called `legacy` inside the disposable installation.
 Only `canary` owns the sessions. The second roster observes those same private
 sockets with no manager service name and a different, absent worker service.
-For both pulses, launch the fixture CLI from an empty environment with
-only a trusted PATH, a UTF-8 locale, the returned HOME and TMPDIR, and on
-Linux the user manager's XDG_RUNTIME_DIR. Inherited escalation settings
-can route an alert outside the fixture. Run
+For both pulses, use the clean environment above. Run
 `--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
 and `worker up unit-missing`. After `canary crash ID`, expect the worker
 session to change to `DOWN` while the manager stays up. The extra roster

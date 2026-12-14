@@ -200,7 +200,7 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert push.startswith(f"[FLEET-PULSE] worker {expected}")
     if worker_state == "HELD":
         assert alert["data"]["turn"] == "none"
-        assert "Enter" in push and "do not restart" in push
+        assert "operator presses Enter in its pane" in push and "do not restart" in push
     assert fleet.exercise("servers")["servers"] == before
 
 

@@ -37,8 +37,10 @@ def test_offline_receipts_retain_only_fixed_phrases():
 
     assert _receipt("private draft") == "other"
     assert _receipt("/reload-skills extra") == "other"
-    assert _receipt("[FLEET-PULSE] worker input_held — omit this, press Enter, do not restart") == (
-        "[FLEET-PULSE] worker input_held Enter do not restart")
+    alert = "[FLEET-PULSE] worker input_held"
+    assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
+    assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
+        alert + " operator presses Enter in its pane do not restart")
 
 
 @pytest.mark.parametrize("identifier", ["", ".", "../anything", "a" * 19, "0" * 21, "X" * 20])

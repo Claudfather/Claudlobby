@@ -98,7 +98,9 @@ def _receipt(prompt):
         return prompt
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
-        return " ".join([alert.group(), *re.findall(r"\b(?:Enter|do not restart)\b", prompt)])
+        # The menu warning also mentions Enter. Preserve the actual remedy.
+        remedies = ("operator presses Enter in its pane", "do not restart")
+        return " ".join([alert.group(), *(text for text in remedies if text in prompt)])
     return "other"
 
 
