@@ -47,6 +47,7 @@ function dom({rail=true}={}) {
     get disabled(){return this._disabled;}
     adopt(node){node.parentNode?.children&&(node.parentNode.children=node.parentNode.children.filter(c=>c!==node));node.parentNode=this;return node;}
     append(...nodes){for(const node of nodes)this.children.push(this.adopt(node));}
+    insertBefore(node,ref){if(node===ref)return;this.adopt(node);const at=ref?this.children.indexOf(ref):-1;if(at<0)this.children.push(node);else this.children.splice(at,0,node);}
     prepend(...nodes){this.children.unshift(...nodes.map(node=>this.adopt(node)));}
     remove(){if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;this.isConnected=false;}
     replaceChildren(...nodes){for(const c of this.children){c.isConnected=false;c.parentNode=null;}this.children=[];this.append(...nodes);this.textContent='';}
@@ -7193,9 +7194,9 @@ test('first connect ride: dispose or Disconnect mid-ride leaves no timer and sen
 const PERM=n=>'perm_'+n.toString(16).padStart(32,'0');
 const reqRow=(n,changes={})=>({permission_id:PERM(n),fleet:'team-one',kind:'merge',asked_by:'lead',task_title:'Ship checkout',asked_at:'2026-12-13T10:00:00Z',answerable:true,project:'shop',...changes});
 const waitingAnswer=(count,changes={})=>partsAnswer({provider:{state:'linked',link:'available'},teams:1,team:{state:'none',requests_waiting:count},...changes});
-const requestsPage=async(t,count,rows=[reqRow(1)],{more=false,mode='workspace'}={})=>{
+const requestsPage=async(t,count,rows=[reqRow(1)],{more=false,mode='workspace',...rest}={})=>{
   const holder={rows,more};
-  const w=await claudePage(t,waitingAnswer(count),{mode,teams:1,before:h=>h.overrides.set(setupURL+'requests',init=>{assert.equal(init.body,'{}');return reply(200,{version:1,requests:holder.rows,more:holder.more});})});
+  const w=await claudePage(t,waitingAnswer(count),{mode,teams:1,...rest,before:h=>h.overrides.set(setupURL+'requests',init=>{assert.equal(init.body,'{}');return reply(200,{version:1,requests:holder.rows,more:holder.more});})});
   await flush();
   return {...w,holder};
 };
@@ -7322,7 +7323,7 @@ test('the connected Permissions panel offers no decision control and points at t
   const css=await read('permission-panel.js');
   assert.match(css,/Answer requests from the banner at the top of your workspace\./);
 });
-test('the request list lays out at 340px: full-width buttons that wrap, no fixed widths, and orange fills carry black text',async()=>{
+test('the request list lays out at 340px: wrapping buttons with 44px targets, no pixel widths, and the same primary look as Start team',async()=>{
   const css=(await read('workspace.css')).replace(/\/\*[\s\S]*?\*\//g,'').replace(/\s+/g,' ');
   const rules=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([,sel])=>/part-request/.test(sel));
   assert.ok(rules.length>=8);
@@ -7331,4 +7332,36 @@ test('the request list lays out at 340px: full-width buttons that wrap, no fixed
   assert.ok(rules.some(([,,body])=>/overflow-wrap:anywhere/.test(body)),'long words wrap');
   assert.ok(rules.some(([sel,,body])=>/setup-actions \.pill/.test(sel)&&/flex:1 1 120px/.test(body)),'two buttons fit one line at 340px or wrap');
   assert.ok(rules.some(([sel,,body])=>/pill\.setup-primary/.test(sel)&&/background:var\(--accent\)/.test(body)&&/color:var\(--panel\)/.test(body)),'the same primary look as Start team');
+});
+
+test('an open list keeps its order across reads: a new request goes at the end and an answered one goes in place',async t=>{
+  const {l,holder}=await requestsPage(t,3,[reqRow(1),reqRow(2,{kind:'deploy'}),reqRow(3,{kind:'spend'})]);
+  await openBanner(l);
+  const order=()=>descendants(askList(l)).filter(n=>n.className==='part-request-words').map(n=>n.textContent);
+  const first=order();
+  holder.rows=[reqRow(3,{kind:'spend'}),reqRow(2,{kind:'deploy'}),reqRow(1)];await focusPage(l);
+  assert.deepEqual(order(),first,'the server\'s order does not reorder what is shown');
+  holder.rows=[reqRow(4,{kind:'delete',asked_by:'janitor'}),reqRow(3,{kind:'spend'}),reqRow(1)];await focusPage(l);
+  assert.deepEqual(order(),['lead asks to add work to shop','lead asks to spend money','janitor asks to delete data']);
+});
+test('a press right after the rows change is ignored, and works once the moment has passed',async t=>{
+  let at=1800000000;
+  const {l,holder}=await requestsPage(t,2,[reqRow(1),reqRow(2,{kind:'deploy'})],{dependencies:{now:()=>at}});
+  await openBanner(l);
+  const notYet=()=>askButtons(l).filter(n=>n.textContent==='Not yet');
+  holder.rows=[reqRow(2,{kind:'deploy'})];await focusPage(l);
+  const button=notYet()[0];
+  button.click();await flush();
+  assert.equal(runRequests(l).length,0,'ignored while the rows just changed');
+  at+=0.401;button.click();await flush();
+  assert.deepEqual(runRequests(l).map(([m])=>[m.permission_id,m.decision]),[[PERM(2),'decline']]);
+});
+test('keyboard focus stays on the same button when the list is read again',async t=>{
+  const {l,holder}=await requestsPage(t,2,[reqRow(1),reqRow(2,{kind:'deploy'})]);
+  await openBanner(l);
+  const target=askButtons(l)[3];target.focus();
+  assert.equal(l.h.ui.document.activeElement,target);
+  holder.rows=[reqRow(1),reqRow(2,{kind:'deploy'}),reqRow(5,{kind:'spend'})];await focusPage(l);
+  assert.equal(askButtons(l).includes(target),true,'the same node');
+  assert.equal(l.h.ui.document.activeElement,target);
 });

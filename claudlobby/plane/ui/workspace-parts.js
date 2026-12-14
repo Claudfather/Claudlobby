@@ -113,6 +113,8 @@ export const REQUEST_TEXT = Object.freeze({
   none:'No requests are waiting for you.',
   merge:(name, project) => `${name} asks to add work to ${project || 'your project'}`,
   other:{deploy:'deploy', spend:'spend money', delete:'delete data'}});
+// Presses are ignored this long after the rows of an open list change.
+export const PRESS_LOCK_MS = 400;
 const REQUEST_KINDS = Object.freeze(['merge','deploy','spend','delete']);
 const PERMISSION_ID = /^perm_[0-9a-f]{32}$/;
 const ROW_KEYS = ['answerable','asked_at','asked_by','fleet','kind','permission_id','project','task_title'];
@@ -169,7 +171,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let held = false; // a read for a ready connection was kept back by hold()
   // The request banner's list: open, the rows read (null: none read or unreadable), whether a read is under way, the
   // press the page has not answered (one at a time), and the Stop waiting timer for it.
-  let listOpen = false, list = null, listFailed = false, listReading = false, answering = null, answerStop = false, answerTimer = null, listToken = 0;
+  let listOpen = false, list = null, listFailed = false, listReading = false, answering = null, answerStop = false, answerTimer = null, listToken = 0, lockUntil = 0;
+  const rowNodes = new Map(); // permission_id -> {signature, item, buttons}: a row keeps its node (and focus) across reads
+  let stopNode = null;
   let followTimer = null; // the next read of a team start under way
   let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
@@ -359,13 +363,23 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     let value = null;
     try { value = requestList(await client.setupRequests()); } catch { value = null; }
     if (disposed || token !== listToken || client.snapshot().epoch !== epoch) return;
-    listReading = false; listFailed = !value; if (value) list = value;
+    listReading = false; listFailed = !value;
+    if (value) {
+      // A stable order while the list is open: rows already shown keep their place (with their fresh words), new ones go
+      // at the end, answered ones go. When the rows change, presses are ignored for a moment, so a tap meant for one
+      // request can never land on another.
+      const prev = list?.rows ?? [], fresh = new Map(value.rows.map(r => [r.permission_id, r]));
+      const rows = [...prev.filter(r => fresh.has(r.permission_id)).map(r => fresh.get(r.permission_id)),
+        ...value.rows.filter(r => !prev.some(p => p.permission_id === r.permission_id))];
+      if (list && (rows.length !== prev.length || rows.some((r, i) => r.permission_id !== prev[i].permission_id))) lockUntil = now() * 1000 + PRESS_LOCK_MS;
+      list = Object.freeze({rows, more:value.more});
+    }
     onChange();
   }
   function toggleList() {
     if (!workspacePage || !current?.waiting) return;
     listOpen = !listOpen;
-    if (listOpen) { list = null; listFailed = false; void loadList(); } else { ++listToken; listReading = false; }
+    if (listOpen) { list = null; listFailed = false; rowNodes.clear(); void loadList(); } else { ++listToken; listReading = false; }
     onChange();
   }
   function endAnswering() {
@@ -543,25 +557,39 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (listFailed) nodes.push(make('p','part-requests-line', REQUEST_TEXT.failed));
     else if (!list) nodes.push(make('p','part-requests-line', REQUEST_TEXT.loading));
     else if (!list.rows.length) nodes.push(make('p','part-requests-line', REQUEST_TEXT.none));
+    const locked = () => now() * 1000 < lockUntil, seen = new Set();
     for (const row of list?.rows ?? []) {
-      const item = make('div','part-request'), words = make('p','part-request-words', requestWords(row));
-      item.dataset.kind = row.kind; item.append(words);
-      if (row.task_title) item.append(make('p','part-request-task', row.task_title));
-      const actions = make('div','setup-actions');
-      const choose = (label, className, decision) => { const b = make('button', 'pill ' + className, label); b.type = 'button';
-        b.disabled = !!answering || !ready(); b.addEventListener('click', () => { if (!b.disabled) pressAnswer(row, decision); }); return b; };
-      if (row.answerable) actions.append(choose(REQUEST_TEXT.review, 'setup-primary', 'approve'));
-      actions.append(choose(REQUEST_TEXT.notYet, 'ghost', 'decline'));
-      item.append(actions);
-      nodes.push(item);
+      seen.add(row.permission_id);
+      const signature = [row.kind, row.answerable, row.asked_by, row.project, row.task_title].join('|');
+      let entry = rowNodes.get(row.permission_id);
+      if (entry?.signature !== signature) {
+        const item = make('div','part-request'), buttons = [];
+        item.dataset.kind = row.kind; item.append(make('p','part-request-words', requestWords(row)));
+        if (row.task_title) item.append(make('p','part-request-task', row.task_title));
+        const actions = make('div','setup-actions');
+        const choose = (label, className, decision) => { const b = make('button', 'pill ' + className, label); b.type = 'button';
+          b.addEventListener('click', () => { if (!b.disabled && !locked()) pressAnswer(row, decision); }); buttons.push(b); return b; };
+        if (row.answerable) actions.append(choose(REQUEST_TEXT.review, 'setup-primary', 'approve'));
+        actions.append(choose(REQUEST_TEXT.notYet, 'ghost', 'decline'));
+        item.append(actions);
+        entry = {signature, item, buttons}; rowNodes.set(row.permission_id, entry);
+      }
+      for (const b of entry.buttons) b.disabled = !!answering || !ready();
+      nodes.push(entry.item);
     }
+    for (const id of [...rowNodes.keys()]) if (!seen.has(id)) rowNodes.delete(id);
     if (list?.more) nodes.push(make('p','part-requests-line', REQUEST_TEXT.more));
     if (answering) {
       const wait = make('p','part-requests-line', TEAM_START_TEXT.waiting); wait.setAttribute('role','status'); nodes.push(wait);
-      if (answerStop) { const stop = make('button','pill ghost', CLAUDE_TEXT.stop); stop.type = 'button';
-        stop.addEventListener('click', () => { endAnswering(); onChange(); }); nodes.push(stop); }
-    }
-    asksList.replaceChildren(...nodes);
+      if (answerStop) {
+        if (!stopNode) { stopNode = make('button','pill ghost', CLAUDE_TEXT.stop); stopNode.type = 'button';
+          stopNode.addEventListener('click', () => { endAnswering(); onChange(); }); }
+        nodes.push(stopNode);
+      }
+    } else stopNode = null;
+    // Patch in place: a node already in its place is not touched, so keyboard focus stays where it is.
+    nodes.forEach((node, i) => { if (asksList.children[i] !== node) asksList.insertBefore(node, asksList.children[i] ?? null); });
+    for (const extra of [...asksList.children].slice(nodes.length)) extra.remove();
   }
   // What the Claude part shows for this read (the table in the plan's section on the Claude part): a line, at most one
   // button, or the lifted sign-in step.
