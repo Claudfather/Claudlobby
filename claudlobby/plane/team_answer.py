@@ -19,11 +19,10 @@ from contextlib import closing, contextmanager
 import json
 import os
 import re
-import sqlite3
 from uuid import NAMESPACE_URL, uuid5
 
-from ..git_projects import (COMMIT_RE, ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
-from .owner_access import AccessDenied, AccessUnavailable
+from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
+from .owner_access import AccessDenied
 
 #: The reason the decision records, for every answer given here.
 REASON = "Answered from the workspace."
@@ -107,6 +106,15 @@ def _declared(ctx, requester):
     """The projects the requesting bot's team declares, by name."""
     bot = ctx.context.fleet.bots.get(_short(requester))
     return {project.name: project for project in getattr(bot, "projects", ())}
+
+
+def _merge_parts(ctx, permission):
+    """The (project, branch, commit) a merge request names, the project being one its team declares, else None."""
+    parsed = parse_merge_target(permission.scope.target)
+    if parsed is None or permission.scope != merge_scope(*parsed):
+        return None
+    project = _declared(ctx, permission.requester).get(parsed[0])
+    return None if project is None else (project, parsed[1], parsed[2])
 
 
 def _review(ctx, task, commit):
@@ -207,13 +215,12 @@ def _situation(access, package, permission_id, decision):
         raise AccessDenied("request_unreadable") from None
     project = branch = commit = None
     if permission.scope.action == "merge":
-        parsed = parse_merge_target(permission.scope.target)
-        declared = _declared(ctx, permission.requester)
-        if parsed is None or permission.scope != merge_scope(*parsed) or parsed[0] not in declared:
+        parts = _merge_parts(ctx, permission)
+        if parts is None:
             if approve:
                 raise AccessDenied("request_unreadable")
         else:
-            project, branch, commit = declared[parsed[0]], parsed[1], parsed[2]
+            project, branch, commit = parts
             if approve:
                 try:
                     tip = branch_tip(_shared(project), branch)
@@ -379,16 +386,12 @@ def _waiting_rows(access, package, limit):
                         except (TaskConflictError, TaskQueryError):
                             answerable = False
                     if answerable and permission.scope.action == "merge":
-                        parsed = parse_merge_target(permission.scope.target)
-                        answerable = (parsed is not None and permission.scope == merge_scope(*parsed)
-                                      and parsed[0] in _declared(ctx, permission.requester))
+                        answerable = _merge_parts(ctx, permission) is not None
                     rows.append((asked_at, {"permission_id": permission.permission_id, "fleet": fleet,
                         "kind": permission.scope.action, "asked_by": _short(permission.requester),
                         "task_title": task.title, "asked_at": asked_at, "answerable": answerable}))
-        except (AccessDenied, AccessUnavailable, OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
-            continue  # a team that cannot be read lists nothing
         except Exception:
-            continue
+            continue  # a team that cannot be read lists nothing
     rows.sort(key=lambda item: item[0], reverse=True)
     return rows, more
 
