@@ -77,7 +77,8 @@ After another second, `fleet pulse` should report `input_held` or
 command and alert phrases. The worker should receive no keystrokes.
 
 Run `canary clear ID --activity` to have that offline worker discard its
-simulated draft or end its simulated turn. This changes only its display.
+simulated draft or end its simulated turn. The offline provider resets its
+input buffer and display, leaving the real activity and reload markers alone.
 Run `canary tick ID` again without requesting another reload. Expect
 one reload per bot across both sweeps and an IDLE worker heartbeat.
 Only these two profiles support this operation. Disarm recurring exits

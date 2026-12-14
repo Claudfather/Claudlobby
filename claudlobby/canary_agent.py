@@ -23,6 +23,8 @@ import tty
 FAULT_EXIT_SECONDS = 15
 HOOK_SHELL = ("/bin/bash", "-c")
 RELOAD_CASES = ("held", "stalled")
+WORKER_EXIT = ("worker-exit", b"x")
+WORKER_IDLE = ("worker-idle", b"i")
 _APPEND = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
@@ -128,7 +130,7 @@ def main():
     start, domain = _start()
     # The controller has no PID or signal authority. Only the offline worker
     # listens to the fixture FIFO, and only while this session is alive.
-    inputs = [0]
+    controls = {}
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
     reload_case = activity in RELOAD_CASES
@@ -150,11 +152,9 @@ def main():
         else:
             crash_at = time.monotonic() + FAULT_EXIT_SECONDS
         flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW
-        exit_pipe = os.open(base / "worker-exit", flags)
-        inputs.append(exit_pipe)
-        if reload_case:
-            idle_pipe = os.open(base / "worker-idle", flags)
-            inputs.append(idle_pipe)
+        for name, token in ([WORKER_EXIT, WORKER_IDLE] if reload_case else [WORKER_EXIT]):
+            controls[os.open(base / name, flags)] = token
+    inputs = [0, *controls]
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
@@ -180,16 +180,20 @@ def main():
                     os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
                 crash_at = None
-        if directory.name == "worker":
+        for fd, token in controls.items():
+            if fd not in ready:
+                continue
             try:
-                if exit_pipe in ready and os.read(exit_pipe, 1) == b"x":
-                    os._exit(42)
-                if reload_case and idle_pipe in ready and os.read(idle_pipe, 1) == b"i":
-                    # Finish the simulated turn or discard its unsent draft.
-                    # The next watchdog tick must independently classify it.
-                    print("\x1b[2J\x1b[H> ", end="", flush=True)
+                if os.read(fd, 1) != token:
+                    continue
             except BlockingIOError:
-                pass
+                continue
+            if token == WORKER_EXIT[1]:
+                os._exit(42)
+            # A stalled startup may already have bytes without Enter. A
+            # fresh prompt must not prepend them to the next submission.
+            pending.clear()
+            print("\x1b[2J\x1b[H> ", end="", flush=True)
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)

@@ -195,8 +195,11 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert alert["data"][duration] >= 1
     assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     received = bot_log(fleet, "manager", "canary-input.log").splitlines()
-    commands = ["/reload-plugins", "/reload-skills"]
-    assert [line for line in received if line.startswith("/reload")] == commands
+    def check_commands(bot, lines):
+        assert [line for line in lines if line.startswith("/reload")] == [
+            "/reload-plugins", "/reload-skills"], (bot, lines)
+
+    check_commands("manager", received)
     push, = [line for line in received if line.startswith("[FLEET-PULSE]")]
     assert push.startswith(f"[FLEET-PULSE] worker {expected}")
     if worker_state == "HELD":
@@ -210,7 +213,7 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert sorted(row["bot"] for row in rows) == ["manager", "worker"]
     for bot in ("worker", "manager"):
         lines = bot_log(fleet, bot, "canary-input.log").splitlines()
-        assert [line for line in lines if line.startswith("/reload")] == commands
+        check_commands(bot, lines)
     assert [sample["state"] for sample in heartbeats(fleet, "worker")] == [worker_state, "IDLE"]
     assert not fleet("event", "list", "--type", "keepalive_restart")["items"]
     assert fleet.exercise("servers")["servers"] == before

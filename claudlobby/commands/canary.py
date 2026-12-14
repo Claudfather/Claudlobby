@@ -32,9 +32,8 @@ def dispatch(args):
                           for name, row in data["servers"].items())
             return CommandOutput(data, lines=lines)
         if args.canary_action in {"crash", "clear", "tick"}:
-            action = "idle" if getattr(args, "activity", False) else args.canary_action
-            data = canary.exercise(args.id, action, repeat=getattr(args, "repeat", False),
-                                   server=getattr(args, "server", False))
+            data = canary.exercise(args.id, args.canary_action, repeat=getattr(args, "repeat", False),
+                                   server=getattr(args, "server", False), activity=getattr(args, "activity", False))
             return CommandOutput(data, lines=(f"Canary {args.id} {data['outcome']}",))
         return CommandOutput(canary.down(args.id), lines=(f"Removed canary {args.id}",))
     except (FileNotFoundError, NotADirectoryError) as exc:

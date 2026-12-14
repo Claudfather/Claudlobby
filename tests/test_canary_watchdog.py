@@ -23,20 +23,20 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick", "servers", "idle"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
         canary.exercise(fixture.id, action)
 
 
-@pytest.mark.parametrize("action", ["crash", "idle"])
-def test_server_crash_and_idle_refuse_recurring_fault(fixture, monkeypatch, action):
+@pytest.mark.parametrize("action, options", [("crash", {"server": True}), ("clear", {"activity": True})])
+def test_server_crash_and_idle_refuse_recurring_fault(fixture, monkeypatch, action, options):
     fixture.mark("a" * 64)
     (fixture.base / "repeat-exit").touch()
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     with pytest.raises(canary.CanaryError, match="recurring fault"):
-        canary.exercise(fixture.id, action, server=action == "crash")
+        canary.exercise(fixture.id, action, **options)
     assert (fixture.base / "repeat-exit").exists()
 
 
@@ -135,21 +135,29 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         pass  # released after the single effect
 
 
-@pytest.mark.parametrize("idle", [False, True])
-def test_worker_control_requires_a_live_reader_on_the_private_fifo(fixture, idle):
-    path = fixture.base / ("worker-idle" if idle else "worker-exit")
+def test_activity_reset_refuses_a_fixture_without_the_idle_pipe(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="held or stalled"):
+        canary.exercise(fixture.id, "clear", activity=True)
+
+
+@pytest.mark.parametrize("control, name, token", [
+    (canary.WORKER_EXIT, "worker-exit", b"x"), (canary.WORKER_IDLE, "worker-idle", b"i")])
+def test_worker_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
+    path = fixture.base / name
     path.write_text("untouched")
     with pytest.raises(canary.CanaryError, match="control"):
-        canary._request_worker(fixture, idle=idle)
+        canary._request_worker(fixture, control)
     assert path.read_text() == "untouched"
     path.unlink()
     os.mkfifo(path)
     with pytest.raises(OSError):
-        canary._request_worker(fixture, idle=idle)
+        canary._request_worker(fixture, control)
     reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        canary._request_worker(fixture, idle=idle)
-        assert os.read(reader, 2) == (b"i" if idle else b"x")
+        canary._request_worker(fixture, control)
+        assert os.read(reader, 2) == token
     finally:
         os.close(reader)
 
