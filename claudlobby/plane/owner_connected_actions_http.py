@@ -14,6 +14,7 @@ from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _heade
 
 PREFIX = "/api/owner/connected/actions/"
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt", *MISSION_ACTIONS})
+_KINDS = ("message", "nudge", "feedback")
 # Every road the website's code can reach (the HTTPS ingress and the SSH carrier) carries
 # messages and reads only. Instruction edits and permission answers stay on the local Plane and
 # the command line until the workspace carries them as runs the person confirms one at a time.
@@ -62,7 +63,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
             raise AccessDenied("connected_session_denied")
         reader = await self._admit(scope)
         payload = await asyncio.wait_for(_json(receive, 32768), 5)
-        if type(payload) is dict and payload.get("kind") == "permission":
+        if type(payload) is dict and payload.get("kind", "message") not in _KINDS:
             raise AccessDenied("connected_permission_not_carried")
         # Conservative entry fence. Even queued/failed engine calls are unknown
         # unless the engine proves its own ActionNotStarted pre-adapter refusal.

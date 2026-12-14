@@ -135,6 +135,7 @@ def ssh(fixture, monkeypatch, operation, payload, token=None):
 
 def test_website_roads_refuse_every_mission_operation_even_with_a_grant(connected_actions, monkeypatch):
     from claudlobby import mission_edit
+    from claudlobby.commands.owner_api_stdio import operation_request
 
     fixture = connected_actions
     calls = []
@@ -151,10 +152,11 @@ def test_website_roads_refuse_every_mission_operation_even_with_a_grant(connecte
             if operation == "mission-status" and extra:
                 continue
             body = {**payload, **extra}
-            for response in (post(fixture, operation, body), ssh(fixture, monkeypatch, operation, body)):
-                assert response.status_code == 403 and response.json() == {"state": "denied"}, operation
+            response = post(fixture, operation, body)
+            assert response.status_code == 403 and response.json() == {"state": "denied"}, operation
+            with pytest.raises(ValueError):  # the SSH carrier does not compile it at all
+                operation_request("action-" + operation, body, "A" * 43, None)
     assert calls == []
-    fixture.app.connected_actions._stopping = False  # each carrier call ends by shutting the app down
     assert post(fixture, "context", {"room": "example"}).status_code == 200
 
 
@@ -175,6 +177,8 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
         response = post(fixture, operation, proposal)
         assert response.status_code == 403, operation
         assert response.json() == {"state": "denied", **({"effect": "not_started"} if operation == "send" else {})}
+    for kind in ("mission", "Permission", "", None, 7):
+        assert post(fixture, "context", {**task, "kind": kind}).status_code == 403
     # The SSH carrier compiles ordinary messages only; a permission payload never reaches the app.
     for operation in ("action-context", "action-send", "action-receipt"):
         with pytest.raises(ValueError):

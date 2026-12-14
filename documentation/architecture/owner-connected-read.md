@@ -346,9 +346,11 @@ With a message grant the person has approved on that computer (today the guide's
 "Allow messages from you to this team" step), the composer and the "Message"
 buttons beside bots send through the calls the carrier already admits
 (`action-context`, `action-send`, `action-receipt`). Without one the composer says
-"Messages: not authorized." and sends nothing. Nudges, task feedback and
-permission decisions cannot be sent over this connection: their preparation is
-refused locally. The form adds no request names, grants or server routes.
+"Messages: not authorized." and sends nothing. Over the SSH carrier only messages are
+carried; nudges and task feedback are not offered there. The HTTPS connection also carries
+nudges and task feedback when the person has approved them. Instruction edits and permission
+answers are refused on this connection even with a grant, and stay on the local Plane and the
+command line. The form adds no request names, grants or server routes.
 
 **One team on one computer.** A connected view marks on `main` the computers it
 lists (`data-computers`, from `connected-workspace.js`), and `app.js` marks how

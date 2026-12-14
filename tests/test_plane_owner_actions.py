@@ -73,6 +73,39 @@ def test_foreground_mission_recompose_refuses_before_updater(browser_actions, mo
     assert second.json()["receipt_scope"] == first.json()["receipt_scope"]
 
 
+def test_local_mission_legacy_grant_reads_only_the_engineer_mission(browser_actions, monkeypatch):
+    from claudlobby import mission_edit
+    from claudlobby.commands import operator_context
+    from tests.test_plane_owner_access import legacy_mission_grant
+
+    _, client, adapter, _, owner, ctx, _, _ = browser_actions
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(adapter.root))
+    monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(adapter.package.installation.directory))
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda root, **_k: None)
+    monkeypatch.setattr(mission_edit, "read_mission", lambda package, fleet, *, target: {
+        "mission": "Review samples", "target": target or "bot:engineer", "targets": ["team", "bot:engineer"]})
+    room = {"room": "example"}
+    assert post(client, "mission-read", room).status_code == 403
+    legacy_mission_grant(adapter.access, owner, ctx.fleet_uid, ctx.caller.uid, ctx.caller.alias)
+    legacy = post(client, "mission-read", room)
+    assert legacy.status_code == 200
+    assert set(legacy.json()) == {"room", "mission", "authority", "receipt_scope"}
+    assert post(client, "mission-read", {**room, "target": "team"}).status_code == 403
+    assert post(client, "mission-read", {**room, "target": "bot:sample"}).status_code == 403
+    team_request = str(uuid4())
+
+    def retained(package, fleet, request_id):
+        return {"request_id": request_id, "phase": "done", **({"target": "team"} if request_id == team_request else {})}
+
+    monkeypatch.setattr(mission_edit, "mission_status", retained)
+    assert post(client, "mission-status", {**room, "request_id": team_request}).status_code == 403
+    assert post(client, "mission-status", {**room, "request_id": str(uuid4())}).status_code == 200
+    adapter.access.allow_mission(expected_owner=owner, fleet_uid=ctx.fleet_uid, actor_uid=ctx.caller.uid,
+                                 actor_alias=ctx.caller.alias)
+    assert post(client, "mission-status", {**room, "request_id": team_request}).json()["target"] == "team"
+    assert post(client, "mission-read", {**room, "target": "team"}).json()["targets"] == ["team", "bot:engineer"]
+
+
 def test_enrolled_owner_mission_recompose_admits_core_operation(native_owner_gateway, monkeypatch):
     from claudlobby import mission_edit
     from claudlobby.plane.owner_mission import OwnerMission

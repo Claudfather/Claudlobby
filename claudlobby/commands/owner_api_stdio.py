@@ -21,7 +21,6 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from ..plane.mission_request import valid_request as valid_mission_request
 from ..stdio_json import unique_object, wire
 from .owner_stdio import StdioRefused
 
@@ -51,7 +50,7 @@ _FIELDS = {
     'read-equipment': ('alias',), 'read-search': ('q', 'fleet', 'limit'),
     'read-grid': ('fleet', 'focus'), 'read-stream': ('cursor', 'once'),
 }
-# Structured action DTOs; every other operation, mission edits included, carries plain strings.
+# Structured action DTOs; every other operation carries plain strings.
 _ACTION_DTO = frozenset({'action-context', 'action-send', 'action-receipt'})
 # The provider sign-in attempt lives in one process: its worker thread, PTY child,
 # URL and code hand-off are ProviderSignin instance state, and the retained record
@@ -82,10 +81,7 @@ def operation_request(operation, payload, token, last_event_id):
     """Compile only the existing finite operation schema into an internal route."""
     if not isinstance(operation, str) or type(payload) is not dict:
         raise ValueError('invalid owner operation')
-    if operation.startswith('action-mission-'):
-        if not valid_mission_request(operation.removeprefix('action-'), payload):
-            raise ValueError('invalid owner operation')
-    elif (operation not in _FIELDS or set(payload) - set(_FIELDS[operation])
+    if (operation not in _FIELDS or set(payload) - set(_FIELDS[operation])
             or not operation.startswith('read-') and set(payload) != set(_FIELDS[operation])
             or operation == 'read-task' and 'task_id' not in payload):
         raise ValueError('invalid owner operation')
