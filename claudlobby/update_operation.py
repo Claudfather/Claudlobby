@@ -275,7 +275,11 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError("native install directory differs from committed placement")
     candidate = snapshot_from_plan(rendered, store.installation, rendered.revision,
                                    identities=identities, supervision=placement)
-    if existing and existing.get("mission_edit"):
+    if existing and (existing.get("mission_edit") or {}).get("kind") == "projects":
+        from .projects_edit import check_candidate
+        check_candidate(current, candidate, rendered, existing["mission_edit"], package=adapter.package,
+                        candidate_source=existing.get("candidate_source"))
+    elif existing and existing.get("mission_edit"):
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, existing["mission_edit"])
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
