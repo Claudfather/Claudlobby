@@ -1389,8 +1389,8 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
             args.tailscale, args.tailscale_socket = LINUX_TAILSCALE, ""
         args.workspace_issuer, args.workspace_origin = _WORKSPACE_ORIGINS
         args.socket = paths.root / "state/owner/owner.sock"
-        from ..plane.starter_team import first_team_source
-        source = first_team_source()
+        from ..plane.starter_team import guide_team_source
+        source = guide_team_source()
         args.template, args.target_fleet, args.repository = source["template"], source["fleet"], None
         args.project_directory, args.account_directory = str(profile.project), str(profile.account)
         args.install_directory, args.provider_signin, args.managed_owner = profile.units, profile.provider, ssh is None
@@ -1643,10 +1643,11 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
     ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
     then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
-    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``); then the
+    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``: no free project
+    name); then the
     ``start_team`` card, which is the plan's whole card with its plan id and expiry, and whose answer
-    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, ``project_exists``
-    and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
+    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, also for a project name taken since the plan,
+    ``project_unavailable`` and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
     yes leaves the plan cleared.
     Without a goal: ``_finish_team``."""
     from .owner_stdio import StdioRefused
@@ -1673,7 +1674,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
                                                    "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"])
             consent.check_cancel()
-            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias)
+            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"])
         except BaseException:  # no yes, or a start that refused: nothing started, so no plan is kept
             team_start.discard_plan(store, plan["plan_id"])
             raise

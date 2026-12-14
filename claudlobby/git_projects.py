@@ -12,6 +12,8 @@ so these are accident guards, not a wall.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -56,6 +58,21 @@ BRANCH_RE = re.compile(r"(?!main$)(?!.*(?:\.\.|//|/\.))[A-Za-z0-9][A-Za-z0-9._/-
 MERGE_CONSTRAINTS = "into main on this computer; history kept"
 
 
+#: Seconds one git command may take. A caller holding a lock raises it down with ``git_timeout``.
+_TIMEOUT = ContextVar("git_projects_timeout", default=120)
+
+
+@contextmanager
+def git_timeout(seconds: float):
+    """Every git command run inside the block gets at most *seconds*: a hung git then ends as
+    ``unavailable`` rather than holding the caller's lock for minutes."""
+    token = _TIMEOUT.set(seconds)
+    try:
+        yield
+    finally:
+        _TIMEOUT.reset(token)
+
+
 class ProjectGitError(Exception):
     """A refusal with a stable reason; the shared repository is unchanged."""
 
@@ -75,7 +92,7 @@ def _run(git_dir: Path, *args: str, input: str | None = None,
                    GIT_COMMITTER_NAME=identity[0], GIT_COMMITTER_EMAIL=identity[1])
     try:
         return subprocess.run(["git", f"--git-dir={git_dir}", *args], input=input, env=env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=_TIMEOUT.get())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProjectGitError("unavailable", "git could not run on the shared repository") from exc
 

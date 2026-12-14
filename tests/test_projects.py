@@ -210,3 +210,15 @@ def test_routed_bots_add_the_identity_and_bots_without_projects_compose_none(tmp
     routed = compose_bot_gitconfig(replace(bot, git_credentials={"example-org": "SITE_TOKEN"}), paths, "web-app")
     assert routed.rstrip().endswith("email = engineer@web-app.invalid")
     assert compose_bot_gitconfig(replace(bot, projects=()), paths, "web-app") is None
+
+
+def test_a_git_project_kept_on_this_computer_needs_no_repository_to_validate(tmp_path):
+    """The project-team's derived registry names a local repository, not a GitHub one: it is not an error."""
+    from claudlobby.commands.setup import _template_config
+    from claudlobby.validator import validate
+
+    content = _template_config("project-team", "web-app", None, "Build the app", project_new="first-project")
+    fleet, _ = load_fleet_snapshot(tmp_path / "fleet.yaml", content, None)
+    paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=git_package(tmp_path / "data"))
+    assert fleet.projects_derived and fleet.projects["first-project"].repos == []
+    assert not [error for error in validate(fleet, paths).errors if "repos is empty" in error]

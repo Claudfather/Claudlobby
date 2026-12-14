@@ -226,7 +226,7 @@ test('Send the goal asks the page with no goal, and its own endings say so', () 
 
 test('every answer the page may give a team run has a line or a read; refused (other) takes Start team away until a new connection', () => {
   assert.deepEqual([...TEAM_RUN_REASONS].sort(), ['busy', 'goal_format', 'goal_unsendable', 'installation_changed', 'no_team', 'not_here',
-    'not_linked', 'not_started', 'other', 'preview_lapsed', 'project_exists', 'revision_differs', 'sender_name_refused', 'setup_denied',
+    'not_linked', 'not_started', 'other', 'preview_lapsed', 'project_exists', 'project_unavailable', 'revision_differs', 'sender_name_refused', 'setup_denied',
     'team_exists', 'team_start_failed', 'use_full_guide']);
   for (const [reason, line] of Object.entries(TEAM_REASON_TEXT)) {
     const h = harness(); h.type('Improve checkout tests'); button(h.root, 'Start team').click();
@@ -254,6 +254,17 @@ test('every answer the page may give a team run has a line or a read; refused (o
   moved.ts.runEnded({run:'team', outcome:'refused', reason:'busy'});
   moved.set({start:{state:'launching', request_id:RID}, step:false});
   assert.equal(leaves(moved.root).includes(TEAM_REASON_TEXT.busy), false);
+});
+
+test('a computer that could not make the project says so, and Start team can be pressed again', () => {
+  const h = harness(); h.type('Improve checkout tests'); button(h.root, 'Start team').click();
+  h.ts.runEnded({run:'team', outcome:'refused', reason:'project_unavailable'});
+  assert.equal(TEAM_REASON_TEXT.project_unavailable, 'Your computer couldn’t make the project. Nothing was started. Press Start team to try again.');
+  assert.ok(leaves(h.root).includes(TEAM_REASON_TEXT.project_unavailable));
+  assert.equal(button(h.root, 'Start team').disabled, false);
+  assert.equal(h.field().value, 'Improve checkout tests', 'the draft stays');
+  button(h.root, 'Start team').click();
+  assert.equal(h.requests.length, 2, 'pressed again, it asks again');
 });
 
 test('Copy details copies the failure, core\'s line and the request id', async () => {

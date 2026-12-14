@@ -459,6 +459,8 @@ def test_fixed_directory_effects_are_explicit_create_only_and_revalidated(fixed_
                 profile.project.parent.symlink_to(home)
     if decision == "approve":
         profile.prepare_directories(Consent(), paths)
+        # Today's typed guide makes its one project folder, beside the projects folder it sits in.
+        assert proposals[0]["directories"][:2] == [str(profile.project.parent), str(profile.project)]
         assert profile.project.is_dir() and profile.account.is_dir() and profile.units.is_dir()
         assert (profile.data / ".env").read_bytes() == b""
         assert (profile.data / ".env").stat().st_mode & 0o777 == 0o600
@@ -1699,7 +1701,8 @@ def test_stdio_computer_start_takes_the_team_intent(pipes, value):
     *[{"start_team": value} for value in (True, False, None, 1, "goal", [], {"goal": ""}, {"goal": "x" * 2001},
                                           {"goal": "\U0001F600" * 2001}, {"goal": "a\0b"}, {"goal": "a\ud800b"},
                                           {"goal": 1}, {"goal": None}, {"goal": "x", "name": "human:ada"},
-                                          {"name": "human:ada"})],
+                                          {"name": "human:ada"}, {"goal": "x", "project": "first-project"},
+                                          {"project": "first-project"})],
     {"start_team": {"goal": "x"}, "link_claude": True},
     {"start_team": {}, "link_claude": True},
 ])
@@ -1787,7 +1790,7 @@ def test_dispatch_carries_the_team_intent_only_when_sent(fixed_profile, monkeypa
 
 
 @pytest.mark.parametrize("refusal", ["not_here", "not_started", "team_start_failed", "not_linked", "team_exists", "busy",
-                                     "use_full_guide", "setup_denied", "goal_format", "project_exists", "declined",
+                                     "use_full_guide", "setup_denied", "goal_format", "project_exists", "project_unavailable", "declined",
                                      "expired", "sender_name_refused", "preview_lapsed", "no_team", "goal_unsendable"])
 def test_team_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeypatch, refusal):
     """A team run's refusal is an error frame with exactly code, state and retry."""

@@ -125,7 +125,8 @@ def test_the_start_card_is_the_plans_whole_card(started, monkeypatch):
     [plan], [scope] = plans, channel.scopes
     assert set(scope) == CARD and scope == {**plan["card"], "plan_id": plan["plan_id"], "expires_at": plan["expires_at"]}
     assert scope["goal"] == goal and scope["fleet"] == first_team_source()["fleet"]
-    assert scope["project"] == "~/" + first_team_source()["project"]
+    assert scope["project"] == "~/claudfather-projects/first-project.git" and plan["project"] == "first-project"
+    assert first_team_source()["projects"] == "claudfather-projects"
     assert set(scope["team"]) == {"owner", "can", "asks_first", "members"}
     assert [member["id"] for member in scope["team"]["members"]] == ["lead", "engineer", "reviewer"]
     assert scope["team"]["can"] and scope["team"]["asks_first"]
@@ -148,7 +149,7 @@ def test_no_yes_clears_the_plan_and_starts_nothing(started, ending):
     assert refused.value.code == ending and seen == [1], "the plan was kept while its card was open"
     assert _plans(computer) == [] and computer.rows() == []
     assert read_update(computer.case.installation) == record
-    assert not (computer.root / "local/web-app").exists() and not computer.project.exists()
+    assert not (computer.root / "local/web-app").exists() and not (computer.projects / 'first-project.git').exists()
     assert computer.team() == {"state": "none"} and computer.state() == "started"
 
 
@@ -180,9 +181,11 @@ def _refusal_setup(computer, refusal, monkeypatch):
         monkeypatch.setattr(owner_access.OwnerAccess, "_grant", lambda self, conn: None)
     elif refusal == "goal_format":
         goal = "One paragraph,\tthen a tab"
-    elif refusal == "project_exists":
-        computer.project.mkdir(parents=True)
-        (computer.project / "notes.txt").write_text("mine\n")
+    elif refusal == "project_exists":  # no project name can be free: the projects folder is not a plain folder
+        elsewhere = computer.home.parent / "elsewhere"
+        elsewhere.mkdir()
+        computer.projects.rmdir()  # the folders card made it
+        computer.projects.symlink_to(elsewhere)
     elif refusal == "team_start_failed":
         _stopped(computer, monkeypatch, "after finalizing")
         assert computer.team()["state"] == "failed"
@@ -251,7 +254,7 @@ def test_the_card_s_lines_rest_on_the_template_s_own_mission(started, monkeypatc
     from claudlobby.plane import team_words
     monkeypatch.setattr(team_words, "CAN", (*team_words.CAN,
         ("Follows the zebra rule.", (("mission", "follow the zebra rule"),)),
-        ("Uses version control.", (("mission", "use local version control"),))))
+        ("Uses version control.", (("mission", "commit each change separately"),))))
     channel = Channel(decline=True)
     with pytest.raises(StdioRefused, match="^declined$"):
         _run(started, {"goal": "Always follow the zebra rule"}, channel)
@@ -347,19 +350,19 @@ def test_not_here_over_ssh(started):
     assert channel.cards == []
 
 
-@pytest.mark.parametrize("refusal", ["preview_lapsed", "project_exists"])
-def test_after_the_yes_a_changed_plan_starts_nothing(started, refusal):
+@pytest.mark.parametrize("change", ["settings", "project name taken"])
+def test_after_the_yes_a_changed_plan_starts_nothing(started, change):
     """Changed while the card was open: refused after the yes, the plan cleared, no addition left."""
+    refusal = "preview_lapsed"
     computer = started
     record = read_update(computer.case.installation)
 
     def change():
-        if refusal == "preview_lapsed":
+        if change == "settings":
             settings = computer.case.settings
             settings.write_text((settings.read_text() if settings.exists() else "") + "# changed\n")
         else:
-            computer.project.mkdir(parents=True)
-            (computer.project / "notes.txt").write_text("mine\n")
+            computer.take()
     channel = Channel(during=change)
     with pytest.raises(StdioRefused) as refused:
         _run(computer, {"goal": GOAL}, channel)
@@ -720,3 +723,23 @@ def test_an_answered_result_is_no_launch_hand_off(started):
     assert start_computer_finish(started.computer.paths(), started.access,
                                  {"state": "answered", "decision": "approve", "notified": True}) is None
     assert started.waiters == []
+
+
+def test_a_computer_that_cannot_make_the_project_refuses_after_the_yes_and_a_second_press_starts(started, monkeypatch):
+    """git failing at the start: the run refuses project_unavailable, the plan is cleared and nothing is
+    left but the cleared start's row; pressing Start team again plans a new card and starts the team."""
+    from claudlobby import git_projects
+    computer = started
+    real = git_projects._run
+
+    def no_git(*args, **kwargs):
+        raise git_projects.ProjectGitError("unavailable", "git could not run on the shared repository")
+    monkeypatch.setattr(git_projects, "_run", no_git)
+    channel = Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _run(computer, {"goal": GOAL}, channel)
+    assert refused.value.code == "project_unavailable" and channel.cards == ["start_team"]
+    assert _plans(computer) == [] and [state for _rid, state in computer.rows()] == ["cleared"] and computer.waiters == []
+    assert not (computer.root / "local/web-app/fleet.yaml").exists() and computer.team() == {"state": "none"}
+    monkeypatch.setattr(git_projects, "_run", real)
+    assert _run(computer, {"goal": GOAL})["state"] == "team_starting"
