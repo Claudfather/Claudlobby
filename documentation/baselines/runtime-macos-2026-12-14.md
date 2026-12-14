@@ -1,7 +1,7 @@
 # An hour on the original macOS runtime, December 14, 2026
 
-The [Phase 0 canary](https://github.com/Claudfather/Claudlobby/issues/3070)
-stayed up for all 7,198 observed bot-seconds. That covers 4.17% of the
+The uptime reader credited the [Phase 0 canary](https://github.com/Claudfather/Claudlobby/issues/3070)
+with 7,198 observed bot-seconds of uptime. That covers 4.17% of the
 nominal 24 hours for two bots. This extends the [ten-minute check](runtime-watchdog-macos-2026-12-13.md)
 with a separate run. It cannot establish a full day of uptime or a change
 in weekly restart rates.
@@ -23,8 +23,10 @@ attempts, so readiness fraction and latency are unknown.
 
 ## Watchdog observations
 
-From 03:04:39 to 04:04:39 UTC, all 60 scheduled `canary tick ID` sweeps
-completed, one per minute. There were no tasks or messages. The final
+From 03:04:39 to 04:04:39 UTC the driver invoked `canary tick ID` once
+per minute. All 60 one-shot sweeps completed. The recurring timer was
+not exercised. Brief outages between heartbeat samples could go
+undetected. There were no tasks or messages. The final
 `fleet uptime --window 24h` read and the [reliability report](runtime-observations.md)
 gave the following coverage.
 
@@ -61,9 +63,12 @@ The six hook rows all used the redacted sample file with SHA-256
 
 The 11 timed paths ran earlier, from 02:41:05 to 02:41:13 UTC. One-minute load
 was 3.40 to 3.53. Each path had one successful wall-time observation
-and no missing wall samples. All 11 process counts are unavailable on
-macOS. Commands count top-level invocations. Hook times sum their wall
-durations. The message send follows a separate untimed control receipt.
+and no missing wall samples. All 11 execve attempt counts are unavailable
+on macOS. Linux counts failed attempts too and excludes the separately
+supervised recipient. Commands count top-level invocations. Hook times
+sum their wall durations. Timed commands ran with incidental Plane emission
+disabled (`PLANE_EMIT_DISABLED=1`). The message send followed an untimed
+control and still required durable recording and a verified receiver receipt.
 
 | Path | Commands | Wall ms |
 | --- | ---: | ---: |
@@ -82,4 +87,4 @@ durations. The message send follows a separate untimed control receipt.
 An earlier pilot used a noncanonical session identifier. These figures
 use the corrected input. The [December 12 run](runtime-canary-macos-2026-12-12.md)
 used synthetic hook inputs. Neither run establishes a speed change.
-Pi import timing, traced process counts and matched Pi costs remain open.
+Pi import timing, traced execve attempt counts and matched Pi costs remain open.
