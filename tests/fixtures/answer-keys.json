@@ -1,0 +1,50 @@
+{
+  "about": "The exact key sets of the answer run, one file for every side that must agree: core's start frame and cards, the browser carrier (tsconnect) and the page (lib/). Synthetic ids only. Core keeps its own copy of this JSON and tests it against its own code; a change to one copy only fails there or in tests/answer-keys.test.ts here.",
+  "start": {
+    "prelude": { "key": "answer", "value": true, "exclusiveWith": ["link_claude", "start_team"] },
+    "frame": { "key": "answer", "keys": ["decision", "permission_id"] },
+    "permission_id": "^perm_[0-9a-f]{32}$",
+    "decisions": ["approve", "decline"]
+  },
+  "page_request": {
+    "type": "claudfather.workspace.request-run",
+    "version": 1,
+    "run": "answer",
+    "keys": ["decision", "permission_id", "run", "type", "version"]
+  },
+  "card": {
+    "action": "answer_request",
+    "decisionWithCard": "approve",
+    "decisionWithoutCard": "decline",
+    "common": ["alias", "asked_by", "expires_at", "fleet", "kind", "lead_words", "limits", "permission_id", "task"],
+    "task": ["id", "title"],
+    "merge": ["branch", "commit", "copy", "project", "review"],
+    "other": ["target"],
+    "kinds": { "merge": "merge", "other": ["deploy", "spend", "delete"] },
+    "review": ["at", "by", "state", "text", "verdict"],
+    "reviewStates": ["found", "none"],
+    "reviewVerdicts": ["approve", "changes", "unclear"],
+    "reviewTextMax": 400,
+    "copy": ["to"]
+  },
+  "alias_echo": {
+    "cards": ["finish_team", "answer_request"],
+    "form": "^human:[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+    "nameLength": [2, 40],
+    "decisionKeys": ["actor_alias", "approve", "digest", "proposal_id", "type"],
+    "declineAlias": null
+  },
+  "result": {
+    "state": "answered",
+    "keys": ["decision", "notified", "state"]
+  },
+  "requests": {
+    "operation": "setup-requests",
+    "input": [],
+    "answer": ["more", "requests", "version"],
+    "row": ["answerable", "asked_at", "asked_by", "fleet", "kind", "permission_id", "task_title"],
+    "rowsMax": 20,
+    "state": { "path": ["team", "requests_waiting"], "max": 99 }
+  },
+  "refusals": ["not_here", "not_started", "no_team", "request_gone", "not_waiting", "no_alias", "request_unreadable", "branch_moved", "busy", "use_full_guide", "setup_denied", "preview_lapsed"]
+}

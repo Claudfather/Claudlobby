@@ -20,9 +20,10 @@ import json
 import os
 import re
 from types import SimpleNamespace
-from uuid import NAMESPACE_URL, uuid5
+from uuid import uuid4
 
 from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
+from ..task_state import TASK_EMITTER
 from .owner_access import AccessDenied
 
 #: The reason the decision records, for every answer given here.
@@ -44,9 +45,35 @@ def project_copy(project):
     return None
 
 
-def _decision_request_id(permission_id, decision):
-    """One id for one answer, so a second run replays the recorded decision and never decides twice."""
-    return str(uuid5(NAMESPACE_URL, f"claudlobby:answer:{permission_id}:{decision}"))
+_ANSWERS = ("CREATE TABLE IF NOT EXISTS team_answers(permission_id TEXT NOT NULL,decision TEXT NOT NULL,"
+            "request_id TEXT NOT NULL,PRIMARY KEY(permission_id,decision))")
+
+
+def _recorded_request_id(access, permission_id, decision):
+    """The request id kept for this answer by an earlier run, or None. Reads only."""
+    from .provider_signin import _names
+    if not os.path.lexists(access.path):
+        return None
+    with access._connection() as conn:
+        if "team_answers" not in _names(conn):
+            return None
+        row = conn.execute("SELECT request_id FROM team_answers WHERE permission_id=? AND decision=?",
+                           (permission_id, decision)).fetchone()
+    return None if row is None else row[0]
+
+
+def _request_id(access, permission_id, decision, *, rotate=False):
+    """The one request id of this answer: made at random the first time and kept on this computer, so a
+    second run after a lost reply replays it and never decides twice. It is not derived from anything a
+    team's bot can read, so a bot cannot take the id first with a request of its own. ``rotate`` replaces
+    an id whose receipt belongs to something else."""
+    with access._connection(write=True) as conn:
+        conn.execute(_ANSWERS)
+        if rotate:
+            conn.execute("DELETE FROM team_answers WHERE permission_id=? AND decision=?", (permission_id, decision))
+        conn.execute("INSERT OR IGNORE INTO team_answers VALUES(?,?,?)", (permission_id, decision, str(uuid4())))
+        return conn.execute("SELECT request_id FROM team_answers WHERE permission_id=? AND decision=?",
+                            (permission_id, decision)).fetchone()[0]
 
 
 @contextmanager
@@ -136,7 +163,9 @@ def _review(ctx, task, commit):
     for event in events.values():
         if event.event != "progress" or event.assignment_id not in owned:
             continue
-        if event.actor_uid is not None and event.actor_uid != reviewer.uid:
+        # Only the task owner's own report counts, and it always names its sender. An event with no actor
+        # comes from generic ingest, which a bot may call with any fields, so it is never a review.
+        if event.emitter != TASK_EMITTER or event.actor_uid != reviewer.uid:
             continue
         try:
             summary = json.loads(event.detail or "")["summary"]
@@ -157,9 +186,9 @@ def _review(ctx, task, commit):
 class _Situation:
     """What this computer's records say about one request, read once."""
 
-    def __init__(self, fleet, alias, ctx, permission, task, project, branch, commit):
+    def __init__(self, fleet, alias, ctx, permission, task, project, branch, commit, replay=False):
         self.fleet, self.alias, self.ctx, self.permission, self.task = fleet, alias, ctx, permission, task
-        self.project, self.branch, self.commit = project, branch, commit
+        self.project, self.branch, self.commit, self.replay = project, branch, commit, replay
 
 
 def _find(access, package, permission_id, aliases, fleets):
@@ -180,6 +209,20 @@ def _find(access, package, permission_id, aliases, fleets):
     raise AccessDenied("request_gone")
 
 
+def _is_ours(access, ctx, permission, alias, decision):
+    """Whether ``permission`` was decided by this computer's own answer: this decision, by ``alias``, recorded
+    under the request id kept for it."""
+    from ..request_queries import read_request
+    request_id = _recorded_request_id(access, permission.permission_id, decision)
+    if request_id is None or permission.decided_by is None or permission.decided_by.alias != alias:
+        return False
+    try:
+        saved = read_request(ctx.root, ctx.fleet_uid, request_id)
+    except Exception:
+        return False
+    return saved.operation == "task.permission." + decision and saved.caller_uid == ctx.caller.uid
+
+
 def _situation(access, package, permission_id, decision):
     """Read the request and refuse, in the run's order: ``no_team``, ``request_gone``, ``not_waiting``,
     ``no_alias``, ``request_unreadable``, ``branch_moved`` (a yes only) and ``busy``.
@@ -196,12 +239,19 @@ def _situation(access, package, permission_id, decision):
     if not aliases:
         raise AccessDenied("no_team")
     fleet, permission = _find(access, package, permission_id, aliases, fleets)
-    if permission.state != "pending":
+    decided = permission.state != "pending"
+    if decided and permission.state != {"approve": "approved", "decline": "declined"}[decision]:
         raise AccessDenied("not_waiting")
     if fleet not in aliases:
-        raise AccessDenied("no_alias")
+        raise AccessDenied("no_alias" if not decided else "not_waiting")
     alias = aliases[fleet]
     ctx = _context(root, package, fleet, alias)
+    if decided:
+        # Already decided: only this run's own earlier answer (the same decision, under the request id this
+        # computer kept for it, by this name) is answered again, so a lost reply or a lost notice is mended.
+        if not _is_ours(access, ctx, permission, alias, decision):
+            raise AccessDenied("not_waiting")
+        return _Situation(fleet, alias, ctx, permission, None, None, None, None, replay=True)
     approve = decision == "approve"
     try:
         with _snapshot(root, ctx.host_uid) as conn:
@@ -213,7 +263,9 @@ def _situation(access, package, permission_id, decision):
             raise AccessDenied("not_waiting") from None  # its task closed or moved on: nothing to say yes to
         task = None
     except (TaskQueryError, TaskStateError):
-        raise AccessDenied("request_unreadable") from None
+        if approve:
+            raise AccessDenied("request_unreadable") from None
+        task = None  # "Not yet" is also given to a request whose task cannot be read
     project = branch = commit = None
     if permission.scope.action == "merge":
         parts = _merge_parts(ctx, permission)
@@ -274,7 +326,8 @@ def _owner(access):
 class AnswerCard:
     """One answer as the run asks it: the card (None for "Not yet"), the plan's expiry and what it stood on."""
 
-    def __init__(self, access, package, permission_id, decision, card, expires_at, binding):
+    def __init__(self, access, package, permission_id, decision, card, expires_at, binding, replay=False):
+        self.replay = replay  # the answer was recorded by an earlier run: no card, only the notice is mended
         self.access, self.package = access, package
         self.permission_id, self.decision = permission_id, decision
         self.card, self.expires_at, self.binding = card, expires_at, binding
@@ -295,7 +348,7 @@ class AnswerCard:
                 raise AccessDenied("preview_lapsed")
             situation = _situation(self.access, self.package, self.permission_id, self.decision)
             if (situation.permission.scope.digest != binding["scope_sha256"] or situation.alias != self.alias
-                    or situation.fleet != binding["fleet"]):
+                    or situation.fleet != binding["fleet"] or situation.replay != self.replay):
                 raise AccessDenied("preview_lapsed")
             if self.card is not None and _card(situation, self.expires_at) != self.card:
                 raise AccessDenied("preview_lapsed")
@@ -321,8 +374,8 @@ def plan_answer(access, package, permission_id, decision):
     binding = {"owner_revision": revision, "binding_snapshot": snapshot, "alias": situation.alias,
                "fleet": situation.fleet, "scope_sha256": situation.permission.scope.digest,
                "stamp": runtime_read_stamp(root, package=package)}
-    card = _card(situation, expires_at) if decision == "approve" else None
-    return AnswerCard(access, package, permission_id, decision, card, expires_at, binding)
+    card = _card(situation, expires_at) if decision == "approve" and not situation.replay else None
+    return AnswerCard(access, package, permission_id, decision, card, expires_at, binding, situation.replay)
 
 
 def answer(access, package, plan):
@@ -334,6 +387,7 @@ def answer(access, package, plan):
     notice is confirmed received."""
     from ..application_permissions import decide_and_notify_permission
     from ..runtime_admission import RuntimeIdentity, mutation_admission, runtime_provenance
+    from ..request_receipts import ReceiptConflict
     from ..task_permissions import read_permission
     root, decision = access.root, plan.decision
     binding = plan.binding
@@ -345,13 +399,21 @@ def answer(access, package, plan):
             from .owner_source import admit_source
             admit_source(conn, ctx.host_uid)
             now = read_permission(conn, plan.permission_id, root=root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
-            if now.state == "pending":  # an already recorded answer replays instead
+            if now.state == "pending":  # an answer already recorded replays instead
                 plan.stands()
 
-        result, notice = decide_and_notify_permission(
-            ctx, package, _decision_request_id(plan.permission_id, decision), plan.permission_id,
-            decision=decision, scope_sha256=binding["scope_sha256"], reason=REASON, admit_read=admitted,
-            **({"release_id": None, **provenance} if provenance else {}))
+        for attempt in (0, 1):
+            request_id = _request_id(access, plan.permission_id, decision, rotate=attempt == 1)
+            try:
+                result, notice = decide_and_notify_permission(
+                    ctx, package, request_id, plan.permission_id,
+                    decision=decision, scope_sha256=binding["scope_sha256"], reason=REASON, admit_read=admitted,
+                    resend=plan.replay, **({"release_id": None, **provenance} if provenance else {}))
+                break
+            except ReceiptConflict:
+                # The kept id's receipt is not this answer's (something else took the id): a new id, once.
+                if attempt or plan.replay:
+                    raise
     return {"decision": decision, "notified": notice == "received"}
 
 

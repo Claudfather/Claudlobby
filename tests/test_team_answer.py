@@ -21,6 +21,7 @@ from claudlobby.plane import team_answer as answer_module
 from claudlobby.plane.identity import resolve_party
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.report_payload import ReportPayload
+_declared_real = answer_module._declared  # before the fixture stands it in
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_project_create import git
 from tests.test_releases import installed  # noqa: F401
@@ -86,7 +87,19 @@ class Team:
         monkeypatch.setattr(message_context, "resolve_message_route", lambda *a, **k: route)
         monkeypatch.setattr(application_messages, "deliver_bound_message",
                             lambda route, **kwargs: self.sent.append(kwargs["request_id"]))
-        self.access = SimpleNamespace(root=self.lead.root, path=self.lead.root / "owner.db", _now=lambda: 1000.0)
+        import sqlite3
+        db = self.lead.root / "owner.db"
+
+        @contextmanager
+        def connection(write=False):
+            conn = sqlite3.connect(db)
+            conn.row_factory = sqlite3.Row
+            try:
+                yield conn
+                conn.commit()
+            finally:
+                conn.close()
+        self.access = SimpleNamespace(root=self.lead.root, path=db, _now=lambda: 1000.0, _connection=connection)
         self.package = SimpleNamespace(installation=None)
 
     def commit(self, branch, name="page", text="page"):
@@ -252,12 +265,14 @@ def test_a_closed_task_cannot_be_said_yes_to_but_can_be_declined(team):
     assert team.plan(permission, "decline").card is None
 
 
-def test_an_answered_request_is_not_waiting(team):
+def test_an_answered_request_is_not_waiting_for_another_answer(team):
     task, commit, permission = _merge_request(team, "APPROVE {commit}")
     team_answer = answer_module.answer(team.access, team.package, team.plan(permission))
     assert team_answer == {"decision": "approve", "notified": False}
-    team.refused(permission, "not_waiting")
     team.refused(permission, "not_waiting", "decline")
+    with team.access._connection() as conn:  # a decision made under any other request id is not this run's
+        conn.execute("DELETE FROM team_answers")
+    team.refused(permission, "not_waiting")
 
 
 def test_a_copy_that_the_request_does_not_name_refuses_a_merge(team, monkeypatch):
@@ -418,3 +433,138 @@ def test_the_cli_list_matches_the_workspace_list_and_leaves_out_decided_requests
     by_id = {row["permission_id"]: row for row in rows}
     assert (by_id[merge.permission_id]["project"], by_id[merge.permission_id]["branch"]) == ("shop", "task/shop-page")
     assert by_id[merge.permission_id]["task_id"] == task.task_id and "project" not in by_id[deploy.permission_id]
+
+
+def _answered_twice(team, permission, decision="approve"):
+    first = answer_module.answer(team.access, team.package, team.plan(permission, decision))
+    plan = team.plan(permission, decision)  # the run again, after the reply was lost
+    return first, plan, answer_module.answer(team.access, team.package, plan)
+
+
+def test_a_run_after_a_lost_reply_answers_again_and_records_one_decision(team, monkeypatch):
+    from claudlobby import application_permissions
+    monkeypatch.setattr(application_permissions, "inspect_permission_notification", lambda *a: "received")
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    first, plan, second = _answered_twice(team, permission)
+    assert plan.replay is True and plan.card is None, "the second run asks no card"
+    assert first == second == {"decision": "approve", "notified": True}
+    assert team.decisions() == [("permission_approved", ALIAS)] and len(team.sent) == 1
+
+
+def test_a_run_after_a_lost_reply_also_answers_again_for_a_not_yet(team, monkeypatch):
+    task, commit, permission = _merge_request(team)
+    first, plan, second = _answered_twice(team, permission, "decline")
+    assert plan.replay and second["decision"] == "decline" and team.decisions() == [("permission_declined", ALIAS)]
+
+
+def test_a_notice_that_did_not_go_the_first_time_is_sent_by_the_run_again(team, monkeypatch):
+    from claudlobby import application_messages, application_permissions
+    state = {"seen": "unknown", "fail": True}
+
+    def deliver(route, **kwargs):
+        if state["fail"]:
+            raise OSError("the lead could not be reached")
+        team.sent.append(kwargs["request_id"])
+        state["seen"] = "received"
+    monkeypatch.setattr(application_messages, "deliver_bound_message", deliver)
+    monkeypatch.setattr(application_permissions, "inspect_permission_notification", lambda *a: state["seen"])
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    assert answer_module.answer(team.access, team.package, team.plan(permission)) == {"decision": "approve", "notified": False}
+    assert team.sent == []
+    state["fail"] = False
+    again = answer_module.answer(team.access, team.package, team.plan(permission))
+    assert again == {"decision": "approve", "notified": True} and len(team.sent) == 1
+    assert team.decisions() == [("permission_approved", ALIAS)]
+    answer_module.answer(team.access, team.package, team.plan(permission))  # told already: nothing more is sent
+    assert len(team.sent) == 1
+
+
+def test_the_request_id_is_not_one_a_bot_can_work_out_and_a_taken_id_is_replaced(team):
+    from uuid import NAMESPACE_URL, uuid5
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    public = str(uuid5(NAMESPACE_URL, f"claudlobby:answer:{permission.permission_id}:approve"))
+    kept = answer_module._request_id(team.access, permission.permission_id, "approve")
+    assert kept != public and answer_module._request_id(team.access, permission.permission_id, "approve") == kept
+    tasks.admit(team.lead, kept, title="A bot took the id first")  # a receipt of another operation under it
+    assert answer_module.answer(team.access, team.package, team.plan(permission)) == {"decision": "approve", "notified": False}
+    assert team.decisions() == [("permission_approved", ALIAS)]
+    assert answer_module._request_id(team.access, permission.permission_id, "approve") != kept
+
+
+def test_answering_one_request_leaves_the_others_waiting_and_listed(team):
+    task = team.task()
+    first = team.ask(task, "deploy", "the shop to staging")
+    second = team.ask(task, "deploy", "the shop to production")
+    answer_module.answer(team.access, team.package, team.plan(first))
+    assert team.plan(second).card["permission_id"] == second.permission_id
+    listed = [row["permission_id"] for row in answer_module.waiting(team.access, team.package)["requests"]]
+    assert listed == [second.permission_id] and answer_module.waiting_count(team.access, team.package) == 1
+
+
+def test_a_report_with_no_actor_or_another_producer_is_no_review(team):
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+    assert team.plan(permission).card["review"]["state"] == "found"
+    team.conn.execute("UPDATE events SET actor_uid=NULL WHERE kind='task' AND event='progress'")
+    assert team.plan(permission).card["review"]["state"] == "none"
+    team.conn.execute("UPDATE events SET actor_uid=? WHERE kind='task' AND event='progress'", (team.lead.bots["reviewer"].uid,))
+    team.conn.execute("UPDATE events SET emitter='someone-else' WHERE kind='task' AND event='progress'")
+    assert team.plan(permission).card["review"]["state"] == "none"
+
+
+def test_a_not_yet_needs_only_the_name_when_the_task_cannot_be_read(team, monkeypatch):
+    from claudlobby import task_queries
+    task, commit, permission = _merge_request(team, "APPROVE {commit}")
+
+    def unreadable(*args, **kwargs):
+        raise task_queries.TaskQueryError("the task cannot be read")
+    monkeypatch.setattr(task_queries, "show_task", unreadable)
+    team.refused(permission, "request_unreadable")
+    plan = team.plan(permission, "decline")
+    assert plan.card is None
+
+
+def _real_access(tmp_path, monkeypatch, starts):
+    """An access whose database holds ``starts`` (fleet, state, messages, created_at) as team_starts rows."""
+    import json as jsonlib, sqlite3
+    from claudlobby.plane import team_start
+    db = tmp_path / "access.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(team_start._STARTS)
+        for number, (fleet, state, messages, created) in enumerate(starts):
+            conn.execute("INSERT INTO team_starts VALUES(?,?,?,?,?)",
+                         (f"r{number}", f"p{number}", created, "dispatched",
+                          jsonlib.dumps({"fleet": fleet, **({"messages": messages} if messages else {})})))
+
+    @contextmanager
+    def connection(write=False):
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        finally:
+            conn.close()
+    monkeypatch.setattr(team_start, "_committed", lambda root, installation, unread=frozenset(): {"alpha", "beta"})
+    return SimpleNamespace(root=tmp_path, path=db, _connection=connection)
+
+
+def test_the_team_name_is_the_newest_finished_start_of_each_committed_team(tmp_path, monkeypatch):
+    allowed = lambda alias: {"state": "allowed", "alias": alias}  # noqa: E731
+    access = _real_access(tmp_path, monkeypatch, [
+        ("alpha", "x", allowed("human:old"), 1.0), ("alpha", "x", allowed("human:newest"), 3.0),
+        ("alpha", "x", {"state": "in_progress", "alias": "human:unfinished"}, 4.0),  # not finished: skipped
+        ("beta", "x", None, 5.0),  # no finish yet
+        ("gone", "x", allowed("human:gone"), 6.0),  # not a committed team
+    ])
+    aliases, fleets = answer_module._aliases(access, None)
+    assert aliases == {"alpha": "human:newest"} and fleets == {"alpha", "beta"}
+
+
+def test_the_declared_projects_are_the_requesting_bots_own(team):
+    bots = team.lead.context.fleet.bots
+    other = GitProject("other", local=str(team.bare))
+    bots["manager"] = replace(bots["manager"], projects=(team.project,))
+    bots["engineer"] = replace(bots["engineer"], projects=(other,))
+    manager = team.lead.bots["manager"]
+    assert set(_declared_real(team.lead, manager)) == {"shop"}
+    assert set(_declared_real(team.lead, team.lead.bots["engineer"])) == {"other"}
+    assert _declared_real(team.lead, tasks.TaskActor("actor_x", "bot:example/nobody")) == {}
