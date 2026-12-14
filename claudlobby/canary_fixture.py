@@ -141,7 +141,7 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     if worker_activity and fleet.plugins.required:
-        raise ValueError("reload fixture must be plugin-free")
+        raise ValueError("activity fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
         rosters[LEGACY] = _legacy_pulse(paths, prefix, base)

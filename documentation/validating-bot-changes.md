@@ -66,17 +66,16 @@ the 180-second activity window after the Read. Expect one
 `pane_stuck` for the manager and none for the worker. Without either option
 both panes should trigger the alert.
 
-With either activity selected, run `fleet reload` after the second pulse
-and before `canary tick ID`. Both bots should be marked. Only the idle
-manager should receive the two reload commands. The worker must stay
-BUSY on its interrupt hint alone or on a recent Read at an empty prompt.
-All worker activity fixtures omit MCP packages and plugins.
+All worker activity fixtures omit MCP packages and plugins. Run
+`fleet reload` after the pulses above or in a fresh canary with
+`--worker-activity held` or `--worker-activity stalled`. Expect both bots
+to be marked. Run `canary tick ID`, waiting two seconds first only for
+held and stalled workers so the simulated Reads age past their one-second
+activity window. Only the idle manager should receive both reload commands.
+The turn and tool workers must stay BUSY on an interrupt hint alone or
+a recent Read at an empty prompt, respectively.
 
-For a reload with an unsent draft or a stalled turn, use a fresh
-`canary up --worker-activity held` or `--worker-activity stalled`.
-Run `fleet reload`, wait
-two seconds for the simulated Reads to age past the one-second activity
-window, then run `canary tick ID`. Only the idle manager should reload.
+For a held or stalled worker, check the alert after the tick.
 After another second, `fleet pulse` should report `input_held` or
 `activity_stuck` for the worker respectively. In `bot logs manager`,
 `canary-input.log` records input arrivals and a fixed set of received

@@ -146,11 +146,10 @@ def main():
     controls = {}
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
-    aged_read = activity in AGED_READ_CASES
     receipts = _receipt_log(directory) if activity else None
     if receipts:
         print("listening", file=receipts)
-    if aged_read or (directory.name == "worker" and activity == "tool"):
+    if activity in AGED_READ_CASES or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
@@ -173,15 +172,16 @@ def main():
     tty.setraw(0)
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
-    if directory.name == "worker" and activity != "tool":
+    if directory.name == "manager" or activity == "tool":
+        # Only the recent Read distinguishes the tool worker from an idle bot.
+        print("> ", end="", flush=True)
+    else:
         if activity == "held":
             print("❯\u00a0Canary unsent draft", end="", flush=True)
         elif activity in ("turn", "stalled"):
             print("Working (esc to interrupt)", flush=True)
         else:
             print("Canary worker waiting", flush=True)
-    else:
-        print("> ", end="", flush=True)
     pending = bytearray()
     while True:
         remaining = None if crash_at is None else max(0, crash_at - time.monotonic())
