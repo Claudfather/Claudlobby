@@ -57,6 +57,14 @@ one worker `session_missing` in `event list --source pulse` and no
 `retired` row in the summary or the events. Use a normal fixture without
 this option for cost and uptime measurements.
 
+For the uncommitted work check (#1728), use `canary up --with-projects`.
+It creates four local Git repositories in the private worker's projects
+directory. Run `fleet pulse` twice at least one second apart. Read
+`event list --type wip_uncommitted` after each sweep. Expect no event for
+`clean`, an edit and an untracked directory for `mixed`, only an untracked
+directory for `untracked` and ten of eleven paths for `capped`. Each
+reported checkout should age from zero to at least one second.
+
 To check the busy worker exemption (#611), start a fresh canary with
 `--worker-activity turn` for a static interrupt hint or `--worker-activity tool`
 for a simulated Read that runs the composed PreToolUse hooks. In the latter

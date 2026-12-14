@@ -32,6 +32,8 @@ def register_subparsers(sub) -> None:
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
         if action == "up":
+            route.add_argument("--with-projects", action="store_true",
+                               help="Seed clean and dirty local Git repositories for the worker pulse check")
             route.add_argument("--with-undeclared-dir", action="store_true",
                                help="Include an inert leftover directory for the roster check")
             route.add_argument("--worker-activity", choices=("turn", "tool", "held", "stalled"),

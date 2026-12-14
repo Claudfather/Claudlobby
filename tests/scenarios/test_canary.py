@@ -341,6 +341,40 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
 
 
+@pytest.mark.parametrize("fleet", [("--with-projects",)], indirect=True)
+def test_pulse_reports_dirty_projects_and_age(fleet):
+    expected = {
+        "mixed": (1, [" M tracked.md", "?? .venv/"]),
+        "untracked": (0, ["?? node_modules/"]),
+        "capped": (0, [f"?? draft-{i:02}.md" for i in range(11)]),
+    }
+    ages = {name: [] for name in expected}
+    for sweep in (1, 2):
+        if sweep == 2:
+            time.sleep(1.1)  # pulse records elapsed whole seconds
+        assert fleet("fleet", "pulse")["tick"] == "completed"
+        events = fleet("event", "list", "--type", "wip_uncommitted")
+        assert events["next_cursor"] is None
+        assert len(events["items"]) == sweep * len(expected)
+        for row in events["items"]:
+            assert row["source"] == "pulse" and row["bot"] == "worker"
+            data = row["data"]
+            tracked, paths = expected[data["repo"]]
+            assert data["dirty_tracked"] == tracked
+            assert data["dirty_untracked"] == len(paths) - tracked
+            assert data["dirty_files"] == data["paths_total"] == len(paths)
+            assert data["paths"] == paths[:10]
+            assert data["paths_shown"] == len(paths[:10])
+            if sweep == 1:
+                assert data["unchanged_for_s"] == 0
+            else:
+                ages[data["repo"]].append(data["unchanged_for_s"])
+        assert {row["data"]["repo"] for row in events["items"]} == expected.keys()
+    for samples in ages.values():
+        first, second = sorted(samples)
+        assert first == 0 and second >= 1
+
+
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
 def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     # Uptime sees directories with bot.conf, reconcile sees declarations.

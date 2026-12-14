@@ -15,6 +15,7 @@ from tests.conftest import constructed_env
     ("up", "--with-legacy-pulse"), ("down", "a" * 20),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),
+    ("up", "--with-projects"),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):
     sentinel = tmp_path / "operator"
@@ -26,7 +27,8 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
     assert sentinel.read_text() == "untouched"
 
 
-@pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True}])
+@pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True},
+                                    {"with_projects": True}])
 def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
     monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
     with pytest.raises(canary.CanaryError, match="separate canary"):

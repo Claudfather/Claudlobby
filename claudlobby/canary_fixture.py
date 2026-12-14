@@ -65,12 +65,29 @@ def install_fixture(installation: Installation, resources, package: Path, lock: 
     install_launcher(installation, interpreter=(installation.environment / "bin/python").resolve())
 
 
-def commit_fixture(installation):
-    git = ["git", "-C", str(installation.source)]
+def _commit(directory):
+    git = ["git", "-C", str(directory)]
     subprocess.run([*git, "add", "--all"], check=True)
     if subprocess.run([*git, "diff", "--cached", "--quiet"]).returncode:
         subprocess.run([*git, "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
                         "commit", "--quiet", "-m", "Private harness source"], check=True)
+
+
+def _projects(directory):
+    """Private worker checkouts for the pulse report. No remote or operator input."""
+    for name in ("clean", "mixed", "untracked", "capped"):
+        repo = directory / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "--quiet", "--template=", str(repo)], check=True)
+        (repo / "tracked.md").write_text("Original\n")
+        _commit(repo)
+
+    (directory / "mixed/tracked.md").write_text("Edited\n")
+    for path in ("mixed/.venv/pyvenv.cfg", "untracked/node_modules/x.js"):
+        (directory / path).parent.mkdir()
+        (directory / path).write_text("Fixture\n")
+    for i in range(11):
+        (directory / "capped" / f"draft-{i:02}.md").write_text("Draft\n")
 
 
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
@@ -200,7 +217,7 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
 
 
 def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
-            with_legacy_pulse=False):
+            with_legacy_pulse=False, with_projects=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -212,7 +229,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     package = Path(__file__).resolve().parent
     install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
                     empty_mcp=bool(worker_activity))
-    commit_fixture(installation)
+    _commit(installation.source)
     selected = get_resources(installation=installation)
     agent = base / "claude"
     agent.write_bytes(f"#!{installation.environment}/bin/python -I\n".encode()
@@ -228,6 +245,8 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
     rendered = _render(paths, prefix, base, worker_activity=worker_activity, with_legacy_pulse=with_legacy_pulse)
+    if with_projects:
+        _projects(paths.bot_runtime("worker") / "projects")
     if with_undeclared_dir:
         # Model residue outside the plan before publication. No unit, account
         # or server. Even an accidental probe names a private canary socket.
