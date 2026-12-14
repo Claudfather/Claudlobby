@@ -401,6 +401,10 @@ def _teardown(canary, adapter):
 def up(*, with_undeclared_dir=False, worker_activity=None, with_legacy_pulse=False):
     from .active_config import publish_current_config
 
+    # Original pulse keeps episode and pane clocks per bot name, even
+    # across fleets in one installation. Keep the legacy check standalone.
+    if with_legacy_pulse and (with_undeclared_dir or worker_activity):
+        raise CanaryError("legacy pulse needs a separate canary with no other fixture options")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
     canary.base.mkdir(mode=0o700)
