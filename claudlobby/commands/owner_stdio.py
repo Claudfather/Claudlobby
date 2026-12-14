@@ -189,7 +189,9 @@ class OwnerStdio:
         the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
         formed, no NUL) to start a team, or ``{}`` to send the goal of one that runs.
-        That start alone may be ``START_BYTES`` long."""
+        That start alone may be ``START_BYTES`` long. With the answer or team intent and a null
+        ``update_record`` its ``binding_sha256`` may be null: the intent-first run, which the
+        computer admits by its own reads (``host_owner_setup._intent_first``)."""
         if computer:
             self._extra = {"start": {"update_record"}}
         elif connector:
@@ -200,12 +202,14 @@ class OwnerStdio:
         value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
         if "target_inspect" in value and value["target_inspect"] is not True:
             raise StdioRefused()
+        # Intent-first: the computer run's start with no binding; its conditions are checked below.
+        first = computer and value["binding_sha256"] is None
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
                 or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str)
                 or re.fullmatch(r"[0-9a-f]{40}", value["source_revision"]) is None
-                or not isinstance(value["binding_sha256"], str)
-                or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None):
+                or not first and (not isinstance(value["binding_sha256"], str)
+                                  or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
         if connector:
             from ..plane.workspace_assertion import _canonical_uuid, _origin
@@ -265,6 +269,8 @@ class OwnerStdio:
                     or "start_team" in value and ("link_claude" in value or "answer" in value
                                                   or not _team_intent(value["start_team"]))
                     or "answer" in value and ("link_claude" in value or not _answer_intent(value["answer"]))
+                    # Intent-first carries the answer or team intent and names no record: the page read nothing.
+                    or first and (known is not None or "answer" not in value and "start_team" not in value)
                     or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
                     or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
@@ -675,6 +681,7 @@ def dispatch(args):
             consent = StdioGuideConsent(channel)
             if computer:
                 configured.update_record = request["update_record"]
+                configured.intent_first = request["binding_sha256"] is None
                 configured.link_claude = request.get("link_claude") is True
                 configured.start_team = request.get("start_team")
                 configured.answer = request.get("answer")

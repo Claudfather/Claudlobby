@@ -151,6 +151,17 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `public-write-guard.sh` — PreToolUse hook: refuses a GitHub-bound write that would put a term from the host's list into a public repository (opt-in)
 - `public-write-guard.py` — the decision half of `public-write-guard.sh`
 
+## Person-facing views
+
+These rules apply to the connected workspace view, the local Plane and any flow a person drives from them:
+- Stay in the room. A routine action (answer, approve, send, start, change a project) happens where the person is: no reload, no separate screen, no "Opening…" step. A confirmation opens over the current view and closes back to it; work it needs runs behind that card.
+- Time budgets. A yes/no or a send feels done in about 5 s; past 10 s the view shows progress in place, in plain words; past 30 s is a defect.
+- No plumbing in the words. Routine actions never show connection or transport steps; those go in a details disclosure or nowhere.
+- Machine notices are never people. Decisions, rechecks, receipts and other system messages render as plain event lines or not at all, never as a message from a human sender or with raw ids.
+- A set-up computer opens straight to its workspace. Never repeat setup steps or approvals to get back.
+- One press, one outcome. An offered control works; a refusal says why and what to do next in the same place.
+- Safety stays, friction goes. Keep each security boundary (the connected view's own connection never approves anything); hide its cost instead of surfacing it as screens and waits.
+
 ## Preinstall boundary
 
 `claudlobby/preinstall/linux-system-v1.sh` is the sole root-native exception to the
