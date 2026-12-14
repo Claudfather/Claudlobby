@@ -6,7 +6,7 @@ nominal 24 hours for two bots. This extends the [ten-minute check](runtime-watch
 with a separate run. It cannot establish a full day of uptime or a change
 in weekly restart rates.
 
-## Workload
+## Workload on December 14, 2026 (UTC)
 
 Both runs below used prepared exports with private HOME and TMPDIR on
 an Apple M4 with 16 GiB, macOS 26.1, Python 3.11 and launchd. Each had
@@ -20,6 +20,8 @@ Both cold launches succeeded (2/2, zero missing), in 4.614 seconds for
 the manager and 7.351 for the worker from public start to running.
 `fleet reconcile` confirmed both sessions ready. There were zero bridge
 attempts, so readiness fraction and latency are unknown.
+
+## Watchdog observations
 
 From 03:04:39 to 04:04:39 UTC, all 60 scheduled `canary tick ID` sweeps
 completed, one per minute. There were no tasks or messages. The final
@@ -57,7 +59,7 @@ Run `.venv/bin/python harness/cost_baseline.py` in the prepared export.
 The six hook rows all used the redacted sample file with SHA-256
 `94590bed076f9ceb00249ec7c4d362b0d5add03d055b0ec8a9ad57914f86e87d`.
 
-The 11 timed paths ran from 02:41:05 to 02:41:13 UTC. One-minute load
+The 11 timed paths ran earlier, from 02:41:05 to 02:41:13 UTC. One-minute load
 was 3.40 to 3.53. Each path had one successful wall-time observation
 and no missing wall samples. All 11 process counts are unavailable on
 macOS. Commands count top-level invocations. Hook times sum their wall
