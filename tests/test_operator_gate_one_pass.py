@@ -111,6 +111,11 @@ def _fixture(tmp_path, case, manager="Linux", bots=1):
         obs.properties[other.name]["Id"] = "com.example.renamed.service"
     elif case == "churn":
         obs.arrive = "arrived.service"
+    elif case == "duplicate-key":
+        obs.properties["owner.service"]["Environment"] += "\nId=owner.service"
+    elif case == "embedded-blank-line":
+        obs.properties["owner.service"]["Environment"] += (
+            "\n\nId=owner.service\nLoadState=loaded\nActiveState=active")
     return obs
 
 
@@ -140,7 +145,8 @@ def _both(tmp_path, case, manager="Linux", bots=1):
     return before, after, obs.spawns
 
 
-LINUX_CASES = ["complete", "foreign-owner", "unknown-owner", "unreadable", "alias", "foreign-alias", "churn"]
+LINUX_CASES = ["complete", "foreign-owner", "unknown-owner", "unreadable", "alias", "foreign-alias", "churn",
+               "duplicate-key", "embedded-blank-line"]
 
 
 @pytest.mark.parametrize("case", LINUX_CASES)
@@ -156,7 +162,10 @@ def test_one_pass_inventory_reads_exactly_what_the_unit_by_unit_inventory_reads(
                     "unreadable": "owner.service: cannot observe effective definition",
                     "alias": "owner.service: cannot observe effective definition: native identity is an unproved alias",
                     "foreign-alias": None,
-                    "churn": "catalog changed during inventory: appeared loaded arrived.service"}[case]
+                    "churn": "catalog changed during inventory: appeared loaded arrived.service",
+                    "duplicate-key": "owner.service: cannot observe effective definition: ambiguous native unit properties",
+                    "embedded-blank-line":
+                        "owner.service: cannot observe effective definition: ambiguous native unit properties"}[case]
         if expected is None:
             assert refusal is None
         else:
@@ -190,6 +199,29 @@ def test_one_pass_answers_each_unit_property_read_once_and_then_asks_again(tmp_p
     assert "ActiveState=active\n" in adapter.read("svc_inventory_properties", "owner.service")
     assert "ActiveState=inactive\n" in adapter.read("svc_inventory_properties", "owner.service")
     assert obs.spawns == ["svc_inventory_properties", "svc_inventory_catalog", "svc_inventory_properties"]
+
+
+@pytest.mark.parametrize("reply", ["fragment", "duplicate-key", "unknown-key"])
+def test_a_batch_block_that_is_no_whole_unit_read_leaves_that_unit_to_be_read_alone(tmp_path, reply):
+    obs = _fixture(tmp_path, "complete")
+    whole = "".join(f"{key}={value}\n" for key, value in obs.properties["owner.service"].items())
+    forged = {"fragment": "Id=alpha.watch.service\nLoadState=loaded\n",
+              "duplicate-key": "".join(f"{key}={value}\n" for key, value in obs.properties["alpha.watch.service"].items())
+              + "Id=alpha.watch.service\n",
+              "unknown-key": "".join(f"{key}={value}\n" for key, value in obs.properties["alpha.watch.service"].items())
+              + "Extra=1\n"}[reply]
+
+    def runner(command, **kwargs):
+        if command[5] == "svc_inventory_properties" and len(command) > 7:
+            obs.spawns.append("batch")
+            return subprocess.CompletedProcess(command, 0, whole + "\n" + forged, "")
+        return obs.runner(command, **kwargs)
+    adapter = Adapter(obs.package, runner=runner).one_pass("catalog")
+    adapter.prefetch_properties(["owner.service", "alpha.watch.service"])
+    assert adapter.read("svc_inventory_properties", "owner.service") == whole
+    assert adapter.read("svc_inventory_properties", "alpha.watch.service") == "".join(
+        f"{key}={value}\n" for key, value in obs.properties["alpha.watch.service"].items())
+    assert obs.spawns == ["batch", "svc_inventory_properties"]  # the second unit was read alone
 
 
 def test_one_pass_owner_reader_is_the_release_reader_with_the_shell_statuses(tmp_path):
@@ -316,7 +348,8 @@ def _compare(adapter, units, pairs, caller="4242"):
     return alone, alone_calls, batch_calls
 
 
-@pytest.mark.parametrize("variant", ["one-show", "show-refuses-a-batch", "a-target-the-read-refuses", "no-kernel-answer"])
+@pytest.mark.parametrize("variant", ["one-show", "show-refuses-a-batch", "a-target-the-read-refuses", "no-kernel-answer",
+                                     "embedded-blank-line", "empty-block"])
 def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_path, monkeypatch, variant):
     adapter, units = _native(tmp_path, monkeypatch, "Linux")
     pairs, answers = _linux_units(units)
@@ -326,21 +359,32 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
         pairs.append((str(units / "other-name.service"), "j.service"))
     if variant == "no-kernel-answer":
         answers["broken"] = True
+    if variant == "embedded-blank-line":
+        # A value holding a blank line: the batch splits into one block too many.
+        show = units / "d.timer.show"
+        show.write_text(show.read_text() + "\nId=h.service\nLoadState=loaded\n")
+    if variant == "empty-block":
+        (units / "h.service.show").write_text("")  # one block per unit, but this one is empty
     (tmp_path / "answers.json").write_text(json.dumps(answers))
     alone, alone_calls, batch_calls = _compare(adapter, units, pairs)
     if variant == "no-kernel-answer":
         # A failing check exits 1, which the verb reads as its answer, for every unit that asks it.
         assert alone == [1, 1, 3, 0, 1, 3, 3, 0, 1]
     else:
-        assert alone[:9] == [0, 1, 3, 0, 0, 3, 3, 0, 3]
+        expected = [0, 1, 3, 0, 0, 3, 3, 0, 3]
+        if variant == "embedded-blank-line":
+            expected[3] = 3  # the read of that unit alone refuses its blank line
+        if variant == "empty-block":
+            expected[7] = 3  # and an empty read
+        assert alone[:9] == expected
         assert alone[9:] == ([3] if variant == "a-target-the-read-refuses" else [])
     shows = [call for call in batch_calls if call.startswith("systemctl ")]
     kernel = [call for call in batch_calls if call.startswith("caller ")]
     assert len(kernel) == 1 and kernel[0].startswith("caller each 4242 ")
     if variant in ("one-show", "no-kernel-answer"):
         assert len(shows) == 1 and shows[0].endswith(" ".join(target for _, target in pairs))
-    elif variant == "show-refuses-a-batch":
-        assert len(shows) == 1 + len(pairs)
+    elif variant in ("show-refuses-a-batch", "embedded-blank-line", "empty-block"):
+        assert len(shows) == 1 + len(pairs)  # the batch is set aside: every unit is read alone
     else:
         assert len(shows) == len(pairs) - 1  # no batch; the refused name is never asked about
     alone_shows = [call for call in alone_calls if call.startswith("systemctl ")]

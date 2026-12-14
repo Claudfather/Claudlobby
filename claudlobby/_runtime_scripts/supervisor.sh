@@ -998,6 +998,12 @@ EOF
             blocks[${#blocks[@]}]="$block"
         fi
         [ "${#blocks[@]}" -eq "$n" ] || blocks=()
+        # An empty block, or one without its Id line, is no whole unit read:
+        # then every unit is read alone.
+        i=0
+        while [ "$i" -lt "${#blocks[@]}" ]; do
+            case "$nl${blocks[$i]}" in *"${nl}Id="*) i=$((i + 1)) ;; *) blocks=() ;; esac
+        done
     fi
     i=0
     while [ "$i" -lt "$n" ]; do

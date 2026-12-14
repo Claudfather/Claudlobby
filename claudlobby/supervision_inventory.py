@@ -432,11 +432,16 @@ class OnePassAdapter:
         if len(blocks) != len(names):
             return
         for name, block in zip(names, blocks):
+            # Only a block shaped like one unit's whole read answers for it: every property
+            # the read shows, nothing else, each once, and its own Id. Anything else (a value
+            # holding a blank line, say) leaves that unit to be read alone.
             try:
                 values = _key_values(block.splitlines())
             except InventoryError:
                 continue
-            if values.get("Id") == name and name not in self._properties:
+            if (values.get("Id") == name and name not in self._properties
+                    and _SHOWN_PROPERTIES <= values.keys()
+                    and values.keys() <= _SHOWN_PROPERTIES | _SHOWN_SERVICE_PROPERTIES):
                 self._properties[name] = block + "\n"
 
 
@@ -770,11 +775,16 @@ def systemd_show_blocks(text: str) -> list[dict[str, str]]:
     return [values for _, values in _show_blocks(text)]
 
 
+#: The properties ``svc_inventory_properties`` shows of every unit, and those it shows of a service.
+_SHOWN_PROPERTIES = frozenset({"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
+                               "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"})
+_SHOWN_SERVICE_PROPERTIES = frozenset({"WorkingDirectory", "Environment", "ExecStart"})
+
+
 def _properties(text, *, foreign=False, parked=False):
     result = _key_values(text.splitlines())
-    required = {"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
-                "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"}
-    service_fields = {"WorkingDirectory", "Environment", "ExecStart"}
+    required = set(_SHOWN_PROPERTIES)
+    service_fields = set(_SHOWN_SERVICE_PROPERTIES)
     allowed = required | service_fields
     if result.get("Id", "").endswith(".service"):
         # systemctl show omits an empty ExecStart list. An absent unit (not-found,
