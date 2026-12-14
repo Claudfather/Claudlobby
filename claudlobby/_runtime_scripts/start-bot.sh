@@ -142,6 +142,20 @@ fi
 
 cd "$BOT_DIR"
 
+# Enrolled starts qualify the whole set together, including channel pins.
+# Do not use boot stamps, a network fallback or a best-effort update here.
+if plugin_review_required; then
+    unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL
+    read -r -a _sb_plugins <<< "${FLEET_PLUGINS_REQUIRED:-}"
+    if ! _sb_binary="$(plugin_publish_reviewed "$_NATIVE_ADMISSION_PYTHON" "$(fleet_claude_bin)" \
+            "$_sb_plugin_startup_policy" "$FLEET_NAME" "$BOT_DIR" ${_sb_plugins[@]+"${_sb_plugins[@]}"})" ||
+            [ -z "$_sb_binary" ]; then
+        printf 'start-bot: required plugin review failed, refusing launch\n' >&2
+        exit 3
+    fi
+    _sb_plugin_startup_policy=reviewed
+fi
+
 # --- Headless consent pre-acceptance -----------------------------------------
 # Claude Code prompts for TOS/permission-mode consent on first run. In headless
 # (tmux-supervised) mode this blocks indefinitely — no human to click "accept".
@@ -332,22 +346,12 @@ TGTOKEOF
 # above discards any harness-prepended stub dir, so this seam is the only way
 # to drive that block hermetically (without it, tests can only skip the block
 # via an empty FLEET_PLUGINS_REQUIRED).
-# Sequence with ';' not '&&': the env file ends with a conditional Telegram-token
+# Sequence with ';' not '&&': the env file may end with a conditional Telegram-token
 # export that returns nonzero when no token is configured. A '&&' would skip exec
 # on that benign nonzero — the pane process exits, the tmux session dies, and a
 # token-less bot lands in a keepalive restart loop. Masked when a prior tmux
 # server already exported the token into the new pane; bites on a fresh server.
-CLAUDE="$(fleet_claude_bin)"
-# Enrolled starts qualify the whole set together, including channel pins.
-# Do not use boot stamps, a network fallback or a best-effort update here.
-if plugin_review_required; then
-    read -r -a _sb_plugins <<< "${FLEET_PLUGINS_REQUIRED:-}"
-    if ! _sb_binary="$(plugin_publish_reviewed "$_NATIVE_ADMISSION_PYTHON" "$CLAUDE" \
-            "$_sb_plugin_startup_policy" "$FLEET_NAME" "$BOT_DIR" ${_sb_plugins[@]+"${_sb_plugins[@]}"})" ||
-            [ -z "$_sb_binary" ]; then
-        printf 'start-bot: required plugin review failed, refusing launch\n' >&2
-        exit 3
-    fi
+if [ "$_sb_plugin_startup_policy" = reviewed ]; then
     # Keep the selected account and executable through the pane PATH rebuild
     # and environment tiers. Preserve an implicit default account as implicit.
     printf -v CLAUDE '%q' "$_sb_binary"
@@ -355,9 +359,11 @@ if plugin_review_required; then
     if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
         printf 'export CLAUDE_CONFIG_DIR=%q\n' "$CLAUDE_CONFIG_DIR" >> "$BOT_ENV_FILE"
     else
-        printf '[ "$HOME" = %q ] || exit 3\n' "$HOME" >> "$BOT_ENV_FILE"
+        printf '[ "$HOME" = %q ] || { echo "PLUGIN default account HOME changed, refusing launch" >> %q; exit 3; }\n' \
+            "$HOME" "$BOT_DIR/logs/startup.log" >> "$BOT_ENV_FILE"
     fi
-    _sb_plugin_startup_policy=reviewed
+else
+    CLAUDE="$(fleet_claude_bin)"
 fi
 # CLAUDE_FLAGS is composed into every bot.conf; the :- guard keeps a minimal or
 # hand-written conf that omits it from aborting boot under `set -u`.

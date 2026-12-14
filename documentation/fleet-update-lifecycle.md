@@ -651,6 +651,11 @@ The optional review gate covers **required user-scope plugins** on a dedicated
 Claude installation. Leave it off for ordinary marketplace updates. The gate
 is installation-wide. The first review records `state/claude-review-required`.
 Losing the decision directory after enrollment blocks the next plugin operation.
+Either `state/canary-promotion` or `state/claude-review-required` enrolls the
+host, regardless of which review first created it. Before upgrading a host
+with either marker, prepare the plugin decision for any required plugins.
+Requalify it when the Claude executable changes. A bot with no required plugins needs no
+plugin decision.
 
 On an enrolled host, startup checks the bot's required list including channels.
 A manual or timed reload checks the entire set in each selected account
@@ -679,7 +684,8 @@ are supported. Keep the account idle during publication.
    `config_fingerprint`, `provider_sha256`, `canary_inputs_sha256` and
    `canary_evidence_sha256`. The `plugins` object maps each absolute account
    directory to all required `name@market` keys for that account, each with
-   its approved marketplace digest. Include channel dependencies. Only one
+   its approved marketplace digest. Include channel dependencies and use
+   an empty object (`{}`) for each account without required plugins. Only one
    selected fleet per decision is supported.
 3. Registration and installation are separate provider operations. On
    interruption check the decision and retained stages, then retry the same
@@ -687,6 +693,15 @@ are supported. Keep the account idle during publication.
    inputs. A matching version with different bytes or modes holds the update.
    The gate does not roll back the provider's prior writes or establish that
    active sessions have reloaded. Verify uptake independently.
+
+If an interrupted provider command left a partial cache, the gate refuses
+to overwrite it. Stop other users of the profile. Check the intended version
+against the retained stage and the account's `plugins/installed_plugins.json`.
+If the partial version is absent from the index and unused, move that directory
+outside the cache for inspection and retry with the original decision. If the
+index references it or the state is uncertain, keep the operation on hold
+until the operator restores the reviewed installation. Never accept a new
+digest to resolve a partial write.
 
 ## Mechanism 2 — weekly lossless worker restart (binary)
 

@@ -5604,12 +5604,18 @@ plugin_review_required() {
 # plugin_publish_reviewed <python> <binary> <policy> <fleet> <bot-dir-or-empty> <ref>...
 # Use the interpreter and checkout already selected by runtime admission.
 plugin_publish_reviewed() {
-    local python="${1-}"
-    [ -x "$python" ] && [ -n "${CLAUDLOBBY_INSTALLATION:-}" ] || return 3
+    [ -n "${CLAUDLOBBY_INSTALLATION:-}" ] || return 3
+    local python="$CLAUDLOBBY_INSTALLATION/env/bin/python"
+    [ -x "$python" ] && [ "$python" -ef "${1-}" ] || return 3
     shift
     CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-}" "$python" -IB -c '
+from pathlib import Path
 import runpy, sys
-sys.path.insert(0, sys.argv.pop(1))
+source = Path(sys.argv.pop(1))
+package = source / "claudlobby/__init__.py"
+if not package.is_file() or package.resolve() != package:
+    sys.exit(3)
+sys.path.insert(0, str(source))
 runpy.run_module("claudlobby.plugin_review", run_name="__main__")
 ' "$CLAUDLOBBY_INSTALLATION/src" "$@"
 }

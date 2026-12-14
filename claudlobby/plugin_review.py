@@ -14,17 +14,23 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 from .active_config import read_current_snapshot
 from .composer import account_settings_path, required_plugins
 from .resources import get_resources
 from .publication_review import read_decision, record_enrollment
 from .stdio_json import unique_object
+from .supervision_inventory import read_bounded_regular
+
+
+class PluginHold(ValueError):
+    """Only static messages are safe to return through service logs."""
 
 
 def _require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise PluginHold(reason)
 
 
 def _digest(path):
@@ -35,14 +41,19 @@ def _digest(path):
     return sha.hexdigest()
 
 
+def _identity(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _physical(path):
     _require(path.is_absolute() and path.resolve(strict=True) == path, "redirected plugin path")
     return path
 
 
 def _read(path):
-    _require(_physical(path).is_file(), "invalid plugin record")
-    return json.loads(path.read_bytes(), object_pairs_hook=unique_object)
+    _, contents = read_bounded_regular(_physical(path), 1024 * 1024)
+    return json.loads(contents, object_pairs_hook=unique_object)
 
 
 def _inventory(directory, *, outer=0o755):
@@ -89,7 +100,6 @@ class Stage:
     @classmethod
     def load(cls, root, ref, digest):
         name, market = map(_component, ref.split("@"))
-        _require(re.fullmatch("[a-f0-9]{64}", digest), "invalid marketplace digest")
         directory = root / "state/canary-promotion/plugin-stages" / digest
         _require(_inventory(directory, outer=0o555) == digest, "marketplace differs from canary")
         catalog = _read(directory / ".claude-plugin/marketplace.json")
@@ -115,7 +125,11 @@ class Stage:
         target = base / self.version
         _require(target.resolve() == target, "redirected plugin cache")
         if os.path.lexists(target):
-            _require(_inventory(target) == self.plugin_sha256, "changed cache or reused plugin version")
+            try:
+                matches = _inventory(target) == self.plugin_sha256
+            except (OSError, PluginHold):
+                matches = False
+            _require(matches, "cache differs from stage, check for a partial install or reused version before retry")
         markets = _read(known) if os.path.lexists(known) else {}
         _require(isinstance(markets, dict), "invalid marketplace registry")
         registered = None
@@ -125,7 +139,7 @@ class Stage:
             _require(record["source"] == {"source": "directory", "path": str(registered)}
                      and record.get("autoUpdate", False) is False
                      and registered.parent == self.directory.parent
-                     and _inventory(registered, outer=0o555) == registered.name,
+                     and (registered == self.directory or _inventory(registered, outer=0o555) == registered.name),
                      "unreviewed marketplace registration")
         if os.path.lexists(index):
             data = _read(index)
@@ -159,6 +173,8 @@ def _approved(root, accounts, expected):
     for profile, required in accounts.items():
         refs = plugins[str(profile)]
         _require(isinstance(refs, dict) and set(refs) == required, "approval differs from plugin set")
+        _require(all(re.fullmatch("[a-f0-9]{64}", digest) for digest in refs.values()),
+                 "invalid marketplace digest")
         _require(len({ref.split("@")[-1].casefold() for ref in refs}) == len(refs),
                  "one plugin per marketplace required")
     return plugins, evidence
@@ -168,45 +184,59 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
             verify_only=False, refresh=None):
     """Validate all consumers before changing any. A retry observes both native steps again."""
     _require(record_enrollment(root), "plugin review is not enrolled")
-    expected = dict(purpose="approve-claude-plugins-v1", fleet=fleet, source_revision=source_revision,
-                    config_fingerprint=config_fingerprint, provider_sha256=_digest(binary))
     with ExitStack() as stack:
+        # A sibling start can still be installing the same account. Share reads
+        # and allow time for one registration and install, across all locks.
+        deadline = time.monotonic() + 120
+        lock = fcntl.LOCK_SH if verify_only or refresh == () else fcntl.LOCK_EX
         for profile in sorted(selected):
             fd = os.open(_physical(profile), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            while True:
+                try:
+                    fcntl.flock(fd, lock | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    _require(time.monotonic() < deadline, "profile busy, retry after publication")
+                    time.sleep(0.1)
+
+        provider = _identity(binary)
+        expected = dict(purpose="approve-claude-plugins-v1", fleet=fleet, source_revision=source_revision,
+                        config_fingerprint=config_fingerprint, provider_sha256=_digest(binary))
         approval = _approved(root, accounts, expected)
         plugins, _ = approval
-        stages = [(profile, Stage.load(root, ref, plugins[str(profile)][ref]),
-                   not verify_only and (refresh is None or ref in refresh))
+        stages = [(profile, Stage.load(root, ref, plugins[str(profile)][ref]))
                   for profile, refs in selected.items() for ref in refs]
 
-        def recheck():
-            _require(_approved(root, accounts, expected) == approval
-                     and _digest(binary) == expected["provider_sha256"], "approval or provider changed")
-            for profile, stage, mutable in stages:
-                _require(_inventory(stage.directory, outer=0o555) == stage.directory.name,
-                         "approved marketplace changed")
+        def inspect():
+            steps = {}
+            for profile, stage in stages:
                 step = stage.inspect(profile)
-                if not mutable:
+                if verify_only or (refresh is not None and stage.ref not in refresh):
                     _require(step == "ready", "reviewed plugin is not installed")
+                steps[profile, stage] = step
+            _require(_approved(root, accounts, expected) == approval and _identity(binary) == provider,
+                     "approval or provider changed")
+            return steps
 
-        recheck()
-        for profile, stage, mutable in stages:
+        steps = inspect()
+        for profile, stage in stages:
             for _ in range(2):
-                step = stage.inspect(profile)
+                step = steps[profile, stage]
                 if step == "ready":
                     break
-                _require(mutable, "reviewed plugin is not installed")
                 args = (["marketplace", "add", str(stage.directory), "--scope", "user"]
                         if step == "register" else [step, "--scope", "user", stage.ref])
                 subprocess.run([binary, "plugin", *args], check=True, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
                                env=dict(os.environ, CLAUDE_CONFIG_DIR=str(profile), DISABLE_AUTOUPDATER="1"),
                                cwd=profile, umask=0o022)
-                recheck()
-        _require(all(stage.inspect(profile) == "ready" for profile, stage, _ in stages),
-                 "native plugin publication incomplete")
+                _require(_digest(binary) == expected["provider_sha256"], "provider changed")
+                for _, approved in stages:
+                    _require(_inventory(approved.directory, outer=0o555) == approved.directory.name,
+                             "approved marketplace changed")
+                steps = inspect()
+        _require(all(step == "ready" for step in steps.values()), "native plugin publication incomplete")
 
 
 def _run(command, policy, fleet, bot_dir, *refs):
@@ -239,7 +269,9 @@ def _run(command, policy, fleet, bot_dir, *refs):
         if not selected:
             return
     _require(selected, "no selected account")
-    binary = Path(shutil.which(command)).resolve(strict=True)
+    executable = shutil.which(command)
+    _require(executable, "Claude CLI not found")
+    binary = Path(executable).resolve(strict=True)
     if any(selected.values()):
         publish(root, binary, accounts, selected, fleet=fleet, source_revision=snapshot["revision"],
                 config_fingerprint=snapshot["fingerprint"], verify_only=policy == "verify-existing",
@@ -251,10 +283,17 @@ def _run(command, policy, fleet, bot_dir, *refs):
 def main():
     try:
         _run(*sys.argv[1:])
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError, subprocess.SubprocessError):
-        print("Required plugins held. Check the current decision, stage and native installation.", file=sys.stderr)
-        return 3
-    return 0
+        return 0
+    except PluginHold as exc:
+        reason = str(exc)
+    except OSError as exc:
+        reason = f"{type(exc).__name__} (errno {exc.errno})"
+    except subprocess.SubprocessError:
+        reason = "native plugin command failed"
+    except (ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        reason = "check the decision, stage and native installation"
+    print(f"Required plugins held. {reason}", file=sys.stderr)
+    return 3
 
 
 if __name__ == "__main__":

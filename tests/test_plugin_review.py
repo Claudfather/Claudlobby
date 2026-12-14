@@ -1,6 +1,8 @@
 """The native provider owns registration and user installs. Observe both, including on retry."""
 
+import fcntl
 import hashlib
+import os
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import plugin_review as review
+from claudlobby.publication_review import REVIEW_MARKER, review_required
 
 REF = "sample@fixtures"
 CONTEXT = dict(fleet="team", source_revision="1" * 40, config_fingerprint="2" * 64)
@@ -244,7 +247,11 @@ def test_native_entry_points_never_fall_back_or_signal_success_on_refusal(tmp_pa
     (root / "state/claude-review-required").touch()
     # Observe the managed interpreter boundary in both shells. The Python
     # publisher and its native calls are exercised independently above.
-    package = Path(env["CLAUDLOBBY_INSTALLATION"]) / "src/claudlobby"
+    installation = Path(env["CLAUDLOBBY_INSTALLATION"])
+    python = installation / "env/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(env["CLAUDLOBBY_NATIVE_PYTHON"])
+    package = installation / "src/claudlobby"
     package.mkdir(parents=True)
     (package / "__init__.py").touch()
     (package / "plugin_review.py").write_text(
@@ -266,7 +273,8 @@ def test_native_entry_points_never_fall_back_or_signal_success_on_refusal(tmp_pa
     else:
         native = Path(env["CLAUDLOBBY_NATIVE_DIR"])
         source = (Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/start-bot.sh").read_text()
-        step = source[source.index('CLAUDE="$(fleet_claude_bin)"'):source.index("# Spawn marker")]
+        step = source[source.index('cd "$BOT_DIR"'):source.index("# --- end headless consent")]
+        step += source[source.index('if [ "$_sb_plugin_startup_policy" = reviewed ]'):source.index("# Spawn marker")]
         signal = bot / "started"
         env_file = bot / ".tmux-env"
         env_file.write_text('export CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1 CLAUDE_CONFIG_DIR=wrong\n')
@@ -284,9 +292,17 @@ bot_session_spawn() {
     result = subprocess.run(command, env=env, cwd=bot, capture_output=True, text=True, timeout=20)
     assert (result.returncode == 0) == reviewed, result.stderr
     assert signal.exists() == reviewed
+    if not reviewed:
+        assert not (home / ".claude/settings.json").exists()
     assert (home / "review").read_text().splitlines() == [
         env["CLAUDE_BIN"], operation, "demo", "" if operation == "reload" else str(bot), *required]
     assert not calls.exists() or "plugin " not in calls.read_text()
+    if reviewed and operation != "reload":
+        (bot / "logs").mkdir(exist_ok=True)
+        changed = subprocess.run(["/bin/bash", "-c", '. "$1"', "_", str(env_file)], cwd=bot, text=True,
+                                 capture_output=True, env=dict(env, HOME=str(tmp_path / "other")), timeout=10)
+        assert changed.returncode == 3
+        assert "default account HOME changed" in (bot / "logs/startup.log").read_text()
 
 
 def test_channel_only_reload_checks_without_installing(host):
@@ -303,3 +319,121 @@ def test_channel_only_reload_checks_without_installing(host):
     with pytest.raises(ValueError):
         check()
     assert host.calls == ["marketplace", "install"]
+
+
+def test_shared_profile_waits_for_publication_then_verifies(host, monkeypatch):
+    host.publish()
+    stream = os.open(host.profile, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        waits = []
+
+        def release(delay):
+            assert not waits
+            waits.append(delay)
+            fcntl.flock(stream, fcntl.LOCK_SH)
+
+        monkeypatch.setattr(review, "time", SimpleNamespace(monotonic=lambda: 0, sleep=release))
+        host.publish(verify=True)
+        assert len(waits) == 1
+    finally:
+        os.close(stream)
+    assert host.calls == ["marketplace", "install"]
+
+
+def test_profile_lock_wait_is_bounded(host, monkeypatch):
+    def busy(*args):
+        raise BlockingIOError()
+
+    clock = iter((0, 121))
+    monkeypatch.setattr(review, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(review.fcntl, "flock", busy)
+    with pytest.raises(review.PluginHold, match="profile busy"):
+        host.publish()
+    assert not host.calls
+
+
+def test_unselected_digest_checked_before_start(host):
+    other = host.root / "other"
+    host.accounts[other] = {REF}
+    host.data["plugins"][str(other)] = {REF: "bad"}
+    write(host.decision, host.data)
+    with pytest.raises(review.PluginHold, match="marketplace digest"):
+        review.publish(host.root, host.binary, host.accounts, {host.profile: [REF]}, **CONTEXT)
+    assert not host.calls
+
+
+def test_native_registry_size_is_bounded(host):
+    host.publish()
+    host.index.write_bytes(host.index.read_bytes() + b" " * (1024 * 1024))
+    with pytest.raises(ValueError):
+        host.publish()
+    assert host.calls == ["marketplace", "install"]
+
+
+@pytest.mark.parametrize("error, public", [
+    (review.PluginHold("profile busy"), "profile busy"),
+    (FileNotFoundError(2, "private"), "errno 2"),
+    (ValueError("private"), "check the decision"),
+])
+def test_only_static_hold_reasons_are_logged(error, public, monkeypatch, capsys):
+    def refuse(*args):
+        raise error
+
+    monkeypatch.setattr(review, "_run", refuse)
+    assert review.main() == 3
+    captured = capsys.readouterr()
+    assert not captured.out and "private" not in captured.err and public in captured.err
+
+
+@pytest.mark.parametrize("withdraw", ["provider", "decision"])
+def test_recheck_after_preflight_before_first_write(host, monkeypatch, withdraw):
+    inspect = review.Stage.inspect
+
+    def change(stage, profile):
+        step = inspect(stage, profile)
+        if withdraw == "provider":
+            host.binary.write_bytes(b"updated")
+        else:
+            host.data["canary_evidence_sha256"] = "9" * 64
+            write(host.decision, host.data)
+        return step
+
+    monkeypatch.setattr(review.Stage, "inspect", change)
+    with pytest.raises(review.PluginHold, match="approval or provider changed"):
+        host.publish()
+    assert not host.calls
+
+
+def test_partial_upgrade_holds_until_operator_sets_unindexed_cache_aside(host):
+    host.publish()
+    second = stage(host.first.parent, "1.0.1", "new")
+    host.data["plugins"][str(host.profile)][REF] = second.name
+    write(host.decision, host.data)
+    partial = host.registry / "cache/fixtures/sample/1.0.1"
+    partial.mkdir()
+    partial.chmod(0o755)
+    before = host.index.read_bytes()
+    with pytest.raises(review.PluginHold, match="partial install"):
+        host.publish()
+    assert host.index.read_bytes() == before
+    assert host.calls == ["marketplace", "install"]
+    partial.rename(host.root / "retained-partial")
+    host.publish()
+    assert host.calls == ["marketplace", "install", "marketplace", "update"]
+
+
+@pytest.mark.parametrize("marker", ["canary-promotion", REVIEW_MARKER])
+def test_shell_matches_python_enrollment_even_if_dangling(tmp_path, marker):
+    from tests.conftest import constructed_env
+
+    library = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/lib-common.sh"
+    state = tmp_path / "state"
+    state.mkdir()
+    for expected in (False, True):
+        if expected:
+            (state / marker).symlink_to(tmp_path / "missing")
+        result = subprocess.run(["/bin/bash", "-c", '. "$1"; plugin_review_required', "_", str(library)],
+                                env=constructed_env(CLAUDLOBBY_ROOT=tmp_path), timeout=10)
+        assert result.returncode == (0 if expected else 1)
+        assert review_required(tmp_path) == expected
