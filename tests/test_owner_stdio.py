@@ -2099,3 +2099,126 @@ def test_dispatch_marks_an_intent_first_run_only_when_no_binding_is_sent(fixed_p
         return CommandOutput({"state": "answered", "decision": "approve", "notified": True})
     code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
     assert code == 0 and seen == [(first, None, True)] and frames[-1]["state"] == "answered"
+
+
+# The computer run's project intent: one change to one team's projects, its key, its card and its frames.
+PROJECT = {"intent": "new_project", "fleet": "web-app", "name": "notes"}
+
+
+@pytest.mark.parametrize("value", [PROJECT, {"intent": "add_project", "fleet": "web-app", "name": "notes"},
+                                   {"intent": "remove_project", "fleet": "A_b-9", "name": "first-project"},
+                                   {"intent": "new_project", "fleet": "a" * 64, "name": "a" + "b" * 39}])
+def test_stdio_computer_start_takes_the_project_intent(pipes, value):
+    console, session, _raw = _computer_console(pipes, project=value)
+    assert console.start(computer=True) == start(session, update_record=None, project=value)
+
+
+@pytest.mark.parametrize("extra", [
+    *[{"project": value} for value in (True, None, 1, "notes", [], {}, {"intent": "new_project"},
+                                       {"intent": "new_project", "fleet": "web-app"},
+                                       {**PROJECT, "path": "/tmp/notes.git"}, {**PROJECT, "origin": {"local": "x"}},
+                                       {**PROJECT, "intent": "move_to_project"}, {**PROJECT, "intent": "add"},
+                                       {**PROJECT, "intent": "New_project"}, {**PROJECT, "fleet": ""},
+                                       {**PROJECT, "fleet": "-web"}, {**PROJECT, "fleet": "a" * 65},
+                                       {**PROJECT, "fleet": "web/app"}, {**PROJECT, "fleet": 1},
+                                       {**PROJECT, "name": "Notes"}, {**PROJECT, "name": "1notes"},
+                                       {**PROJECT, "name": "a" * 41}, {**PROJECT, "name": "notes.git"},
+                                       {**PROJECT, "name": None})],
+    {"project": PROJECT, "link_claude": True},
+    {"project": PROJECT, "start_team": {}},
+    {"project": PROJECT, "answer": {"permission_id": PERMISSION, "decision": "approve"}},
+])
+def test_stdio_computer_start_refuses_any_other_project_intent(pipes, extra):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, _session, _raw = _computer_console(pipes, **extra)
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+def test_stdio_todays_start_refuses_the_project_key(pipes):
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    threading.Thread(target=os.write, args=(pipes[2], wire(start(hello["session_id"], project=PROJECT))), daemon=True).start()
+    with pytest.raises(StdioRefused) as refused:
+        console.start()
+    assert refused.value.code == "invalid_request"
+
+
+def test_stdio_computer_start_takes_the_project_intent_first(pipes):
+    console, session, _raw = _computer_console(pipes, binding_sha256=None, project=PROJECT)
+    assert console.start(computer=True) == start(session, **FIRST, project=PROJECT)
+
+
+def test_stdio_project_intent_first_names_no_record(pipes):
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    os.write(pipes[2], wire(start(hello["session_id"], binding_sha256=None, project=PROJECT,
+                                  update_record=["33333333-3333-4333-8333-333333333333", "a" * 40])))
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request"
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"approve": True}, True),
+    ({"approve": False}, "declined"),
+    ({"approve": True, "actor_alias": "human:ada-lovelace"}, "invalid_request"),  # the card names no one
+])
+@pytest.mark.parametrize("action", ["add_project", "new_project", "remove_project"])
+def test_stdio_a_project_card_names_no_one_and_keeps_its_approved_digest(pipes, action, answer, expected):
+    from claudlobby.commands.owner_stdio import StdioRefused
+    console, session, _raw = _computer_console(pipes, project=PROJECT)
+    console.start(computer=True)
+    outcome = []
+
+    def proposal():
+        try:
+            outcome.append(console.approve(action, {"name": "notes"}))
+        except StdioRefused as error:
+            outcome.append(error)
+    thread = threading.Thread(target=proposal)
+    thread.start()
+    pending = read_frame(pipes[3])
+    assert pending["proposal"]["action"] == action
+    os.write(pipes[2], wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
+        "proposal_id": pending["proposal_id"], "digest": pending["digest"], **answer}))
+    thread.join(2)
+    assert not thread.is_alive() and len(outcome) == 1
+    if expected is True:
+        assert outcome[0] is True and console.approved == pending["digest"]
+    else:
+        assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected and console.approved is None
+
+
+@pytest.mark.parametrize("sent", [PROJECT, None])
+def test_dispatch_carries_the_project_intent_only_when_sent(fixed_profile, monkeypatch, sent):
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **({"project": sent} if sent is not None else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append(args.project)
+        assert consent.approved_digest() is None  # no card was approved yet
+        if sent is None:
+            return CommandOutput({"state": "computer_ready", "origin": "https://host.example.test"})
+        return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [sent] and frames[-1]["type"] == "result"
+    if sent is not None:
+        assert sorted(frames[-1]) == ["request_id", "seq", "session_id", "state", "type", "version"]
+
+
+def test_project_in_use_on_the_wire_names_the_open_work(fixed_profile, monkeypatch):
+    from claudlobby.commands import owner_stdio
+    request = dict(fixed_profile[1], update_record=None, project={**PROJECT, "intent": "remove_project"})
+
+    def run_computer(*_args, **_kwargs):
+        raise owner_stdio.StdioRefused("project_in_use", data={"task_title": "Add the shop page"})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 4 and frames[-1]["code"] == "project_in_use" and frames[-1]["task_title"] == "Add the shop page"
+    assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "task_title", "type", "version"]
