@@ -352,6 +352,52 @@ def _redirected(git: Path) -> bool:
         return True
 
 
+#: The largest copy configuration ``plain_origin_url`` reads.
+CONFIG_LIMIT = 65536
+_SECTION = re.compile(r'\[([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\]')  # no dotted ``[remote.origin]`` form
+_ENTRY = re.compile(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*?))?\s*")
+
+
+def plain_origin_url(git: Path) -> str | None:
+    """A copy's ``remote.origin.url`` read from its ``config`` as text, with no git run (for a check
+    under a lock). None when the file is a link, not a plain file, too large, or holds anything this
+    plain reading cannot be sure of: a quote, a backslash or a comment character in a value, more than
+    one url, a header with text after it or in the old dotted form, or a line that is neither a header, an entry nor a comment.
+    Includes are not followed, as ``copy_state`` reads with ``--no-includes``."""
+    config = Path(git) / "config"
+    try:
+        info = os.lstat(config)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CONFIG_LIMIT:
+            return None
+        fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            text = handle.read(CONFIG_LIMIT + 1).decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if len(text) > CONFIG_LIMIT:
+        return None
+    section, urls = None, []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            header = _SECTION.fullmatch(line)
+            if header is None:
+                return None
+            section = (header[1].lower(), header[2])
+            continue
+        entry = _ENTRY.fullmatch(line)
+        if entry is None or section is None:
+            return None
+        if section == ("remote", "origin") and entry[1].lower() == "url":
+            value = entry[2]
+            if value is None or any(char in value for char in '"\\#;'):
+                return None
+            urls.append(value)
+    return urls[0] if len(urls) == 1 else None
+
+
 def _copy_env() -> dict:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")

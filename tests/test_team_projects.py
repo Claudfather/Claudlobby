@@ -223,6 +223,35 @@ def test_a_copy_that_borrows_its_objects_never_matches(home, tmp_path, borrowed)
     assert not gp.copy_matches(tmp_path / "lead", project, roots)
 
 
+def test_a_copy_s_origin_reads_as_text_only_when_it_is_plain(home, tmp_path):
+    notes = _shared(home, "notes")
+    project = GitProject("notes", local=str(notes))
+    git_dir = _clone(notes, tmp_path / "lead") / ".git"
+    assert gp.copy_state(tmp_path / "lead", project) == "made"
+    assert gp.plain_origin_url(git_dir) == project.clone_url  # what git itself reads
+    config = (git_dir / "config").read_text()
+    head = '[remote "origin"]'
+    for text, expected in [
+        (config.replace(head, '[Remote "origin"]').replace("\turl =", "\tURL ="), project.clone_url),
+        ("# note\n" + config, project.clone_url),
+        (config.replace(head, '[remote "Origin"]'), None),  # the subsection is case-sensitive
+        (config.replace(head, "[remote.origin]"), None),
+        (config.replace(head, head + " url = /elsewhere"), None),
+        (config + '[remote "origin"]\n\turl = /elsewhere\n', None),
+        (config.replace(f"url = {notes}", f'url = "{notes}"'), None),
+        (config.replace(f"url = {notes}", f"url = {notes} # here"), None),
+        (config.replace(f"url = {notes}", f"url = {notes}\\"), None),
+        (config + "not an entry!\n", None),
+    ]:
+        (git_dir / "config").write_text(text)
+        assert gp.plain_origin_url(git_dir) == expected, text
+    (git_dir / "config").write_text(config)
+    (git_dir / "config").rename(git_dir / "real-config")
+    (git_dir / "config").symlink_to(git_dir / "real-config")
+    assert gp.plain_origin_url(git_dir) is None
+    assert gp.plain_origin_url(tmp_path / "absent") is None
+
+
 def test_a_git_timeout_never_extends_an_enclosing_one():
     with gp.git_timeout(2):
         with gp.git_timeout(20):
@@ -544,13 +573,15 @@ def test_under_the_update_lock_the_change_is_checked_again(tmp_path, monkeypatch
         assert plan.calls == []  # under the lock no git and no copy read runs for an Add or a New
 
 
-@pytest.mark.parametrize("change_copy", ["link", "alternates", "git-link"])
+@pytest.mark.parametrize("change_copy", ["link", "alternates", "git-link", "origin", "origin-twice", "config-link"])
 def test_under_the_lock_a_copy_read_before_must_keep_its_shape(tmp_path, monkeypatch, change_copy, home):
     plan = Plan(tmp_path, monkeypatch)
     change = plan.plan("add_project")
     lead = tmp_path / "bots" / "lead"
     git_dir = lead / "projects" / "notes" / ".git"
     (git_dir / "objects").mkdir(parents=True)
+    origin = f'[remote "origin"]\n\turl = {team_projects.project_path("notes")}\n'
+    (git_dir / "config").write_text("[core]\n\tbare = false\n" + origin)
     change.bots, change.present = {"lead": lead}, frozenset({lead})
     with change._locked():
         pass
@@ -561,6 +592,15 @@ def test_under_the_lock_a_copy_read_before_must_keep_its_shape(tmp_path, monkeyp
     elif change_copy == "alternates":
         (git_dir / "objects" / "info").mkdir()
         (git_dir / "objects" / "info" / "alternates").write_text("/elsewhere\n")
+    elif change_copy == "origin":
+        # The bot points its copy elsewhere after the copies were read: a text read, no git, sees it.
+        (git_dir / "config").write_text('[remote "origin"]\n\turl = /elsewhere/notes.git\n')
+    elif change_copy == "origin-twice":
+        (git_dir / "config").write_text(origin + '[remote "origin"]\n\turl = /elsewhere/notes.git\n')
+    elif change_copy == "config-link":
+        (tmp_path / "config").write_text(origin)
+        (git_dir / "config").unlink()
+        (git_dir / "config").symlink_to(tmp_path / "config")
     else:
         import shutil
         shutil.rmtree(git_dir)
@@ -568,6 +608,40 @@ def test_under_the_lock_a_copy_read_before_must_keep_its_shape(tmp_path, monkeyp
     with pytest.raises(AccessDenied, match="^copy_differs$"):
         with change._locked():
             pytest.fail("reserved")
+
+
+@pytest.mark.parametrize("intent", ["add_project", "new_project"])
+def test_a_repository_made_again_after_the_card_lapses_before_anything_is_written(tmp_path, monkeypatch, intent, home):
+    plan = Plan(tmp_path, monkeypatch)
+    monkeypatch.setattr(team_start, "_project", lambda name: team_projects.project_path(name))
+    path = team_projects.project_path("notes")
+    if intent == "new_project":
+        gp.create_local_project(path, "notes")  # an earlier New's fresh repository, which a New reuses
+    else:
+        _hand_made(home, "notes")
+    change = plan.plan(intent)
+    assert change.roots == gp.root_commits(path) and len(change.roots) == 1
+    import shutil
+    import time
+    shutil.rmtree(path)
+    if intent == "new_project":
+        time.sleep(1.1)  # the starting commit's time is all that tells two fresh repositories apart
+        gp.create_local_project(path, "notes")
+        assert gp.is_fresh_project(path, "notes") and gp.root_commits(path) != change.roots
+    else:
+        shutil.rmtree(home / "work-notes")
+        _hand_made(home, "notes", text="started again\n")
+    (path / "hooks" / "pre-receive").unlink(missing_ok=True)
+    with pytest.raises(AccessDenied, match="^preview_lapsed$"):
+        change.prepare()
+    assert not (path / "hooks" / "pre-receive").exists()  # no guard written on the other repository
+
+
+def test_a_repository_still_the_card_s_is_prepared(tmp_path, monkeypatch, home):
+    plan = Plan(tmp_path, monkeypatch)
+    path = _hand_made(home, "notes")
+    change = plan.plan("add_project")
+    assert change.prepare() is True and (path / "hooks" / "pre-receive").read_text() == gp._PRE_RECEIVE
 
 
 def test_a_new_project_s_folder_swapped_for_a_link_lapses(tmp_path, monkeypatch, home):
@@ -765,7 +839,7 @@ def test_add_puts_core_s_guard_on_a_hand_made_repository(running, monkeypatch):
     monkeypatch.setattr(gp, "root_commits", counted)
     channel = Channel()
     assert _project(computer, "add_project", "scratch", channel)["state"] == "projects_changing"
-    assert read == [scratch]  # git reads the repository's roots once per run
+    assert read == [scratch, scratch]  # for the card, and once more before the lock (never in it)
     assert channel.cards == ["add_project"] and channel.scopes[0]["origin"] == {"local": "~/claudfather-projects/scratch.git"}
     assert (scratch / "hooks/pre-receive").read_text() == gp._PRE_RECEIVE
     config = {key: git("--git-dir", str(scratch), "config", "--get", key).stdout.strip() for key, _ in gp._GUARDS}

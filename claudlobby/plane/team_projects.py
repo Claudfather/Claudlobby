@@ -205,7 +205,11 @@ def plan_change(access, package, intent, fleet, name):
     for a New ``project_exists`` or ``project_unavailable``, for both ``copy_differs`` or ``unreadable``,
     and for a Remove ``project_in_use`` or ``unreadable``. Open work and waiting requests refuse only a
     Remove: an Add or a New restarts the bots, and the card says so. The reads after the updater's
-    preview share ``READ_SECONDS``; a git that runs out is ``project_unavailable`` or ``unreadable``.
+    preview share ``READ_SECONDS``: a budget already spent before a read is ``unreadable``. Within it,
+    each git command is capped at the time left when its step starts (``git_timeout`` bounds each
+    command, not a running total; the copies' reads take the deadline itself), and a git command that
+    times out is ``project_unavailable`` for an Add's repository check or a New's name, else
+    ``unreadable``.
     """
     from .. import projects_edit
     from ..config import PROJECT_NAME_RE
@@ -320,8 +324,11 @@ class ProjectChange:
 
     def _unmoved(self):
         """Under the update lock, cheaply: no bot keeps a ``projects/<name>`` it did not keep when the
-        copies were read, and each one read is still a plain clone with its own objects. No git runs."""
-        from ..git_projects import _redirected
+        copies were read, and each one read is still a plain clone with its own objects whose origin
+        (read as text, ``plain_origin_url``) is still the project's. No git runs."""
+        from ..config import GitProject
+        from ..git_projects import _redirected, plain_origin_url
+        origin = GitProject(self.name, local=str(self.path)).clone_url
         try:
             present = _present(self.bots, self.name)
         except OSError:
@@ -333,18 +340,20 @@ class ProjectChange:
                          and not (copy / ".git").is_symlink() and (copy / ".git").is_dir())
             except OSError:
                 plain = False
-            if not plain or _redirected(copy / ".git"):
+            if not plain or _redirected(copy / ".git") or plain_origin_url(copy / ".git") != origin:
                 raise AccessDenied("copy_differs")
 
     def prepare(self):
         """Before the update lock: a New makes its guarded repository, or reuses one an earlier New of
         that name left still fresh; an Add checks its repository again and puts core's push guard on
-        it. A name taken since the plan, or a repository no longer usable, is ``preview_lapsed``; git or
-        the folder failing is ``project_unavailable``. Returns whether anything was prepared (a Remove
-        prepares nothing)."""
+        it. A name taken since the plan, a repository no longer usable, or one whose root commits are not
+        the ones read for the card (made again at the same path: read once more here, outside the lock)
+        is ``preview_lapsed``; git or the folder failing is ``project_unavailable``. Returns whether
+        anything was prepared (a Remove prepares nothing)."""
         from ..command_result import CommandFailure
         from ..commands.setup import _local_project
-        from ..git_projects import ProjectGitError, _guard, ensure_local_project, git_timeout, usable_local_project
+        from ..git_projects import (ProjectGitError, _guard, ensure_local_project, git_timeout, root_commits,
+                                    usable_local_project)
         if INTENTS[self.intent] != "add":
             return False
         if self.intent == "new_project":
@@ -356,9 +365,13 @@ class ProjectChange:
         try:
             with git_timeout(GIT_SECONDS):
                 if self.intent == "new_project":
+                    # A repository there at the card (roots read) is reused only if it is still that one.
+                    if self.roots is not None and root_commits(self.path) != self.roots:
+                        raise AccessDenied("preview_lapsed")
                     ensure_local_project(self.path, self.name)
                 else:
-                    if not usable_local_project(self.path, self.package.installation.data_root):
+                    if (not usable_local_project(self.path, self.package.installation.data_root)
+                            or root_commits(self.path) != self.roots):
                         raise AccessDenied("preview_lapsed")
                     _guard(self.path)
         except ProjectGitError as exc:
