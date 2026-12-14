@@ -59,15 +59,23 @@ def _start():
     return ticks, f"linux:{machine}:{os.readlink('/proc/self/ns/pid')}"
 
 
+def hook_commands(settings, event, tool=""):
+    """Replay the composed command groups in provider order, matching whole tool names."""
+    for group in settings["hooks"][event]:
+        matcher = group.get("matcher")
+        if matcher and matcher != "*" and not re.fullmatch(matcher, tool):
+            continue
+        for hook in group["hooks"]:
+            if hook["type"] != "command":
+                raise ValueError("unsupported provider hook type")
+            yield ["/bin/bash", "-c", hook["command"]]
+
+
 def _hooks(directory, sid, event, **fields):
     settings = json.loads((directory / ".claude/settings.local.json").read_text())
     payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields))
-    for group in settings["hooks"][event]:
-        if group.get("matcher") and not re.search(group["matcher"], fields.get("tool_name", "")):
-            continue
-        for hook in group["hooks"]:
-            subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
-                           text=True, stdout=subprocess.DEVNULL, timeout=15)
+    for command in hook_commands(settings, event, fields.get("tool_name", "")):
+        subprocess.run(command, input=payload, text=True, stdout=subprocess.DEVNULL, timeout=15)
 
 
 def main():

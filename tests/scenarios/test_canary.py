@@ -146,7 +146,10 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert not worker
     # Sample only after pulse so keepalive cannot supply an idle marker.
     fleet.exercise("tick")
-    assert fleet("bot", "status", "worker")["bot"]["pane_state"] == "BUSY"
+    heartbeat, = fleet("plane", "samples", "bot.heartbeat", "--kind", "bot_instance",
+                       "--subject", "bot:canary/worker", "--since", "1h")["samples"]
+    assert heartbeat["value"]["state"] == "BUSY"
+    assert ("marker_age_s" in heartbeat["value"]) == (activity == "tool")
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):

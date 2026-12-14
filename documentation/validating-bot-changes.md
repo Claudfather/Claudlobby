@@ -58,7 +58,8 @@ To check the busy worker exemption (#611), start a fresh canary with
 `--worker-activity turn` for a static interrupt hint or `--worker-activity tool`
 for a simulated Read that runs the composed PreToolUse hooks. In the latter
 case confirm a single worker `tool_call` in `event list`. Run `fleet pulse`
-twice at least one second apart before the first watchdog tick. Expect one
+twice at least one second apart before the first watchdog tick and within
+the 180-second activity window after the Read. Expect one
 `pane_stuck` for the manager and none for the worker. Without either option
 both panes should trigger the alert.
 
