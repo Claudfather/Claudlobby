@@ -239,7 +239,7 @@ class FixedOwnerProfile:
         consent.approve("install_provider", {"version": observed.version, "platform": observed.platform,
             "sha256": observed.sha256, "binary": str(self.provider), "download_host": "downloads.claude.ai",
             "account_uid": self.uid, "source_revision": self.request["source_revision"],
-            "binding_sha256": self.binding_sha256,
+            "binding_sha256": self.request["binding_sha256"],
             "effects": ["download and install this immutable public Claude executable on this host only",
                         "no provider sign-in, model work, service start or messages"]})
         consent.check_cancel()
