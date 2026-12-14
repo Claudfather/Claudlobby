@@ -882,6 +882,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     // one bot's full instructions. Reads only. The instructions answer has its own 512 KiB bound and 45 s wait on every
     // hop (core caps its serialized body at 256 KiB); every other setup answer keeps 128 KiB.
     setupTeam: () => setupRequest('team',{},{limit:32768}),
+    // The team's waiting requests (team_answer.py waiting): at most 20 rows, session only. Reads only.
+    setupRequests: () => setupRequest('requests',{}),
     setupInstructions: bot => setupRequest('instructions',{bot},{limit:524288,timeout:45000}),
     setupLaunch: input => setupRequest('launch',input), setupReceipt: input => setupRequest('receipt',input),
     setupSignin: (operation,input) => {

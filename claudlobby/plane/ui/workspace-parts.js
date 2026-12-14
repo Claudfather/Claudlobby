@@ -5,7 +5,7 @@
 // (CLAUDE_TEXT and claude-signin.js's link endings) are final as of 2026-11-26: the owner delegated their words.
 import { createClaudeSignin, SIGNIN_PROGRESS, linkEnding, LINK_ENDING_BUTTONS, LINK_CLOSING } from "./claude-signin.js";
 import { createTeamChart, TEAM_TEXT } from "./team-chart.js";
-import { createTeamStart, seenRunning, stateKind, TEAM_STATUS, TEAM_RUN_REASONS } from "./team-start.js";
+import { createTeamStart, seenRunning, stateKind, TEAM_STATUS, TEAM_RUN_REASONS, TEAM_START_TEXT, withoutUncarried } from "./team-start.js";
 export { TEAM_RUN_REASONS };
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
@@ -97,10 +97,43 @@ function answer(value) {
   // approval's sign-in, null when there is none (provider.signin, owner_setup.py), copied to the keys read here.
   const signin = value.provider.signin;
   return Object.freeze({computer:value.computer, provider:value.provider.state, teams:value.teams, helper:value.helper.state,
-    team:value.team.state, start:teamStart(value.team), link:value.provider.link ?? null, signin:signin ? Object.freeze({generation:signin.generation,
+    team:value.team.state, start:teamStart(value.team),
+    waiting:Number.isSafeInteger(value.team.requests_waiting) && value.team.requests_waiting > 0 ? Math.min(value.team.requests_waiting, 99) : 0, link:value.provider.link ?? null, signin:signin ? Object.freeze({generation:signin.generation,
       phase:signin.phase, attempt_id:signin.attempt_id, state:signin.state, reason:signin.reason, code_sent:signin.code_sent,
       retryable:signin.retryable, unconfirmed:signin.unconfirmed}) : null});
 }
+
+// The requests a team has waiting for the person's answer. The banner is the only way in; its list is the
+// session-only setup-requests read, and each button only asks the page (request-run, run 'answer'): the page shows
+// the card, the computer decides and records. The banner, row and button words are the owner's approved wording.
+export const REQUEST_TEXT = Object.freeze({
+  one:'1 request waiting for you', many:count => `${count} requests waiting for you`,
+  review:'Review', notYet:'Not yet', more:'More requests are waiting. Answer these and the rest will appear here.',
+  loading:'Looking for your requests…', failed:'Your requests couldn’t be loaded. Close this list and open it again.',
+  none:'No requests are waiting for you.',
+  merge:name => `${name} asks to add work to your project`,
+  other:{deploy:'deploy', spend:'spend money', delete:'delete data'}});
+const REQUEST_KINDS = Object.freeze(['merge','deploy','spend','delete']);
+const PERMISSION_ID = /^perm_[0-9a-f]{32}$/;
+const ROW_KEYS = ['answerable','asked_at','asked_by','fleet','kind','permission_id','task_title'];
+// A bot's words are shown as text only, with hidden and direction-changing characters taken out and a bound on length.
+const plain = (value, max) => { const text = withoutUncarried(value).replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1) + '…' : text; };
+// The setup-requests answer (team_answer.py waiting): exact keys, or null (the list then says it couldn't load).
+export function requestList(value) {
+  if (!keys(value, ['version','requests','more']) || value.version !== 1 || typeof value.more !== 'boolean'
+    || !Array.isArray(value.requests) || value.requests.length > 20) return null;
+  const rows = [];
+  for (const r of value.requests) {
+    if (!keys(r, ROW_KEYS) || !PERMISSION_ID.test(r.permission_id) || !REQUEST_KINDS.includes(r.kind) || typeof r.answerable !== 'boolean'
+      || typeof r.asked_by !== 'string' || typeof r.task_title !== 'string' || typeof r.fleet !== 'string') return null;
+    rows.push(Object.freeze({permission_id:r.permission_id, kind:r.kind, answerable:r.answerable,
+      asked_by:plain(r.asked_by, 40) || 'A bot', task_title:plain(r.task_title, 120)}));
+  }
+  return Object.freeze({rows:Object.freeze(rows), more:value.more});
+}
+export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row.asked_by)
+  : `${row.asked_by} asks to ${REQUEST_TEXT.other[row.kind]}`;
 
 // One computer's parts. client: its connected read client; name(): its saved name; names: partNames() or null;
 // hold(): true while the entry keeps today's panel for a launch this page sent or follows, when nothing is read.
@@ -134,6 +167,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let chart = null, team = null;
   let queued = null, wake = null, forceQueued = false; // the one fresh read promised to requests made while a read is in flight, its resolver, and whether one of them was a focus refresh
   let held = false; // a read for a ready connection was kept back by hold()
+  // The request banner's list: open, the rows read (null: none read or unreadable), whether a read is under way, the
+  // press the page has not answered (one at a time), and the Stop waiting timer for it.
+  let listOpen = false, list = null, listFailed = false, listReading = false, answering = null, answerStop = false, answerTimer = null, listToken = 0;
   let followTimer = null; // the next read of a team start under way
   let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
@@ -202,6 +238,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       if (value && wantsTeam()) void chart?.load({force});
       else if (value) chart?.clear();
       follow();
+      if (value && listOpen && !listReading) void loadList();
       return !!value;
     })();
     try { return await reading; }
@@ -314,6 +351,34 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     }
     return ok;
   }
+  // The list is read when the banner is opened and again after each answer; a stale answer never replaces a newer one.
+  async function loadList() {
+    if (disposed || !ready() || typeof client.setupRequests !== 'function') return;
+    const token = ++listToken, epoch = client.snapshot().epoch;
+    listReading = true; onChange();
+    let value = null;
+    try { value = requestList(await client.setupRequests()); } catch { value = null; }
+    if (disposed || token !== listToken || client.snapshot().epoch !== epoch) return;
+    listReading = false; listFailed = !value; if (value) list = value;
+    onChange();
+  }
+  function toggleList() {
+    if (!workspacePage || !current?.waiting) return;
+    listOpen = !listOpen;
+    if (listOpen) { list = null; listFailed = false; void loadList(); } else { ++listToken; listReading = false; }
+    onChange();
+  }
+  function endAnswering() {
+    clearTimeout(answerTimer); answerTimer = null; answerStop = false; answering = null;
+  }
+  // Review and Not yet only ask the page; the page shows the card for Review, and the computer records.
+  function pressAnswer(row, decision) {
+    if (!workspacePage || answering || !ready() || !['approve','decline'].includes(decision) || decision === 'approve' && !row.answerable) return;
+    if (request('answer', {permission_id:row.permission_id, decision}) !== true) return;
+    answering = {permission_id:row.permission_id, decision};
+    answerTimer = setTimeout(() => { answerTimer = null; if (!disposed && answering) { answerStop = true; onChange(); } }, STOP_AFTER_MS);
+    onChange();
+  }
   function beginSignin(mode) {
     const signin = current?.signin;
     // Only Try again starts one by this road's own press: the last read says the sign-in ended, or the step's own
@@ -327,6 +392,13 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   // The page's answer to this view's request (the entry checked who sent it and its exact keys).
   async function runEnded(message) {
     if (disposed || !message) return false;
+    if (message.run === 'answer') {
+      // The page's answer to a press: whatever happened, the state and the list are read again (the page draws the
+      // card and the ending; the view only repaints what is still waiting).
+      endAnswering(); onChange();
+      await read(); // a good read also reads the open list again
+      return true;
+    }
     if (message.run === 'team') {
       // A team run: its line, then one fresh read, which says where the start stands. Refused (other): nothing ran.
       // Approved: the computer has the start (or the goal), so the view says it is under way until a read answers.
@@ -382,11 +454,19 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   function mountView(document) {
     const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node; };
     const root = make('section','workspace-parts'); root.hidden = true; root.tabIndex = -1;
-    const list = make('ul','parts-list'); list.setAttribute('role','list'); root.append(list);
+    const rowsList = make('ul','parts-list'); rowsList.setAttribute('role','list');
+    // The request banner, in the header of the strip: one button, and under it the list it opens.
+    const asks = make('div','part-requests'); asks.hidden = true;
+    const banner = make('button','pill setup-primary part-requests-banner'); banner.type = 'button'; banner.id = 'part-requests-banner';
+    banner.setAttribute('aria-expanded','false'); banner.setAttribute('aria-controls','part-requests-list');
+    banner.addEventListener('click', () => { if (!banner.disabled) toggleList(); });
+    const asksList = make('div','part-requests-list'); asksList.id = 'part-requests-list'; asksList.hidden = true;
+    asks.append(banner, asksList);
+    root.append(asks, rowsList);
     const rows = {};
     for (const part of PARTS) {
       const row = make('li','part'), mark = make('span','part-mark'), label = make('strong','part-name'), status = make('span','part-status');
-      row.dataset.part = part; mark.setAttribute('aria-hidden','true'); row.append(mark,label,status); list.append(row);
+      row.dataset.part = part; mark.setAttribute('aria-hidden','true'); row.append(mark,label,status); rowsList.append(row);
       rows[part] = {row,label,status};
     }
     chart?.dispose(); team?.dispose();
@@ -410,7 +490,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       else if (operation === 'check_again') void read();
     });
     stop.addEventListener('click', () => { wait(false); onChange(); });
-    mount = {root,rows,make,claude:{box:claudeBox,line,button,stop,step}};
+    mount = {root,rows,make,asks,banner,asksList,claude:{box:claudeBox,line,button,stop,step}};
     return root;
   }
   // visible: whether the entry shows the view at all (it keeps today's panel while that panel follows its own launch).
@@ -444,9 +524,44 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     team?.render({start:current.start, teams:current.teams, step, offerLink:!!claude.bots, linked, canRun:here, live:ready(),
       chart:starter, linkDisabled:busy || waiting || !!settling});
     renderClaude(claude);
+    renderRequests();
     // The helper has no name in core: drawn only when the embedding page names it.
     rows.helper.row.hidden = !names?.helper;
     if (names?.helper) set('helper', names.helper, current.helper, current.helper === 'later' ? PART_TEXT.later : PART_TEXT.asleep);
+  }
+  // The banner (count from the read's team.requests_waiting) and, once opened, the list from setup-requests. Hidden at 0.
+  function renderRequests() {
+    const {asks,banner,asksList,make} = mount, count = workspacePage ? current.waiting : 0;
+    asks.hidden = !count;
+    if (!count) { if (listOpen) { listOpen = false; ++listToken; listReading = false; } asksList.hidden = true; asksList.replaceChildren(); return; }
+    const text = count === 1 ? REQUEST_TEXT.one : REQUEST_TEXT.many(count);
+    if (banner.textContent !== text) banner.textContent = text;
+    banner.setAttribute('aria-expanded', String(listOpen));
+    asksList.hidden = !listOpen;
+    if (!listOpen) return;
+    const nodes = [];
+    if (listFailed) nodes.push(make('p','part-requests-line', REQUEST_TEXT.failed));
+    else if (!list) nodes.push(make('p','part-requests-line', REQUEST_TEXT.loading));
+    else if (!list.rows.length) nodes.push(make('p','part-requests-line', REQUEST_TEXT.none));
+    for (const row of list?.rows ?? []) {
+      const item = make('div','part-request'), words = make('p','part-request-words', requestWords(row));
+      item.dataset.kind = row.kind; item.append(words);
+      if (row.task_title) item.append(make('p','part-request-task', row.task_title));
+      const actions = make('div','setup-actions');
+      const choose = (label, className, decision) => { const b = make('button', 'pill ' + className, label); b.type = 'button';
+        b.disabled = !!answering || !ready(); b.addEventListener('click', () => { if (!b.disabled) pressAnswer(row, decision); }); return b; };
+      if (row.answerable) actions.append(choose(REQUEST_TEXT.review, 'setup-primary', 'approve'));
+      actions.append(choose(REQUEST_TEXT.notYet, 'ghost', 'decline'));
+      item.append(actions);
+      nodes.push(item);
+    }
+    if (list?.more) nodes.push(make('p','part-requests-line', REQUEST_TEXT.more));
+    if (answering) {
+      const wait = make('p','part-requests-line', TEAM_START_TEXT.waiting); wait.setAttribute('role','status'); nodes.push(wait);
+      if (answerStop) { const stop = make('button','pill ghost', CLAUDE_TEXT.stop); stop.type = 'button';
+        stop.addEventListener('click', () => { endAnswering(); onChange(); }); nodes.push(stop); }
+    }
+    asksList.replaceChildren(...nodes);
   }
   // What the Claude part shows for this read (the table in the plan's section on the Claude part): a line, at most one
   // button, or the lifted sign-in step.
@@ -527,6 +642,6 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // A team start the computer reports (team.start) is not such a Launch: the parts show it.
     launchUnfinished:() => live() && current.team === 'launch_unfinished' && stateKind(current.start) === 'none',
     get root() { return mount?.root ?? null; },
-    dispose() { dropSignin(); clearTimeout(stopTimer); clearTimeout(followTimer); stopTimer = followTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
+    dispose() { dropSignin(); clearTimeout(answerTimer); clearTimeout(stopTimer); clearTimeout(followTimer); stopTimer = followTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
       team?.dispose(); team = null; mount = null; }});
 }
