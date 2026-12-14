@@ -213,6 +213,73 @@ def test_the_plan_picks_the_first_free_project_name(tmp_path, monkeypatch):
     assert is_fresh_project(computer.project, "first-project") and ids["request_id"]
 
 
+def _non_fresh_repository(computer, name="first-project"):
+    """A real repository of that name that holds more than its starting commit."""
+    from claudlobby import git_projects
+    path = computer.projects / f"{name}.git"
+    ensure_local_project(path, name)
+    main = git_projects._git(path, "rev-parse", "refs/heads/main")
+    git_projects._git(path, "update-ref", "refs/heads/work", main)
+    assert not is_fresh_project(path, name)
+    return path
+
+
+def test_a_real_repository_that_is_not_fresh_moves_the_plan_on_to_the_next_name(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    _non_fresh_repository(computer)
+    assert computer.plan()["project"] == "first-project-2"
+
+
+def test_a_git_that_times_out_at_the_plan_is_project_unavailable_after_one_attempt(tmp_path, monkeypatch):
+    """Git trouble is not a taken name: the plan stops at the first name instead of trying all of them."""
+    import subprocess
+    from claudlobby import git_projects
+    computer = Started(tmp_path, monkeypatch)
+    for number in range(1, team_start.MAX_NAMES + 1):
+        computer.take("first-project" if number == 1 else f"first-project-{number}")
+    calls = []
+
+    def hung(*args, **kwargs):
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args[0], 20)
+    monkeypatch.setattr(git_projects.subprocess, "run", hung)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.plan()
+    assert len(calls) == 1
+    assert computer.team() == {"state": "none"}
+
+
+def test_a_repository_of_another_owner_is_not_fresh(tmp_path, monkeypatch):
+    from claudlobby import git_projects
+    path = tmp_path / "first-project.git"
+    ensure_local_project(path, "first-project")
+    assert is_fresh_project(path, "first-project")
+    real = git_projects.Path.lstat
+
+    def other_owner(self, *args, **kwargs):
+        stat = real(self, *args, **kwargs)
+        return SimpleNamespace(st_mode=stat.st_mode, st_uid=stat.st_uid + 1) if self == path else stat
+    monkeypatch.setattr(git_projects.Path, "lstat", other_owner)
+    assert not is_fresh_project(path, "first-project")
+
+
+def test_the_previews_show_the_name_the_start_will_use(tmp_path, monkeypatch):
+    """The team and instructions reads name the same free project the plan does, and write nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    engine = SetupEngine(computer.access)
+    monkeypatch.setattr(engine.store, "session", lambda reader: None)
+    assert engine._starter_shown(computer.case.installation)
+    assert "| first-project |" in engine.instructions("reader", "lead")["text"]
+    before = engine.team("reader")["team"]["revision"]
+    _non_fresh_repository(computer)
+    after = engine.team("reader")["team"]["revision"]
+    assert after != before, "the revision follows the composed file, which names the free project"
+    text = engine.instructions("reader", "lead")["text"]
+    assert "| first-project-2 |" in text and "| first-project |" not in text
+    assert computer.plan()["project"] == "first-project-2"
+    assert not (computer.projects / "first-project-2.git").exists()
+
+
 def test_a_projects_folder_that_is_not_a_plain_folder_refuses_project_exists(tmp_path, monkeypatch):
     computer = Started(tmp_path, monkeypatch)
     elsewhere = tmp_path / "elsewhere"

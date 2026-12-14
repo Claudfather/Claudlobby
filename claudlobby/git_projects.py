@@ -148,18 +148,36 @@ def _guard(path: Path) -> None:
 
 
 def is_fresh_project(path: Path, name: str) -> bool:
-    """Whether *path* is exactly what create_local_project made: `main` alone, at its starting commit."""
+    """Whether *path* is exactly what create_local_project made: `main` alone, at its starting commit,
+    owned by this account.
+
+    False means "not that repository" (a plain folder, another owner, other refs or commits). A git
+    that cannot run or times out is not an answer: that raises ``ProjectGitError("unavailable")``.
+    """
     if path.is_symlink() or not path.is_dir():
         return False
     try:
-        if (_git(path, "rev-parse", "--is-bare-repository") != "true"
-                or _git(path, "for-each-ref", "--format=%(refname)") != _MAIN):
+        if path.lstat().st_uid != os.getuid():
             return False
-        parents, subject, tree = _git(path, "log", "-1", "--format=%P%x00%s%x00%T", _MAIN).split("\0")
-        blob = _git(path, "hash-object", "--stdin", input=STARTING_GITIGNORE)
-        return (parents, subject) == ("", f"Start {name}") and _git(path, "ls-tree", tree) == f"100644 blob {blob}\t.gitignore"
-    except (ProjectGitError, ValueError):
+    except OSError:
+        raise ProjectGitError("unavailable", "the shared repository could not be read") from None
+
+    def read(*args: str, **kwargs) -> str | None:
+        result = _run(path, *args, **kwargs)  # a timeout or OS failure raises: git is unavailable
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    if read("rev-parse", "--is-bare-repository") != "true" or read("for-each-ref", "--format=%(refname)") != _MAIN:
         return False
+    head = read("log", "-1", "--format=%P%x00%s%x00%T", _MAIN)
+    blob = read("hash-object", "--stdin", input=STARTING_GITIGNORE)
+    if head is None or blob is None:
+        return False
+    try:
+        parents, subject, tree = head.split("\0")
+    except ValueError:
+        return False
+    return ((parents, subject) == ("", f"Start {name}")
+            and read("ls-tree", tree) == f"100644 blob {blob}\t.gitignore")
 
 
 def ensure_local_project(path: Path, name: str) -> str:

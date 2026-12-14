@@ -93,12 +93,12 @@ def written_goal(content, package):
     return mission[len(prefix):-len(suffix)]
 
 
-def _load(root, package, content=None):
+def _load(root, package, content=None, project=DEFAULT_PROJECT):
     from ..config import load_fleet_snapshot
     from ..paths import Paths
 
     if content is None:
-        content = compose(GOAL_PLACEHOLDER, package)
+        content = compose(GOAL_PLACEHOLDER, package, project)
     source = package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml"
     fleet, _ = load_fleet_snapshot(source, content, None)
     # Production composes with the fleet's own folder under local/; it need not exist, and nothing is made.
@@ -179,10 +179,11 @@ def _shown(parts):
     return sorted(shown, key=lambda item: team_words.rank(item["group"], item["name"]))[:MAX_SHOWN]
 
 
-def starter_team(root, package):
-    """The answer's ``team``: who the starter team is and what each bot is for. Reads only."""
+def starter_team(root, package, project=DEFAULT_PROJECT):
+    """The answer's ``team``: who the starter team is and what each bot is for, over the new project
+    ``project`` (the name a start would use). Reads only."""
     with _COMPOSE:
-        return _team(root, package)
+        return _team(root, package, project=project)
 
 
 def composed_team(root, package, content):
@@ -191,8 +192,8 @@ def composed_team(root, package, content):
         return _team(root, package, content)
 
 
-def _team(root, package, content=None):
-    fleet, paths, revision = _load(root, package, content)
+def _team(root, package, content=None, project=DEFAULT_PROJECT):
+    fleet, paths, revision = _load(root, package, content, project)
     check, managers = _checker(fleet, paths, _template_mission(package)), fleet.manager_bots()
     manager = next((bot for bot in fleet.bots if bot in managers), None)
     members = []
@@ -218,14 +219,15 @@ def _plain_home(text):
     return re.sub(re.escape(str(home)) + r"(?=/|$|[^\w.-])", "~", text, flags=re.M)
 
 
-def starter_instructions(root, package, bot):
-    """One starter bot's composed instructions, as this computer would compose them today. Reads only."""
+def starter_instructions(root, package, bot, project=DEFAULT_PROJECT):
+    """One starter bot's composed instructions, as this computer would compose them today over the
+    new project ``project``. Reads only."""
     from ..composer import compose_claude_md
 
     if not isinstance(bot, str) or not BOT.fullmatch(bot):
         raise StarterRefused("starter_bot_unknown")
     with _COMPOSE:
-        fleet, paths, revision = _load(root, package)
+        fleet, paths, revision = _load(root, package, project=project)
         if bot not in fleet.bots:
             raise StarterRefused("starter_bot_unknown")
         answer = {"version": 1, "bot": bot, "revision": revision, "text": _plain_home(compose_claude_md(fleet.bots[bot], fleet, paths))}

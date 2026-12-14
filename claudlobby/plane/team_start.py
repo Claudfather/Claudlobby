@@ -130,32 +130,50 @@ def _admitted(access, package, record):
 def _project(name):
     """The plan's project repository, ``~/claudfather-projects/<name>.git``: absent, or exactly a fresh
     starter project (what an earlier start that stopped left). A name taken by anything else, or a
-    projects folder that is not a plain folder, refuses ``project_exists``."""
+    projects folder that is not a plain folder, refuses ``project_exists``. A git that cannot run or
+    times out is not a taken name: it refuses ``project_unavailable``."""
     from ..command_result import CommandFailure
     from ..commands.setup import _local_project
-    from ..git_projects import PROJECTS_FOLDER, is_fresh_project, git_timeout
+    from ..git_projects import PROJECTS_FOLDER, ProjectGitError, is_fresh_project, git_timeout
     path = Path.home().resolve() / PROJECTS_FOLDER / f"{name}.git"
     try:
         _local_project(str(path), present=False)
     except CommandFailure:
         raise AccessDenied("project_exists") from None
-    with git_timeout(GIT_SECONDS):
-        if os.path.lexists(path) and not is_fresh_project(path, name):
-            raise AccessDenied("project_exists")
+    try:
+        with git_timeout(GIT_SECONDS):
+            if os.path.lexists(path) and not is_fresh_project(path, name):
+                raise AccessDenied("project_exists")
+    except ProjectGitError:
+        raise AccessDenied("project_unavailable") from None
     return path
 
 
 def _free_project():
     """The first free project name: ``first-project``, then ``first-project-2`` and so on, and its path.
-    ``project_exists`` when none of the first ``MAX_NAMES`` is free."""
+    ``project_exists`` when none of the first ``MAX_NAMES`` is free, or the projects folder is no plain
+    folder. Only a taken name moves on: git trouble (``project_unavailable``) stops at the first name.
+    Read-only: nothing is created."""
     from .starter_team import DEFAULT_PROJECT
     for number in range(1, MAX_NAMES + 1):
         name = DEFAULT_PROJECT if number == 1 else f"{DEFAULT_PROJECT}-{number}"
         try:
             return name, _project(name)
-        except AccessDenied:
-            continue
+        except AccessDenied as exc:
+            if exc.code != "project_exists":
+                raise
     raise AccessDenied("project_exists")
+
+
+def free_project_name():
+    """The name the next team start would use, for the owner's reads: ``_free_project``'s, read-only.
+    When no name can be settled (none free, or git trouble) the first name, which the start then
+    refuses or replaces as it does today."""
+    from .starter_team import DEFAULT_PROJECT
+    try:
+        return _free_project()[0]
+    except AccessDenied:
+        return DEFAULT_PROJECT
 
 
 def _make_project(path, name):
