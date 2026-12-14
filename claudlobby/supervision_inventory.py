@@ -26,6 +26,7 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -300,8 +301,16 @@ class Adapter:
             return None
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
             return None
+        tmux = os.environ.get("TMUX_BIN")
+        if not tmux and self._selected_gui_uid is not None:
+            # launchctl masks child lookup failures. Match lib-common.sh's
+            # fallback order before wrapping a minimal SSH environment.
+            tmux = shutil.which("tmux") or shutil.which(
+                "tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin")
+            if not tmux:
+                return None
         # The colon makes the session selector exact across all its windows.
-        argv = [os.environ.get("TMUX_BIN") or "tmux", "-L", label,
+        argv = [tmux or "tmux", "-L", label,
                 "list-panes", "-s", "-t", f"={bot_dir.name}:", "-F", "#{pane_dead}:#{pane_pid}"]
         try:
             result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
