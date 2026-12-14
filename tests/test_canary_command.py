@@ -400,12 +400,16 @@ for module in (yaml, jinja2, pydantic):
 """, install.source], check=True, env=constructed_env(), cwd=base)
 
 
-@pytest.mark.parametrize("case", [
-    "gone", "wrong-target", "still-loaded", "still-running", "refused",
+STOP_INVENTORY_RACES = (
     "settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial",
+)
+
+
+@pytest.mark.parametrize("case", [
+    "gone", "wrong-target", "still-loaded", "still-running", "refused", *STOP_INVENTORY_RACES,
 ])
 def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypatch, case):
-    """A late native inventory failure can follow a successful de-enrollment."""
+    """Only a confirmed pre-stop race can be retried. A late failure requires proof."""
     import hashlib
     from types import SimpleNamespace
     from claudlobby import active_config
@@ -430,7 +434,7 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
         if case == "settled" and len(calls) == 2:
             file.unlink()
             return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "data": {}}), "")
-        if case in {"settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial"}:
+        if case in STOP_INVENTORY_RACES:
             if case == "changed":
                 file.write_bytes(b"foreign")
             if case == "vanished":
