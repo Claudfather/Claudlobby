@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from threading import Barrier
@@ -98,9 +99,22 @@ def test_full_fleet_boots_cold_ready(fleet):
     bots = roster(fleet)
     assert bots.keys() == {"worker", "manager"}
     assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == bots.keys()
+    processes = set()
     for row in bots.values():
         assert row["enrolled"] and row["state"] == "healthy" and row["session"] == "ready"
-        assert " READY — non-channel bot" in bot_log(fleet, row["bot"], "startup.log")
+        log = bot_log(fleet, row["bot"], "startup.log")
+        assert " READY — non-channel bot" in log
+        # The launcher reports adoption only after checking the server's parent.
+        report, = [line.split(" SUBREAPER ", 1)[1] for line in log.splitlines() if " SUBREAPER " in line]
+        if sys.platform == "linux":
+            pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
+            assert pair, (row["bot"], report)
+            processes.update(pair.groups())
+        else:
+            assert report == "not used: Darwin has no child subreaper"
+    if sys.platform == "linux":
+        assert len(processes) == 2 * len(bots)
+    assert not fleet("event", "list", "--type", "bot_subreaper_unavailable")["items"]
     assert not fleet("event", "list", "--type", "rc_timeout")["items"]
 
 
