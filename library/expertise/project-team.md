@@ -22,6 +22,8 @@ other bot edits it, and you never edit another bot's. Your bot start clones it
 when it is missing. If it is still missing, or your brief shows
 `project_clone_failed`, record a blocker; never make a copy anywhere else.
 
+When a request doesn't say which of your projects it means and you have more than one, ask.
+
 Before you start a branch:
 
 1. `git fetch origin`.

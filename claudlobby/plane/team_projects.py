@@ -1,0 +1,444 @@
+"""A team's projects changed from the workspace: one card adds, starts or removes one project.
+
+The computer run's project intent (``host_owner_setup._project_run``) makes one change per run, on one
+card of its own name: ``add_project`` (a repository already kept in ``~/claudfather-projects``),
+``new_project`` (a new repository made there) or ``remove_project``. The change itself is the reviewed
+updater's (``projects_edit``): the team file's projects list gains or loses one entry, and every bot on
+the computer restarts when the update activates, this team's first. Each bot clones a missing copy as
+it starts; a removed project's copies and its repository stay where they are.
+
+- ``plan_change`` refuses in the run's order before any card, writing nothing, and makes the card.
+- ``ProjectChange.stands`` runs when the yes arrives: the owner and the workspace binding, and for an
+  Add or a New the bots' copies against the root commits read for the card (git reads them once).
+- ``ProjectChange.prepare`` makes a new project's repository, or puts core's push guard on an added
+  one, before the update lock; ``apply`` dispatches the reviewed change and checks again under the
+  update lock: an unsent goal, the copies' shape (no git), and a Remove's open work.
+
+The card's yes is the only authority: no grant is read or written. The change is recorded under a label
+that binds the owner, the workspace binding, the change's request id and the approved card's digest
+(``ProjectChange.authority``). That label is no secret: the update's own authorize stage is the
+operator gate, and that gate is the boundary, as for a team start or an answer.
+"""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+from .owner_access import AccessDenied
+
+#: Each intent's card is named after it; add and new both add an entry to the team file.
+INTENTS = {"add_project": "add", "new_project": "add", "remove_project": "remove"}
+#: The card's exact keys.
+CARD_KEYS = ("expires_at", "fleet", "name", "origin", "projects", "request_id", "restart")
+#: The most bots a card's restart list names; a computer with more refuses ``too_many_bots``.
+RESTART_LIMIT = 64
+#: The most one git command may take while a change is prepared (after the yes, before the update lock).
+GIT_SECONDS = 20
+#: The recorded authority of a change made on a card: this prefix and a digest.
+LABEL = "workspace-card:"
+#: Seconds the reads before the card may take after the reviewed updater's preview (the repository,
+#: the bots' copies, the open work); the open-work read under the update lock gets as long again. A
+#: read that runs out refuses ``unreadable``, never a guess.
+READ_SECONDS = 3.0
+#: The longest open work's title the refusal carries, in code points.
+TITLE_LIMIT = 200
+_FLEET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class ProjectInUse(AccessDenied):
+    """``project_in_use``, with the title of the open work that keeps the project."""
+
+    def __init__(self, title):
+        super().__init__("project_in_use")
+        self.title = bounded_title(title)
+
+
+def bounded_title(title):
+    """A task title as a refusal may carry it: one line of printable text, at most ``TITLE_LIMIT`` code
+    points (cut with an ellipsis). The title is a bot's own words, so it is never sent unbounded."""
+    text = " ".join("".join(char if char.isprintable() else " " for char in str(title)).split())
+    return text if len(text) <= TITLE_LIMIT else text[:TITLE_LIMIT - 1] + "\u2026"
+
+
+def _left(deadline):
+    """The seconds left before *deadline*; ``unreadable`` once none are."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise AccessDenied("unreadable")
+    return left
+
+
+def project_path(name):
+    """Where a project the workspace adds or starts lives: ``~/claudfather-projects/<name>.git``."""
+    from ..git_projects import PROJECTS_FOLDER
+    return Path.home().resolve() / PROJECTS_FOLDER / f"{name}.git"
+
+
+def _shown(origin):
+    """An origin as the card shows it: the home folder as ``~``."""
+    if "local" not in origin:
+        return dict(origin)
+    path, home = Path(origin["local"]), Path.home().resolve()
+    return {"local": f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)}
+
+
+def _waiting(access, installation):
+    """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching;
+    then ``goal_unsent`` while a team on this computer runs without its goal (any later update would
+    make that goal unsendable)."""
+    from ..git_update import UpdateError, read_update
+    from .team_start import team_state
+    try:
+        record = read_update(installation)
+    except UpdateError:
+        raise AccessDenied("busy") from None
+    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        raise AccessDenied("busy")
+    state = team_state(access, installation)["state"]
+    if state in ("planning", "launching"):
+        raise AccessDenied("busy")
+    if state == "goal_unsent":
+        raise AccessDenied("goal_unsent")
+
+
+def _team_bots(access, package, fleet):
+    """The team's bots and each one's folder, from the committed configuration."""
+    from ..active_config import read_current_config, snapshot_context
+    snapshot = read_current_config(access.root, installation=package.installation)
+    ctx = snapshot_context(access.root, fleet, snapshot["fleets"][fleet], bot=None, package=package)
+    return {bot: ctx.paths.bot_runtime(bot) for bot in sorted(ctx.fleet.bots)}
+
+
+def _present(bots, name):
+    """The bots' folders that keep something at ``projects/<name>`` (or whose ``projects`` is a link)."""
+    return frozenset(folder for folder in map(Path, bots.values())
+                     if (folder / "projects").is_symlink() or os.path.lexists(folder / "projects" / name))
+
+
+def _copies(access, package, fleet, name, path, roots, *, deadline):
+    """The team's bots and those of them that keep a copy of the repository at *path*, once every kept
+    ``projects/<name>`` is one its start would reuse. ``copy_differs`` when one is not: any at all
+    while no repository is there (*roots* None), else one ``copy_matches`` refuses for *roots* (a link,
+    not a clone, a clone of another URL, borrowed objects, or no root commit of the repository).
+    ``unreadable`` when the team's folders or a copy cannot be read before *deadline*."""
+    from ..config import GitProject
+    from ..git_projects import ProjectGitError, copy_matches
+    try:
+        bots = _team_bots(access, package, fleet)
+        present = _present(bots, name)
+    except Exception:
+        raise AccessDenied("unreadable") from None
+    if present and roots is None:
+        raise AccessDenied("copy_differs")
+    project = GitProject(name, local=str(path))
+    try:
+        if not all(copy_matches(folder, project, roots, deadline=deadline) for folder in sorted(present)):
+            raise AccessDenied("copy_differs")
+    except ProjectGitError:
+        raise AccessDenied("unreadable") from None
+    return bots, present
+
+
+def _in_use(access, package, fleet, name, *, deadline):
+    """The title of open work in project *name* on *fleet*, else None: an open task in it, a workstream
+    in it that is open and holds a task (an empty one never counts), or a request waiting on a merge
+    into it. Waiting requests are read as the workspace's request list reads them. ``unreadable`` when
+    the team's tasks or requests cannot be read before *deadline*: never a "no" on work it could not see."""
+    from ..git_projects import parse_merge_target
+    from ..task_operations import workstream_closed
+    from ..task_permissions import list_waiting_permissions
+    from ..task_queries import list_tasks, show_task
+    from ..task_state import read_tasks, workstream_task_ids
+    from .team_answer import _bindings, _snapshot
+    try:
+        host_uid, fleet_uid = _bindings(access.root, package, fleet)
+        with _snapshot(access.root, host_uid) as conn:
+            cursor = None
+            while True:
+                _left(deadline)
+                page = list_tasks(conn, fleet_uid=fleet_uid, state="open", limit=1000, cursor=cursor)
+                for task in page.items:
+                    if task.project_key == name:
+                        return task.title
+                cursor = page.next_cursor
+                if cursor is None:
+                    break
+            workstreams = [row[0] for row in conn.execute(
+                "SELECT workstream_id FROM workstreams WHERE fleet_uid=? AND project_key=? ORDER BY ingest_seq",
+                (fleet_uid, name))]
+            for workstream_id in workstreams:
+                _left(deadline)
+                if workstream_closed(conn, fleet_uid=fleet_uid, workstream_id=workstream_id) is not None:
+                    continue
+                task_ids, _moved = workstream_task_ids(conn, fleet_uid=fleet_uid, workstream_id=workstream_id)
+                for task in (read_tasks(conn, fleet_uid=fleet_uid, task_ids=task_ids).tasks if task_ids else ()):
+                    if task.terminal_event is None:
+                        return task.title
+            _left(deadline)
+            waiting, _more = list_waiting_permissions(conn, root=access.root, host_uid=host_uid,
+                                                      fleet_uid=fleet_uid, limit=1000)
+            for permission, _asked_at in waiting:
+                _left(deadline)
+                parsed = parse_merge_target(permission.scope.target) if permission.scope.action == "merge" else None
+                if parsed is not None and parsed[0] == name:
+                    return show_task(conn, permission.task_id, fleet_uid=fleet_uid).title
+    except AccessDenied:
+        raise
+    except Exception:
+        raise AccessDenied("unreadable") from None
+    return None
+
+
+def plan_change(access, package, intent, fleet, name):
+    """The change's plan: the refusals, in the run's order, then the card. Reads only; nothing is written.
+
+    ``setup_denied`` (the owner or the workspace binding is not active), ``no_team`` (not a team this
+    computer runs), ``busy``, ``goal_unsent``; then the reviewed updater's own refusals
+    (``projects_edit``: ``no_team``, ``team_file_edited``, ``busy``, ``bot_projects``,
+    ``not_a_project_team``, ``not_a_project``, ``already_added``, ``name_taken``, ``too_many_projects``,
+    ``not_added``, ``github_project``, ``project_has_bar``, ``last_project``) and ``too_many_bots``;
+    then for an Add ``not_a_project`` (``git_projects.usable_local_project``) or ``project_unavailable``,
+    for a New ``project_exists`` or ``project_unavailable``, for both ``copy_differs`` or ``unreadable``,
+    and for a Remove ``project_in_use`` or ``unreadable``. Open work and waiting requests refuse only a
+    Remove: an Add or a New restarts the bots, and the card says so. The reads after the updater's
+    preview share ``READ_SECONDS``: a budget already spent before a read is ``unreadable``. Within it,
+    each git command is capped at the time left when its step starts (``git_timeout`` bounds each
+    command, not a running total; the copies' reads take the deadline itself), and a git command that
+    times out is ``project_unavailable`` for an Add's repository check or a New's name, else
+    ``unreadable``.
+    """
+    from .. import projects_edit
+    from ..config import PROJECT_NAME_RE
+    from ..git_projects import ProjectGitError, git_timeout, root_commits, usable_local_project
+    from .owner_setup import PLAN_SECONDS
+    from .team_answer import _owner
+    from .team_start import _committed, _project
+    if (intent not in INTENTS or not isinstance(fleet, str) or _FLEET.fullmatch(fleet) is None
+            or not isinstance(name, str) or PROJECT_NAME_RE.fullmatch(name) is None):
+        raise AccessDenied("invalid_request")
+    installation = package.installation
+    owner = _owner(access)
+    if fleet not in _committed(access.root, installation):
+        raise AccessDenied("no_team")
+    _waiting(access, installation)
+    op, path = INTENTS[intent], project_path(name)
+    try:
+        preview, review = projects_edit.preview_unlabelled(package, fleet, op, name,
+                                                           origin={"local": str(path)} if op == "add" else None)
+    except projects_edit.ProjectsRefused as exc:
+        raise AccessDenied(exc.code) from None
+    if len(preview["restart"]) > RESTART_LIMIT:
+        raise AccessDenied("too_many_bots")
+    deadline, roots, bots, present = time.monotonic() + READ_SECONDS, None, None, frozenset()
+    if intent == "add_project":
+        try:
+            with git_timeout(_left(deadline)):
+                usable = usable_local_project(path, installation.data_root)
+        except ProjectGitError:
+            raise AccessDenied("project_unavailable") from None
+        if not usable:
+            raise AccessDenied("not_a_project")
+    elif intent == "new_project":
+        with git_timeout(_left(deadline)):
+            _project(name)  # project_exists, project_unavailable
+    if op == "add":
+        # The repository's root commits, read once: the checks after the yes reuse them.
+        if os.path.lexists(path):
+            try:
+                with git_timeout(_left(deadline)):
+                    roots = root_commits(path)
+            except ProjectGitError:
+                raise AccessDenied("unreadable") from None
+        bots, present = _copies(access, package, fleet, name, path, roots, deadline=deadline)
+    else:
+        title = _in_use(access, package, fleet, name, deadline=deadline)
+        if title is not None:
+            raise ProjectInUse(title)
+    expires_at = access._now() + PLAN_SECONDS
+    card = {"expires_at": expires_at, "fleet": fleet, "name": name, "origin": _shown(preview["change"]["origin"]),
+            "projects": preview["projects"], "request_id": preview["request_id"], "restart": preview["restart"]}
+    return ProjectChange(access, package, intent, path, preview["change"], owner, card, review,
+                         roots=roots, bots=bots, present=present)
+
+
+class ProjectChange:
+    """One planned change, as the run asks it: its card, its expiry and what it stood on."""
+
+    def __init__(self, access, package, intent, path, change, owner, card, review, *, roots=None, bots=None,
+                 present=frozenset()):
+        self.access, self.package, self.intent, self.path = access, package, intent, path
+        self.change, self.owner, self.card, self._review = change, owner, card, review
+        self.fleet, self.name, self.request_id = card["fleet"], card["name"], card["request_id"]
+        self.expires_at = card["expires_at"]
+        # What an Add or a New stood on: the repository's root commits (None while it did not exist), the
+        # team's bot folders and those that keep a matching copy.
+        self.roots, self.bots, self.present = roots, bots or {}, frozenset(present)
+        self.label = None
+
+    def approved(self, digest, expires_at):
+        """Bind the change to the card the yes approved: ``digest`` must be the digest of this very card
+        as the guide showed it (its action, this card and the proposal's ``expires_at``, no later than
+        the card's own), recomputed here. Anything else is ``invalid_request``."""
+        import hmac
+        from ..stdio_json import wire
+        if (not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None
+                or type(expires_at) not in (int, float) or not expires_at <= self.expires_at):
+            raise AccessDenied("invalid_request")
+        shown = {"action": self.intent, "scope": self.card, "expires_at": expires_at}
+        if not hmac.compare_digest(hashlib.sha256(wire(shown).rstrip(b"\n")).hexdigest(), digest):
+            raise AccessDenied("invalid_request")
+        bound = json.dumps([self.owner[0], self.owner[1], self.request_id, digest], separators=(",", ":"))
+        self.label = LABEL + hashlib.sha256(bound.encode()).hexdigest()
+
+    def authority(self):
+        """The card's label, the same at every call while the owner and the workspace binding still
+        stand (read fresh each time); ``preview_lapsed`` otherwise."""
+        from .team_answer import _owner
+        try:
+            current = _owner(self.access)
+        except AccessDenied:
+            raise AccessDenied("preview_lapsed") from None
+        if current != self.owner or self.label is None:
+            raise AccessDenied("preview_lapsed")
+        return self.label
+
+    def stands(self):
+        """When the yes arrives: ``preview_lapsed`` unless the owner and the workspace binding still
+        stand; for an Add or a New, ``copy_differs`` when a bot's copy no longer matches the repository's
+        root commits read for the card. ``unreadable`` when that cannot be read in time. A Remove's open
+        work is read once, under the update lock."""
+        from .team_answer import _owner
+        try:
+            current = _owner(self.access)
+        except AccessDenied:
+            raise AccessDenied("preview_lapsed") from None
+        if current != self.owner:
+            raise AccessDenied("preview_lapsed")
+        if INTENTS[self.intent] == "add":
+            self.bots, self.present = _copies(self.access, self.package, self.fleet, self.name, self.path,
+                                              self.roots, deadline=time.monotonic() + READ_SECONDS)
+
+    def _unmoved(self):
+        """Under the update lock, cheaply: no bot keeps a ``projects/<name>`` it did not keep when the
+        copies were read, and each one read is still a plain clone with its own objects whose origin
+        (read as text, ``plain_origin_url``) is still the project's. No git runs."""
+        from ..config import GitProject
+        from ..git_projects import _redirected, plain_origin_url
+        origin = GitProject(self.name, local=str(self.path)).clone_url
+        try:
+            present = _present(self.bots, self.name)
+        except OSError:
+            raise AccessDenied("unreadable") from None
+        for folder in present:
+            copy = folder / "projects" / self.name
+            try:
+                plain = (folder in self.present and not (folder / "projects").is_symlink() and not copy.is_symlink()
+                         and not (copy / ".git").is_symlink() and (copy / ".git").is_dir())
+            except OSError:
+                plain = False
+            if not plain or _redirected(copy / ".git") or plain_origin_url(copy / ".git") != origin:
+                raise AccessDenied("copy_differs")
+
+    def prepare(self):
+        """Before the update lock: a New makes its guarded repository, or reuses one an earlier New of
+        that name left still fresh; an Add checks its repository again and puts core's push guard on
+        it. A name taken since the plan, a repository no longer usable, or one whose root commits are not
+        the ones read for the card (made again at the same path: read once more here, outside the lock)
+        is ``preview_lapsed``; git or the folder failing is ``project_unavailable``. Returns whether
+        anything was prepared (a Remove prepares nothing)."""
+        from ..command_result import CommandFailure
+        from ..commands.setup import _local_project
+        from ..git_projects import (ProjectGitError, _guard, ensure_local_project, git_timeout, root_commits,
+                                    usable_local_project)
+        if INTENTS[self.intent] != "add":
+            return False
+        if self.intent == "new_project":
+            # The plan's shape check again: the projects folder is still no link and overlaps nothing protected.
+            try:
+                _local_project(str(self.path), present=False)
+            except CommandFailure:
+                raise AccessDenied("preview_lapsed") from None
+        try:
+            with git_timeout(GIT_SECONDS):
+                if self.intent == "new_project":
+                    # A repository there at the card (roots read) is reused only if it is still that one.
+                    if self.roots is not None and root_commits(self.path) != self.roots:
+                        raise AccessDenied("preview_lapsed")
+                    ensure_local_project(self.path, self.name)
+                else:
+                    if (not usable_local_project(self.path, self.package.installation.data_root)
+                            or root_commits(self.path) != self.roots):
+                        raise AccessDenied("preview_lapsed")
+                    _guard(self.path)
+        except ProjectGitError as exc:
+            raise AccessDenied("preview_lapsed" if exc.reason == "project_exists" else "project_unavailable") from None
+        except OSError:
+            raise AccessDenied("project_unavailable") from None
+        return True
+
+    @contextmanager
+    def _locked(self):
+        """Under the update lock, just before the change is reserved: no team's goal is waiting to be
+        sent; an Add's or a New's copies are as they were read (``_unmoved``); a Remove's project has no
+        open work (read here, the one read of it after the yes). Work admitted after this is carried
+        through the restart by the update's own handoff, as for any update."""
+        from .team_start import team_state
+        if team_state(self.access, self.package.installation)["state"] == "goal_unsent":
+            raise AccessDenied("goal_unsent")
+        if INTENTS[self.intent] == "add":
+            self._unmoved()
+        else:
+            title = _in_use(self.access, self.package, self.fleet, self.name, deadline=time.monotonic() + READ_SECONDS)
+            if title is not None:
+                raise ProjectInUse(title)
+        yield
+
+    def _reserved(self):
+        from ..git_update import read_update
+        try:
+            record = read_update(self.package.installation)
+        except Exception:
+            return False
+        return bool(record) and record.get("request_id") == self.request_id and not record.get("mission_refused")
+
+    def apply(self):
+        """Dispatch the reviewed change; returns ``{"state": "projects_changing", "request_id"}`` at once.
+
+        After the yes the reviewed updater checks everything again under its lock: anything changed is
+        ``preview_lapsed``, an update started meanwhile ``busy``. A candidate check that refuses this
+        team's projects change a second time in a row is ``needs_update``: something else waits on this
+        computer, and Update publishes it. A failure after the change was reserved is
+        ``change_unconfirmed``: the workspace's read shows where it stands.
+        """
+        from .. import projects_edit
+        from ..git_update import read_update
+        try:
+            previous = read_update(self.package.installation)
+        except Exception:
+            previous = None
+        edit = (previous or {}).get("mission_edit") or {}
+        refused_before = bool(previous and previous.get("mission_refused") and edit.get("kind") == "projects"
+                              and edit.get("fleet") == self.fleet)
+        if self.label is None:
+            raise AccessDenied("invalid_request")
+        try:
+            projects_edit.apply_projects(self.package, self.fleet, self.change, self.request_id,
+                                         self._review(self.label), authorize=self.authority,
+                                         owner_process=False, guard=self._locked)
+        except projects_edit.ProjectsRefused as exc:
+            if exc.code == "busy":
+                raise AccessDenied("busy") from None
+            if exc.cause == "conflict" and refused_before:
+                raise AccessDenied("needs_update") from None
+            raise AccessDenied("preview_lapsed") from None
+        except AccessDenied:
+            raise
+        except Exception:
+            if self._reserved():
+                raise AccessDenied("change_unconfirmed") from None
+            raise
+        return {"state": "projects_changing", "request_id": self.request_id}

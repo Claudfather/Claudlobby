@@ -912,3 +912,52 @@ def test_computer_intent_first_takes_the_same_route_and_reads_the_whole_receipt(
     changed = snapshot(home)
     assert run_mode(module, tmp_path, home, python, "computer", first, "-").stdout == refusal(module, "installation_changed")
     assert snapshot(home) == changed
+
+
+# The computer run's project intent: project on the first line, only as true, only for the computer run,
+# never with another intent; the change itself rides the start.
+@pytest.mark.parametrize("known", [None, RECORD])
+def test_prelude_computer_request_takes_the_project_key(known):
+    module = payload()
+    raw = frame(update_record=known, project=True)
+    assert read_with(module, raw, "computer") == json.loads(raw)
+
+
+@pytest.mark.parametrize("action, raw", [
+    *[("computer", frame(update_record=None, project=value))
+      for value in (False, None, 1, "true", [True], {}, {"intent": "new_project", "fleet": "web-app", "name": "notes"})],
+    ("computer", frame(update_record=None, project=True, link_claude=True)),
+    ("computer", frame(update_record=None, project=True, start_team=True)),
+    ("computer", frame(update_record=None, project=True, answer=True)),
+    ("computer", frame(project=True)),  # the computer run's record key is still required
+    *[(action, frame(project=True)) for action in ("setup", "status", "api", "connector-status")],
+    *[(action, frame(update_record=None, project=True)) for action in ("setup", "status", "api")],
+    ("computer", frame(update_record=RECORD, binding_sha256=None, project=True)),  # a record the page never read
+])
+def test_prelude_project_key_refuses_anything_else(action, raw):
+    module = payload()
+    with pytest.raises(module.Refusal) as error:
+        read_with(module, raw, action)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+def test_prelude_computer_request_takes_an_intent_first_project_line():
+    module = payload()
+    raw = frame(update_record=None, binding_sha256=None, project=True)
+    assert read_with(module, raw, "computer") == json.loads(raw)
+
+
+def test_the_guide_with_the_project_key_fits_the_website_s_guard():
+    assert SCRIPT.stat().st_size <= WEBSITE_GUIDE_BYTES
+
+
+def test_computer_with_the_project_key_takes_the_same_route(installed, tmp_path):
+    """The project intent changes nothing in the script: the computer route, exactly as without it."""
+    module, home, _install, value, python = installed
+    before = snapshot(home)
+    for extra in ({"binding_sha256": value["binding_sha256"]}, {"binding_sha256": None}):
+        result = run_mode(module, tmp_path, home, python, "computer",
+                          dict(value, update_record=None, project=True, **extra), "setup --stdio-computer")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    assert snapshot(home) == before
