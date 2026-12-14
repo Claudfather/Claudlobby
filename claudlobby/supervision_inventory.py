@@ -26,6 +26,7 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -214,6 +215,10 @@ def remaining_processes(adapter, installed_file: Path, target: str) -> int | Non
     return int(count)
 
 
+def private_socket_path(tmpdir: str, label: str) -> Path:
+    return Path(tmpdir) / f"tmux-{os.getuid()}" / label
+
+
 class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
@@ -277,21 +282,56 @@ class Adapter:
         native = self.package.native
         if not native.is_absolute() or not (native / "supervisor.sh").is_file():
             raise InventoryError("selected release has no native supervision adapter")
-        env = dict(os.environ)
-        env.pop("BASH_ENV", None)
-        env.pop("ENV", None)
+        command = ['_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3;',
+                   '. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"']
+        argv = ["/bin/bash", "-c", " ".join(command), "supervision-inventory",
+                str(native), function, *(str(arg) for arg in args)]
+        return self._invoke(argv, timeout)
+
+    def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
+        """Observe an exact unbridged session. Missing sockets need the full observer."""
+        if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
+            raise InventoryError("invalid private session binding")
+        socket = private_socket_path(tmpdir, label)
+        try:
+            # Match the shell observer's -S and -O even through a link. Falling
+            # back there would inspect only the current window of this session.
+            info = socket.stat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        tmux = os.environ.get("TMUX_BIN")
+        if not tmux and self._selected_gui_uid is not None:
+            # launchctl masks child lookup failures. Match lib-common.sh's
+            # fallback order before wrapping a minimal SSH environment.
+            tmux = shutil.which("tmux") or shutil.which(
+                "tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin")
+            if not tmux:
+                return None
+        # The colon makes the session selector exact across all its windows.
+        argv = [tmux or "tmux", "-L", label,
+                "list-panes", "-s", "-t", f"={bot_dir.name}:", "-F", "#{pane_dead}:#{pane_pid}"]
+        try:
+            result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
+        except FileNotFoundError:
+            return None
+        # Stale sockets and failed or ambiguous reads need independent quiet proof.
+        if result.returncode or not re.fullmatch(r"0:[1-9][0-9]*\n?", result.stdout):
+            return "unknown"
+        return "ready"
+
+    def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
+        # Inherited shell functions must not replace uname or the manager.
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("BASH_ENV", "ENV") and not key.startswith("BASH_FUNC_")}
         env["LC_ALL"] = "C"
         # The installed CLI's sys.executable is its release-owned interpreter.
         # Native stdlib readers must not select an unrelated python3 from PATH.
         # Preserve the exact venv spelling; an invalid binding must fail closed.
         env["CLAUDLOBBY_NATIVE_PYTHON"] = sys.executable
-        # Functions inherited through the environment must not replace uname or
-        # the actual manager. Tests use the explicit runner seam instead.
-        env = {key: value for key, value in env.items() if not key.startswith("BASH_FUNC_")}
-        command = ['_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3;',
-                   '. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"']
-        argv = ["/bin/bash", "-c", " ".join(command), "supervision-inventory",
-                str(native), function, *(str(arg) for arg in args)]
+        if tmux_tmpdir is not None:
+            env["TMUX_TMPDIR"] = tmux_tmpdir
         if self._selected_gui_uid is not None:
             argv = ["/bin/launchctl", "asuser", str(self._selected_gui_uid), *argv]
         return self.runner(argv,

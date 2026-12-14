@@ -457,6 +457,74 @@ def test_composed_session_uses_plain_mode(published):
                                   label, "/tmp")
 
 
+@pytest.mark.parametrize(("rc", "output", "expected"), [
+    (0, "0:123\n", "ready"), (1, "0:123\n", "unknown"),
+    (0, "1:123\n", "unknown"), (0, "0:123\n0:456\n", "unknown"),
+    (0, "0:0\n", "unknown"), (0, "", "unknown"),
+])
+def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, output, expected):
+    import socket
+    from tempfile import TemporaryDirectory
+
+    def run(argv, *, env, **kwargs):
+        assert argv == ["tmux", "-L", "svc-xray", "list-panes", "-s", "-t", "=xray:",
+                        "-F", "#{pane_dead}:#{pane_pid}"]
+        assert env["TMUX_TMPDIR"] == directory
+        return subprocess.CompletedProcess(argv, rc, output, "")
+
+    monkeypatch.delenv("TMUX_BIN", raising=False)
+    adapter = Adapter(SimpleNamespace(), runner=run)
+    with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
+        endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
+        endpoint.parent.mkdir()
+        args = (tmp_path / "xray", "svc-xray", directory)
+        assert adapter.plain_session(*args) is None
+        server.bind(str(endpoint))
+        assert adapter.plain_session(*args) == expected
+        # A link to an owned socket must still check every window of the exact session.
+        target = endpoint.rename(endpoint.with_name("real"))
+        endpoint.symlink_to(target)
+        assert adapter.plain_session(*args) == expected
+
+
+@pytest.mark.parametrize(("override", "on_path", "fallback"), [
+    (None, None, None),
+    (None, None, "/opt/homebrew/bin/tmux"),
+    (None, "/example/path/tmux", "/opt/homebrew/bin/tmux"),
+    ("/example/override/tmux", "/example/path/tmux", None),
+])
+def test_gui_probe_resolves_tmux_before_launchctl(tmp_path, monkeypatch, override, on_path, fallback):
+    import socket
+    from tempfile import TemporaryDirectory
+
+    monkeypatch.delenv("TMUX_BIN", raising=False)
+    if override:
+        monkeypatch.setenv("TMUX_BIN", override)
+
+    def lookup(name, *, path=None):
+        assert name == "tmux"
+        if path is None:
+            return on_path
+        assert path == "/usr/bin:/usr/local/bin:/opt/homebrew/bin"
+        return fallback
+
+    monkeypatch.setattr("claudlobby.supervision_inventory.shutil.which", lookup)
+    runner = Mock(return_value=subprocess.CompletedProcess([], 0, "0:123\n", ""))
+    gui = Adapter(SimpleNamespace(), runner=runner).in_selected_gui(f"gui/{os.getuid()}/svc-xray")
+    with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
+        endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
+        endpoint.parent.mkdir()
+        server.bind(str(endpoint))
+        args = (tmp_path / "xray", "svc-xray", directory)
+        binary = override or on_path or fallback
+        if binary is None:
+            assert gui.plain_session(*args) is None
+            runner.assert_not_called()
+        else:
+            assert gui.plain_session(*args) == "ready"
+            assert runner.call_args.args[0][:4] == ["/bin/launchctl", "asuser", str(os.getuid()), binary]
+
+
 def test_plain_pane_requires_an_unambiguous_no_bridge_binding():
     from claudlobby.fleet_operations import _plain_session
 

@@ -62,6 +62,10 @@ EOF
 cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
+if [ "$*" = "--user show --property=UnitPath --value" ]; then
+    printf '%s\n' "$HOME/units"
+    exit 0
+fi
 # svc_inventory_failed: FAKE_LISTED is list-units' rows (printf %b), and each
 # unit shown by name prints a failed block.
 if [ "$1" = "--user" ] && [ "$2" = "list-units" ]; then
@@ -120,10 +124,6 @@ EOF
 cat > "$T/bin/tmux" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$TMUX_LOG"
-if [ "${3:-}" = list-panes ]; then
-    printf '%s\n' "${FAKE_PANES:-}"
-    exit "${FAKE_PANES_RC:-0}"
-fi
 if [ "${3:-}" = list-sessions ]; then
     if [ -n "${FAKE_TMUX_NO_SERVER:-}" ]; then
         printf 'no server running on %s\n' "$FAKE_TMUX_NO_SERVER" >&2; exit 1
@@ -488,15 +488,6 @@ trap 'rm -rf "$T" "$XTMP"' EXIT
 xsocket="$XTMP/tmux-$(id -u)/svc-xray"
 mkdir -p "$XTMP/tmux-$(id -u)" "$T/generated"
 python3 -c 'import socket,sys; server = socket.socket(socket.AF_UNIX); server.bind(sys.argv[1]); server.close()' "$xsocket"
-plain_session() {
-    svc_bot_session_observe "$BOTX" svc-xray "$XTMP" "$HOME/Library/LaunchAgents/svc-xray.plist" \
-        "gui/$(id -u)/svc-xray" plain
-}
-assert_eq "exact live private pane is ready" ready "$(FAKE_PANES=0:123 plain_session)"
-assert_contains "plain lookup requires exact session" "-L svc-xray list-panes -s -t =xray:" "$(cat "$TMUX_LOG")"
-assert_eq "stale socket still permits a quiet check" unknown "$(FAKE_PANES_RC=1 FAKE_PANES=0:123 plain_session)"
-assert_eq "dead pane remains unknown" unknown "$(FAKE_PANES=1:123 plain_session)"
-assert_eq "multiple panes remain unknown" unknown "$(FAKE_PANES=$'0:123\n0:456' plain_session)"
 xsource="$T/generated/svc-xray.plist"
 xinstalled="$HOME/Library/LaunchAgents/svc-xray.plist"
 printf '%s\n' 'selected release plist' > "$xsource"
@@ -525,6 +516,17 @@ stop_xray FAKE_TMUX_NO_SERVER="$T/elsewhere/svc-xray"
 assert_eq "no-server text for another socket: stop refuses" "3" "$xrc"
 assert_eq "no-server text for another socket: .tmux-env kept" "true" "$([ -f "$BOTX/.tmux-env" ] && echo true || echo false)"
 reset_fakes
+
+# A scoped read narrows both systemd listings. Ordinary inventory keeps all units.
+as_os Linux
+for names in "" "a.service b.service"; do
+    : > "$FAKE_LOG"
+    svc_inventory_catalog $names >/dev/null
+    assert_eq "Linux catalog file filter: $names" \
+        "--user list-unit-files --no-legend --no-pager --plain${names:+ $names}" "$(sed -n '2p' "$FAKE_LOG")"
+    assert_eq "Linux catalog loaded filter: $names" \
+        "--user list-units --all --no-legend --no-pager --plain${names:+ $names}" "$(sed -n '3p' "$FAKE_LOG")"
+done
 
 # svc_inventory_failed (#2532): the failed-units read. Linux lists the units
 # failed or between states and shows each by name; Darwin prints the catalog's

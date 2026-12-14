@@ -36,7 +36,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from xml.sax.saxutils import escape
 
 from .config import BotConfig, FleetConfig
 from .context import native_environment
@@ -189,6 +188,8 @@ WantedBy=default.target
 def render_launchd_plist(spec: SupervisionSpec) -> str:
     """Pure function of `spec`. Text is byte-identical to the pre-#1573
     `compose_launchd_plist` output for the same bot/fleet/paths."""
+    from xml.sax.saxutils import escape
+
     program_arguments = "\n".join(
         f"        <string>{escape(arg)}</string>" for arg in (str(spec.launcher), *spec.launcher_args)
     )

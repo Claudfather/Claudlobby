@@ -16,8 +16,38 @@ def _command(module: str, name: str):
     return dispatch
 
 
-def register_subparsers(sub) -> None:
-    """Register all CLI subcommands on the given subparsers action."""
+def _inventory_route(argv):
+    """Recognize common inventory calls solely to limit parser construction.
+
+    Argparse still parses the original arguments. Help, abbreviations, unknown
+    options and all other commands use the complete command tree.
+    """
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--json":
+            i += 1
+        elif argv[i] in ("--root", "--host", "--fleet") and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+            i += 2
+        else:
+            break
+    tail = argv[i:]
+    if tail == ["host", "operator-stdio", "--json"]:
+        return "host"
+    if (len(tail) >= 2 and tail[0] in ("bot", "fleet") and tail[1] == "list"
+            and all(arg == "--json" or (tail[0] == "bot" and arg == "--running") for arg in tail[2:])):
+        return tail[0]
+    return None
+
+
+def register_subparsers(sub, argv=()) -> None:
+    """Build the full CLI unless this invocation needs just one inventory route."""
+    route = _inventory_route(argv)
+    if route == "host":
+        from ._release_parsers import register_release_subparsers
+        return register_release_subparsers(sub, stdio_only=True)
+    if route:
+        from ._orientation_parsers import register_orientation_subparsers
+        return register_orientation_subparsers(sub, list_only=route)
 
     from . import lazy
 
