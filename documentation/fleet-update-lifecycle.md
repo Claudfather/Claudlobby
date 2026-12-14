@@ -82,8 +82,13 @@ The sealed-release routes (`host activate`, its resume, rollback, adoption and r
    reaches every member on their next session. A personal mission changes only that member's
    instructions. The manager's longer charter in `mission_file` stays intact.
 
-For local and action-enabled connected Plane sessions, pair the owner and grant mission
-editing for the team at the host terminal:
+Mission editing is available on the local Plane served by the computer itself and on the
+command line (`claudlobby config mission ...`). The website's connections, both the HTTPS
+connection and the SSH carrier, accept messages and reads only: they refuse every
+`mission-*` operation with 403 even when a grant exists, until the workspace carries
+instruction edits as runs the person confirms one at a time.
+
+For the local Plane, pair the owner and grant mission editing for the team at the host terminal:
 
 ```sh
 claudlobby host owner allow-mission --target-fleet sample --actor human:sample
@@ -93,19 +98,14 @@ Use an existing human actor, or add `--register-actor` to review first-contact r
 `host owner status` lists the grant and fleet UID. Renew an older engineer-only grant with
 the same approval command to enable all missions. This retires earlier previews. To withdraw it, run
 `claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
-Read-only workspace entries retain read-only access. A connected publisher must ship the
-matching Plane assets and support all four mission operations in its selected transport.
 
-For connected clients, keep `action-mission-read`, `action-mission-preview`,
-`action-mission-recompose` and `action-mission-status`. Open the picker with a read targeting
-`team`. A full grant returns the shared mission and available `targets`. Send the same
-`target` (`team` or `bot:MEMBER_NAME`) on read, preview and recompose. A member named
-`team` is distinct from the shared mission. An owner read without a selector keeps the
-original engineer response. If initial discovery is denied, the form tries that legacy
-read for owners with an older grant. It never retries a write with a different target.
-Status takes only the room and original request ID. Connected transports should allow
-up to 2 MiB for mission read and preview responses, which can include the whole roster
-or an existing long mission. The request and receipt limits stay at 32 KiB.
+The local Plane offers four operations: `mission-read`, `mission-preview`,
+`mission-recompose` and `mission-status`. Open the picker with a read targeting `team`. A full
+grant returns the shared mission and available `targets`. Send the same `target` (`team` or
+`bot:MEMBER_NAME`) on read, preview and recompose. A member named `team` is distinct from the
+shared mission. A read without a selector keeps the original engineer response. If initial
+discovery is denied, the form tries that legacy read for owners with an older grant. It never
+retries a write with a different target. Status takes only the room and original request ID.
 
 ### While an update runs
 

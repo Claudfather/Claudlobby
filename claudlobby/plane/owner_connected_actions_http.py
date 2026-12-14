@@ -4,7 +4,6 @@ import time
 
 from starlette.responses import JSONResponse, Response
 
-from ..mission_edit import MissionError, MissionReceiptMissing
 from .mission_request import FIELDS as MISSION_ACTIONS
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
@@ -15,6 +14,10 @@ from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _heade
 
 PREFIX = "/api/owner/connected/actions/"
 _OPERATIONS = frozenset({"context", "prepare", "send", "receipt", *MISSION_ACTIONS})
+_KINDS = ("message", "nudge", "feedback")
+# Every road the website's code can reach (the HTTPS ingress and the SSH carrier) carries
+# messages and reads only. Instruction edits and permission answers stay on the local Plane and
+# the command line until the workspace carries them as runs the person confirms one at a time.
 
 
 class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
@@ -25,7 +28,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         self.actions = OwnerActions(access.root, package=package, authorization=authorization)
 
     def response_seconds(self, scope):
-        return 45 if scope["path"].endswith(("/send", "/mission-recompose")) else 15
+        return 45 if scope["path"].endswith("/send") else 15
 
     def _boundary(self, scope):
         if (_header(scope, b"host") != self.authority
@@ -60,6 +63,8 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
             raise AccessDenied("connected_session_denied")
         reader = await self._admit(scope)
         payload = await asyncio.wait_for(_json(receive, 32768), 5)
+        if type(payload) is dict and payload.get("kind", "message") not in _KINDS:
+            raise AccessDenied("connected_permission_not_carried")
         # Conservative entry fence. Even queued/failed engine calls are unknown
         # unless the engine proves its own ActionNotStarted pre-adapter refusal.
         progress[0] = True
@@ -78,10 +83,6 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         except ActionNotStarted as exc:
             status = 503 if isinstance(exc.refusal, (AccessUnavailable, OperationContextUnavailableError)) else 403
             body = {"state": "unavailable" if status == 503 else "denied", "effect": "not_started"}
-        except MissionReceiptMissing:
-            body, status = {"state": "unknown", "code": "mission_operation_unknown"}, 404
-        except MissionError as exc:
-            body, status = {"state": "review_required", "message": str(exc)}, 409
         except AccessPending:
             # Only a message context may say "not yet"; any other operation refuses as before.
             status, body = (409, {"state": "pending", "code": "messages_pending"}) if operation == "context" \
@@ -109,6 +110,9 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         headers["Access-Control-Allow-Origin"] = self.config.operational_origin
         if operation not in _OPERATIONS:
             await JSONResponse({"state": "denied"}, 404, headers=headers)(scope, receive, send)
+            return
+        if operation in MISSION_ACTIONS:
+            await JSONResponse({"state": "denied"}, 403, headers=headers)(scope, receive, send)
             return
         if scope["method"] not in {"POST", "OPTIONS"}:
             await JSONResponse({"state": "denied"}, 405, headers={**headers, "Allow": "POST, OPTIONS"})(scope, receive, send)

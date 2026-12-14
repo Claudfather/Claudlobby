@@ -120,8 +120,10 @@ merged by this command yet.
 
 ## Host-authorized browser decisions
 
-The existing direct-owner and connected-workspace action endpoints accept the
-fixed `permission` kind. A local operator must first approve the independent
+The local Plane's direct-owner action endpoint accepts the fixed `permission` kind. The
+website's connected endpoint and the SSH carrier carry messages, nudges and feedback only and
+refuse it; permission answers stay on the local Plane and `task permission` until the workspace
+carries them as runs the person confirms one at a time. A local operator must first approve the independent
 `host owner allow-permissions --target-fleet F --actor human:ALIAS` capability
 at a terminal (with separately confirmed `--register-actor` if needed). Read,
 message, nudge, feedback and workspace grants never imply this capability.

@@ -1,0 +1,3 @@
+### Changed — the website's connected road no longer carries instruction edits or permission answers (#3394)
+
+The roads the website's code can reach (the HTTPS connection and the SSH carrier) now accept its messages and reads only. Team instruction operations (`mission-read`, `mission-preview`, `mission-recompose`, `mission-status`) and permission answers are refused there even when a host grant exists. They stay available on the local Plane and the command line until the workspace carries them as runs the person confirms one at a time. The website-hosted view hides Team settings on both connections and shows "Answer this from your workspace." in the task permission panel.
