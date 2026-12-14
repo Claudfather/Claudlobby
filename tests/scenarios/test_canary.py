@@ -472,9 +472,18 @@ def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
     assert_watchdog_samples(fleet, 3, 3)
 
 
+@pytest.mark.parametrize("fleet", [("--worker-activity", "turn")], indirect=True)
 def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     """Two overlapping public sends of the numbered payloads from #2036."""
+    def submissions():
+        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
+        assert lines and lines[0] == "listening", "incomplete receiver log"
+        # One submission can span many input chunks.
+        return [line for line in lines[1:] if line != "input"]
+
     fleet.prime_manager()
+    before = submissions()
+    assert before and before[-1] == "other"  # control reached the receiver
     ready = Barrier(2, timeout=30)
 
     def send(letter):
@@ -497,3 +506,6 @@ def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     b_start, b_end, b_id = second
     assert max(a_start, b_start) < min(a_end, b_end)
     assert a_id != b_id
+    # A fresh receipt must follow any extra Enter queued while submit hooks ran.
+    fleet.prime_manager()
+    assert submissions() == [*before, "other", "other", "other"]
