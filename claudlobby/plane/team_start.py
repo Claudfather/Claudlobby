@@ -192,8 +192,8 @@ def _inputs(access, package, goal, name, project):
     except FileNotFoundError:
         settings = None
     path = access.root / "local" / first_team_source()["fleet"] / "fleet.yaml"
-    return content, {"goal": goal, "project": {"name": name, "path": str(project)}, "path": str(path), "sha256": _digest(content),
-                     "revision": package.source_revision,
+    return content, {"goal": goal, "project": {"name": name, "path": str(project)}, "path": str(path),
+                     "sha256": _digest(content), "revision": package.source_revision,
                      "config": read_current_config(access.root, installation=package.installation)["fingerprint"],
                      "settings": settings}
 
@@ -269,8 +269,8 @@ def discard_plan(access, plan_id):
 
 def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     """The start, after the card's yes under ``name`` (the messages mark): the kept plan, unexpired,
-    with that fingerprint, that goal and ``project`` (the plan's project name) and unchanged inputs; then the addition's order (the update
-    record, this start's row, the team file, the render checked against the plan, the project repository,
+    with that fingerprint, that goal and ``project`` (the plan's project name) and unchanged inputs; then
+    the addition's order (the update record, this start's row, the team file, the render checked against the plan, the project repository,
     dispatch, the row marked dispatched); then the computer's own finish. Returns the ids at once and
     never waits for the updater. Once dispatched, the start happened: nothing after it is a refusal.
 
@@ -284,8 +284,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     from ..git_update import AdditionLapsed, UpdateBusyError, UpdateError, start_addition
     from ..paths import Paths
     from .owner_setup import _uuid, managed_setup, messages_shape
-    from .starter_team import first_team_source
     from ..config import PROJECT_NAME_RE
+    from .starter_team import first_team_source
     root = access.root
     operator_context.require_operator_context(root)
     if not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project):
@@ -335,8 +335,8 @@ def start_team(access, plan_id, plan_fingerprint, goal, name, project):
             _cleared(access, package.installation, request[0])
         # Any other refusal of the addition (a pending update lost to another device, a team file
         # already there) is an update in the way: ``busy``. Listed last, so the specific ones win.
-        refusal = {ProjectTaken: "preview_lapsed", ProjectUnavailable: "project_unavailable", AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy",
-                   UpdateError: "busy"}
+        refusal = {ProjectTaken: "preview_lapsed", ProjectUnavailable: "project_unavailable",
+                   AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy", UpdateError: "busy"}
         code = next((code for kind, code in refusal.items() if isinstance(exc, kind)), None)
         if code is not None:
             raise AccessDenied(code) from None
