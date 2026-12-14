@@ -45,8 +45,14 @@ class _Refusal(CanaryError):
         super().__init__(f"{operation} refused: {self.message}")
 
     def transient_bot_inventory(self, bot, filename):
-        cause = f"incomplete enrollment inventory: {filename}: declared launchd activity changed during inventory"
+        # If the transition precedes launchctl print, the same unit can
+        # disagree with the first list both at print and at the final list.
+        changed = f"{filename}: declared launchd activity changed during inventory"
+        printed = f"{filename}: cannot observe effective definition: launchd list/print activity changed"
+        cause = self.data.get("cause")
         return (self.command == "bot.stop" and self.code == "unavailable"
+                and cause in (f"incomplete enrollment inventory: {changed}",
+                              f"incomplete enrollment inventory: {printed}; {changed}")
                 and self.data == dict(fleet=FLEET, bot=bot, requested="stop", native_outcome="unattempted",
                                       runtime_state="unknown", cause=cause))
 

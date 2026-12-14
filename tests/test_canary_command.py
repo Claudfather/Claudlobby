@@ -402,6 +402,7 @@ for module in (yaml, jinja2, pydantic):
 
 STOP_INVENTORY_RACES = (
     "settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial",
+    "paired", "mixed", "print-only",
 )
 
 
@@ -441,7 +442,7 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
 
     def stop(args, **kw):
         calls.append(args[-3:])
-        if case == "settled" and len(calls) == 2:
+        if case in {"settled", "paired"} and len(calls) == 2:
             file.unlink()
             return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "data": {}}), "")
         if case in STOP_INVENTORY_RACES:
@@ -449,6 +450,12 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
                 file.write_bytes(b"foreign")
             name = "other.plist" if case == "other-unit" else file.name
             cause = f"incomplete enrollment inventory: {name}: declared launchd activity changed during inventory"
+            if case in {"paired", "mixed", "print-only"}:
+                changed = "other.plist" if case == "mixed" else name
+                cause = (f"incomplete enrollment inventory: {changed}: "
+                         "cannot observe effective definition: launchd list/print activity changed")
+                if case != "print-only":
+                    cause += f"; {name}: declared launchd activity changed during inventory"
             data = dict(fleet="canary", bot="manager", requested="stop", native_outcome="unattempted",
                         runtime_state="unknown", cause=cause)
             if case == "untyped":
@@ -480,14 +487,14 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     monkeypatch.setattr(canary.time, "sleep", lambda _: None)
     monkeypatch.setattr(canary, "assert_native_absent", absent)
     monkeypatch.setattr(canary, "assert_quiescent", quiet)
-    if case in {"gone", "settled"}:
+    if case in {"gone", "settled", "paired"}:
         canary._teardown(private, object())
         assert not private.base.exists()
     else:
         with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained|changed|cannot be established"):
             canary._teardown(private, object())
         assert private.marker.exists()
-    assert calls == [["bot", "stop", "manager"]] * (2 if case in {"settled", "unresolved"} else 1)
+    assert calls == [["bot", "stop", "manager"]] * (2 if case in {"settled", "paired", "unresolved"} else 1)
 
 
 @pytest.mark.parametrize("case", [
