@@ -16,7 +16,7 @@ import * as interactionApi from "./api-client.js";
 import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
-import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel } from "./workspace-display.js";
+import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
 
 const $ = (id) => document.getElementById(id);
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
@@ -513,7 +513,7 @@ function threadArticle(t, taskOpener = true) {
           ? `<span class="tag ${esc(m.message_class)}">`
             + `${reason !== null ? "task update request" : esc(m.message_class.replace("_", " "))}</span>` : ""}
         <time>${esc(ago(m.occurred_at))}</time></div>
-      ${bodyBlock(m, reason)}
+      ${permissionDecisionLine(m) ? '<div class="body" data-decision-line></div>' : bodyBlock(m, reason)}
       ${deliveryLine(m, reason !== null)}
       ${machineryBlock(m, reason)}
     </div>`;
@@ -530,6 +530,8 @@ function threadArticle(t, taskOpener = true) {
       ${taskButton}${xfleet}<span class="t-meta">${esc(attribution)}</span></div>
     ${ladder(t, conversation)}
     ${msgs}`;
+  const decisionLines = t.messages.map(permissionDecisionLine).filter(Boolean);
+  if (decisionLines.length) el.querySelectorAll("[data-decision-line]").forEach((node, i) => { node.textContent = decisionLines[i]; });
   return el;
 }
 
@@ -593,6 +595,19 @@ function roomRow(entry, proof) {
     row.className = "room-task-event";
     row.innerHTML = `<span class="tag">${ROOM_TASK_EVENTS[event.event]}</span>
       <span>${esc(threadTitle(thread, null))}</span><time>${esc(ago(event.occurred_at))}</time>`;
+    return row;
+  }
+  const decisionLine = permissionDecisionLine(m);
+  if (decisionLine) {
+    // An event, not a chat bubble. The ids stay in message info.
+    row.className = "room-task-event room-decision-event room-message";
+    row.dataset.msgId = m.msg_id;
+    const text = document.createElement("span"); text.textContent = decisionLine;
+    const time = document.createElement("time"); time.textContent = ago(m.occurred_at);
+    const info = document.createElement("button");
+    info.className = "room-message-info-button"; info.type = "button"; info.dataset.messageInfo = "";
+    info.setAttribute("aria-label", `Message info for: ${decisionLine}`); info.textContent = "ⓘ";
+    row.append(text, time, info);
     return row;
   }
   const reason = nudgeReason(m, thread);

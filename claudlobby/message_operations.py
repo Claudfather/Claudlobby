@@ -20,7 +20,7 @@ from typing import Callable, Mapping
 from uuid import UUID
 
 from .message_context import HumanReplyRoute, MessageRoute
-from .message_payload import (MessageBody, encode_communication, encode_transmission,
+from .message_payload import (MESSAGE_EMITTER, MessageBody, encode_communication, encode_transmission,
                               native_message_envelope, native_unlinked_report_envelope)
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
@@ -414,7 +414,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
-                 provenance: dict | None = None) -> MessageSendResult:
+                 provenance: dict | None = None,
+                 emitter: str = MESSAGE_EMITTER) -> MessageSendResult:
     """Send once under caller-held runtime admission; inspect or explicitly retry later.
 
     ReceiptBusy/ReceiptError/MessageConflict and capture-policy failures are
@@ -530,7 +531,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
             raw = encode_communication(intent, body, request_id=request_id,
                                        event_id=event_ids[0], occurred_at=at.isoformat(),
                                        kind=None if parent_message_id else kind,
-                                       parent_message_id=parent_message_id)
+                                       parent_message_id=parent_message_id, emitter=emitter)
         raws = raw if isinstance(raw, tuple) else (raw,)
         facts = tuple(expected_fact(validate_item(item, modes)[0], host_uid=route.host_uid,
                                     fleet_uid=route.selected_fleet_uid, parties=parties)

@@ -21,6 +21,9 @@ from .request_receipts import MessageRouteBinding, RecordedReplyBinding, Request
 
 
 MESSAGE_EMITTER = "claudlobby.message.v1"
+# The recorded marker of a permission-decision notice. A view reads it to show the notice as an event.
+PERMISSION_NOTICE_EMITTER = "claudlobby.permission.notice.v1"
+_MESSAGE_EMITTERS = frozenset({MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER})
 SendKind = Literal["question", "notice", "chat"]
 _SEND_KINDS = frozenset({"question", "notice", "chat"})
 
@@ -117,13 +120,15 @@ def _message_class(intent: RequestIntent, *, kind: SendKind | None,
 
 
 def _envelope(intent: RequestIntent, *, request_id: str, event_id: str,
-              occurred_at: str, family: str) -> dict:
+              occurred_at: str, family: str, emitter: str = MESSAGE_EMITTER) -> dict:
     _request_id(request_id)
+    if emitter not in _MESSAGE_EMITTERS:
+        raise MessagePayloadError("unknown message emitter")
     _id(event_id, "event")
     route = intent.route
     fleet = (route.manager_destination.fleet if isinstance(route, MessageRouteBinding)
              else route.caller_alias.split(":", 1)[1].split("/", 1)[0])
-    return {"event_type": family, "emitter": MESSAGE_EMITTER,
+    return {"event_type": family, "emitter": emitter,
             "fleet": fleet,
             "source_ref": f"request:{request_id}", "event_id": event_id,
             "occurred_at": occurred_at, "schema_version": PLANE_SCHEMA_VERSION}
@@ -131,7 +136,8 @@ def _envelope(intent: RequestIntent, *, request_id: str, event_id: str,
 
 def encode_communication(intent: RequestIntent, body: MessageBody, *, request_id: str,
                          event_id: str, occurred_at: str, kind: SendKind | None = None,
-                         parent_message_id: str | None = None) -> dict:
+                         parent_message_id: str | None = None,
+                         emitter: str = MESSAGE_EMITTER) -> dict:
     """Encode only ordinary communication; the operation validates/captures it.
 
     Reply participation and parent existence are admission checks elsewhere.
@@ -153,7 +159,8 @@ def encode_communication(intent: RequestIntent, body: MessageBody, *, request_id
     if parent_message_id is not None:
         payload["reply_to_msg_id"] = parent_message_id
     return {**_envelope(intent, request_id=request_id, event_id=event_id,
-                        occurred_at=occurred_at, family="communication"), "payload": payload}
+                        occurred_at=occurred_at, family="communication",
+                        emitter=emitter), "payload": payload}
 
 
 def native_message_envelope(intent: RequestIntent, body: MessageBody, *, request_id: str,

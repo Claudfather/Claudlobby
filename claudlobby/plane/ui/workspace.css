@@ -838,6 +838,8 @@ body.plane-workspace { padding:0 24px 24px; }
 #channel .room-task-event { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px;
   color:var(--dim); margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
 #channel .room-task-event .tag { color:var(--ink); font-size:12px; }
+/* A decision event shares the message-info hook but is an event line, not a bubble. */
+#channel .room-decision-event.room-message { width:auto; min-width:0; max-width:none; margin:8px 0; border:0; border-radius:0; background:none; cursor:default; }
 #work-receipts > summary { width:fit-content; color:var(--ink); font-size:12px; cursor:pointer; }
 .plane-workspace.rooms-view .work-receipt-records { max-height:min(26dvh,168px); overflow:auto; padding:2px 5px; }
 .plane-workspace.rooms-view .pending-action { flex-wrap:wrap; gap:7px; }

@@ -1518,7 +1518,7 @@ function markupElement(ui) {
 function conversationRenderer(thread, ui) {
   if (!ui.threadArticle) {
     const bindings = { document: { createElement: () => markupElement(ui) }, currentFleet: 'web', conversationTaskLink,
-      esc: value => String(value ?? ''), ago: () => '', clip: text => text, latestTx: () => null, nudgeReason: () => null,
+      esc: value => String(value ?? ''), permissionDecisionLine: () => null, ago: () => '', clip: text => text, latestTx: () => null, nudgeReason: () => null,
       deliveryLine: () => '', bodyBlock: message => `<div class="body">${message.body}</div>`,
       CLASS_TAGS: new Set(), THREAD_TERMINAL_STATUS: {} };
     runInNewContext(appSlice('function roomAddress(', 'function focusedThreads(') + appSlice('function machineryBlock(', '// Keyed render:'), bindings);

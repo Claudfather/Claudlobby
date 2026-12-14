@@ -52,3 +52,16 @@ export function connectionLabel(state) {
     signed_out:"Disconnected", checking:"Checking connection", unavailable:"Connection unavailable",
     renewing:"Keeping connected", logout:"Disconnecting"})[state] || "Connection unconfirmed";
 }
+
+// A permission-decision notice is told apart by its recorded emitter, never by its text. It is for the bot, so the
+// owner reads an event in plain words instead: the decision and the bot's name, with the ids left in message info.
+const DECISION_EMITTER = "claudlobby.permission.notice.v1";
+const DECISION_WORDS = {approve:"You allowed", decline:"You declined", revoke:"You revoked"};
+export function permissionDecisionLine(message) {
+  if (!message || message.emitter !== DECISION_EMITTER || message.message_class !== "notice") return null;
+  const recipient = typeof message.recipient_short === "string" ? message.recipient_short.split(" / ").pop().trim() : "";
+  const bot = recipient && recipient !== "—" ? recipient : "the bot";
+  const decision = typeof message.body === "string" ? /^Decision: (approve|decline|revoke)$/m.exec(message.body)?.[1] : null;
+  if (decision === "revoke") return `You revoked ${bot}'s permission.`;
+  return decision ? `${DECISION_WORDS[decision]} ${bot}'s request.` : `You decided ${bot}'s permission request.`;
+}

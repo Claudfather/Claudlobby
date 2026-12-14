@@ -132,6 +132,12 @@ def test_decision_notifies_requester_once_without_message_grant(permissions_http
     assert notice.recipient_uid == permission.requester.uid and notice.caller_uid == ctx.caller.uid
     assert notice.message_id == calls[0][0]
     assert all(text in calls[0][1] for text in [permission.permission_id, permission.task_id, row['request_id'], 'Decision: approve'])
+    import sqlite3
+    from claudlobby.plane.db import db_file
+    with sqlite3.connect(db_file(adapter.root)) as conn:
+        # The recorded notice carries its own emitter, the marker a view reads to show an event.
+        assert conn.execute("SELECT emitter, message_class FROM communications").fetchall() == [
+            ('claudlobby.permission.notice.v1', 'notice')]
     before = counts(adapter)
     assert post(client, 'receipt', row).json() == sent
     assert post(client, 'send', {**row, 'body': 'Reviewed these exact terms'}).json() == sent
