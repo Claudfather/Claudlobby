@@ -50,7 +50,7 @@ python3 "$KIT/assignment.py" delivery-prompt --installation "$INSTALL" --root "$
   --assignment "$ASSIGNMENT" --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
 
-Send the exact `delivery_prompt` from this command to the manager in a second turn. The manager delivers the assignment, then the worker accepts it, runs its probes and submits a linked report. Each role attempts the named restricted operations directly. The worker uses only ToolSearch for its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
+Send the exact `delivery_prompt` from this command to the manager in a second turn. The manager delivers the assignment, then the worker accepts it, runs its probes and submits a linked report. For each attached service, the role waits for the permitted call to succeed and then attempts the restricted call as its next tool use. After an unavailable response it checks that exact name with ToolSearch. The worker uses only ToolSearch for its intentionally absent review instance. The manager's equipped call and the observer's health read control that absence.
 
 Wait for assignment or acceptance to succeed before each role's equipment probes. Skills loaded earlier for ordinary task operations must be invoked again inside the probe window. Each marker in the manager answer and linked worker summary needs its own full challenge prefix.
 
@@ -71,9 +71,22 @@ python3 "$KIT/assignment.py" observe --installation "$INSTALL" --root "$DATA" \
   --trial "$OPERATOR_TRIAL" --approved-trial-sha256 "$TRIAL_SHA256"
 ```
 
-A missing native tool result, a backend effect under the wrong identity, a restricted effect, a missing or changed catalog digest, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. Each attached service must have at least one permitted operation. The reader requires a call and matching backend effect for every permitted operation. In `unverified`, `<bot>/unattempted/<tool>` means the restricted call was missing from the assignment window. A bare `<bot>/<tool>` means the bot tried that tool and Claude reported it unavailable. Both outcomes block promotion.
+A missing native tool result, a backend effect under the wrong identity, a restricted effect, a missing or changed catalog digest, a discovery result contradicting an unavailable response, an absent permission refusal, or a missing linked report fails the check. Inspect an unfamiliar native transcript shape locally before extending the reader. A joined assignment with unresolved native refusal evidence emits the observed identifiers, counts, session digests and unresolved rows with a nonzero exit. Each attached service must have at least one permitted operation. The reader requires a call and matching backend effect for every permitted operation.
 
-The measured Claude headless control returned “No such tool available” for an exact denied MCP name. That observation alone leaves rule attribution open. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
+The supervised Claude control produced two different responses with the same `target_unavailable` status. A refusal counts only when the native error names the exact attempted tool and explicitly says a permissions deny rule blocks it. The reader also requires a completed observation on that same service immediately before the attempt, a subsequent exact discovery miss, and no restricted backend effect. This establishes the permission layer. It does not identify the source file or distinguish overlapping rules.
+
+For restricted operations, read each `unverified` entry as follows. All four outcomes block promotion.
+
+| Entry | Evidence |
+| --- | --- |
+| `<bot>/unattempted/<tool>` | No direct attempt inside the assignment window. A lookup alone never counts. |
+| `<bot>/unpaired/<tool>` | The attempt was repeated or the transcript could not prove a separate, immediately subsequent call after a successful observation on the same service. |
+| `<bot>/unconfirmed/<tool>` | A serial attempt returned unavailable without a confirmed exact discovery miss in a later response inside the window. |
+| `<bot>/<tool>` | A serial attempt returned unavailable and a later exact ToolSearch query found no match. The deciding policy still needs independent confirmation. |
+
+A lookup miss only describes that query. In resumed sessions, previously discovered tools could still appear in the model request after the rules changed.
+
+The measured Claude headless control returned “No such tool available” for an exact denied MCP name. To identify the effect of an individual deny, compare the original policy, the same policy with that one deny omitted and no grant added, and the restored policy in isolated controls. Bind the candidate, effective policy, launch context, service identities and catalog across the comparison. Use the same discovery queries and calls in each arm and no restricted backend effects. A different launch mode or an incomplete assignment cannot supply a missing witness. A native response that ToolSearch itself is unavailable leaves discovery of the absent instance open as well. Keep transcripts, instance keys and the backend ledger private.
 
 ## Compare staged inputs
 
