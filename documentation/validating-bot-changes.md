@@ -76,6 +76,13 @@ After another second, `fleet pulse` should report `input_held` or
 `canary-input.log` records input arrivals and a fixed set of received
 command and alert phrases. The worker should receive no keystrokes.
 
+Run `canary clear ID --activity` to have that offline worker discard its
+simulated draft or end its simulated turn. This changes only its display.
+Run `canary tick ID` again without requesting another reload. Expect
+one reload per bot across both sweeps and an IDLE worker heartbeat.
+Only these two profiles support this operation. Disarm recurring exits
+separately with `canary clear ID`.
+
 For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 It refuses other fixture options.
 This adds a second roster called `legacy` inside the disposable installation.

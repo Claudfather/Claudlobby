@@ -219,6 +219,8 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
                       + (package / "canary_agent.py").read_bytes())
     agent.chmod(0o700)
     os.mkfifo(base / "worker-exit", 0o600)
+    if worker_activity in RELOAD_CASES:
+        os.mkfifo(base / "worker-idle", 0o600)
     # Match the concurrent sender control's terminal. The offline agent
     # echoes every byte, so the prompt must stay visible through the trailer.
     (base / "home" / ".tmux.conf").write_text("set -g default-size 250x60\n")

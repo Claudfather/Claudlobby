@@ -27,7 +27,7 @@ def register_subparsers(sub) -> None:
                               ("list", "List this user's marked disposable fixtures"),
                               ("servers", "Observe both private canary servers"),
                               ("crash", "Make the offline worker exit once"),
-                              ("clear", "Disarm recurring offline worker exits"),
+                              ("clear", "Disarm recurring offline worker exits or clear simulated activity"),
                               ("tick", "Run one generated watchdog sweep on this fixture"),
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
@@ -40,6 +40,9 @@ def register_subparsers(sub) -> None:
                                help="Standalone socket check. Pulse only --fleet legacy in this fixture")
         if action in {"down", "servers", "crash", "clear", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
+        if action == "clear":
+            route.add_argument("--activity", action="store_true",
+                               help="Return a held or stalled offline worker to an empty prompt")
         if action == "crash":
             fault = route.add_mutually_exclusive_group()
             fault.add_argument("--server", action="store_true", help="Stop only the private tmux server of the offline worker")

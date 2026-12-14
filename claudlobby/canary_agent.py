@@ -149,7 +149,12 @@ def main():
             pass
         else:
             crash_at = time.monotonic() + FAULT_EXIT_SECONDS
-        inputs.append(os.open(base / "worker-exit", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW))
+        flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW
+        exit_pipe = os.open(base / "worker-exit", flags)
+        inputs.append(exit_pipe)
+        if reload_case:
+            idle_pipe = os.open(base / "worker-idle", flags)
+            inputs.append(idle_pipe)
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
@@ -175,10 +180,14 @@ def main():
                     os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
                 crash_at = None
-        if len(inputs) == 2 and inputs[1] in ready:
+        if directory.name == "worker":
             try:
-                if os.read(inputs[1], 1) == b"x":
+                if exit_pipe in ready and os.read(exit_pipe, 1) == b"x":
                     os._exit(42)
+                if reload_case and idle_pipe in ready and os.read(idle_pipe, 1) == b"i":
+                    # Finish the simulated turn or discard its unsent draft.
+                    # The next watchdog tick must independently classify it.
+                    print("\x1b[2J\x1b[H> ", end="", flush=True)
             except BlockingIOError:
                 pass
         if 0 not in ready:

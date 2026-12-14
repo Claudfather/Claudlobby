@@ -461,8 +461,8 @@ def listing():
             continue
 
 
-def _crash_worker(canary, *, repeat=False):
-    pipe = canary.base / "worker-exit"
+def _request_worker(canary, *, idle=False, repeat=False):
+    pipe = canary.base / ("worker-idle" if idle else "worker-exit")
     fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
@@ -472,7 +472,7 @@ def _crash_worker(canary, *, repeat=False):
         if repeat:
             fault.touch(mode=0o600, exist_ok=False)
         try:
-            os.write(fd, b"x")
+            os.write(fd, b"i" if idle else b"x")
         except BaseException:
             if repeat:
                 fault.unlink(missing_ok=True)
@@ -651,6 +651,11 @@ def exercise(identifier, action, *, repeat=False, server=False):
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
+        if action == "idle":
+            if os.path.lexists(fault):
+                raise CanaryError("clear the recurring fault before resetting activity")
+            _request_worker(canary, idle=True)
+            return {"id": identifier, "outcome": "worker idle requested"}
         if action == "clear":
             from .canary_agent import locked_fault
             with locked_fault(fault) as (_, count):
@@ -662,7 +667,7 @@ def exercise(identifier, action, *, repeat=False, server=False):
                     raise CanaryError("clear the recurring fault before stopping a server")
                 _stop_worker_server(canary, adapter, files)
                 return {"id": identifier, "outcome": "worker server stop requested"}
-            _crash_worker(canary, repeat=repeat)
+            _request_worker(canary, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")
