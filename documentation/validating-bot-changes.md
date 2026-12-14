@@ -79,8 +79,9 @@ command and alert phrases. The worker should receive no keystrokes.
 Run `canary clear ID --activity` to have that offline worker discard its
 simulated draft or end its simulated turn. The offline provider resets its
 input buffer and display, leaving the real activity and reload markers alone.
-Run `canary tick ID` again without requesting another reload. Expect
-one reload per bot across both sweeps and an IDLE worker heartbeat.
+Wait for a new `prompt reset` receipt in `bot logs worker` before running
+`canary tick ID` again without requesting another reload. Expect one reload
+per bot across both sweeps and two IDLE bots on the second sweep.
 Only these two profiles support this operation. Disarm recurring exits
 separately with `canary clear ID`.
 

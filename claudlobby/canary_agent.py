@@ -16,6 +16,7 @@ import select
 import stat
 import subprocess
 import sys
+import termios
 import time
 import tty
 from typing import NamedTuple
@@ -205,7 +206,10 @@ def main():
             # A stalled startup may already have bytes without Enter. A
             # fresh prompt must not prepend them to the next submission.
             pending.clear()
+            termios.tcflush(0, termios.TCIFLUSH)
+            ready.clear()  # the old readable-stdin notification is stale
             print("\x1b[2J\x1b[H> ", end="", flush=True)
+            print("prompt reset", file=receipts)
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)

@@ -209,6 +209,10 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     # No second reload request. The first one must still be pending for
     # the worker, and already consumed for the manager.
     fleet.exercise("clear", "--activity")
+    deadline = time.monotonic() + 15
+    while "prompt reset" not in bot_log(fleet, "worker", "canary-input.log").splitlines():
+        assert time.monotonic() < deadline, "worker did not acknowledge the reset"
+        time.sleep(0.2)
     fleet.exercise("tick")
     rows = fleet("event", "list", "--type", "keepalive_reload")["items"]
     assert sorted(row["bot"] for row in rows) == ["manager", "worker"]
@@ -216,6 +220,7 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
         lines = bot_log(fleet, bot, "canary-input.log").splitlines()
         check_commands(bot, lines)
     assert [sample["state"] for sample in heartbeats(fleet, "worker")] == [worker_state, "IDLE"]
+    assert [sample["state"] for sample in heartbeats(fleet, "manager")] == ["IDLE", "IDLE"]
     assert not fleet("event", "list", "--type", "keepalive_restart")["items"]
     assert fleet.exercise("servers")["servers"] == before
 
