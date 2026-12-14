@@ -643,7 +643,50 @@ Runnable **on-demand** as `claudlobby --root DATA --fleet FLEET fleet reload`; i
 
 **Loud-failure contract:** a failed `claude plugin update` aborts before any marker is dropped and raises `emit_failure_alert` (fleet event + manager tmux nudge + Telegram escalation on critical failure).
 
-A bot start updates its required plugins too (`plugin_ensure`, with the same `--scope user`). A failed update there does not stop the start: once the bot is up, the start raises `plugin_update_failed` through the same primitive, one alert per start naming each update that failed (#3090).
+On an unenrolled host, a bot start updates its required plugins too (`plugin_ensure`, with the same `--scope user`). A failed update there does not stop the start: once the bot is up, the start raises `plugin_update_failed` through the same primitive, one alert per start naming each update that failed (#3090).
+
+### Reviewed local plugins
+
+The optional review gate covers **required user-scope plugins** on a dedicated
+Claude installation. Leave it off for ordinary marketplace updates. The gate
+is installation-wide. The first review records `state/claude-review-required`.
+Losing the decision directory after enrollment blocks the next plugin operation.
+
+On an enrolled host, startup checks the bot's required list including channels.
+A manual or timed reload checks the entire set in each selected account
+and refreshes only plugins on the fleet's explicit list. A failed review prevents launch or new reload markers. The existing
+`verify-existing` policy checks the installed plugins without installing or
+updating them at startup. An enrolled launch suppresses automatic plugin sync.
+Boot stamps never authorize a reviewed installation.
+
+Use an existing private profile per account. With `manage`, disable default
+plugins and omit marketplace declarations to avoid automatic provisioning.
+Use one local plugin per marketplace and a fresh version for each changed
+payload. No remote sources, automatic updates, implicit dependencies, linked
+files, extra cache entries inside the selected version, or duplicate scopes
+are supported. Keep the account idle during publication.
+
+1. Retain the approved local marketplace under
+   `state/canary-promotion/plugin-stages/<sha256>`. Use the canary's staged
+   input digest for the whole directory. The outer directory has mode 0555,
+   inner directories 0755 and files 0444 or 0555. The marketplace manifest
+   must point directly to a folder such as `./equipment` with a matching
+   plugin descriptor. Retain previous stages for registration checks.
+2. After independent qualification, the operator records a private
+   `state/canary-promotion/plugins.json` decision (0600, containing directory
+   0700, both owned by the installation user). Use purpose
+   `approve-claude-plugins-v1`, `fleet`, committed `source_revision`,
+   `config_fingerprint`, `provider_sha256`, `canary_inputs_sha256` and
+   `canary_evidence_sha256`. The `plugins` object maps each absolute account
+   directory to all required `name@market` keys for that account, each with
+   its approved marketplace digest. Include channel dependencies. Only one
+   selected fleet per decision is supported.
+3. Registration and installation are separate provider operations. On
+   interruption check the decision and retained stages, then retry the same
+   operation. Existing registrations must still resolve to retained local
+   inputs. A matching version with different bytes or modes holds the update.
+   The gate does not roll back the provider's prior writes or establish that
+   active sessions have reloaded. Verify uptake independently.
 
 ## Mechanism 2 — weekly lossless worker restart (binary)
 

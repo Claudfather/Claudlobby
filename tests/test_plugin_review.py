@@ -1,0 +1,305 @@
+"""The native provider owns registration and user installs. Observe both, including on retry."""
+
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import plugin_review as review
+
+REF = "sample@fixtures"
+CONTEXT = dict(fleet="team", source_revision="1" * 40, config_fingerprint="2" * 64)
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.chmod(0o600)
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def stage(parent, version, payload):
+    from staged_inputs import staged_identity
+
+    market = parent / "incoming"
+    plugin = market / "equipment"
+    write(market / ".claude-plugin/marketplace.json", {
+        "name": "fixtures", "plugins": [{"name": "sample", "source": "./equipment", "version": version}]})
+    write(plugin / ".claude-plugin/plugin.json", {"name": "sample", "version": version})
+    write(plugin / "skills/example/SKILL.md", "Read companion.txt")
+    write(plugin / "skills/example/companion.txt", payload)
+    for path in market.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o444)
+    directory = market.rename(parent / staged_identity(market)["sha256"])
+    directory.chmod(0o555)
+    return directory
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "harness/fleet-canary"))
+    root = tmp_path.resolve()
+    private = root / "state/canary-promotion"
+    private.mkdir(mode=0o700, parents=True)
+    profile = root / "account"
+    profile.mkdir()
+    binary = root / "provider"
+    binary.write_bytes(b"fixture")
+    binary.chmod(0o755)
+    first = stage(private / "plugin-stages", "1.0.0", "original")
+    decision = private / "plugins.json"
+    accounts = {profile: {REF}}
+    data = dict(CONTEXT, purpose="approve-claude-plugins-v1", plugins={str(profile): {REF: first.name}},
+                canary_inputs_sha256="3" * 64, canary_evidence_sha256="4" * 64,
+                provider_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+    write(decision, data)
+    registry = profile / "plugins"
+    known, index = registry / "known_marketplaces.json", registry / "installed_plugins.json"
+    calls = []
+
+    def native(cmd, **kwargs):
+        assert kwargs["env"]["CLAUDE_CONFIG_DIR"] == str(profile) and kwargs["cwd"] == profile
+        assert cmd[:2] == [binary, "plugin"]
+        calls.append(cmd[2])
+        if cmd[2] == "marketplace":
+            assert cmd[3:] == ["add", cmd[4], "--scope", "user"]
+            write(known, {"fixtures": {"source": {"source": "directory", "path": cmd[4]},
+                                       "installLocation": cmd[4]}})
+        else:
+            assert cmd[3:] == ["--scope", "user", REF]
+            folder = Path(json.loads(known.read_text())["fixtures"]["installLocation"]) / "equipment"
+            version = json.loads((folder / ".claude-plugin/plugin.json").read_text())["version"]
+            cache = registry / "cache/fixtures/sample" / version
+            shutil.copytree(folder, cache)
+            write(index, {"version": 2, "plugins": {REF: [
+                {"version": version, "scope": "user", "installPath": str(cache)}]}})
+
+    monkeypatch.setattr(review, "subprocess", SimpleNamespace(run=native, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError))
+
+    def publish(verify=False):
+        review.publish(root, binary, accounts, accounts, verify_only=verify, **CONTEXT)
+
+    yield SimpleNamespace(root=root, profile=profile, first=first, private=private, accounts=accounts,
+                          native=native, publish=publish, data=data, index=index, known=known, registry=registry,
+                          binary=binary, decision=decision, calls=calls)
+    for d in root.glob("*/**/plugin-stages/*"):
+        d.chmod(0o700)
+
+
+def test_registration_user_cache_verify_and_versioned_upgrade(host):
+    with pytest.raises(ValueError):
+        host.publish(verify=True)
+    assert not host.calls
+    host.publish()
+    host.publish(verify=True)
+    host.publish()
+    assert host.calls == ["marketplace", "install"]
+    second = stage(host.first.parent, "1.0.1", "new")
+    host.data["plugins"][str(host.profile)][REF] = second.name
+    write(host.decision, host.data)
+    host.publish()
+    assert host.calls == ["marketplace", "install", "marketplace", "update"]
+    host.publish(verify=True)
+    assert json.loads(host.known.read_text())["fixtures"]["installLocation"] == str(second)
+
+
+@pytest.mark.parametrize("key", ["purpose", "fleet", "source_revision", "config_fingerprint", "provider_sha256",
+                                 "canary_inputs_sha256", "canary_evidence_sha256", "plugins", "extra"])
+def test_authority_before_registration(host, key):
+    host.data[key] = "different"
+    write(host.decision, host.data)
+    with pytest.raises(ValueError):
+        host.publish()
+    assert not host.calls
+
+
+@pytest.mark.parametrize("fault", ["source", "cache", "version", "duplicate", "scope", "mode", "remote",
+                                    "auto", "missing", "provider", "redirect"])
+def test_mismatch_holds_before_new_calls(host, fault):
+    host.publish()
+    host.calls.clear()
+    if fault in ("source", "cache"):
+        parent = host.first / "equipment" if fault == "source" else host.registry / "cache/fixtures/sample/1.0.0"
+        file = parent / "skills/example/companion.txt"
+        write(file, "different")
+        file.chmod(0o444)
+    elif fault == "version":
+        reused = stage(host.first.parent, "1.0.0", "different")
+        host.data["plugins"][str(host.profile)][REF] = reused.name
+        write(host.decision, host.data)
+    elif fault in ("duplicate", "scope"):
+        index = json.loads(host.index.read_text())
+        rows = index["plugins"][REF]
+        if fault == "scope":
+            rows[0]["scope"] = "local"
+        else:
+            rows.append(rows[0])
+        write(host.index, index)
+    elif fault == "mode":
+        host.decision.chmod(0o644)
+    elif fault in ("remote", "auto"):
+        known = json.loads(host.known.read_text())
+        if fault == "remote":
+            known["fixtures"]["source"] = {"source": "github"}
+        else:
+            known["fixtures"]["autoUpdate"] = True
+        write(host.known, known)
+    elif fault == "missing":
+        host.private.rename(host.root / "retired")
+        assert review.record_enrollment(host.root)
+    elif fault == "provider":
+        host.binary.write_bytes(b"other")
+    elif fault == "redirect":
+        host.registry.symlink_to(host.registry.rename(host.root / "moved"))
+    with pytest.raises((OSError, ValueError)):
+        host.publish()
+    assert not host.calls
+
+
+@pytest.mark.parametrize("change", ["approval", "resource", "provider"])
+def test_recheck_between_registration_and_install(host, monkeypatch, change):
+    def interrupt(*args, **kwargs):
+        host.native(*args, **kwargs)
+        if change == "approval":
+            write(host.decision, host.data | {"canary_evidence_sha256": "a" * 64})
+        elif change == "resource":
+            write(host.first / "equipment/skills/example/companion.txt", "different")
+        else:
+            host.binary.write_bytes(b"different")
+
+    monkeypatch.setattr(review.subprocess, "run", interrupt)
+    with pytest.raises(ValueError):
+        host.publish()
+    assert host.calls == ["marketplace"]
+    if change == "approval":
+        monkeypatch.setattr(review.subprocess, "run", host.native)
+        host.publish()
+        assert host.calls == ["marketplace", "install"]
+
+
+def test_preflight_other_account_before_first_effect(host):
+    second = host.root / "other"
+    second.mkdir()
+    host.accounts[second] = {REF}
+    host.data["plugins"][str(second)] = {REF: "a" * 64}
+    write(host.decision, host.data)
+    with pytest.raises(FileNotFoundError):
+        host.publish()
+    assert not host.calls
+
+
+@pytest.mark.parametrize("policy", ["manage", "verify-existing", "reload"])
+def test_selection_uses_the_snapshot_not_the_callers_account(host, monkeypatch, policy):
+    other = host.root / "other"
+    worker = SimpleNamespace(account="worker", bot_id="worker", channels=["plugin:channel@source"])
+    manager = SimpleNamespace(account="default", bot_id="manager", channels=[])
+    plugins = SimpleNamespace(required=[REF], startup_policy=policy if policy != "reload" else "manage",
+                              marketplaces={})
+    fleet = SimpleNamespace(bots={"manager": manager, "worker": worker}, plugins=plugins,
+                            accounts={"worker": str(host.profile), "default": str(other)})
+    ctx = SimpleNamespace(fleet=fleet, paths=SimpleNamespace(bot_runtime=lambda name: host.root / name))
+    pkg = SimpleNamespace(installation=SimpleNamespace(data_root=host.root), source_revision=CONTEXT["source_revision"])
+    monkeypatch.setattr(review, "get_resources", lambda: pkg)
+    snapshot = dict(revision=CONTEXT["source_revision"], fingerprint=CONTEXT["config_fingerprint"])
+    monkeypatch.setattr(review, "read_current_snapshot", lambda *a, **kw: (snapshot, {"team": ctx}))
+    monkeypatch.setenv("CLAUDLOBBY_ROOT", str(host.root))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(host.profile))
+    seen = []
+    monkeypatch.setattr(review, "publish", lambda *args, **kwargs: seen.append((args, kwargs)))
+    if policy == "reload":
+        args = ("", REF)
+        selected = {host.profile: sorted([REF, "channel@source"]), other: [REF]}
+    else:
+        args = (str(host.root / "worker"), REF, "channel@source")
+        selected = {host.profile: (REF, "channel@source")}
+    review._run(str(host.binary), policy, "team", *args)
+    accounts = {host.profile: {REF, "channel@source"}, other: {REF}}
+    assert seen == [((host.root, host.binary, accounts, selected),
+                     CONTEXT | {"verify_only": policy == "verify-existing",
+                                "refresh": (REF,) if policy == "reload" else None})]
+    with pytest.raises(ValueError):
+        review._run(str(host.binary), policy, "team", *args, "another@source")
+    with pytest.raises(ValueError):
+        review._run(str(host.binary), policy, "team", args[0])
+    if policy != "reload":
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+        with pytest.raises(ValueError):
+            review._run(str(host.binary), policy, "team", *args)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("operation", ["manage", "verify-existing", "reload"])
+@pytest.mark.parametrize("has_plugin", [False, True])
+def test_native_entry_points_never_fall_back_or_signal_success_on_refusal(tmp_path, operation, reviewed, has_plugin):
+    from tests.test_reload_fleet_native import _script_host
+
+    root, bots, calls, env, reload_command = _script_host(tmp_path)
+    (root / "state").mkdir()
+    (root / "state/claude-review-required").touch()
+    # Observe the managed interpreter boundary in both shells. The Python
+    # publisher and its native calls are exercised independently above.
+    package = Path(env["CLAUDLOBBY_INSTALLATION"]) / "src/claudlobby"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "plugin_review.py").write_text(
+        "import os, sys\nfrom pathlib import Path\n"
+        "(Path.home() / 'review').write_text('\\n'.join(sys.argv[1:]) + '\\n')\n"
+        "if os.environ['PASS'] != 'yes': sys.exit(3)\n"
+        "if sys.argv[2] != 'reload': print(sys.argv[1])\n")
+    home = Path(env["HOME"])
+    home.mkdir()
+    env.update(PASS="yes" if reviewed else "no")
+    offset = reload_command.index("--plugin")
+    required = [reload_command[offset + 1]] if has_plugin else []
+    if not required:
+        reload_command = reload_command[:offset] + reload_command[offset + 2:]
+    bot = bots / "lead"
+    if operation == "reload":
+        command = reload_command
+        signal = bot / "data/.reload-pending"
+    else:
+        native = Path(env["CLAUDLOBBY_NATIVE_DIR"])
+        source = (Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/start-bot.sh").read_text()
+        step = source[source.index('CLAUDE="$(fleet_claude_bin)"'):source.index("# Spawn marker")]
+        signal = bot / "started"
+        env_file = bot / ".tmux-env"
+        env_file.write_text('export CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1 CLAUDE_CONFIG_DIR=wrong\n')
+        env.update(BOT_DIR=str(bot), BOT_ENV_FILE=str(env_file), FLEET_NAME="demo",
+                   FLEET_PLUGINS_REQUIRED=" ".join(required), FLEET_PLUGINS_MARKETPLACES="sample=github:example/sample",
+                   _sb_plugin_startup_policy=operation, _NATIVE_ADMISSION_PYTHON=env["CLAUDLOBBY_NATIVE_PYTHON"],
+                   SESSION_NAME="lead", TMUX_SOCKET="socket", TMUX_SESSION="lead", LOG=str(bot / "log"))
+        command = ["/bin/bash", "-euc", f'. "{native}/lib-common.sh"\n' + '''
+bot_session_spawn() {
+    . "$BOT_ENV_FILE"
+    [ -z "${CLAUDE_CONFIG_DIR+x}${CLAUDE_CODE_SYNC_PLUGIN_INSTALL+x}" ] || exit 5
+    touch "$BOT_DIR/started"
+}
+''' + step]
+    result = subprocess.run(command, env=env, cwd=bot, capture_output=True, text=True, timeout=20)
+    assert (result.returncode == 0) == reviewed, result.stderr
+    assert signal.exists() == reviewed
+    assert (home / "review").read_text().splitlines() == [
+        env["CLAUDE_BIN"], operation, "demo", "" if operation == "reload" else str(bot), *required]
+    assert not calls.exists() or "plugin " not in calls.read_text()
+
+
+def test_channel_only_reload_checks_without_installing(host):
+    def check():
+        review.publish(host.root, host.binary, host.accounts, host.accounts, refresh=(), **CONTEXT)
+
+    with pytest.raises(ValueError):
+        check()
+    assert not host.calls
+    host.publish()
+    check()
+    assert host.calls == ["marketplace", "install"]
+    host.index.unlink()
+    with pytest.raises(ValueError):
+        check()
+    assert host.calls == ["marketplace", "install"]

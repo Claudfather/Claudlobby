@@ -338,6 +338,27 @@ TGTOKEOF
 # token-less bot lands in a keepalive restart loop. Masked when a prior tmux
 # server already exported the token into the new pane; bites on a fresh server.
 CLAUDE="$(fleet_claude_bin)"
+# Enrolled starts qualify the whole set together, including channel pins.
+# Do not use boot stamps, a network fallback or a best-effort update here.
+if plugin_review_required; then
+    read -r -a _sb_plugins <<< "${FLEET_PLUGINS_REQUIRED:-}"
+    if ! _sb_binary="$(plugin_publish_reviewed "$_NATIVE_ADMISSION_PYTHON" "$CLAUDE" \
+            "$_sb_plugin_startup_policy" "$FLEET_NAME" "$BOT_DIR" ${_sb_plugins[@]+"${_sb_plugins[@]}"})" ||
+            [ -z "$_sb_binary" ]; then
+        printf 'start-bot: required plugin review failed, refusing launch\n' >&2
+        exit 3
+    fi
+    # Keep the selected account and executable through the pane PATH rebuild
+    # and environment tiers. Preserve an implicit default account as implicit.
+    printf -v CLAUDE '%q' "$_sb_binary"
+    printf 'unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL CLAUDE_CONFIG_DIR\n' >> "$BOT_ENV_FILE"
+    if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+        printf 'export CLAUDE_CONFIG_DIR=%q\n' "$CLAUDE_CONFIG_DIR" >> "$BOT_ENV_FILE"
+    else
+        printf '[ "$HOME" = %q ] || exit 3\n' "$HOME" >> "$BOT_ENV_FILE"
+    fi
+    _sb_plugin_startup_policy=reviewed
+fi
 # CLAUDE_FLAGS is composed into every bot.conf; the :- guard keeps a minimal or
 # hand-written conf that omits it from aborting boot under `set -u`.
 # CLAUDECODE, CLAUDE_CODE_CHILD_SESSION and CLAUDE_CODE_SESSION_ID are scrubbed

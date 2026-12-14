@@ -229,6 +229,11 @@ _reload_critical() {
         printf '%s not found on PATH=%s — install Claude Code or set CLAUDE_BIN' "$_claude" "$PATH" > "$_reason_file"
         return 1
     fi
+    if plugin_review_required; then
+        _run_step "reviewed plugin refresh" plugin_publish_reviewed "${CLAUDLOBBY_NATIVE_PYTHON:-}" \
+            "$_claude" reload "$FLEET" "" ${PLUGINS[@]+"${PLUGINS[@]}"} || return 1
+        return 0
+    fi
     # --scope user (#3088): with no scope, Claude Code picks the installation
     # to update from the working directory, which a hand run inherits from its
     # caller. From a directory with a local entry in installed_plugins.json,

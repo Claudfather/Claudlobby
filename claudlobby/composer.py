@@ -674,6 +674,15 @@ def _channel_plugins(channels: list[str]) -> list[str]:
     return plugins
 
 
+def required_plugins(bot: BotConfig, fleet: FleetConfig) -> list[str]:
+    """Ordered installation set shared by composition and reviewed startup."""
+    required = list(fleet.plugins.required)
+    for ref in _channel_plugins(bot.channels):
+        if ref not in required:
+            required.append(ref)
+    return required
+
+
 def account_dir(bot: BotConfig, fleet: FleetConfig) -> str:
     """The Claude config dir *bot* runs with, as the manifest spells it (often
     ``~/.claude``): its account's dir, else the fleet's default account. One
@@ -1432,14 +1441,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # Plugin sync — restore third-party plugins on session start. Union the
     # plugins this bot's channels pin (see _channel_plugins) so a cold box
     # installs them alongside the fleet's declared plugins.
-    plugins_required = list(fleet.plugins.required)
+    plugins_required = required_plugins(bot, fleet)
     if fleet.plugins.startup_policy not in ("manage", "verify-existing"):
         raise ValueError("plugins.startup_policy must be manage or verify-existing")
     if fleet.plugins.startup_policy == "verify-existing":
         lines.append("export FLEET_PLUGIN_STARTUP_POLICY=verify-existing")
-    for _chan_plugin in _channel_plugins(bot.channels):
-        if _chan_plugin not in plugins_required:
-            plugins_required.append(_chan_plugin)
     if plugins_required:
         if fleet.plugins.startup_policy == "manage":
             lines.append('export CLAUDE_CODE_SYNC_PLUGIN_INSTALL="1"')
@@ -2902,7 +2908,7 @@ def _resolve_resume_permission(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     name = first[1:]
     if ":" in name:
         plugin = name.split(":", 1)[0]
-        selected = set(fleet.plugins.required) | set(_channel_plugins(bot.channels))
+        selected = set(required_plugins(bot, fleet))
         if not any(ref.split("@", 1)[0] == plugin for ref in selected):
             return []
     elif name not in resolve_skill_sources(paths, effective_skills, _log.warning):
@@ -3524,7 +3530,7 @@ def compose_settings_local(
     # A local settings file inherits account-level plugin enablement. Bind every
     # inherited key to this bot's selected equipment instead of allowing a
     # channel-less bot to load a host-enabled channel plugin.
-    selected_plugins = set(fleet.plugins.required) | set(_channel_plugins(bot.channels))
+    selected_plugins = set(required_plugins(bot, fleet))
     inherited_plugins = _account_enabled_plugins(bot, fleet, paths)
     settings["enabledPlugins"] = {
         plugin: plugin in selected_plugins
