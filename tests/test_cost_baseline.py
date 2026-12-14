@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from uuid import UUID
 
 import pytest
 
@@ -20,9 +21,11 @@ def test_recorded_inputs_keep_provider_pairs_and_rebase_paths(tmp_path):
         "PreToolUse.Bash", "PreToolUse.Read", "PostToolUse.Bash", "PostToolUse.Read", "UserPromptSubmit", "Stop"]
     inputs = {label: json.loads(commands[0][1]) for label, commands in rows}
     assert "$BOT_DIR" not in json.dumps(inputs)
+    session, = {payload["session_id"] for payload in inputs.values()}
+    assert str(UUID(session)) == session
     for payload in inputs.values():
         assert payload["cwd"] == str(tmp_path)
-        assert Path(payload["transcript_path"]).is_relative_to(tmp_path)
+        assert Path(payload["transcript_path"]) == tmp_path / "data" / f"{session}.jsonl"
     assert inputs["PreToolUse.Read"]["tool_use_id"] != inputs["PreToolUse.Bash"]["tool_use_id"]
     for tool in ("Bash", "Read"):
         pre, post = inputs[f"PreToolUse.{tool}"], inputs[f"PostToolUse.{tool}"]
