@@ -77,7 +77,9 @@ and `worker up unit-missing`. After `canary crash ID`, expect the worker
 session to change to `DOWN` while the manager stays up. The extra roster
 has no units, channels or timers. **Pulse only the legacy roster in this
 installation.** The original pulse stores pane clocks and alert history by
-bot name across fleets. Remove the fixture and start fresh for other checks.
+bot name across fleets. Run `canary tick ID` to recover the real worker
+before teardown. Verify a new worker pane and the original manager with
+`canary servers ID`. Remove the fixture and start fresh for other checks.
 
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
