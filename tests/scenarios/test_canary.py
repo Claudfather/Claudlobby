@@ -348,7 +348,7 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
         "untracked": (0, ["?? node_modules/"]),
         "capped": (0, [f"?? draft-{i:02}.md" for i in range(11)]),
     }
-    ages = {name: [] for name in expected}
+    seen = set()
     for sweep in (1, 2):
         if sweep == 2:
             time.sleep(1.1)  # pulse records elapsed whole seconds
@@ -356,7 +356,11 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
         events = fleet("event", "list", "--type", "wip_uncommitted")
         assert events["next_cursor"] is None
         assert len(events["items"]) == sweep * len(expected)
-        for row in events["items"]:
+        fresh = [row for row in events["items"] if row["event_id"] not in seen]
+        assert len(fresh) == len(expected)
+        assert {row["data"]["repo"] for row in fresh} == expected.keys()
+        for row in fresh:
+            seen.add(row["event_id"])
             assert row["source"] == "pulse" and row["bot"] == "worker"
             data = row["data"]
             tracked, paths = expected[data["repo"]]
@@ -365,14 +369,8 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
             assert data["dirty_files"] == data["paths_total"] == len(paths)
             assert data["paths"] == paths[:10]
             assert data["paths_shown"] == len(paths[:10])
-            if sweep == 1:
-                assert data["unchanged_for_s"] == 0
-            else:
-                ages[data["repo"]].append(data["unchanged_for_s"])
-        assert {row["data"]["repo"] for row in events["items"]} == expected.keys()
-    for samples in ages.values():
-        first, second = sorted(samples)
-        assert first == 0 and second >= 1
+            age = data["unchanged_for_s"]
+            assert age == 0 if sweep == 1 else age >= 1
 
 
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
