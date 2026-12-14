@@ -195,6 +195,7 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert alert["data"][duration] >= 1
     assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     received = bot_log(fleet, "manager", "canary-input.log").splitlines()
+
     def check_commands(bot, lines):
         assert [line for line in lines if line.startswith("/reload")] == [
             "/reload-plugins", "/reload-skills"], (bot, lines)

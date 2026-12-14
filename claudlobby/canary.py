@@ -463,8 +463,7 @@ def listing():
 
 
 def _request_worker(canary, control, *, repeat=False):
-    name, token = control
-    pipe = canary.base / name
+    pipe = canary.base / control.name
     fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
@@ -474,7 +473,7 @@ def _request_worker(canary, control, *, repeat=False):
         if repeat:
             fault.touch(mode=0o600, exist_ok=False)
         try:
-            os.write(fd, token)
+            os.write(fd, control.token)
         except BaseException:
             if repeat:
                 fault.unlink(missing_ok=True)

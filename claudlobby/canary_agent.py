@@ -18,14 +18,26 @@ import subprocess
 import sys
 import time
 import tty
+from typing import NamedTuple
 
 
 FAULT_EXIT_SECONDS = 15
 HOOK_SHELL = ("/bin/bash", "-c")
 RELOAD_CASES = ("held", "stalled")
-WORKER_EXIT = ("worker-exit", b"x")
-WORKER_IDLE = ("worker-idle", b"i")
 _APPEND = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+class WorkerControl(NamedTuple):
+    name: str
+    token: bytes
+
+
+WORKER_EXIT = WorkerControl("worker-exit", b"x")
+WORKER_IDLE = WorkerControl("worker-idle", b"i")
+
+
+def worker_controls(activity):
+    return (WORKER_EXIT, WORKER_IDLE) if activity in RELOAD_CASES else (WORKER_EXIT,)
 
 
 def open_fault(path):
@@ -152,8 +164,8 @@ def main():
         else:
             crash_at = time.monotonic() + FAULT_EXIT_SECONDS
         flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW
-        for name, token in ([WORKER_EXIT, WORKER_IDLE] if reload_case else [WORKER_EXIT]):
-            controls[os.open(base / name, flags)] = token
+        for control in worker_controls(activity):
+            controls[os.open(base / control.name, flags)] = control
     inputs = [0, *controls]
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
@@ -180,15 +192,15 @@ def main():
                     os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
                 crash_at = None
-        for fd, token in controls.items():
+        for fd, control in controls.items():
             if fd not in ready:
                 continue
             try:
-                if os.read(fd, 1) != token:
+                if os.read(fd, 1) != control.token:
                     continue
             except BlockingIOError:
                 continue
-            if token == WORKER_EXIT[1]:
+            if control == WORKER_EXIT:
                 os._exit(42)
             # A stalled startup may already have bytes without Enter. A
             # fresh prompt must not prepend them to the next submission.
