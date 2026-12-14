@@ -153,8 +153,9 @@ class FixedOwnerProfile:
                     and receipt["ref"] != request["source_revision"]):
                 raise StdioRefused("installation_changed")
             self.receipt_revision = receipt["ref"]
-            from ..plane.starter_team import first_team_source
-            self.project = self.home / first_team_source()["project"]
+            from ..plane.starter_team import first_team_source, guide_team_source
+            self.projects = self.home / first_team_source()["projects"]
+            self.project = self.home / guide_team_source()["project"]
             self.account = self.family / PROVIDER_PROFILE
             self.policy = self.family / "host-policy/system.yaml"
             self.provider = self.family / "provider-bin/claude"
@@ -255,7 +256,11 @@ class FixedOwnerProfile:
         from .host_owner_setup import _native_directories
         if self.units not in _native_directories(paths):
             raise StdioRefused("native_manager_prerequisite_missing")
-        directories = (self.project.parent, self.project, self.account, self.policy.parent, self.provider.parent,
+        # The computer run makes only the projects folder (its team's project is made at the team start);
+        # today's typed guide also makes its one project folder.
+        computer = getattr(self, "_computer", False)
+        projects = (self.projects,) if computer else (self.project.parent, self.project)
+        directories = (*projects, self.account, self.policy.parent, self.provider.parent,
                        self.units.parent.parent, self.units.parent, self.units)
         missing, retained = [], {}
         for path in dict.fromkeys(directories):
@@ -263,7 +268,7 @@ class FixedOwnerProfile:
                 retained[path] = _directory(path, private=path not in (self.units.parent.parent, self.units.parent, self.units))
             else:
                 missing.append(path)
-        if self.project.exists() and any(self.project.iterdir()):
+        if not computer and self.project.exists() and any(self.project.iterdir()):
             raise StdioRefused("project_prerequisite_changed")
         env = self.data / ".env"
         make_env = not os.path.lexists(env)

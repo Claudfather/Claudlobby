@@ -901,16 +901,17 @@ class SetupEngine:
         """The starter team read: the team the website will start, before Claude and before Launch. Reads only.
 
         Admitted by a connected session alone, like ``state``. ``team`` is null whenever anything is configured,
-        launching or launched (``_starter_shown``); otherwise it describes the installed ``local-project``
-        template as the browser guide would start it (plane/starter_team.py), composed in memory: nothing is
-        written. ``revision`` names the installed source and the composed configuration, so a view can tell
+        launching or launched (``_starter_shown``); otherwise it describes the first team (plane/starter_team.py) over
+        the new project a start would name now (``team_start.free_project_name``), composed in memory:
+        nothing is written. ``revision`` names the installed source and the composed configuration, so a view can tell
         whether instructions it already holds are still current.
         """
         from .starter_team import starter_team
+        from .team_start import free_project_name
         self.store.session(reader)
         package=managed_setup(self.root)
         if not self._starter_shown(package.installation): return {"version":1,"team":None}
-        return {"version":1,"team":starter_team(self.root,package)}
+        return {"version":1,"team":starter_team(self.root,package,free_project_name())}
 
     def instructions(self,reader,bot):
         """One starter bot's full instructions (its composed CLAUDE.md), as this computer would compose them today.
@@ -920,10 +921,11 @@ class SetupEngine:
         body would pass ``starter_team.INSTRUCTIONS_MAX`` says ``too_long`` instead of carrying the text.
         """
         from .starter_team import StarterRefused, starter_instructions
+        from .team_start import free_project_name
         self.store.session(reader)
         package=managed_setup(self.root)
         if not self._starter_shown(package.installation): raise AccessDenied("starter_team_absent")
-        try: return starter_instructions(self.root,package,bot)
+        try: return starter_instructions(self.root,package,bot,free_project_name())
         except StarterRefused as refused: raise AccessDenied(refused.code) from None
 
     def _link_signin_part(self):

@@ -10,15 +10,18 @@ and the computer's own waiter is recorded instead of started.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+import yaml
 
 from claudlobby import git_update as updater
 from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_setup as guide
+from claudlobby.git_projects import ensure_local_project, is_fresh_project
 from claudlobby.git_update import read_update
 from claudlobby.plane import team_start
 from claudlobby.plane.owner_access import AccessDenied
@@ -55,14 +58,22 @@ class Started:
         monkeypatch.setattr(guide, "_start_waiter", lambda paths, data: self.waiters.append(data) or True)
         self.card = FakeCard(self.access)
         monkeypatch.setattr(guide, "_CardEffects", lambda *_: self.card)
-        self.project = self.home / first_team_source()["project"]
+        self.projects = self.home / first_team_source()["projects"]
+        self.project = self.projects / "first-project.git"
+
+    def take(self, name="first-project"):
+        """A project of that name that holds the owner's own files: never fresh, never reused."""
+        taken = self.projects / f"{name}.git"
+        taken.mkdir(parents=True, exist_ok=True)
+        (taken / "notes.txt").write_text("mine\n")
+        return taken
 
     def plan(self, goal=GOAL):
         return team_start.plan_team(self.access, goal)
 
     def start(self, plan=None, goal=GOAL, name=ALIAS):
         plan = plan or self.plan(goal)
-        return team_start.start_team(self.access, plan["plan_id"], plan["fingerprint"], goal, name)
+        return team_start.start_team(self.access, plan["plan_id"], plan["fingerprint"], goal, name, plan["project"])
 
     def state(self):
         return start_state(self.root, self.case.installation)
@@ -109,7 +120,7 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     card = plan["card"]
     # The card is composed from the plan's own bytes: the goal word for word, the source's team and folder.
     assert card["goal"] == GOAL and card["fleet"] == first_team_source()["fleet"]
-    assert card["project"] == "~/" + first_team_source()["project"]
+    assert card["project"] == "~/claudfather-projects/first-project.git" and plan["project"] == "first-project"
     package = case.package(computer.computer.revision)
     starter = starter_team(computer.root, package)
     assert card["team"] == {key: starter[key] for key in ("owner", "can", "asks_first", "members")}
@@ -123,7 +134,17 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     assert computer.waiters == [{"state": "launch_handoff", "generation": plan["plan_id"],
                                  "request_id": ids["request_id"], "config_fingerprint": ids["config_fingerprint"],
                                  "source_revision": ids["target"]}]
-    assert computer.project.is_dir() and not any(computer.project.iterdir())
+    # The new project is a bare repository whose main holds "Start first-project" and the push guard.
+    assert is_fresh_project(computer.project, "first-project") and (computer.project / "hooks/pre-receive").is_file()
+    assert not (computer.home / "claudfather-projects/first-team").exists()
+    team_file = yaml.safe_load((computer.root / "local/web-app/fleet.yaml").read_text())["fleet"]
+    assert team_file["name"] == "web-app" and team_file["defaults"]["projects"] == [
+        {"name": "first-project", "origin": {"local": str(computer.project)}, "merge": "ask"}]
+    assert not any("projects" in bot for bot in team_file["bots"].values()), "no bot overrides the team's list"
+    assert not any(rule.startswith(("Bash(git", "Bash(gh")) and "project merge" not in rule
+                   for bot in team_file["bots"].values() for rule in bot.get("tool_permissions", {}).get("allow", []))
+    assert "Bash(gh auth *)" in team_file["defaults"]["tool_permissions"]["deny"]
+    assert not any(rule.startswith(("Bash(git", "Bash(gh")) for rule in team_file["defaults"]["tool_permissions"]["allow"])
     # From dispatch on the computer reads team_added, and a start is under way.
     assert computer.state() == "team_added"
     assert computer.team() == {"state": "launching", "request_id": ids["request_id"]}
@@ -173,31 +194,119 @@ def test_the_finish_applies_only_its_own_start(tmp_path, monkeypatch):
     assert computer.card.sent == [] and computer.card.registered == []
 
 
-@pytest.mark.parametrize("taken", ["at the plan", "after the plan", "after the render"])
-def test_a_project_folder_taken_refuses_project_exists(tmp_path, monkeypatch, taken):
-    """A project folder that holds anything is never used: the start refuses and leaves no addition."""
+def test_the_plan_picks_the_first_free_project_name(tmp_path, monkeypatch):
+    """first-project, then -2 when a non-fresh project holds the name; a fresh one is reused; nothing is made."""
+    computer = Started(tmp_path, monkeypatch)
+    assert computer.plan()["project"] == "first-project"
+    computer.take("first-project")
+    plan = computer.plan()
+    assert plan["project"] == "first-project-2" and plan["card"]["project"] == "~/claudfather-projects/first-project-2.git"
+    computer.take("first-project-2")
+    assert computer.plan()["project"] == "first-project-3"
+    assert not (computer.projects / "first-project-3.git").exists() and not (computer.root / "local/web-app").exists()
+    assert (computer.projects / "first-project.git/notes.txt").read_text() == "mine\n"
+    # A fresh repository an earlier start left is reused, not skipped.
+    shutil.rmtree(computer.projects / "first-project.git")
+    ensure_local_project(computer.project, "first-project")
+    assert computer.plan()["project"] == "first-project"
+    ids = computer.start()
+    assert is_fresh_project(computer.project, "first-project") and ids["request_id"]
+
+
+def _non_fresh_repository(computer, name="first-project"):
+    """A real repository of that name that holds more than its starting commit."""
+    from claudlobby import git_projects
+    path = computer.projects / f"{name}.git"
+    ensure_local_project(path, name)
+    main = git_projects._git(path, "rev-parse", "refs/heads/main")
+    git_projects._git(path, "update-ref", "refs/heads/work", main)
+    assert not is_fresh_project(path, name)
+    return path
+
+
+def test_a_real_repository_that_is_not_fresh_moves_the_plan_on_to_the_next_name(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    _non_fresh_repository(computer)
+    assert computer.plan()["project"] == "first-project-2"
+
+
+def test_a_git_that_times_out_at_the_plan_is_project_unavailable_after_one_attempt(tmp_path, monkeypatch):
+    """Git trouble is not a taken name: the plan stops at the first name instead of trying all of them."""
+    import subprocess
+    from claudlobby import git_projects
+    computer = Started(tmp_path, monkeypatch)
+    for number in range(1, team_start.MAX_NAMES + 1):
+        computer.take("first-project" if number == 1 else f"first-project-{number}")
+    calls = []
+
+    def hung(*args, **kwargs):
+        calls.append(args)
+        raise subprocess.TimeoutExpired(args[0], 20)
+    monkeypatch.setattr(git_projects.subprocess, "run", hung)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.plan()
+    assert len(calls) == 1
+    assert computer.team() == {"state": "none"}
+
+
+def test_a_repository_of_another_owner_is_not_fresh(tmp_path, monkeypatch):
+    from claudlobby import git_projects
+    path = tmp_path / "first-project.git"
+    ensure_local_project(path, "first-project")
+    assert is_fresh_project(path, "first-project")
+    real = git_projects.Path.lstat
+
+    def other_owner(self, *args, **kwargs):
+        stat = real(self, *args, **kwargs)
+        return SimpleNamespace(st_mode=stat.st_mode, st_uid=stat.st_uid + 1) if self == path else stat
+    monkeypatch.setattr(git_projects.Path, "lstat", other_owner)
+    assert not is_fresh_project(path, "first-project")
+
+
+def test_the_previews_show_the_name_the_start_will_use(tmp_path, monkeypatch):
+    """The team and instructions reads name the same free project the plan does, and write nothing."""
+    computer = Started(tmp_path, monkeypatch)
+    engine = SetupEngine(computer.access)
+    monkeypatch.setattr(engine.store, "session", lambda reader: None)
+    assert engine._starter_shown(computer.case.installation)
+    assert "| first-project |" in engine.instructions("reader", "lead")["text"]
+    before = engine.team("reader")["team"]["revision"]
+    _non_fresh_repository(computer)
+    after = engine.team("reader")["team"]["revision"]
+    assert after != before, "the revision follows the composed file, which names the free project"
+    text = engine.instructions("reader", "lead")["text"]
+    assert "| first-project-2 |" in text and "| first-project |" not in text
+    assert computer.plan()["project"] == "first-project-2"
+    assert not (computer.projects / "first-project-2.git").exists()
+
+
+def test_a_projects_folder_that_is_not_a_plain_folder_refuses_project_exists(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    computer.projects.rmdir()  # the folders card made it
+    computer.projects.symlink_to(elsewhere)
+    with pytest.raises(AccessDenied, match="project_exists"):
+        computer.plan()
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize("taken", ["after the plan", "after the render"])
+def test_a_project_name_taken_since_the_plan_lapses_the_plan(tmp_path, monkeypatch, taken):
+    """The name is fixed at the plan; one taken since refuses preview_lapsed and leaves no addition."""
     computer = Started(tmp_path, monkeypatch)
     case = computer.case
-
-    def take():
-        computer.project.mkdir(parents=True, exist_ok=True)
-        (computer.project / "notes.txt").write_text("mine\n")
-    if taken == "at the plan":
-        take()
-        with pytest.raises(AccessDenied, match="project_exists"):
-            computer.plan()
-        return
     plan = computer.plan()
     if taken == "after the plan":
-        take()
+        computer.take()
     else:
         render = updater._check_addition
 
         def taken_meanwhile(*args, **kwargs):
             render(*args, **kwargs)
-            take()
+            computer.take()
         monkeypatch.setattr(updater, "_check_addition", taken_meanwhile)
-    with pytest.raises(AccessDenied, match="project_exists"):
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
         computer.start(plan)
     record = read_update(case.installation)
     if taken == "after the plan":  # refused before anything was written
@@ -206,9 +315,79 @@ def test_a_project_folder_taken_refuses_project_exists(tmp_path, monkeypatch, ta
         assert record is None and [state for _rid, state in computer.rows()] == ["cleared"]
     assert not (computer.root / "local/web-app/fleet.yaml").exists()
     assert (computer.project / "notes.txt").read_text() == "mine\n"
-    # The plan is kept until a start consumes it.
     assert computer.state() == "started"
     assert computer.team() == {"state": "planned" if taken == "after the plan" else "none"}
+
+
+def test_a_start_with_another_project_name_than_the_plans_lapses_and_is_checked_after_the_fingerprint(tmp_path, monkeypatch):
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    for other in ("first-project-2", "First Project", None, "x/y"):
+        with pytest.raises(AccessDenied) as refused:
+            team_start.start_team(computer.access, plan["plan_id"], plan["fingerprint"], GOAL, ALIAS, other)
+        assert refused.value.code == ("preview_lapsed" if other == "first-project-2" else "setup_denied")
+    assert read_update(computer.case.installation)["phase"] == "done" and computer.rows() == []
+    # The name is compared only once the fingerprint matched: a wrong fingerprint refuses first, whatever the name.
+    calls = []
+    original = team_start._project
+    monkeypatch.setattr(team_start, "_project", lambda name: calls.append(name) or original(name))
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        team_start.start_team(computer.access, plan["plan_id"], "0" * 64, GOAL, ALIAS, "first-project-2")
+    assert calls == []
+    # A plan kept before the name was carried has no project: it lapses rather than failing.
+    with sqlite3.connect(computer.access.path) as conn:
+        payload = json.loads(conn.execute("SELECT payload FROM team_plans").fetchone()[0])
+        payload["project"] = "~/old"
+        conn.execute("UPDATE team_plans SET payload=?", (json.dumps(payload),))
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start(plan)
+
+
+def test_a_computer_that_cannot_make_the_project_refuses_project_unavailable(tmp_path, monkeypatch):
+    """A failing git and a failing folder both end as project_unavailable, with nothing started."""
+    from claudlobby import git_projects
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    real = git_projects._run
+
+    def no_git(*args, **kwargs):
+        raise git_projects.ProjectGitError("unavailable", "git could not run on the shared repository")
+    monkeypatch.setattr(git_projects, "_run", no_git)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.start(plan)
+    monkeypatch.setattr(git_projects, "_run", real)
+    assert [state for _rid, state in computer.rows()] == ["cleared"] and not (computer.root / "local/web-app/fleet.yaml").exists()
+    assert not computer.project.exists(), "a half-made repository is removed again"
+    # A failing folder: the projects folder cannot be made.
+    plan = computer.plan()
+    real_mkdir = git_projects.Path.mkdir
+
+    def failing_mkdir(self, *args, **kwargs):
+        if self.name.endswith(".git"):
+            raise PermissionError("no space")
+        return real_mkdir(self, *args, **kwargs)
+    monkeypatch.setattr(git_projects.Path, "mkdir", failing_mkdir)
+    with pytest.raises(AccessDenied, match="project_unavailable"):
+        computer.start(plan)
+    monkeypatch.setattr(git_projects.Path, "mkdir", real_mkdir)
+    assert computer.team() == {"state": "none"}
+    # Start team can be pressed again: the same computer then starts the team.
+    assert computer.start()["request_id"]
+
+
+def test_git_is_given_a_short_timeout_while_a_start_holds_the_update_lock(tmp_path, monkeypatch):
+    from claudlobby import git_projects
+    seen = []
+    real = git_projects.subprocess.run
+
+    def spying(command, *args, **kwargs):
+        if any(str(part).startswith("--git-dir=") and "claudfather-projects" in str(part) for part in command):
+            seen.append(kwargs["timeout"])
+        return real(command, *args, **kwargs)
+    monkeypatch.setattr(git_projects.subprocess, "run", spying)
+    computer = Started(tmp_path, monkeypatch)
+    computer.start()
+    assert seen and set(seen) == {team_start.GIT_SECONDS}
 
 
 def test_a_plan_that_changed_refuses_preview_lapsed(tmp_path, monkeypatch):
