@@ -743,3 +743,129 @@ def test_a_computer_that_cannot_make_the_project_refuses_after_the_yes_and_a_sec
     assert not (computer.root / "local/web-app/fleet.yaml").exists() and computer.team() == {"state": "none"}
     monkeypatch.setattr(git_projects, "_run", real)
     assert _run(computer, {"goal": GOAL})["state"] == "team_starting"
+
+
+# Intent-first: the team or answer intent as the first guide on a started computer, with no binding and no
+# record. The computer checks what the page's status read and plain computer run did, before any card.
+def _first(computer, channel, **intent):
+    computer.channel = channel
+    return guide.run_computer(SimpleNamespace(update_record=None, intent_first=True, **intent),
+                              computer.computer.paths(), computer.access, consent=StdioGuideConsent(channel),
+                              profile=computer.computer.profile).data
+
+
+def _first_refused(computer, code, monkeypatch, intent=None):
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    channel = Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _first(computer, channel, **({"answer": {"permission_id": PERMISSION, "decision": "approve"}}
+                                     if intent is None else intent))
+    assert refused.value.code == code and channel.cards == [] and calls == []
+    return refused.value
+
+
+def test_intent_first_answers_on_a_started_computer(started, monkeypatch):
+    from tests.test_owner_computer_run import lasting_service
+    calls, plan = [], FakePlan("approve")
+    _answering(monkeypatch, plan, calls)
+    channel = Channel(answer="human:ada-lovelace")
+    with lasting_service(started.computer) as requests:
+        data = _first(started, channel, answer={"permission_id": PERMISSION, "decision": "approve"})
+    assert data == {"state": "answered", "decision": "approve", "notified": True}
+    assert channel.cards == ["answer_request"] and calls == [("plan", PERMISSION, "approve"), ("answer", "approve")]
+    assert requests == [("/owner", "host.example.test")]  # the lasting service answered, as computer_ready reads it
+    # "Not yet": no card, and the decline is recorded.
+    calls.clear()
+    _answering(monkeypatch, FakePlan("decline"), calls, {"decision": "decline", "notified": False})
+    with lasting_service(started.computer):
+        assert _first(started, Channel(), answer={"permission_id": PERMISSION, "decision": "decline"})["decision"] == "decline"
+
+
+def test_intent_first_starts_a_team_on_one_card(started):
+    from tests.test_owner_computer_run import lasting_service
+    channel = Channel()
+    with lasting_service(started.computer):
+        data = _first(started, channel, start_team={"goal": GOAL})
+    record = read_update(started.case.installation)
+    assert data == {"state": "team_starting", "request_id": record["request_id"]} and channel.cards == ["start_team"]
+
+
+@pytest.mark.parametrize("state", ["fresh", "starting"])
+def test_intent_first_on_a_computer_not_started_is_not_started(tmp_path, monkeypatch, state):
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    if state == "starting":
+        computer.run()
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    for intent in ({"answer": {"permission_id": PERMISSION, "decision": "approve"}}, {"start_team": {"goal": GOAL}}):
+        _first_refused(view, "not_started", monkeypatch, intent)
+
+
+def test_intent_first_while_a_team_launch_is_under_way_is_use_full_guide(started, monkeypatch):
+    """A record that is not a clean finish: the page's status read would not have run either."""
+    _run(started, {"goal": GOAL})
+    assert started.team()["state"] == "launching" and started.state() == "team_added"
+    before = read_update(started.case.installation)
+    _first_refused(started, "use_full_guide", monkeypatch)
+    assert read_update(started.case.installation) == before
+
+
+def test_intent_first_whose_service_does_not_answer_is_start_failed(started, monkeypatch):
+    assert guide.INTENT_FIRST_READY_SECONDS <= 3 < guide.READY_SECONDS
+    monkeypatch.setattr(guide, "INTENT_FIRST_READY_SECONDS", 0)
+    refused = _first_refused(started, "start_failed", monkeypatch)
+    assert refused.data["line"] == guide._NOT_READY
+    _first_refused(started, "start_failed", monkeypatch, {"start_team": {"goal": GOAL}})
+    assert _plans(started) == [] and started.rows() == []
+
+
+def test_intent_first_not_here_off_linux(started, monkeypatch):
+    from claudlobby.plane import owner_setup
+    monkeypatch.setattr(owner_setup, "_linux", lambda: False)
+    _first_refused(started, "not_here", monkeypatch)
+
+
+@pytest.mark.parametrize("intent", [{}, {"link_claude": True}, {"start_team": {}, "answer": {}}])
+def test_intent_first_takes_only_the_team_or_answer_intent(started, monkeypatch, intent):
+    _first_refused(started, "invalid_request", monkeypatch, intent)
+
+
+def test_intent_first_at_a_later_revision_is_admitted_by_the_record_on_disk(tmp_path, monkeypatch):
+    """Moved by a finished update: the run with a binding must name the record; the intent-first run reads it."""
+    from claudlobby.git_update import UpdateStore
+    from tests.test_owner_computer_run import _moved, lasting_service
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    _request_id, later = _moved(computer)
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    calls = []
+    _answering(monkeypatch, FakePlan("decline"), calls, {"decision": "decline", "notified": False})
+    intent = {"permission_id": PERMISSION, "decision": "decline"}
+    with pytest.raises(StdioRefused, match="^installation_changed$"):
+        _answer_run(view, intent, Channel())
+    assert calls == []
+    with lasting_service(computer):
+        assert _first(view, Channel(), answer=intent) == {"state": "answered", "decision": "decline", "notified": False}
+    # A record that is no clean finish admits nothing.
+    with UpdateStore(computer.case.installation) as store:
+        record = store.load()
+        record["health_errors"] = {"claudlobby-plane-daemon.service": "unit failed to start"}
+        store.save(record)
+    calls.clear()
+    with lasting_service(computer), pytest.raises(StdioRefused, match="^installation_changed$"):
+        _first(view, Channel(), answer=intent)
+    assert calls == [] and later == computer.revision
+
+
+def test_without_intent_first_the_runs_read_nothing_more(started, monkeypatch):
+    """The full sequence is unchanged: its plain run already reached computer_ready."""
+    def fail(*_args, **_kwargs):
+        raise AssertionError("checked again")
+    monkeypatch.setattr(guide, "_intent_first", fail)
+    monkeypatch.setattr(guide, "_computer_ready", fail)
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(answer="human:ada-lovelace"))
+    assert data["state"] == "answered"
+    assert _run(started, {"goal": GOAL})["state"] == "team_starting"

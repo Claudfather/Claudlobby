@@ -852,3 +852,63 @@ def test_connector_prelude_admits_current_source_after_update(installed, tmp_pat
         result = run_mode(module, tmp_path, home, python, action, invalid, mode)
         assert result.returncode != 0
         assert json.loads(result.stdout)["operation"] == f"owner-guide-{action}-v1"
+
+
+# Intent-first: the team or answer intent as the first guide, with a null binding and no record.
+@pytest.mark.parametrize("intent", ["answer", "start_team"])
+def test_prelude_computer_request_takes_an_intent_first_line(intent):
+    module = payload()
+    raw = frame(update_record=None, binding_sha256=None, **{intent: True})
+    assert read_with(module, raw, "computer") == json.loads(raw)
+
+
+@pytest.mark.parametrize("action, raw", [
+    ("computer", frame(update_record=None, binding_sha256=None)),  # no intent
+    ("computer", frame(update_record=None, binding_sha256=None, link_claude=True)),  # the link run names its binding
+    ("computer", frame(update_record=RECORD, binding_sha256=None, answer=True)),  # a record the page never read
+    ("computer", frame(update_record=RECORD, binding_sha256=None, start_team=True)),
+    ("computer", frame(binding_sha256=None, answer=True)),  # the record key is still required
+    ("computer", frame(update_record=None, binding_sha256="", answer=True)),
+    ("computer", frame(update_record=None, binding_sha256=0, answer=True)),
+    *[(action, frame(binding_sha256=None)) for action in ("setup", "status", "api", "connector-status")],
+    *[(action, frame(binding_sha256=None, answer=True)) for action in ("setup", "status", "api")],
+])
+def test_prelude_refuses_a_null_binding_otherwise(action, raw):
+    module = payload()
+    with pytest.raises(module.Refusal) as error:
+        read_with(module, raw, action)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+def read_with(module, raw, action):
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        return module.request(reader, time.monotonic() + .2, action)
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.parametrize("intent", ["answer", "start_team"])
+def test_computer_intent_first_takes_the_same_route_and_reads_the_whole_receipt(installed, tmp_path, intent):
+    module, home, install, value, python = installed
+    first = dict(value, update_record=None, binding_sha256=None, **{intent: True})
+    before = snapshot(home)
+    result = run_mode(module, tmp_path, home, python, "computer", first, "setup --stdio-computer")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    # Another revision than the one installed is revision_differs, as with a binding.
+    other = run_mode(module, tmp_path, home, python, "computer", dict(first, source_revision="e" * 40), "-")
+    assert (other.returncode, other.stdout) == (4, refusal(module, "revision_differs"))
+    # Sending no binding never skips the receipt: an incomplete one refuses, and a sent binding must match.
+    assert run_mode(module, tmp_path, home, python, "computer", dict(first, binding_sha256="0" * 64), "-").stdout == (
+        refusal(module, "installation_changed"))
+    assert snapshot(home) == before
+    path = install / "preparation.json"
+    state = json.loads(path.read_text())
+    state["complete"] = False
+    path.write_text(json.dumps(state))
+    changed = snapshot(home)
+    assert run_mode(module, tmp_path, home, python, "computer", first, "-").stdout == refusal(module, "installation_changed")
+    assert snapshot(home) == changed
