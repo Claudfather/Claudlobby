@@ -246,13 +246,65 @@ def test_a_declared_projects_yaml_keeps_the_git_projects_fleet_yaml_names(tmp_pa
     assert kept.git == GitProject("first-project", local=_local()) and kept.validation.tier == "review"
 
 
-def test_a_declared_entry_wins_a_key_it_shares_with_a_git_project(tmp_path):
+def test_a_declared_entry_adds_its_bar_to_a_git_project_it_shares_a_key_with(tmp_path):
     fleet = _declared(tmp_path, {"projects": {"site": {"title": "Site", "repos": ["example-org/site"],
                                                        "validation": {"tier": "preview"}}}},
+                      [{"name": "site", "origin": {"github": "example-org/site"}},
+                       {"name": "zed", "origin": {"local": _local("zed")}},
+                       {"name": "alpha", "origin": {"local": _local("alpha")}}])
+    assert list(fleet.projects) == ["site", "alpha", "zed"]  # declared first, kept sorted after
+    site = fleet.projects["site"]
+    assert site.title == "Site" and site.validation.tier == "preview" and site.declared
+    assert site.git == GitProject("site", github="example-org/site")
+    assert site.repos == ["example-org/site"]
+    assert not fleet.projects["alpha"].declared
+
+
+def test_an_attached_git_project_adds_its_repository_once(tmp_path):
+    fleet = _declared(tmp_path, {"projects": {"site": {"title": "Site", "repos": ["example-org/docs"]}}},
                       [{"name": "site", "origin": {"github": "example-org/site"}}])
-    assert set(fleet.projects) == {"site"}
-    assert fleet.projects["site"].title == "Site" and fleet.projects["site"].git is None
-    assert fleet.projects["site"].validation.tier == "preview"
+    assert fleet.projects["site"].repos == ["example-org/docs", "example-org/site"]
+
+
+def test_project_show_reads_a_clashing_declared_entry_as_declared_with_its_origin(tmp_path):
+    from claudlobby.commands.orientation import _project
+    from types import SimpleNamespace
+
+    fleet = _declared(tmp_path, {"projects": {"site": {"title": "Site", "repos": ["example-org/site"],
+                                                       "validation": {"tier": "preview"}}}},
+                      [{"name": "site", "origin": {"github": "example-org/site"}},
+                       {"name": "first-project", "origin": {"local": _local()}}])
+    context = SimpleNamespace(fleet=fleet, paths=SimpleNamespace(fleet_config_dir=tmp_path,
+                              fleet_yaml=tmp_path / "fleet.yaml", projects_yaml=tmp_path / "projects.yaml"))
+    shown = _project(context, fleet.projects["site"])
+    assert shown["origin"] == {"github": "example-org/site"} and shown["copy"] == "projects/site"
+    assert shown["validation"]["source"] == "projects_yaml_or_loader_default"
+    assert shown["validation"]["source_path"] == str(tmp_path / "projects.yaml")
+    kept = _project(context, fleet.projects["first-project"])
+    assert kept["validation"]["source"] == "derived_from_bot_projects"
+    assert kept["validation"]["source_path"] == str(tmp_path / "fleet.yaml")
+
+
+def test_a_git_project_on_a_repository_a_declared_entry_lists_is_not_kept_again(tmp_path):
+    from claudlobby.validator import validate
+
+    fleet = _declared(tmp_path, {"projects": {"site-web": {"title": "Site", "repos": ["example-org/site"]}}},
+                      [{"name": "site", "origin": {"github": "example-org/site"}}])
+    assert set(fleet.projects) == {"site-web"}
+    paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=git_package(tmp_path / "data"))
+    assert "project-overlap" not in str(validate(fleet, paths).warnings)
+
+
+def test_a_declared_entry_with_no_repos_validates_only_for_a_team_project_key(tmp_path):
+    from claudlobby.validator import validate
+
+    paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=git_package(tmp_path / "data"))
+    bar = {"projects": {"first-project": {"title": "First", "validation": {"tier": "preview"}}}}
+    fleet = _declared(tmp_path, bar, [{"name": "first-project", "origin": {"local": _local()}}])
+    assert not [e for e in validate(fleet, paths).errors if "repos is empty" in e]
+    stray = _declared(tmp_path, {"projects": {"nope": {"title": "Nope"}}},
+                      [{"name": "first-project", "origin": {"local": _local()}}])
+    assert any("repos is empty" in e for e in validate(stray, paths).errors)
 
 
 def test_without_projects_yaml_the_derived_registry_is_unchanged(tmp_path):
@@ -273,3 +325,15 @@ def test_the_validator_labels_a_kept_git_project_derived_and_a_declared_one_not(
     fleet.projects["first-project"].title = "a|b"
     errors = validate(fleet, paths).errors
     assert any(e.startswith("derived project 'first-project'") for e in errors)
+
+
+def test_the_registry_label_names_the_team_projects_list_only_when_some_are_kept(tmp_path):
+    from claudlobby.config import declared_project_source
+
+    pure = _declared(tmp_path, _SHOP)
+    assert declared_project_source(pure.projects) == "projects.yaml"
+    mixed = _declared(tmp_path, _SHOP, [{"name": "first-project", "origin": {"local": _local()}}])
+    assert declared_project_source(mixed.projects) == "projects.yaml and the team's projects list"
+    attached = _declared(tmp_path, {"projects": {"first-project": {"title": "F", "validation": {"tier": "preview"}}}},
+                         [{"name": "first-project", "origin": {"local": _local()}}])
+    assert declared_project_source(attached.projects) == "projects.yaml"

@@ -275,7 +275,8 @@ def _bot(context, bot_id, *, capabilities=False):
 
 
 def _project(context, project):
-    source = ("derived_from_bot_mounts" if project.directory is not None
+    source = ("projects_yaml_or_loader_default" if project.declared
+              else "derived_from_bot_mounts" if project.directory is not None
               else "derived_from_bot_projects" if project.git is not None
               else "derived_from_bot_scope" if context.fleet.projects_derived
               else "projects_yaml_or_loader_default")
@@ -287,7 +288,7 @@ def _project(context, project):
             "directory": project.directory, **git, "mission_file": project.mission_file,
             "mission_base": str(context.paths.fleet_config_dir),
             "validation": {"tier": project.validation.tier, "source": source,
-                           "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived or project.git is not None
+                           "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived or not project.declared
                                               else context.paths.projects_yaml),
                            "checks_observed": "unknown", "executed_by_this_command": False}}
 

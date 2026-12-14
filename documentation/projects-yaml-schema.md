@@ -45,8 +45,10 @@ breaks a shipped door:
   want, not only the ones you are changing. The one exception is a git project
   that `fleet.yaml` `projects` declares: it stays in the registry beside a
   declared file (projects.yaml cannot write one, and the bots clone it
-  regardless), at tier `review`. A declared entry with the same key wins and
-  keeps its tier.
+  regardless), at tier `review`. A declared entry with the same key adds its
+  bar to that project: it keeps its title, tier and mission, and the git
+  project is attached to it. `repos` may be empty for a key that `fleet.yaml`
+  `projects:` names, and the entry then sets that project's bar.
 - **Repo names are qualified to `org/repo`.** `scope.repos` is conventionally
   bare names beside a separate `scope.org`, while `repos:` here is
   `org/repo` — the same join key in two shapes. The derivation bridges them

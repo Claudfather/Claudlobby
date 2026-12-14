@@ -1878,7 +1878,7 @@ def _validate_projects(
     # looking for a projects.yaml entry they never wrote.
     # A git project from fleet.yaml `projects` is derived even beside a declared file.
     for key, project in fleet.projects.items():
-        derived = fleet.projects_derived or project.git is not None
+        derived = fleet.projects_derived or not project.declared
         label = f"{'derived project' if derived else 'project'} '{key}'"
 
         if not _PROJECT_KEY_RE.match(key):

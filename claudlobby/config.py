@@ -5,6 +5,7 @@ flattens lists, and resolves team membership.
 """
 
 from __future__ import annotations
+import dataclasses
 import difflib
 import locale
 import logging
@@ -425,6 +426,9 @@ class ProjectConfig:
     # The git project a bot's `projects` entry declares (derive_projects).
     # Never read from projects.yaml.
     git: GitProject | None = None
+    # True for an entry loaded from projects.yaml (even one a git project is
+    # attached to); False for every derived or kept one.
+    declared: bool = False
 
     @property
     def env_slug(self) -> str:
@@ -509,6 +513,7 @@ def _coerce_project(key: Any, d: Any) -> ProjectConfig:
         or None,
         validation=validation,
         raw={k: val for k, val in d.items() if k not in PROJECT_KEYS},
+        declared=True,
     )
 
 
@@ -578,15 +583,30 @@ def _git_project_configs(git: dict[str, GitProject]) -> dict[str, ProjectConfig]
 def keep_git_projects(declared: dict[str, ProjectConfig], bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
     """A declared projects.yaml plus the git projects fleet.yaml `projects` names.
 
-    projects.yaml cannot write a git project (`repos` is required there), and the
-    bots clone these from `bot.projects` regardless, so dropping them left the
-    lead's registry blind to work the bots were doing. Only these are kept:
-    `scope.repos` and `mounts.project` stay replaced, the legacy sources a
-    declared file overrides. On a key clash the declared entry wins and keeps
-    its tier; a declared file is an operator's explicit word about that key.
+    projects.yaml cannot write a git project, and the bots clone these from
+    `bot.projects` regardless, so dropping them left the lead's registry blind
+    to work the bots were doing. Only these are kept: `scope.repos` and
+    `mounts.project` stay replaced, the legacy sources a declared file overrides.
+    A projects.yaml entry ADDS its bar to the team project of the same key: it
+    keeps its title, tier, mission and extra fields, and the git project is
+    attached to it. A git project whose GitHub repository a declared entry
+    already lists is not kept under another key: the declared entry is the
+    operator's word for that repository.
     """
-    kept = {key: p for key, p in _git_project_configs(_declared_git_projects(bots)).items() if key not in declared}
-    return dict(sorted({**declared, **kept}.items())) if kept else declared
+    git = _declared_git_projects(bots)
+    listed = {repo for entry in declared.values() for repo in entry.repos}
+    merged = dict(declared)
+    kept: dict[str, ProjectConfig] = {}
+    for key, config in _git_project_configs(git).items():
+        project = git[key]
+        if key in declared:
+            repos = list(declared[key].repos)
+            if project.github and project.github not in repos:
+                repos.append(project.github)
+            merged[key] = dataclasses.replace(declared[key], git=project, repos=repos)
+        elif not (project.github and project.github in listed):
+            kept[key] = config
+    return {**merged, **dict(sorted(kept.items()))}
 
 
 def derive_projects(bots: dict[str, "BotConfig"]) -> dict[str, ProjectConfig]:
@@ -711,6 +731,13 @@ def derived_project_sources(projects: dict[str, ProjectConfig]) -> list[str]:
     repos = any(p.directory is None and p.git is None for p in projects.values())
     return ((["scope.repos"] if repos or not (folders or git) else [])
             + (["mounts.project"] if folders else []) + (["projects"] if git else []))
+
+
+def declared_project_source(projects: dict[str, ProjectConfig]) -> str:
+    """The label of a declared registry: `projects.yaml`, plus the team's
+    projects list when some entries are git projects kept from fleet.yaml."""
+    kept = any(not p.declared and p.git is not None for p in projects.values())
+    return "projects.yaml and the team's projects list" if kept else "projects.yaml"
 
 
 def load_projects(projects_yaml: Path) -> dict[str, ProjectConfig]:
