@@ -2,7 +2,7 @@
 import { createConnectedReadClient, isConnectedReadRoute } from "./connected-read-client.js";
 import { createWorkspaceEnrollment, jwt } from "./workspace-enrollment.js";
 import { createGuidedSetup } from "./guided-setup.js";
-import { createWorkspaceParts, partNames, TEAM_RUN_REASONS } from "./workspace-parts.js";
+import { createWorkspaceParts, partNames, PROJECT_RUN_REASONS, TEAM_RUN_REASONS } from "./workspace-parts.js";
 import { createWorkspaceReadTransport, MAX_SAVED_COMPUTERS, MAX_WORKSPACE_CONTEXT_BYTES } from "./two-source-read.js";
 
 export { MAX_WORKSPACE_CONTEXT_BYTES };
@@ -37,17 +37,25 @@ const computerLabel = reference => {
 };
 // The setup page's answer to a request-run (plan N8): exactly these keys, and only these outcomes and reasons. An
 // update request is only ever answered stopped or refused/other. A team run is refused with core's names for the
-// team intent (team-start.js). Anything else is not a message to this view.
+// team intent (team-start.js), a project run with core's names for the project intent (PROJECT_RUN_REASONS,
+// team-projects.js). Anything else is not a message to this view.
 const RUN_OUTCOMES = ['approved','declined','timed_out','refused','stopped'];
 // An answer run's refusals (core's names for the answer intent, and the page's own).
 const ANSWER_RUN_REASONS = ['not_here','not_started','no_team','request_gone','not_waiting','no_alias','request_unreadable','branch_moved',
   'busy','use_full_guide','setup_denied','preview_lapsed','revision_differs','installation_changed','other'];
 const RUN_REASONS = ['revision_differs','installation_changed','not_started','already_linked','signin_live','signin_unconfirmed',
   'busy','credential_present','environment_format','install_failed','use_full_guide','other'];
+const RUNS = ['link','update','team','answer','project'];
+// A project run's press (team-projects.js): exactly {intent, fleet, name}, in core's own forms.
+const PROJECT_INTENTS = ['add_project','new_project','remove_project'];
+const projectAsk = value => keys(value, ['intent','fleet','name']) && PROJECT_INTENTS.includes(value.intent)
+  && typeof value.fleet === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value.fleet)
+  && typeof value.name === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value.name);
 function runEndedMessage(data) {
   if (!keys(data, ['type','version','run','outcome','reason']) || data.type !== 'claudfather.workspace.run-ended' || data.version !== 1
-    || !['link','update','team','answer'].includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
-    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : data.run === 'answer' ? ANSWER_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
+    || !RUNS.includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
+    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : data.run === 'answer' ? ANSWER_RUN_REASONS
+      : data.run === 'project' ? PROJECT_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
     || data.run === 'update' && !(data.outcome === 'stopped' || data.outcome === 'refused' && data.reason === 'other')) return null;
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
@@ -141,15 +149,20 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // 'answer', on the workspace page only: the person's press on a waiting request (workspace-parts.js). Its argument is
   // exactly {permission_id, decision}; the page shows the card for approve, and the computer records. The message is
   // {type, version, run, permission_id, decision} and nothing else.
+  // 'project', on the workspace page only: the person's press to add, start or remove one of the team's projects
+  // (team-projects.js). Its argument is exactly {intent, fleet, name}; the page shows the computer's card, and the
+  // computer decides. The message is {type, version, run, fleet, intent, name} and nothing else.
   function requestRun(run, goal = null) {
     const view = mount?.document.defaultView;
     const answer = run === 'answer' && keys(goal, ['permission_id','decision']) && /^perm_[0-9a-f]{32}$/.test(goal.permission_id)
       && ['approve','decline'].includes(goal.decision);
-    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update','team','answer'].includes(run)
+    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !RUNS.includes(run)
       || run === 'team' && (mode !== 'workspace' || goal !== null && typeof goal !== 'string')
-      || run === 'answer' && (mode !== 'workspace' || !answer) || !['team','answer'].includes(run) && goal !== null) return false;
+      || run === 'answer' && (mode !== 'workspace' || !answer) || run === 'project' && (mode !== 'workspace' || !projectAsk(goal))
+      || !['team','answer','project'].includes(run) && goal !== null) return false;
     const message = {type:'claudfather.workspace.request-run',version:1,run,
-      ...(run === 'answer' ? {permission_id:goal.permission_id, decision:goal.decision} : typeof goal === 'string' ? {goal} : {})};
+      ...(run === 'answer' ? {permission_id:goal.permission_id, decision:goal.decision}
+        : run === 'project' ? {fleet:goal.fleet, intent:goal.intent, name:goal.name} : typeof goal === 'string' ? {goal} : {})};
     try { view.parent.postMessage(message, doc.shell_origin); return true; }
     catch { return false; }
   }

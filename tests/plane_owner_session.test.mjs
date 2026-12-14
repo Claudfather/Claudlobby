@@ -71,7 +71,7 @@ test('default and synthetic transports do not mount session controls or probe ow
     const local = name => JSON.stringify(new URL('../claudlobby/plane/ui/' + name, import.meta.url).href);
     const setupURL = moduleURL((await readUI('guided-setup.js')).replace('"./claude-signin.js"', local('claude-signin.js')).replace('"./team-chart.js"', local('team-chart.js')));
     const workspaceURL = moduleURL((await readUI('connected-workspace.js'))
-      .replace('"./guided-setup.js"', JSON.stringify(setupURL)).replace('"./workspace-parts.js"', JSON.stringify(moduleURL((await readUI('workspace-parts.js')).replace('"./claude-signin.js"', local('claude-signin.js')).replace('"./team-chart.js"', local('team-chart.js')).replace('"./team-start.js"', local('team-start.js')))))
+      .replace('"./guided-setup.js"', JSON.stringify(setupURL)).replace('"./workspace-parts.js"', JSON.stringify(moduleURL((await readUI('workspace-parts.js')).replace('"./claude-signin.js"', local('claude-signin.js')).replace('"./team-chart.js"', local('team-chart.js')).replace('"./team-start.js"', local('team-start.js')).replace('"./team-projects.js"', local('team-projects.js')))))
       .replace('"./workspace-enrollment.js"', JSON.stringify(enrollmentURL)).replace('"./connected-read-client.js"', JSON.stringify(carrierURL)).replace('"./two-source-read.js"', JSON.stringify(adapterURL)));
     const browserURL = moduleURL(await readUI('browser-owner-transport.js'));
     const normal = await load((await readUI('api-client.js')).replace('"./connected-workspace.js"', JSON.stringify(workspaceURL))

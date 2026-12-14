@@ -31,3 +31,12 @@ def test_workspace_enrollment_node_contract():
     result = subprocess.run([node, '--test', str(Path(__file__).with_name('plane_workspace_enrollment.test.mjs'))],
         env=constructed_env(), capture_output=True, text=True, timeout=40)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_team_projects_node_contract():
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('Node.js is unavailable')
+    result = subprocess.run([node, '--test', str(Path(__file__).with_name('plane_team_projects.test.mjs'))],
+        env=constructed_env(), capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, result.stdout + result.stderr
