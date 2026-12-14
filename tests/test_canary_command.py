@@ -419,9 +419,17 @@ for module in (yaml, jinja2, pydantic):
 """, install.source], check=True, env=constructed_env(), cwd=base)
 
 
-@pytest.mark.parametrize("case", ["gone", "wrong-target", "still-loaded", "still-running", "refused"])
+STOP_INVENTORY_RACES = (
+    "settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial",
+    "paired", "mixed", "print-only",
+)
+
+
+@pytest.mark.parametrize("case", [
+    "gone", "wrong-target", "still-loaded", "still-running", "refused", *STOP_INVENTORY_RACES,
+])
 def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypatch, case):
-    """A late native inventory failure can follow a successful de-enrollment."""
+    """Only a confirmed pre-stop race can be retried. A late failure requires proof."""
     import hashlib
     from types import SimpleNamespace
     from claudlobby import active_config
@@ -432,17 +440,52 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     (state / "config.json").write_text("{}")
     (state / "runtime-use.lock").touch()
     native = canary.Native("Darwin", "gui/42", private.base, (private.base,))
-    _, file, target, endpoint = next(native.files(private))
+    files = list(native.files(private))
+    _, file, target, endpoint = files[0]
     file.write_bytes(b"owned")
+    if case in {"still-loaded", "still-running"}:
+        # The next consumer must not be stopped before the first is proved quiet.
+        files[1][1].write_bytes(b"owned")
     units = [dict(platform=native.manager, source=str(path), sha256=hashlib.sha256(b"owned").hexdigest())
-             for _, path, _, _ in native.files(private)]
+             for _, path, _, _ in files]
     snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
     monkeypatch.setattr(canary.Native, "observe", lambda _: native)
-    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
     calls = []
+
+    def current(*args, **kwargs):
+        if case == "vanished" and calls:
+            file.unlink()  # disappears during the second publication read
+        return snapshot
+
+    monkeypatch.setattr(active_config, "read_current_config", current)
+    settles = case in {"settled", "paired"}
 
     def stop(args, **kw):
         calls.append(args[-3:])
+        if settles and len(calls) == 2:
+            file.unlink()
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "data": {}}), "")
+        if case in STOP_INVENTORY_RACES:
+            if case == "changed":
+                file.write_bytes(b"foreign")
+            name = "other.plist" if case == "other-unit" else file.name
+            changed = f"{name}: declared launchd activity changed during inventory"
+            printed = "cannot observe effective definition: launchd list/print activity changed"
+            issues = {
+                "paired": f"{name}: {printed}; {changed}",
+                "mixed": f"other.plist: {printed}; {changed}",
+                "print-only": f"{name}: {printed}",
+            }
+            cause = "incomplete enrollment inventory: " + issues.get(case, changed)
+            data = dict(fleet="canary", bot="manager", requested="stop", native_outcome="unattempted",
+                        runtime_state="unknown", cause=cause)
+            if case == "untyped":
+                del data["native_outcome"]
+            if case == "partial":
+                data["native_outcome"] = "unknown"
+            response = {"ok": False, "command": "bot.stop", "data": data,
+                        "error": {"code": "unavailable", "message": f"bot native state cannot be established: {cause}"}}
+            return subprocess.CompletedProcess(args, 6, json.dumps(response), "")
         file.unlink()
         response = {"ok": False, "command": "bot.stop",
                     "data": {"native_outcome": "unknown", "target": "other" if case == "wrong-target" else target},
@@ -462,16 +505,17 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
         return SimpleNamespace(details={"socket_state": "absent"})
 
     monkeypatch.setattr(canary.subprocess, "run", stop)
+    monkeypatch.setattr(canary.time, "sleep", lambda _: None)
     monkeypatch.setattr(canary, "assert_native_absent", absent)
     monkeypatch.setattr(canary, "assert_quiescent", quiet)
-    if case == "gone":
+    if case == "gone" or settles:
         canary._teardown(private, object())
         assert not private.base.exists()
     else:
-        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained"):
+        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained|changed|cannot be established"):
             canary._teardown(private, object())
         assert private.marker.exists()
-    assert calls == [["bot", "stop", "manager"]]
+    assert calls == [["bot", "stop", "manager"]] * (2 if settles or case == "unresolved" else 1)
 
 
 @pytest.mark.parametrize("case", [
