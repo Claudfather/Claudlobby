@@ -21,6 +21,7 @@ import tty
 
 
 FAULT_EXIT_SECONDS = 15
+HOOK_SHELL = ("/bin/bash", "-c")
 
 
 def open_fault(path):
@@ -59,6 +60,25 @@ def _start():
     return ticks, f"linux:{machine}:{os.readlink('/proc/self/ns/pid')}"
 
 
+def hook_commands(settings, event, tool=""):
+    """Replay the composed command groups in provider order, matching whole tool names."""
+    for group in settings["hooks"][event]:
+        matcher = group.get("matcher")
+        if matcher and matcher != "*" and not re.fullmatch(matcher, tool):
+            continue
+        for hook in group["hooks"]:
+            if hook["type"] != "command":
+                raise ValueError("unsupported provider hook type")
+            yield hook["command"]
+
+
+def _hooks(directory, sid, event, **fields):
+    settings = json.loads((directory / ".claude/settings.local.json").read_text())
+    payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields))
+    for command in hook_commands(settings, event, fields.get("tool_name", "")):
+        subprocess.run([*HOOK_SHELL, command], input=payload, text=True, stdout=subprocess.DEVNULL, timeout=15)
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         print("2.1.330 (Claude Code fixture)")
@@ -85,7 +105,12 @@ def main():
     # listens to the fixture FIFO, and only while this session is alive.
     inputs = [0]
     crash_at = None
+    activity = os.environ.get("CANARY_WORKER_ACTIVITY")
     if directory.name == "worker":
+        if activity == "tool":
+            # Pause before a Read. Only the composed hook records activity.
+            _hooks(directory, sid, "PreToolUse", tool_name="Read",
+                   tool_input={"file_path": str(directory / "CLAUDE.md")})
         # Pin the fault present at launch before accepting new requests.
         # Hold no lock during the delay, so clear can disarm immediately.
         try:
@@ -101,7 +126,7 @@ def main():
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
     if directory.name == "worker":
-        print("Canary worker waiting", flush=True)
+        print("Working (esc to interrupt)" if activity == "turn" else "Canary worker waiting", flush=True)
     else:
         print("> ", end="", flush=True)
     pending = bytearray()
@@ -133,13 +158,7 @@ def main():
         while b"\r" in pending:
             raw, _, pending = pending.partition(b"\r")
             prompt = raw.decode("utf-8", errors="replace")
-            settings = json.loads((directory / ".claude/settings.local.json").read_text())
-            payload = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid,
-                                  "cwd": str(directory), "prompt": prompt})
-            for group in settings["hooks"]["UserPromptSubmit"]:
-                for hook in group["hooks"]:
-                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
-                                   text=True, stdout=subprocess.DEVNULL, timeout=15)
+            _hooks(directory, sid, "UserPromptSubmit", prompt=prompt)
 
 
 if __name__ == "__main__":

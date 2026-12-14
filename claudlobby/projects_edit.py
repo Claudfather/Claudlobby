@@ -40,11 +40,14 @@ TEAM_FILES = ("bot.conf", "CLAUDE.md", ".claude/settings.local.json")
 
 
 class ProjectsRefused(MissionError):
-    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring)."""
+    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring).
+    ``cause`` is the updater's own reason behind a ``preview_lapsed`` or ``busy`` that came under the
+    update lock (``conflict`` for a candidate check's refusal), else None."""
 
-    def __init__(self, code):
+    def __init__(self, code, cause=None):
         super().__init__(code)
         self.code = code
+        self.cause = cause
 
 
 def _last_end(node):
@@ -284,11 +287,15 @@ def _review(package, fleet, op, name, origin, request_id, authority):
                      key=lambda unit: (not unit.startswith(fleet + "/"), unit))
     intent = {"kind": "projects", "fleet": fleet, "snapshot": snapshot["fingerprint"], "source": _digest(content),
               "proposed": _digest(updated), "change": change, "authority": authority}
-    review = _digest(json.dumps([request_id, intent], sort_keys=True).encode())
+    review = _review_of(request_id, intent)
     preview = {"fleet": fleet, "change": change, "projects": sorted(project.name for project in _listed(new)),
                "restart": restart, "other_teams": any(not unit.startswith(fleet + "/") for unit in restart),
                "request_id": request_id, "review": review}
     return preview, {**intent, "review": review}
+
+
+def _review_of(request_id, intent):
+    return _digest(json.dumps([request_id, intent], sort_keys=True).encode())
 
 
 def preview_projects(package, fleet, op, name, *, origin=None, authority):
@@ -299,6 +306,20 @@ def preview_projects(package, fleet, op, name, *, origin=None, authority):
     review that binds the snapshot, the declaration before and after, the change and ``authority``.
     """
     return _review(package, fleet, op, name, origin, str(uuid4()), authority)[0]
+
+
+def preview_unlabelled(package, fleet, op, name, *, origin=None):
+    """``preview_projects`` for an approval whose label is known only once it is given (the computer
+    run's card label names the approved card). Returns the preview without its review, and
+    ``review(authority)``, the review that same preview has under that label. Reads only."""
+    request_id = str(uuid4())
+    preview, intent = _review(package, fleet, op, name, origin, request_id, None)
+    frozen = {key: value for key, value in intent.items() if key != "review"}
+
+    def review(authority):
+        return _review_of(request_id, {**frozen, "authority": authority})
+
+    return {key: value for key, value in preview.items() if key != "review"}, review
 
 
 def projects_status(package, fleet, request_id):
@@ -336,7 +357,7 @@ def apply_projects(package, fleet, change, request_id, review, *, authorize, own
     try:
         return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
                                guard=guard, owner_process=owner_process, status=projects_status,
-                               refuse=lambda code, _detail=None: ProjectsRefused(_REFUSALS[code]))
+                               refuse=lambda code, _detail=None: ProjectsRefused(_REFUSALS[code], code))
     except UpdateBusyError as exc:
         raise ProjectsRefused("busy") from exc
 

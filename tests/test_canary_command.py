@@ -11,7 +11,8 @@ from tests.conftest import constructed_env
 
 
 @pytest.mark.parametrize("action", [
-    ("up",), ("up", "--with-undeclared-dir"), ("down", "a" * 20),
+    ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
+    ("up", "--with-legacy-pulse"), ("down", "a" * 20),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):
@@ -22,6 +23,13 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
     assert result.returncode != 0
     assert json.loads(result.stdout)["error"]["code"] == "invalid_argument"
     assert sentinel.read_text() == "untouched"
+
+
+@pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True}])
+def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
+    monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
+    with pytest.raises(canary.CanaryError, match="separate canary"):
+        canary.up(with_legacy_pulse=True, **option)
 
 
 @pytest.mark.parametrize("identifier", ["", ".", "../anything", "a" * 19, "0" * 21, "X" * 20])

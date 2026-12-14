@@ -61,8 +61,8 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False):
-            return result(fixture["cli"], env, "--root", root, "--fleet", fixture["fleet"], *args,
+        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
+            return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
                           delivery_failure=delivery_failure)
 
         def exercise(action, *options):
@@ -104,22 +104,57 @@ def test_full_fleet_boots_cold_ready(fleet):
     assert not fleet("event", "list", "--type", "rc_timeout")["items"]
 
 
-def test_pane_stuck_fires_on_static_worker(fleet):
-    def events(bot):
-        return fleet("event", "list", "--type", "pane_stuck", "--bot", bot)["items"]
+def bot_events(fleet, bot, event):
+    return fleet("event", "list", "--type", event, "--bot", bot)["items"]
 
+
+def check_static_panes(fleet):
+    before = fleet.exercise("servers")["servers"]
+    assert all(before.values())
     assert fleet("fleet", "pulse")["tick"] == "completed"
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
-    assert not events("worker") and not events("manager")
+    assert not fleet("event", "list", "--type", "pane_stuck")["items"]
     time.sleep(1.1)  # fixture's configured unchanged interval
-    assert fleet("fleet", "pulse")["tick"] == "completed"
-    worker = events("worker")
-    manager = events("manager")
-    for bot, rows in (("worker", worker), ("manager", manager)):
-        assert len(rows) == 1, (bot, rows)
-        row = rows[0]
-        assert row["fleet"] == "canary" and row["bot"] == bot and row["source"] == "pulse"
-        assert row["type"] == "pane_stuck" and row["data"]["elapsed_seconds"] >= 1
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:2] == ["worker", "up"] for line in pulse["summary"].splitlines())
+    assert fleet.exercise("servers")["servers"] == before
+    manager = bot_events(fleet, "manager", "pane_stuck")
+    worker = bot_events(fleet, "worker", "pane_stuck")
+    # The same sweep must always report the static manager, even when
+    # the worker's independent sign of life suppresses its own alert.
+    assert len(manager) == 1
+    for bot, rows in (("manager", manager), ("worker", worker)):
+        for row in rows:
+            assert row["fleet"] == "canary" and row["bot"] == bot and row["source"] == "pulse"
+            assert row["type"] == "pane_stuck" and row["data"]["elapsed_seconds"] >= 1
+    return manager, worker
+
+
+@pytest.mark.parametrize("fleet,activity", [
+    (("--worker-activity", signal), signal) for signal in ("turn", "tool")
+], indirect=["fleet"])
+def test_pane_stuck_spares_busy_worker(fleet, activity):
+    calls = bot_events(fleet, "worker", "tool_call")
+    if activity == "tool":
+        call, = calls
+        assert call["source"] == "vitals"
+        assert call["data"]["tool"] == "Read" and call["data"]["event"] == "PreToolUse"
+    else:
+        assert not calls
+    _, worker = check_static_panes(fleet)
+    assert not worker
+    # Sample only after pulse so keepalive cannot supply an idle marker.
+    fleet.exercise("tick")
+    heartbeat, = fleet("plane", "samples", "bot.heartbeat", "--kind", "bot_instance",
+                       "--subject", "bot:canary/worker", "--since", "1h")["samples"]
+    assert heartbeat["value"]["state"] == "BUSY"
+    assert ("marker_age_s" in heartbeat["value"]) == (activity == "tool")
+
+
+def test_pane_stuck_fires_on_static_worker(fleet):
+    manager, worker = check_static_panes(fleet)
+    assert len(worker) == 1
 
     # Only the manager waits at a prompt. After keepalive observes idle,
     # the same pulse must still report the static worker (#415).
@@ -128,8 +163,8 @@ def test_pane_stuck_fires_on_static_worker(fleet):
     pulse = fleet("fleet", "pulse")
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["manager", "up"] for line in pulse["summary"].splitlines())
-    assert events("manager") == manager
-    assert len(events("worker")) == 2
+    assert bot_events(fleet, "manager", "pane_stuck") == manager
+    assert len(bot_events(fleet, "worker", "pane_stuck")) == 2
 
 
 def test_stopped_worker_stays_down_through_pulse(fleet):
@@ -199,6 +234,41 @@ def sweep_after_loss(fleet):
     assert result["worker_socket_before"] in {"absent", "refused"}
 
 
+def recover_worker(fleet, before):
+    # Leaving the worker crashed can leave its Linux oneshot active/exited
+    # with no live group for stop to verify. Let the real watchdog recover
+    # the session before asking for normal teardown.
+    sweep_after_loss(fleet)
+    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
+    after = fleet.exercise("servers")["servers"]
+    assert after["manager"] == before["manager"]
+    assert after["worker"]["pane"] != before["worker"]["pane"]
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_pulse_resolves_socket_independently_of_service(fleet):
+    before = fleet.exercise("servers")["servers"]
+    for column, sessions in (("up", ["up"]), ("DOWN", ["missing", "up"])):
+        if column == "DOWN":
+            fleet.exercise("crash")
+            assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        pulse = fleet("fleet", "pulse", scope="legacy")
+        assert pulse["tick"] == "completed"
+        rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
+        assert ["manager", "up", "ok"] in rows  # no service to check
+        assert ["worker", column, "unit-missing"] in rows  # socket differs from service
+        events = fleet("event", "list", "--source", "pulse", scope="legacy")
+        assert events["next_cursor"] is None
+        assert not any(row["type"] in {"session_missing", "service_down"} for row in events["items"])
+        missing = [row for row in events["items"] if row["type"] == "unit_missing"]
+        assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
+        assert sorted(row["data"]["session"] for row in missing) == sessions
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    assert not fleet("event", "list", "--type", "unit_missing")["items"]
+    recover_worker(fleet, before)
+    assert_watchdog_samples(fleet, 1, 1)
+
+
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
 def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     # Uptime sees directories with bot.conf, reconcile sees declarations.
@@ -217,9 +287,7 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     assert events["next_cursor"] is None
     assert not any(row["bot"] == "retired" for row in events["items"])
     assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
-    sweep_after_loss(fleet)
-    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
-    assert fleet.exercise("servers")["servers"]["manager"] == before["manager"]
+    recover_worker(fleet, before)
     assert_watchdog_samples(fleet, 1, 1)
 
 
@@ -248,11 +316,7 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     missed = fleet(*send, delivery_failure=True)
     assert missed["delivery"] == "failed" and missed["recording"] == "committed"
     assert missed["request_persisted"] and not missed["replayed"]
-    sweep_after_loss(fleet)
-    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
-    after = fleet.exercise("servers")["servers"]
-    assert after["manager"] == before["manager"]
-    assert after["worker"]["pane"] != before["worker"]["pane"]
+    recover_worker(fleet, before)
     replay = fleet(*send, delivery_failure=True)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)

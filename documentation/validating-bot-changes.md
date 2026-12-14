@@ -54,6 +54,34 @@ one worker `session_missing` in `event list --source pulse` and no
 `retired` row in the summary or the events. Use a normal fixture without
 this option for cost and uptime measurements.
 
+To check the busy worker exemption (#611), start a fresh canary with
+`--worker-activity turn` for a static interrupt hint or `--worker-activity tool`
+for a simulated Read that runs the composed PreToolUse hooks. In the latter
+case confirm a single worker `tool_call` in `event list`. Run `fleet pulse`
+twice at least one second apart before the first watchdog tick and within
+the 180-second activity window after the Read. Expect one
+`pane_stuck` for the manager and none for the worker. Without either option
+both panes should trigger the alert.
+
+For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
+It refuses other fixture options.
+This adds a second roster called `legacy` inside the disposable installation.
+Only `canary` owns the sessions. The second roster observes those same private
+sockets with no manager service name and a different, absent worker service.
+For both pulses, launch the fixture CLI from an empty environment with
+only a trusted PATH, a UTF-8 locale, the returned HOME and TMPDIR, and on
+Linux the user manager's XDG_RUNTIME_DIR. Inherited escalation settings
+can route an alert outside the fixture. Run
+`--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
+and `worker up unit-missing`. Save `canary servers ID` for comparison.
+After `canary crash ID`, expect the worker
+session to change to `DOWN` while the manager stays up. The extra roster
+has no units, channels or timers. **Pulse only the legacy roster in this
+installation.** The original pulse stores pane clocks and alert history by
+bot name across fleets. Run `canary tick ID` to recover the real worker
+before teardown. Verify a new worker pane and the original manager with
+`canary servers ID`. Remove the fixture and start fresh for other checks.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated
