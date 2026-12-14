@@ -6,8 +6,20 @@ import sys
 
 import pytest
 
-from harness.cost_baseline import execves
+from harness.cost_baseline import execves, hook_sets
 from tests.conftest import constructed_env
+
+
+def test_replay_matches_the_whole_tool_in_settings_order(tmp_path):
+    groups = [{"matcher": pattern, "hooks": [{"type": "command", "command": command}]}
+              for pattern, command in (("", "always"), ("Re", "prefix"), ("Bash|Read", "both"),
+                                       ("Bash", "shell"), ("*", "all"))]
+    settings = {"hooks": dict(PreToolUse=groups, PostToolUse=[], UserPromptSubmit=[], Stop=[])}
+    replay = dict(hook_sets(settings, tmp_path))
+    assert [cmd for cmd, _ in replay["PreToolUse.Read"]] == [
+        ["/bin/bash", "-c", command] for command in ("always", "both", "all")]
+    assert [cmd for cmd, _ in replay["PreToolUse.Bash"]] == [
+        ["/bin/bash", "-c", command] for command in ("always", "both", "shell", "all")]
 
 
 @pytest.mark.parametrize("errors", ["", "2"])

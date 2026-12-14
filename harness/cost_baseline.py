@@ -21,13 +21,13 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import subprocess
 import sys
 import time
 import uuid
 
 from claudlobby.canary import Canary
+from claudlobby.canary_agent import HOOK_SHELL, hook_commands
 from claudlobby.context import native_environment
 from claudlobby.paths import Paths
 from claudlobby.resources import get_resources, selected_cli
@@ -85,14 +85,8 @@ def hook_sets(settings, directory):
                 data["prompt"] = "Canary measurement"
             if event == "Stop":
                 data.update(stop_hook_active=False, last_assistant_message="Canary complete")
-            commands = []
-            for group in settings["hooks"][event]:
-                if group.get("matcher") and not re.search(group["matcher"], tool):
-                    continue
-                for hook in group["hooks"]:
-                    if hook["type"] != "command":
-                        raise ValueError("unsupported provider hook type")
-                    commands.append((["/bin/bash", "-c", hook["command"]], json.dumps(data)))
+            payload = json.dumps(data)
+            commands = [([*HOOK_SHELL, cmd], payload) for cmd in hook_commands(settings, event, tool)]
             yield event + ("." + tool if tool else ""), commands
 
 

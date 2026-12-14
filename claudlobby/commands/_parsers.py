@@ -64,6 +64,8 @@ def register_subparsers(sub, argv=()) -> None:
         if action == "up":
             route.add_argument("--with-undeclared-dir", action="store_true",
                                help="Include an inert leftover directory for the roster check")
+            route.add_argument("--worker-activity", choices=("turn", "tool"),
+                               help="Hold the offline worker in a turn or a Read tool call")
         if action in {"down", "servers", "crash", "clear", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "crash":

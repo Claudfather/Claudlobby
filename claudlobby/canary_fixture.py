@@ -61,7 +61,7 @@ def commit_fixture(installation):
                         "commit", "--quiet", "-m", "Private harness source"], check=True)
 
 
-def _manifest(base, prefix):
+def _manifest(base, prefix, *, worker_activity=None):
     return {"fleet": {
         "name": FLEET, "manager": "manager", "service_prefix": prefix,
         # Use the shipped event hooks for baseline measurements. All
@@ -74,7 +74,9 @@ def _manifest(base, prefix):
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
                         "env": {"CLAUDE_BIN": str(base / "claude"),
-                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1"},
+                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
+                                # An inherited native manager value must not arm the control.
+                                "CANARY_WORKER_ACTIVITY": (worker_activity or "") if name == "worker" else ""},
                         **role}
                  for name, expertise, role in (
                      ("manager", "orchestration", {"manages": ["worker"]}),
@@ -82,7 +84,7 @@ def _manifest(base, prefix):
     }}
 
 
-def _render(paths, prefix, base):
+def _render(paths, prefix, base, *, worker_activity=None):
     import yaml
 
     from . import composer
@@ -95,7 +97,8 @@ def _render(paths, prefix, base):
     manifest.parent.mkdir(parents=True)
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
-    manifest.write_text(yaml.safe_dump(_manifest(base, prefix), sort_keys=False))
+    config = _manifest(base, prefix, worker_activity=worker_activity)
+    manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={
         "fleet_manifests": {FLEET: str(manifest)}, "units": []})
@@ -149,7 +152,7 @@ def _render(paths, prefix, base):
     return builder.freeze(paths.package.source_revision)
 
 
-def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False):
+def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -174,7 +177,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False):
         (base / "home" / bot).mkdir()
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
-    rendered = _render(paths, prefix, base)
+    rendered = _render(paths, prefix, base, worker_activity=worker_activity)
     if with_undeclared_dir:
         # Model residue outside the plan before publication. No unit, account
         # or server. Even an accidental probe names a private canary socket.
