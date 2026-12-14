@@ -243,7 +243,6 @@ def recover_worker(fleet, before):
     after = fleet.exercise("servers")["servers"]
     assert after["manager"] == before["manager"]
     assert after["worker"]["pane"] != before["worker"]["pane"]
-    assert_watchdog_samples(fleet, 1, 1)
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
@@ -267,6 +266,7 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
     recover_worker(fleet, before)
+    assert_watchdog_samples(fleet, 1, 1)
 
 
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
@@ -288,6 +288,7 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     assert not any(row["bot"] == "retired" for row in events["items"])
     assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
     recover_worker(fleet, before)
+    assert_watchdog_samples(fleet, 1, 1)
 
 
 def test_killed_session_returns_on_watchdog_tick(fleet):
@@ -318,6 +319,7 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     recover_worker(fleet, before)
     replay = fleet(*send, delivery_failure=True)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
+    assert_watchdog_samples(fleet, 1, 1)
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):

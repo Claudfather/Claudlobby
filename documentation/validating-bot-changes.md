@@ -73,7 +73,8 @@ only a trusted PATH, a UTF-8 locale, the returned HOME and TMPDIR, and on
 Linux the user manager's XDG_RUNTIME_DIR. Inherited escalation settings
 can route an alert outside the fixture. Run
 `--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
-and `worker up unit-missing`. After `canary crash ID`, expect the worker
+and `worker up unit-missing`. Save `canary servers ID` for comparison.
+After `canary crash ID`, expect the worker
 session to change to `DOWN` while the manager stays up. The extra roster
 has no units, channels or timers. **Pulse only the legacy roster in this
 installation.** The original pulse stores pane clocks and alert history by
