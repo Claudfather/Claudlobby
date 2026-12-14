@@ -371,9 +371,13 @@ def _stop_bot(canary, adapter, publication, native, bot, file):
             if native.manager != "Darwin" or delay is None or not exc.transient_bot_inventory(bot, file.name):
                 raise
             time.sleep(delay)
-            if canary.check() != publication or not file.is_file():
+            if canary.check() != publication:
                 raise
             _published(canary, adapter, publication)
+            # Other units may already be gone during teardown. This
+            # particular definition must still be present after the read.
+            if not file.is_file() or file.is_symlink():
+                raise
 
 
 def _teardown(canary, adapter):

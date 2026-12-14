@@ -422,12 +422,21 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     native = canary.Native("Darwin", "gui/42", private.base, (private.base,))
     _, file, target, endpoint = next(native.files(private))
     file.write_bytes(b"owned")
+    if case in {"still-loaded", "still-running"}:
+        # The next consumer must not be stopped before the first is proved quiet.
+        list(native.files(private))[1][1].write_bytes(b"owned")
     units = [dict(platform=native.manager, source=str(path), sha256=hashlib.sha256(b"owned").hexdigest())
              for _, path, _, _ in native.files(private)]
     snapshot = dict(fingerprint="b" * 64, supervision=native.placement(), units=units)
     monkeypatch.setattr(canary.Native, "observe", lambda _: native)
-    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **kw: snapshot)
     calls = []
+
+    def current(*args, **kwargs):
+        if case == "vanished" and calls:
+            file.unlink()  # disappears during the second publication read
+        return snapshot
+
+    monkeypatch.setattr(active_config, "read_current_config", current)
 
     def stop(args, **kw):
         calls.append(args[-3:])
@@ -437,8 +446,6 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
         if case in STOP_INVENTORY_RACES:
             if case == "changed":
                 file.write_bytes(b"foreign")
-            if case == "vanished":
-                file.unlink()
             name = "other.plist" if case == "other-unit" else file.name
             cause = f"incomplete enrollment inventory: {name}: declared launchd activity changed during inventory"
             data = dict(fleet="canary", bot="manager", requested="stop", native_outcome="unattempted",
