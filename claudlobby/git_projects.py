@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
 
@@ -65,9 +66,10 @@ _TIMEOUT = ContextVar("git_projects_timeout", default=120)
 
 @contextmanager
 def git_timeout(seconds: float):
-    """Every git command run inside the block gets at most *seconds*: a hung git then ends as
-    ``unavailable`` rather than holding the caller's lock for minutes."""
-    token = _TIMEOUT.set(seconds)
+    """Every git command run inside the block gets at most *seconds*, and never more than an enclosing
+    block allows: a hung git then ends as ``unavailable`` rather than holding the caller's lock (or a
+    bounded read) for minutes."""
+    token = _TIMEOUT.set(min(seconds, _TIMEOUT.get()))
     try:
         yield
     finally:
@@ -144,6 +146,9 @@ def _guard(path: Path) -> None:
         _git(path, "config", key, value)
     hook = path / "hooks" / "pre-receive"
     hook.parent.mkdir(mode=0o700, exist_ok=True)
+    # Never written through a link: the hooks folder must be a real folder, checked right before the write.
+    if not _real_folder(hook.parent):
+        raise ProjectGitError("unavailable", "the shared repository's hooks folder is not a plain folder")
     _write_atomic(hook, _PRE_RECEIVE)  # replaced, never written through a link
     hook.chmod(0o700)
 
@@ -322,6 +327,31 @@ def copy_state(bot_dir: Path, project, *, changing: bool = False, deadline: floa
     return "made" if result.returncode == 0 and result.stdout.strip() == project.clone_url else "other"
 
 
+def _real_folder(path: Path) -> bool:
+    """Whether *path* is a real folder (not a link to one) owned by this account; False when absent."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
+def _redirected(git: Path) -> bool:
+    """Whether a copy's ``.git`` borrows objects from elsewhere: a linked ``objects`` or ``objects/info``,
+    an ``objects/info/alternates`` file or a ``commondir`` file. Such a copy could hold a root commit
+    it never cloned, so it never matches. An unreadable entry counts as redirected."""
+    try:
+        if os.path.lexists(git / "commondir") or os.path.lexists(git / "objects" / "info" / "alternates"):
+            return True
+        objects = os.lstat(git / "objects")
+        if not stat.S_ISDIR(objects.st_mode):
+            return True
+        info = git / "objects" / "info"
+        return os.path.lexists(info) and not stat.S_ISDIR(os.lstat(info).st_mode)
+    except OSError:
+        return True
+
+
 def _copy_env() -> dict:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
@@ -340,7 +370,8 @@ def root_commits(git_dir: Path) -> tuple[str, ...]:
 def copy_matches(bot_dir: Path, project, roots, *, deadline: float | None = None) -> bool:
     """Whether a bot's copy of *project* is one its start would reuse as that project's copy: a clone
     (not a link) whose ``remote.origin.url`` is the project's origin and that holds every one of
-    *roots*, the origin's root commits. Reads only. False for no copy, or for no *roots*.
+    *roots*, the origin's root commits. Reads only. False for no copy, for no *roots*, or for a copy
+    whose objects come from elsewhere (``_redirected``).
 
     A repository deleted and made again at the same path keeps its URL but not its root commit, so
     an old copy of it never matches. The copy is bot-writable, so git reads it as ``copy_state``
@@ -353,6 +384,8 @@ def copy_matches(bot_dir: Path, project, roots, *, deadline: float | None = None
     if state != "made" or not roots:
         return False
     git = Path(bot_dir) / "projects" / project.name / ".git"
+    if _redirected(git):
+        return False
     for commit in roots:
         limit = COPY_READ_SECONDS if deadline is None else min(COPY_READ_SECONDS, deadline - time.monotonic())
         if limit <= 0:
@@ -370,8 +403,10 @@ def copy_matches(bot_dir: Path, project, roots, *, deadline: float | None = None
 def usable_local_project(path: Path, data_root: Path) -> bool:
     """Whether the repository at *path* can become a team's project: a real bare repository (no link
     anywhere in its path) owned by this account, outside *data_root*, with `main`, and whose pushes
-    core's own guard may take over: no ``hooks/pre-receive`` that core did not write and no
-    ``core.hooksPath`` pointing anywhere but its own ``hooks`` folder. Reads only.
+    core's own guard may take over: a ``hooks`` folder that is absent or a real folder, no
+    ``hooks/pre-receive`` that core did not write, no other hook git would run (any executable or link
+    in ``hooks`` but a ``.sample``), and no ``core.hooksPath`` pointing anywhere but its own ``hooks``
+    folder. Reads only.
 
     A git that cannot run or times out is not an answer: it raises ``ProjectGitError("unavailable")``.
     """
@@ -387,10 +422,35 @@ def usable_local_project(path: Path, data_root: Path) -> bool:
     hooks = _run(path, "config", "--get", "core.hooksPath")
     if hooks.returncode not in (0, 1) or hooks.returncode == 0 and hooks.stdout.strip() != "hooks":
         return False
-    hook = path / "hooks" / "pre-receive"
+    return _hooks_usable(path / "hooks")
+
+
+#: The most entries a hand-made repository's hooks folder may hold.
+HOOKS_LIMIT = 64
+
+
+def _hooks_usable(hooks: Path) -> bool:
+    """Whether a hooks folder leaves the repository's pushes to core's guard: absent, or a real folder
+    whose only hook git would run is core's own ``pre-receive``."""
     try:
-        if os.path.lexists(hook) and (hook.is_symlink() or not hook.is_file() or hook.read_text() != _PRE_RECEIVE):
+        if not os.path.lexists(hooks):
+            return True
+        if not _real_folder(hooks):
             return False
+        with os.scandir(hooks) as entries:
+            listed = [entry for _, entry in zip(range(HOOKS_LIMIT + 1), entries)]
+        if len(listed) > HOOKS_LIMIT:
+            return False
+        for entry in listed:
+            if entry.name.endswith(".sample") and not entry.is_symlink():
+                continue
+            if entry.name == "pre-receive":
+                hook = Path(entry.path)
+                if entry.is_symlink() or not entry.is_file(follow_symlinks=False) or hook.read_text() != _PRE_RECEIVE:
+                    return False
+            elif entry.is_symlink() or (entry.is_file(follow_symlinks=False)
+                                        and entry.stat(follow_symlinks=False).st_mode & 0o111):
+                return False
     except (OSError, UnicodeError):
         return False
     return True

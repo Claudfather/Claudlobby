@@ -2191,8 +2191,12 @@ def test_stdio_a_project_card_names_no_one_and_keeps_its_approved_digest(pipes, 
     assert not thread.is_alive() and len(outcome) == 1
     if expected is True:
         assert outcome[0] is True and console.approved == pending["digest"]
+        # The digest is of exactly the proposal shown, at the expiry shown: a caller can recompute it.
+        assert console.approved_expires_at == pending["proposal"]["expires_at"]
+        assert hashlib.sha256(wire(pending["proposal"]).rstrip(b"\n")).hexdigest() == pending["digest"]
     else:
         assert isinstance(outcome[0], StdioRefused) and outcome[0].code == expected and console.approved is None
+        assert console.approved_expires_at is None
 
 
 @pytest.mark.parametrize("sent", [PROJECT, None])
@@ -2203,7 +2207,7 @@ def test_dispatch_carries_the_project_intent_only_when_sent(fixed_profile, monke
 
     def run_computer(args, admitted, store, *, consent, profile):
         seen.append(args.project)
-        assert consent.approved_digest() is None  # no card was approved yet
+        assert consent.approved_proposal() == (None, None)  # no card was approved yet
         if sent is None:
             return CommandOutput({"state": "computer_ready", "origin": "https://host.example.test"})
         return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})

@@ -93,8 +93,8 @@ class OwnerStdio:
         self._extra = {}
         self._attachment_login = False
         self._target_status = False
-        #: The digest of the last proposal approved, for a caller that binds its yes to that exact card.
-        self.approved = None
+        #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
+        self.approved = self.approved_expires_at = None
 
     def emit(self, kind, **body):
         if kind not in {"hello", "proposal", "state", "result", "error"}:
@@ -295,7 +295,7 @@ class OwnerStdio:
         proposal = {"action": action, "scope": scope, "expires_at": expiry}
         digest = hashlib.sha256(wire(proposal).rstrip(b"\n")).hexdigest()
         identifier = uuid4().hex
-        self.approved = None
+        self.approved = self.approved_expires_at = None
         self._pending = action
         # The team card with the messages mark, and the team run's two cards: the answer carries the
         # name the team will see.
@@ -310,7 +310,7 @@ class OwnerStdio:
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
-            self.approved = digest
+            self.approved, self.approved_expires_at = digest, expiry
             if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
                 from ..operation_context import _valid_human_alias
                 if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):

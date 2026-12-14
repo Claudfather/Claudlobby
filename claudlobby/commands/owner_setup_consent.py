@@ -388,9 +388,10 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
     def approve(self, action, scope, *, original=True, expires_at=None):
         return self.channel.approve(action, scope, original=original, expires_at=expires_at)
 
-    def approved_digest(self):
-        """The digest of the card the last yes approved, as the channel computed it; None before any yes."""
-        return getattr(self.channel, "approved", None)
+    def approved_proposal(self):
+        """The digest and expiry of the card the last yes approved, as the channel computed and showed
+        them; ``(None, None)`` before any yes."""
+        return getattr(self.channel, "approved", None), getattr(self.channel, "approved_expires_at", None)
 
     def approve_workspace(self, proposal):
         return self.approve("bind_workspace", workspace_card_scope(proposal),

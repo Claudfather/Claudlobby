@@ -168,6 +168,69 @@ def test_a_copy_read_runs_bare_and_bounded(home, tmp_path, monkeypatch):
         gp.copy_matches(tmp_path / "lead", project, ("a" * 40,))
 
 
+def test_a_hooks_folder_that_is_a_link_or_holds_another_hook_is_refused(home, tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    linked = _hand_made(home, "linked")
+    import shutil
+    shutil.rmtree(linked / "hooks")
+    elsewhere = tmp_path / "elsewhere-hooks"
+    elsewhere.mkdir()
+    (linked / "hooks").symlink_to(elsewhere)
+    assert not gp.usable_local_project(linked, data)
+    # The guard never writes through a linked hooks folder, even when asked directly.
+    with pytest.raises(gp.ProjectGitError):
+        gp._guard(linked)
+    assert list(elsewhere.iterdir()) == []
+    for hook in ("update", "post-receive", "reference-transaction", "proc-receive"):
+        other = _hand_made(home, f"with-{hook}")
+        (other / "hooks" / hook).write_text("#!/bin/sh\nexit 0\n")
+        (other / "hooks" / hook).chmod(0o755)
+        assert not gp.usable_local_project(other, data), hook
+        (other / "hooks" / hook).chmod(0o644)  # a file git would never run
+        assert gp.usable_local_project(other, data), hook
+    sample = _hand_made(home, "sample-link")
+    (sample / "hooks" / "update.sample").unlink()
+    (sample / "hooks" / "update.sample").symlink_to(elsewhere)
+    assert not gp.usable_local_project(sample, data)
+    plain = _hand_made(home, "no-hooks")
+    shutil.rmtree(plain / "hooks")
+    assert gp.usable_local_project(plain, data)  # absent is fine: the guard makes a real one
+    gp._guard(plain)
+    assert (plain / "hooks").is_dir() and not (plain / "hooks").is_symlink()
+
+
+@pytest.mark.parametrize("borrowed", ["alternates", "commondir", "objects-link"])
+def test_a_copy_that_borrows_its_objects_never_matches(home, tmp_path, borrowed):
+    notes = _shared(home, "notes")
+    project = GitProject("notes", local=str(notes))
+    roots = gp.root_commits(notes)
+    copy = _clone(_hand_made(home, "other"), tmp_path / "lead")
+    git("--git-dir", str(copy / ".git"), "config", "remote.origin.url", project.clone_url)
+    copy.rename(tmp_path / "lead" / "projects" / "notes")
+    git_dir = tmp_path / "lead" / "projects" / "notes" / ".git"
+    assert gp.copy_state(tmp_path / "lead", project) == "made"
+    assert not gp.copy_matches(tmp_path / "lead", project, roots)  # its own objects lack the root
+    if borrowed == "alternates":
+        (git_dir / "objects" / "info").mkdir(exist_ok=True)
+        (git_dir / "objects" / "info" / "alternates").write_text(f"{notes / 'objects'}\n")
+    elif borrowed == "commondir":
+        (git_dir / "commondir").write_text(f"{notes}\n")
+    else:
+        import shutil
+        shutil.rmtree(git_dir / "objects")
+        (git_dir / "objects").symlink_to(notes / "objects")
+    assert not gp.copy_matches(tmp_path / "lead", project, roots)
+
+
+def test_a_git_timeout_never_extends_an_enclosing_one():
+    with gp.git_timeout(2):
+        with gp.git_timeout(20):
+            assert gp._TIMEOUT.get() == 2
+        with gp.git_timeout(1):
+            assert gp._TIMEOUT.get() == 1
+
+
 # --- the plan's refusals, in order ----------------------------------------------------------------
 
 class Plan:
@@ -213,9 +276,17 @@ class Plan:
                 raise AccessDenied("project_exists")
             return team_projects.project_path(name)
         monkeypatch.setattr(team_start, "_project", project)
-        monkeypatch.setattr(team_projects, "_copies_differ", lambda *args: "copy_differs" in self.refuse)
+        def copies(access, package, fleet, name, path, roots, *, deadline):
+            self.calls.append(("copies", roots))
+            if "copy_differs" in self.refuse:
+                raise AccessDenied("copy_differs")
+            if "unreadable" in self.refuse:
+                raise AccessDenied("unreadable")
+            return {}, frozenset()
+        monkeypatch.setattr(team_projects, "_copies", copies)
 
-        def in_use(access, package, fleet, name):
+        def in_use(access, package, fleet, name, *, deadline):
+            self.calls.append(("in_use",))
             if "unreadable" in self.refuse:
                 raise AccessDenied("unreadable")
             return "Ship the shop" if "project_in_use" in self.refuse else None
@@ -263,6 +334,24 @@ def test_git_trouble_and_unreadable_work_refuse_on_their_own(tmp_path, monkeypat
     assert refused.value.code == "project_in_use" and refused.value.title == "Ship the shop"
 
 
+@pytest.mark.parametrize("intent", ["add_project", "new_project"])
+def test_reads_past_their_budget_refuse_unreadable(tmp_path, monkeypatch, intent, home):
+    plan = Plan(tmp_path, monkeypatch)
+    monkeypatch.setattr(team_projects, "READ_SECONDS", 0)
+    with pytest.raises(AccessDenied, match="^unreadable$"):
+        plan.plan(intent)
+
+
+def test_an_open_work_title_is_one_bounded_line(monkeypatch):
+    from claudlobby.commands import owner_stdio
+    assert team_projects.bounded_title("Ship\x00 the\nshop\u202e ") == "Ship the shop"
+    title = team_projects.ProjectInUse("\U0001f600" * 100_000 + "\x1b[2J").title
+    assert len(title) == team_projects.TITLE_LIMIT and title.endswith("\u2026") and title.isprintable()
+    frame = owner_stdio.wire({"code": "project_in_use", "task_title": title, "retry": False, "state": "error",
+                              "version": 1, "type": "error", "seq": 9, "session_id": "s" * 32})
+    assert len(frame) < owner_stdio.OUTPUT_BYTES
+
+
 @pytest.mark.parametrize("intent, fleet, name", [("move_to_project", "web-app", "notes"), ("add_project", "-x", "notes"),
                                                  ("add_project", "web-app", "Notes"), ("add_project", "web-app", None)])
 def test_a_change_the_intent_cannot_carry_is_invalid(tmp_path, monkeypatch, intent, fleet, name, home):
@@ -283,12 +372,22 @@ def test_the_card_has_exactly_its_keys(tmp_path, monkeypatch, intent, home):
     assert card["restart"] == plan.restart and card["request_id"] == "11111111-1111-4111-8111-111111111111"
     assert card["expires_at"] == 1000.0 + 600 == change.expires_at and card["fleet"] == "web-app"
     origin = {"local": str(team_projects.project_path("notes"))} if intent != "remove_project" else None
-    assert plan.calls == [("preview", "add" if intent != "remove_project" else "remove", "notes", origin)]
+    assert plan.calls[0] == ("preview", "add" if intent != "remove_project" else "remove", "notes", origin)
+    assert plan.calls[1:] == ([("in_use",)] if intent == "remove_project" else [("copies", None)])
 
 
 # --- after the yes ----------------------------------------------------------------------------------
 
-DIGEST = "d" * 64
+def _digest(change, expires_at=None, card=None):
+    """The card's digest as the guide shows it: its action, the card and the proposal's expiry."""
+    from claudlobby.stdio_json import wire
+    proposal = {"action": change.intent, "scope": card or change.card,
+                "expires_at": change.expires_at if expires_at is None else expires_at}
+    return hashlib.sha256(wire(proposal).rstrip(b"\n")).hexdigest()
+
+
+def _approve(change):
+    change.approved(_digest(change), change.expires_at)
 
 
 def test_the_label_binds_the_owner_the_binding_the_request_and_the_approved_card(tmp_path, monkeypatch, home):
@@ -296,15 +395,22 @@ def test_the_label_binds_the_owner_the_binding_the_request_and_the_approved_card
     change = plan.plan("new_project")
     with pytest.raises(AccessDenied, match="^preview_lapsed$"):
         change.authority()  # no yes yet
-    for digest in (None, "D" * 64, "d" * 63, 1):
+    shown = _digest(change)
+    other_card = {**change.card, "projects": ["first-project"]}
+    for digest, expires_at in ((None, change.expires_at), ("D" * 64, change.expires_at), ("d" * 63, change.expires_at),
+                               (1, change.expires_at), ("d" * 64, change.expires_at), (shown, None), (shown, True),
+                               (shown, change.expires_at + 1), (_digest(change, card=other_card), change.expires_at),
+                               (_digest(change, change.expires_at + 1), change.expires_at + 1)):
         with pytest.raises(AccessDenied, match="^invalid_request$"):
-            change.approved(digest)
-    change.approved(DIGEST)
+            change.approved(digest, expires_at)
+    # The yes binds this very card: its digest is recomputed from the card, at an expiry no later than its own.
+    change.approved(_digest(change, change.expires_at - 5), change.expires_at - 5)
+    change.approved(shown, change.expires_at)
     expected = "workspace-card:" + hashlib.sha256(json.dumps(
-        [7, "binding", change.request_id, DIGEST], separators=(",", ":")).encode()).hexdigest()
+        [7, "binding", change.request_id, shown], separators=(",", ":")).encode()).hexdigest()
     assert change.authority() == change.authority() == expected
     other = plan.plan("new_project")
-    other.approved("e" * 64)
+    other.approved(_digest(other, other.expires_at - 1), other.expires_at - 1)
     assert other.authority() != expected
     # The owner is read fresh each time: a change of owner or binding lapses it.
     monkeypatch.setattr(team_answer, "_owner", lambda access: (8, "binding"))
@@ -316,11 +422,13 @@ def test_the_label_binds_the_owner_the_binding_the_request_and_the_approved_card
         change.authority()
 
 
-@pytest.mark.parametrize("intent, changed", [
-    ("new_project", "owner"), ("add_project", "owner"), ("remove_project", "owner"),
-    ("new_project", "copy_differs"), ("add_project", "copy_differs"), ("remove_project", "project_in_use"),
+@pytest.mark.parametrize("intent, changed, code", [
+    ("new_project", "owner", "preview_lapsed"), ("add_project", "owner", "preview_lapsed"),
+    ("remove_project", "owner", "preview_lapsed"),
+    ("new_project", "copy_differs", "copy_differs"), ("add_project", "copy_differs", "copy_differs"),
+    ("add_project", "unreadable", "unreadable"),
 ])
-def test_stands_lapses_when_what_the_card_stood_on_changed(tmp_path, monkeypatch, intent, changed, home):
+def test_stands_says_what_the_card_stood_on_that_changed(tmp_path, monkeypatch, intent, changed, code, home):
     plan = Plan(tmp_path, monkeypatch)
     change = plan.plan(intent)
     change.stands()
@@ -330,22 +438,28 @@ def test_stands_lapses_when_what_the_card_stood_on_changed(tmp_path, monkeypatch
         plan.refuse = {changed}
     with pytest.raises(AccessDenied) as refused:
         change.stands()
-    assert refused.value.code == "preview_lapsed" and type(refused.value) is AccessDenied
+    assert refused.value.code == code and type(refused.value) is AccessDenied
 
 
-def test_stands_fails_closed_when_the_work_cannot_be_read(tmp_path, monkeypatch, home):
+def test_stands_reads_copies_with_the_card_s_roots_and_leaves_open_work_to_the_lock(tmp_path, monkeypatch, home):
     plan = Plan(tmp_path, monkeypatch)
-    change = plan.plan("remove_project")
-    plan.refuse = {"unreadable"}
-    with pytest.raises(AccessDenied, match="^unreadable$"):
-        change.stands()
+    change = plan.plan("add_project")
+    change.roots = ("a" * 40,)
+    del plan.calls[:]
+    change.stands()
+    assert plan.calls == [("copies", ("a" * 40,))]  # the roots read for the card, never read again
+    remove = plan.plan("remove_project")
+    del plan.calls[:]
+    plan.refuse = {"project_in_use"}
+    remove.stands()
+    assert plan.calls == []
 
 
 def _applied(monkeypatch, plan, intent, *, raises=None, previous=None, reserved=None):
     """``apply`` with the reviewed updater as a stand-in that records its call, then raises ``raises``."""
     from claudlobby import git_update
     change = plan.plan(intent)
-    change.approved(DIGEST)
+    _approve(change)
     calls = []
     records = iter([previous, reserved])
     monkeypatch.setattr(git_update, "read_update", lambda installation: next(records, None))
@@ -405,16 +519,70 @@ def test_a_failure_after_the_change_was_reserved_is_unconfirmed(tmp_path, monkey
 
 
 @pytest.mark.parametrize("intent, refusal", [("remove_project", "project_in_use"), ("add_project", "copy_differs"),
-                                             ("new_project", "copy_differs"), ("new_project", "goal_unsent")])
+                                             ("new_project", "copy_differs"), ("new_project", "goal_unsent"),
+                                             ("remove_project", "unreadable")])
 def test_under_the_update_lock_the_change_is_checked_again(tmp_path, monkeypatch, intent, refusal, home):
     """Just before the change is reserved: the open work, the old copies and an unsent goal, each by its code."""
     plan = Plan(tmp_path, monkeypatch)
     change = plan.plan(intent)
-    plan.refuse = {refusal}
+    lead = tmp_path / "bots" / "lead"
+    change.bots = {"lead": lead}
+    with change._locked():
+        pass
+    if refusal == "copy_differs":
+        (lead / "projects" / "notes").mkdir(parents=True)  # a copy made since the copies were read
+    else:
+        plan.refuse = {refusal}
+    del plan.calls[:]
     with pytest.raises(AccessDenied) as refused:
         with change._locked():
             pytest.fail("reserved")
     assert refused.value.code == refusal
+    if refusal == "project_in_use":
+        assert type(refused.value) is team_projects.ProjectInUse and refused.value.title == "Ship the shop"
+    if intent != "remove_project":
+        assert plan.calls == []  # under the lock no git and no copy read runs for an Add or a New
+
+
+@pytest.mark.parametrize("change_copy", ["link", "alternates", "git-link"])
+def test_under_the_lock_a_copy_read_before_must_keep_its_shape(tmp_path, monkeypatch, change_copy, home):
+    plan = Plan(tmp_path, monkeypatch)
+    change = plan.plan("add_project")
+    lead = tmp_path / "bots" / "lead"
+    git_dir = lead / "projects" / "notes" / ".git"
+    (git_dir / "objects").mkdir(parents=True)
+    change.bots, change.present = {"lead": lead}, frozenset({lead})
+    with change._locked():
+        pass
+    if change_copy == "link":
+        import shutil
+        shutil.rmtree(lead / "projects" / "notes")
+        (lead / "projects" / "notes").symlink_to(tmp_path)
+    elif change_copy == "alternates":
+        (git_dir / "objects" / "info").mkdir()
+        (git_dir / "objects" / "info" / "alternates").write_text("/elsewhere\n")
+    else:
+        import shutil
+        shutil.rmtree(git_dir)
+        git_dir.symlink_to(tmp_path)
+    with pytest.raises(AccessDenied, match="^copy_differs$"):
+        with change._locked():
+            pytest.fail("reserved")
+
+
+def test_a_new_project_s_folder_swapped_for_a_link_lapses(tmp_path, monkeypatch, home):
+    plan = Plan(tmp_path, monkeypatch)
+    change = plan.plan("new_project")
+    _approve(change)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    folder = home / "claudfather-projects"
+    if folder.exists():
+        folder.rmdir()
+    folder.symlink_to(elsewhere)
+    with pytest.raises(AccessDenied, match="^preview_lapsed$"):
+        change.prepare()
+    assert list(elsewhere.iterdir()) == []
 
 
 def test_the_ready_ending_keeps_the_word_and_its_bound():
@@ -436,7 +604,7 @@ def test_open_work_in_the_project_keeps_it(team):
     from claudlobby.workstream_operations import apply as workstream_apply
 
     def in_use():
-        return team_projects._in_use(team.access, team.package, "example", "shop")
+        return team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon())
 
     assert in_use() is None
     task = tasks.admit(team.lead, str(uuid4()), title="Shop work", project_key="shop")
@@ -454,13 +622,24 @@ def test_open_work_in_the_project_keeps_it(team):
     # A request waiting on a merge into the project: its task needs no project of its own.
     _task, _commit, _permission = _merge_request(team)
     assert in_use() == "Add the shop page"
-    assert team_projects._in_use(team.access, team.package, "example", "notes") is None
+    assert team_projects._in_use(team.access, team.package, "example", "notes", deadline=_soon()) is None
 
 
 def test_open_work_that_cannot_be_read_refuses(team, monkeypatch):
     monkeypatch.setattr(team_answer, "_bindings", lambda root, package, fleet: (_ for _ in ()).throw(OSError()))
     with pytest.raises(AccessDenied, match="^unreadable$"):
-        team_projects._in_use(team.access, team.package, "example", "shop")
+        team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon())
+
+
+def test_open_work_not_read_in_time_refuses(team):
+    import time
+    with pytest.raises(AccessDenied, match="^unreadable$"):
+        team_projects._in_use(team.access, team.package, "example", "shop", deadline=time.monotonic() - 1)
+
+
+def _soon():
+    import time
+    return time.monotonic() + 30
 
 
 # --- the run, end to end, on a started computer whose first team runs ------------------------------
@@ -471,7 +650,7 @@ class Channel:
     def __init__(self, *, decline=False, during=None):
         self.decline, self.during = decline, during
         self.cards, self.scopes, self.expiries = [], [], []
-        self.approved = None
+        self.approved = self.approved_expires_at = None
 
     def approve(self, action, scope, *, original=True, expires_at=None):
         self.cards.append(action)
@@ -481,7 +660,9 @@ class Channel:
             self.during()
         if self.decline:
             raise StdioRefused("declined")
-        self.approved = hashlib.sha256(json.dumps([action, scope], sort_keys=True).encode()).hexdigest()
+        from claudlobby.stdio_json import wire
+        self.approved_expires_at = expires_at
+        self.approved = hashlib.sha256(wire({"action": action, "scope": scope, "expires_at": expires_at}).rstrip(b"\n")).hexdigest()
         return original
 
     def emit(self, kind, **body):
@@ -571,11 +752,20 @@ def test_new_then_remove_a_project_on_one_card_each(running):
     assert _owner_rows(computer) == owners
 
 
-def test_add_puts_core_s_guard_on_a_hand_made_repository(running):
+def test_add_puts_core_s_guard_on_a_hand_made_repository(running, monkeypatch):
     computer = running
     scratch = _hand_made(Path.home().resolve(), "scratch")
+    bots = team_projects._team_bots(computer.access, computer.case.package(computer.computer.revision), "web-app")
+    _clone(scratch, Path(next(iter(bots.values()))))  # a copy already there is read against the roots
+    roots, read = gp.root_commits, []
+
+    def counted(path):
+        read.append(path)
+        return roots(path)
+    monkeypatch.setattr(gp, "root_commits", counted)
     channel = Channel()
     assert _project(computer, "add_project", "scratch", channel)["state"] == "projects_changing"
+    assert read == [scratch]  # git reads the repository's roots once per run
     assert channel.cards == ["add_project"] and channel.scopes[0]["origin"] == {"local": "~/claudfather-projects/scratch.git"}
     assert (scratch / "hooks/pre-receive").read_text() == gp._PRE_RECEIVE
     config = {key: git("--git-dir", str(scratch), "config", "--get", key).stdout.strip() for key, _ in gp._GUARDS}
@@ -670,7 +860,7 @@ def test_a_name_taken_after_the_card_lapses(running, monkeypatch):
 
 def test_a_remove_with_open_work_names_it(running, monkeypatch):
     computer = running
-    monkeypatch.setattr(team_projects, "_in_use", lambda access, package, fleet, name: "Ship the shop")
+    monkeypatch.setattr(team_projects, "_in_use", lambda access, package, fleet, name, **_: "Ship the shop")
     refused = _refused(computer, "remove_project", "first-project", "last_project")
     assert refused.data == {}
     assert _project(computer, "new_project", "notes")["state"] == "projects_changing"  # open work: Add and New go on

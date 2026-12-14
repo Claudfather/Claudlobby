@@ -1799,7 +1799,8 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
     ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
     its origin, the team's projects after the change and every bot that restarts, this team's first;
-    it names no one. On its yes: the change still stands (``preview_lapsed``, or ``unreadable``);
+    it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
+    the change still stands (``preview_lapsed``, ``copy_differs``, or ``unreadable``);
     a New makes its guarded repository and an Add guards its own (``project_unavailable``), before the
     update lock; then the reviewed updater dispatches the change and answers ``projects_changing`` with
     its request id, without waiting for the restart. ``project_in_use`` carries the open work's task
@@ -1821,8 +1822,8 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
     try:
         change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
         consent.approve(project["intent"], change.card, expires_at=change.expires_at)
-        approved = getattr(consent, "approved_digest", None)
-        change.approved(approved() if callable(approved) else None)
+        approved = getattr(consent, "approved_proposal", None)
+        change.approved(*(approved() if callable(approved) else (None, None)))
         consent.check_cancel()
         change.stands()
         ready = change.prepare()
