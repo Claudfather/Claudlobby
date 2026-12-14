@@ -83,10 +83,12 @@ def request(fd, deadline, action="setup"):
         value = json.loads(raw, object_pairs_hook=unique,
                            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         if (not isinstance(value, dict)
-                or set(value) - {"link_claude", "start_team"} != {"schema_version", "expected_uid", "source_revision", "binding_sha256", "finish_setup"} | ({"update_record"} if action == "computer" else set())
+                or set(value) - {"link_claude", "start_team", "answer"} != {"schema_version", "expected_uid", "source_revision", "binding_sha256", "finish_setup"} | ({"update_record"} if action == "computer" else set())
                 or "link_claude" in value and (action != "computer" or value["link_claude"] is not True)
                 # The team intent: only ever true on this line, never with link; its goal rides the start.
                 or "start_team" in value and (action != "computer" or value["start_team"] is not True or "link_claude" in value)
+                # The answer intent: only ever true on this line, never with link or team; its request rides the start.
+                or "answer" in value and (action != "computer" or value["answer"] is not True or "link_claude" in value or "start_team" in value)
                 or type(value["schema_version"]) is not int or value["schema_version"] != 1
                 or type(value["expected_uid"]) is not int or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str) or not re.fullmatch(SHA, value["source_revision"])

@@ -224,6 +224,22 @@ def merge_scope(project: str, branch: str, commit: str):
     return PermissionScope("merge", f"{project}: branch {branch} at {commit}", MERGE_CONSTRAINTS)
 
 
+_MERGE_TARGET = re.compile(r"([a-z][a-z0-9-]{0,39}): branch (\S+) at ([0-9a-f]{40}|[0-9a-f]{64})")
+
+
+def parse_merge_target(target: str):
+    """The (project, branch, commit) a merge request's scope names, or None.
+
+    The inverse of ``merge_scope``'s target: a target only counts when it is written exactly
+    as ``merge_scope`` writes it, so what is read back is what the request recorded.
+    """
+    found = _MERGE_TARGET.fullmatch(target) if isinstance(target, str) else None
+    if found is None or not BRANCH_RE.fullmatch(found[2]):
+        return None
+    project, branch, commit = found.groups()
+    return (project, branch, commit) if merge_scope(project, branch, commit).target == target else None
+
+
 def _shared(project) -> Path:
     if project.local is None:
         raise ProjectGitError("unsupported_origin", "this command merges only a project kept on this computer")

@@ -769,6 +769,57 @@ def test_computer_with_the_team_key_takes_the_same_route(installed, tmp_path):
     assert snapshot(home) == before
 
 
+# The computer run's answer intent: answer on the first line, only as true, only for the computer run,
+# never with the link or team key; the request itself rides the start.
+@pytest.mark.parametrize("known", [None, RECORD])
+def test_prelude_computer_request_takes_the_answer_key(known):
+    module = payload()
+    raw = frame(update_record=known, answer=True)
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        assert module.request(reader, time.monotonic() + .2, "computer") == json.loads(raw)
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.parametrize("action, raw", [
+    *[("computer", frame(update_record=None, answer=value))
+      for value in (False, None, 1, "true", [True], {}, {"permission_id": "perm_" + "0" * 32, "decision": "approve"})],
+    ("computer", frame(update_record=None, answer=True, link_claude=True)),
+    ("computer", frame(update_record=None, answer=True, start_team=True)),
+    ("computer", frame(answer=True)),  # the computer run's record key is still required
+    *[(action, frame(answer=True)) for action in ("setup", "status", "api")],
+    *[(action, frame(update_record=None, answer=True)) for action in ("setup", "status", "api")],
+])
+def test_prelude_answer_key_refuses_anything_else(action, raw):
+    module = payload()
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, raw)
+        with pytest.raises(module.Refusal) as error:
+            module.request(reader, time.monotonic() + .2, action)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    assert error.value.code == "invalid_request" and error.value.exit_code == 2
+
+
+def test_the_guide_with_the_answer_key_fits_the_website_s_guard():
+    assert SCRIPT.stat().st_size <= WEBSITE_GUIDE_BYTES
+
+
+def test_computer_with_the_answer_key_takes_the_same_route(installed, tmp_path):
+    module, home, _install, value, python = installed
+    before = snapshot(home)
+    result = run_mode(module, tmp_path, home, python, "computer", dict(value, update_record=None, answer=True),
+                      "setup --stdio-computer")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
+    assert snapshot(home) == before
+
+
 @pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
 def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path, monkeypatch):
     module = payload()

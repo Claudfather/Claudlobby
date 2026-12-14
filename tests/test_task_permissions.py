@@ -425,3 +425,96 @@ def test_permission_show_refuses_uninitialized_current_identities(cold, capsys):
     assert result["error"]["code"] == "conflict"
     assert "identities are not initialized" in result["error"]["message"]
     assert _counts(root) == before
+
+
+def test_list_waiting_permissions_keeps_pending_requests_newest_first_and_bounded(estate):
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    first, second, third, fourth = (_request(worker, task) for _ in range(4))
+    _decision(human, second)
+    _decision(human, third, "decline")
+    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [fourth, first] and more is False
+    assert all(item[0].state == "pending" and isinstance(item[1], str) for item in items)
+    items, more = permissions.list_waiting_permissions(conn, limit=1, **options)
+    assert [item[0] for item in items] == [fourth] and more is True
+    # Another fleet's requests are not listed.
+    assert permissions.list_waiting_permissions(conn, limit=20, **{**options, "fleet_uid": "fleet_" + "0" * 32}) == ((), False)
+    # An answered request leaves the list, whichever way it was answered; nothing is a standing grant.
+    _decision(human, fourth)
+    _decision(human, first, "decline")
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%grant%'").fetchall() == []
+
+
+def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    proven, forged = _request(worker, task), _request(worker, task)
+    conn.execute("UPDATE events SET detail_truncated=1 WHERE source_ref=? AND event='permission_requested'",
+                 ("permission:" + forged.permission_id,))
+    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [proven] and more is False
+
+
+def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
+    ctx, conn, worker, human, task = _setup(estate)
+    _request(worker, task)
+    seen = []
+    real = conn.execute
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def execute(self, sql, params=()):
+            seen.append(sql)
+            return real(sql, params)
+    permissions.list_waiting_permissions(Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    assert any("LIMIT 1001" in sql for sql in seen)
+
+
+def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, monkeypatch, capsys, tmp_path):
+    import json
+    from tests.test_task_write_cli import _call
+    root, release = active
+    task = _call(capsys, root, "task", "admit", "--title", "Improve signup", "--request-id", str(uuid4()))
+    tid = task["data"]["task_id"]
+    env = {"FLEET_NAME": "example", "BOT_ID": "manager", "CLAUDLOBBY_ROOT": str(root),
+           "FLEET_ROOT": str(root), "BOT_DIR": str(root / "runtime/bots/manager"),
+           "CLAUDLOBBY_INSTALLATION": str(release.directory)}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    listed = _call(capsys, root, "task", "permission", "list")
+    assert listed["data"]["requests"] == [] and listed["data"]["more"] is False
+    scope_file = tmp_path / "scope.json"
+    scope_file.write_text(json.dumps({"action": "deploy", "target": "the shop to production",
+                                      "constraints": "once"}))
+    requested = _call(capsys, root, "task", "permission", "request", tid, "--scope-file", str(scope_file),
+                      "--reason", "Ready", "--request-id", str(uuid4()))["data"]
+    rows = _call(capsys, root, "task", "permission", "list")["data"]["requests"]
+    assert len(rows) == 1
+    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at"}
+    assert (rows[0]["permission_id"], rows[0]["kind"], rows[0]["task_id"], rows[0]["target"]) == (
+        requested["permission_id"], "deploy", tid, "the shop to production")
+    assert rows[0]["asked_by"] == "manager" and rows[0]["task_title"] == "Improve signup"
+
+
+def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
+    from claudlobby.commands.task_permissions import dispatch
+    from types import SimpleNamespace
+    from claudlobby.plane import team_answer
+    root, release = active
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False))
+    args = SimpleNamespace(permission_action="list", seed=False, root=str(root), fleet=None, json=False)
+    for key, value in {"FLEET_NAME": "example", "BOT_ID": "manager", "CLAUDLOBBY_ROOT": str(root),
+                       "FLEET_ROOT": str(root), "BOT_DIR": str(root / "runtime/bots/manager"),
+                       "CLAUDLOBBY_INSTALLATION": str(release.directory)}.items():
+        monkeypatch.setenv(key, value)
+    assert dispatch(args).lines == ("No requests waiting.",)
+    row = {"permission_id": "perm_" + "0" * 32, "kind": "merge", "asked_by": "lead", "task_id": "wi_x",
+           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b"}
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True))
+    lines = dispatch(args).lines
+    assert lines[0].split("\t")[:3] == ["perm_" + "0" * 32, "merge", "lead"] and len(lines) == 2

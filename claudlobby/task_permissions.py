@@ -187,6 +187,51 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
     return tuple(items[:50]), len(items) > 50 or len(rows) > 1000
 
 
+def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit):
+    """The fleet's requests still waiting for a decision, newest first, as (permission, asked_at).
+
+    Scans the newest 1000 proven requests, like ``list_task_permissions``, and keeps the ones whose
+    whole history reads ``pending``. ``more`` is true when more than ``limit`` wait or the scan was
+    cut short. A request whose history cannot be read is left out, never shown as waiting. The
+    caller owns source admission.
+    """
+    own_snapshot = not conn.in_transaction
+    if own_snapshot:
+        conn.execute("BEGIN")
+    try:
+        rows = conn.execute(
+            "SELECT * FROM events WHERE kind='system' AND emitter=? "
+            "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
+            "AND detail_truncated=0 ORDER BY ingest_seq DESC LIMIT 1001",
+            (EMITTER, host_uid, fleet_uid)).fetchall()
+        waiting = []
+        for row in rows[:1000]:
+            try:
+                data = json.loads(row["detail"])
+                if not isinstance(data, dict) or not _canonical_fact(root, conn, row, data):
+                    continue
+            except TaskOperationUnavailableError:
+                raise
+            except (ValueError, TypeError, AttributeError):
+                continue
+            ref = row["source_ref"]
+            if not isinstance(ref, str) or not ref.startswith("permission:"):
+                continue
+            try:
+                permission = _permission_snapshot(conn, ref.removeprefix("permission:"),
+                                                  root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+            except (TaskConflictError, TaskNotFoundError, TaskQueryError):
+                continue
+            if permission.state == "pending":
+                waiting.append((permission, row["occurred_at"]))
+                if len(waiting) > limit:
+                    break
+        return tuple(waiting[:limit]), len(waiting) > limit or len(rows) > 1000
+    finally:
+        if own_snapshot:
+            conn.rollback()
+
+
 def permission_runtime_fields(*, release_id=None, source_revision=None, config_fingerprint=None):
     """Immutable decision provenance; omitted CLI metadata keeps its old digest."""
     if source_revision is None and config_fingerprint is None:
