@@ -63,6 +63,16 @@ the 180-second activity window after the Read. Expect one
 `pane_stuck` for the manager and none for the worker. Without either option
 both panes should trigger the alert.
 
+For a reload with an unsent draft or a stalled turn, use a fresh
+`canary up --worker-activity held` or `--worker-activity stalled`.
+These fixtures omit MCP packages and plugins. Run `fleet reload`, wait
+two seconds for the simulated Reads to age past the one-second activity
+window, then run `canary tick ID`. Only the idle manager should reload.
+After another second, `fleet pulse` should report `input_held` or
+`activity_stuck` for the worker respectively. In `bot logs manager`,
+`canary-input.log` records input arrivals and a fixed set of received
+command and alert phrases. The worker should receive no keystrokes.
+
 For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 It refuses other fixture options.
 This adds a second roster called `legacy` inside the disposable installation.

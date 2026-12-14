@@ -79,6 +79,27 @@ def _hooks(directory, sid, event, **fields):
         subprocess.run([*HOOK_SHELL, command], input=payload, text=True, stdout=subprocess.DEVNULL, timeout=15)
 
 
+def _receipt_log(directory):
+    # The public log reader can observe the offline provider's side of a
+    # submission. Never retain prompts, arguments or unsubmitted text.
+    path = directory / "logs/canary-input.log"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_APPEND | os.O_NONBLOCK, 0o600)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        os.close(fd)
+        raise ValueError("invalid canary input log")
+    return os.fdopen(fd, "a", buffering=1)
+
+
+def _receipt(prompt):
+    if prompt in {"/reload-plugins", "/reload-skills"}:
+        return prompt
+    alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
+    if alert:
+        return " ".join([alert.group(), *re.findall(r"\b(?:Enter|do not restart)\b", prompt)])
+    return "other"
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         print("2.1.330 (Claude Code fixture)")
@@ -106,11 +127,15 @@ def main():
     inputs = [0]
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
+    receipts = _receipt_log(directory) if activity in ("held", "stalled") else None
+    if receipts:
+        print("listening", file=receipts)
+    if receipts or (directory.name == "worker" and activity == "tool"):
+        # Only the composed hook records activity. In the reload cases
+        # both bots start with a Read, then the manager returns to idle.
+        _hooks(directory, sid, "PreToolUse", tool_name="Read",
+               tool_input={"file_path": str(directory / "CLAUDE.md")})
     if directory.name == "worker":
-        if activity == "tool":
-            # Pause before a Read. Only the composed hook records activity.
-            _hooks(directory, sid, "PreToolUse", tool_name="Read",
-                   tool_input={"file_path": str(directory / "CLAUDE.md")})
         # Pin the fault present at launch before accepting new requests.
         # Hold no lock during the delay, so clear can disarm immediately.
         try:
@@ -126,7 +151,12 @@ def main():
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
     if directory.name == "worker":
-        print("Working (esc to interrupt)" if activity == "turn" else "Canary worker waiting", flush=True)
+        if activity == "held":
+            print("❯\u00a0Canary unsent draft", end="", flush=True)
+        elif activity in ("turn", "stalled"):
+            print("Working (esc to interrupt)", flush=True)
+        else:
+            print("Canary worker waiting", flush=True)
     else:
         print("> ", end="", flush=True)
     pending = bytearray()
@@ -151,6 +181,8 @@ def main():
         chunk = os.read(0, 4096)
         if not chunk:
             return
+        if receipts:
+            print("input", file=receipts)
         os.write(1, chunk.replace(b"\r", b"\r\n> "))
         pending.extend(chunk)
         # tmux submits with CR. Literal LFs are part of the message. Consume
@@ -158,6 +190,8 @@ def main():
         while b"\r" in pending:
             raw, _, pending = pending.partition(b"\r")
             prompt = raw.decode("utf-8", errors="replace")
+            if receipts:
+                print(_receipt(prompt), file=receipts)
             _hooks(directory, sid, "UserPromptSubmit", prompt=prompt)
 
 

@@ -32,6 +32,15 @@ def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
         canary.up(with_legacy_pulse=True, **option)
 
 
+def test_offline_receipts_retain_only_fixed_phrases():
+    from claudlobby.canary_agent import _receipt
+
+    assert _receipt("private draft") == "other"
+    assert _receipt("/reload-skills extra") == "other"
+    assert _receipt("[FLEET-PULSE] worker input_held — omit this, press Enter, do not restart") == (
+        "[FLEET-PULSE] worker input_held Enter do not restart")
+
+
 @pytest.mark.parametrize("identifier", ["", ".", "../anything", "a" * 19, "0" * 21, "X" * 20])
 def test_teardown_id_is_never_a_path(identifier):
     with pytest.raises(canary.CanaryError):
