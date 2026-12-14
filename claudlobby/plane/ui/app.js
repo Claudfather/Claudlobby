@@ -505,6 +505,7 @@ function threadArticle(t, taskOpener = true) {
   const taskButton = taskOpener ? roomTaskButton(t, title) : "";
   const msgs = t.messages.map((m, i) => {
     const reason = reasons[i];
+    const decisionLine = permissionDecisionLine(m);
     return `
     <div class="msg" data-msg-id="${esc(m.msg_id)}">
       <div class="who"><b>${esc(m.sender_short)}</b>
@@ -513,7 +514,7 @@ function threadArticle(t, taskOpener = true) {
           ? `<span class="tag ${esc(m.message_class)}">`
             + `${reason !== null ? "task update request" : esc(m.message_class.replace("_", " "))}</span>` : ""}
         <time>${esc(ago(m.occurred_at))}</time></div>
-      ${permissionDecisionLine(m) ? '<div class="body" data-decision-line></div>' : bodyBlock(m, reason)}
+      ${decisionLine ? `<div class="body">${esc(decisionLine)}</div>` : bodyBlock(m, reason)}
       ${deliveryLine(m, reason !== null)}
       ${machineryBlock(m, reason)}
     </div>`;
@@ -530,8 +531,6 @@ function threadArticle(t, taskOpener = true) {
       ${taskButton}${xfleet}<span class="t-meta">${esc(attribution)}</span></div>
     ${ladder(t, conversation)}
     ${msgs}`;
-  const decisionLines = t.messages.map(permissionDecisionLine).filter(Boolean);
-  if (decisionLines.length) el.querySelectorAll("[data-decision-line]").forEach((node, i) => { node.textContent = decisionLines[i]; });
   return el;
 }
 
