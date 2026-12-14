@@ -237,8 +237,8 @@ def sweep_after_loss(fleet):
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_pulse_resolves_socket_independently_of_service(fleet):
     before = fleet.exercise("servers")["servers"]
-    for session, column in (("up", "up"), ("missing", "DOWN")):
-        if session == "missing":
+    for column, sessions in (("up", ["up"]), ("DOWN", ["missing", "up"])):
+        if column == "DOWN":
             fleet.exercise("crash")
             assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
         pulse = fleet("fleet", "pulse", scope="legacy")
@@ -246,13 +246,12 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
         assert ["manager", "up", "ok"] in rows  # no service to check
         assert ["worker", column, "unit-missing"] in rows  # socket differs from service
-        events = fleet("event", "list", "--type", "unit_missing", scope="legacy")["items"]
-        assert all(row["fleet"] == "legacy" and row["bot"] == "worker" and row["source"] == "pulse"
-                   for row in events)
-        assert sorted(row["data"]["session"] for row in events) == (
-            ["up"] if session == "up" else ["missing", "up"])
-        for event in ("session_missing", "service_down"):
-            assert not fleet("event", "list", "--type", event, scope="legacy")["items"]
+        events = fleet("event", "list", "--source", "pulse", scope="legacy")
+        assert events["next_cursor"] is None
+        assert not any(row["type"] in {"session_missing", "service_down"} for row in events["items"])
+        missing = [row for row in events["items"] if row["type"] == "unit_missing"]
+        assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
+        assert sorted(row["data"]["session"] for row in missing) == sessions
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
 

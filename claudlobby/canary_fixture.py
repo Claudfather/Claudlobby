@@ -15,6 +15,7 @@ from .resources import get_resources
 
 BOTS = ("manager", "worker")
 FLEET = "canary"
+LEGACY = "legacy"
 
 
 def install_fixture(installation: Installation, resources, package: Path, lock: Path):
@@ -61,9 +62,9 @@ def commit_fixture(installation):
                         "commit", "--quiet", "-m", "Private harness source"], check=True)
 
 
-def _manifest(base, prefix, *, worker_activity=None):
+def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     return {"fleet": {
-        "name": FLEET, "manager": "manager", "service_prefix": prefix,
+        "name": fleet_name, "manager": "manager", "service_prefix": prefix,
         # Use the shipped event hooks for baseline measurements. All
         # unrelated system defaults and channels remain off.
         "system_defaults": {"hooks": True, "timers": True, "observability": False,
@@ -93,16 +94,14 @@ def _legacy_pulse(paths, prefix, base):
     """
     import yaml
 
-    legacy = replace(paths, fleet_dir=paths.root / "local/legacy")
-    legacy_prefix = prefix + "legacy"
-    config = _manifest(base, legacy_prefix)
-    config["fleet"]["name"] = "legacy"
+    legacy = replace(paths, fleet_dir=paths.root / "local" / LEGACY)
+    legacy_prefix = prefix + LEGACY
+    config = _manifest(base, legacy_prefix, fleet_name=LEGACY)
     legacy.fleet_yaml.parent.mkdir(parents=True)
     legacy.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
-    for bot in BOTS:
+    for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker")):
         directory = legacy.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
-        service = f"{legacy_prefix}.{bot}" if bot == "worker" else ""
         # No manager push destination. This roster only samples the real panes.
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
@@ -128,13 +127,14 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
     fleet, defaults = load_fleet(manifest)
     rosters = {FLEET: paths}
     if with_legacy_pulse:
-        rosters["legacy"] = _legacy_pulse(paths, prefix, base)
+        rosters[LEGACY] = _legacy_pulse(paths, prefix, base)
     builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
         "fleet_manifests": {name: str(p.fleet_yaml) for name, p in rosters.items()}, "units": []})
-    builder.effects["fleet_sources"] = {name: {
-        kind: {"path": str(path), "sha256": builder.input_content(path)}
-        for kind, path in (("fleet", p.fleet_yaml), ("projects", p.projects_yaml))}
-        for name, p in rosters.items()}
+    builder.effects["fleet_sources"] = {}
+    for name, roster in rosters.items():
+        builder.effects["fleet_sources"][name] = {
+            kind: {"path": str(path), "sha256": builder.input_content(path)}
+            for kind, path in (("fleet", roster.fleet_yaml), ("projects", roster.projects_yaml))}
 
     def family(directory, label, *, scope, phase, bot=None):
         files = {}
