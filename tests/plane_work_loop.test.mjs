@@ -2202,7 +2202,7 @@ test('permission panel distinguishes explicit denial from unavailable access wit
 test('a connection that carries no permission answers says to answer from the workspace and offers no decision',async()=>{
   const h=harness(permissionOptions({permissionContext:undefined}));
   const panel=await openPermission(h);
-  assert.match(panel.innerHTML,/Answer this from your workspace\./);
+  assert.match(panel.innerHTML,/Answer requests from the banner at the top of your workspace\./);
   assert.equal(panel.querySelectorAll('[data-permission-decision]').length,0);
   assert.equal(h.sends.length+h.preparations.length+h.lookups.length,0);
 });
