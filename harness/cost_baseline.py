@@ -2,7 +2,7 @@
 
 Run with the prepared export's .venv/bin/python. stdout is JSON Lines. Hook
 sets replay the recorded, de-identified inputs in cost_hook_samples.json in
-settings order. Only the installed settings supply commands. The measurement
+settings order. The measurement
 excludes preparation and teardown. For each set, sum the individual command
 walls (sequential service cost, not provider scheduling). Linux counts execve
 attempts, including failed lookups, in the measured process trees. strace
@@ -76,7 +76,7 @@ def measure(commands, *, env, directory, label):
             "counter": "strace" if linux else "wall only", "failed_exits": failures}
 
 
-def hook_sets(settings, directory, *, samples=None):
+def hook_sets(settings, directory, recordings):
     def bind_paths(record):
         # Bind after JSON decoding so quotes in paths remain data.
         for key, value in record.items():
@@ -84,7 +84,7 @@ def hook_sets(settings, directory, *, samples=None):
                 record[key] = str(directory) + value.removeprefix("$BOT_DIR")
         return record
 
-    for data in json.loads(HOOK_SAMPLES.read_bytes() if samples is None else samples, object_hook=bind_paths):
+    for data in json.loads(recordings, object_hook=bind_paths):
         event = data["hook_event_name"]
         tool = data.get("tool_name", "")
         payload = json.dumps(data)
@@ -135,7 +135,7 @@ def samples(fixture):
                   label="keepalive", env=context, directory=directory)
     recordings = HOOK_SAMPLES.read_bytes()
     digest = hashlib.sha256(recordings).hexdigest()
-    for label, commands in hook_sets(settings, directory, samples=recordings):
+    for label, commands in hook_sets(settings, directory, recordings):
         yield {**measure(commands, label=label, env=context, directory=directory),
                "hook_samples_sha256": digest}
     cli = [canary.install.cli, "--root", root]
