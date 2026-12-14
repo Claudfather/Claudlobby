@@ -7365,3 +7365,182 @@ test('keyboard focus stays on the same button when the list is read again',async
   assert.equal(askButtons(l).includes(target),true,'the same node');
   assert.equal(l.h.ui.document.activeElement,target);
 });
+
+// The team's projects (team-projects.js) on the workspace page: the session-only setup-projects read, presses that only
+// ask the page (request-run, run 'project'), and a change the view follows in place while the team's bots restart.
+const PROJECT_RID=id(88);
+const projectRow=(name,changes={})=>({name,origin:{local:`~/claudfather-projects/${name}.git`},merge:'ask',tier:'review',removable:true,why:null,
+  copies:{lead:'made',engineer:'made',reviewer:'made'},...changes});
+const projectsAnswer=(changes={})=>({version:1,teams:[{fleet:'web-app',editable:null,projects:[projectRow('first-project'),projectRow('notes')],
+  change:{state:'none',request_id:null,line:null},...changes}],local:[{name:'scratch',path:'~/claudfather-projects/scratch.git',teams:[]}],more:false});
+const changeAnswer=(state,teams=1)=>waitingAnswer(0,{teams,team:{state:'none',requests_waiting:0,...(state?{projects_change:{state,request_id:PROJECT_RID}}:{})}});
+const projectsPage=async(t,{state=null,teams=1,mode='workspace',list=projectsAnswer()}={})=>{
+  const holder={list};
+  const w=await claudePage(t,changeAnswer(state,teams),{mode,teams,before:h=>h.overrides.set(setupURL+'projects',init=>{assert.equal(init.body,'{}');return reply(200,holder.list);})});
+  await flush();
+  return {...w,lists:holder};
+};
+const projectsBox=l=>descendants(partsOf(l.host)).find(n=>n.className==='part-projects');
+const projectButtons=l=>descendants(projectsBox(l)).filter(n=>n.tagName==='BUTTON'&&visible(n));
+const projectLines=l=>visibleLeaves(projectsBox(l)).filter(text=>!projectButtons(l).some(n=>n.textContent===text));
+const projectCalls=l=>l.h.calls.filter(c=>c.url===setupURL+'projects');
+const CHANGING='Changing your team’s projects. Its bots are restarting.';
+test('projects: the workspace page lists a one-team computer\'s projects from one setup-projects read, under the Bots row',async t=>{
+  const {l}=await projectsPage(t);
+  assert.equal(projectCalls(l).length,1,'read once for the connection');
+  assert.equal(visible(projectsBox(l)),true);
+  const bots=partsOf(l.host).children.find(n=>n.className==='parts-list').children.find(n=>n.dataset.part==='bots');
+  assert.ok(descendants(bots).includes(projectsBox(l)),'under the Bots row');
+  assert.deepEqual(projectLines(l),['Projects','first-project · on this computer','notes · on this computer']);
+  assert.deepEqual(projectButtons(l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
+  // A focus refresh reads it again; a read that is lost keeps what is shown.
+  l.h.overrides.set(setupURL+'projects',()=>reply(503,{}));
+  await focusPage(l);
+  assert.equal(projectCalls(l).length,2);
+  assert.deepEqual(projectLines(l).slice(0,2),['Projects','first-project · on this computer']);
+});
+test('projects: nothing is read or drawn off the workspace page, for more than one team, or when the read is refused',async t=>{
+  for(const options of [{mode:'setup'},{teams:2}]){
+    const {l}=await projectsPage(t,options);
+    assert.equal(projectCalls(l).length,0,JSON.stringify(options));
+    assert.equal(projectsBox(l)&&visible(projectsBox(l)),false,JSON.stringify(options));
+  }
+  const w=await claudePage(t,changeAnswer(null),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'projects',()=>reply(403,{state:'denied'}))});await flush();
+  assert.equal(visible(projectsBox(w.l)),false,'a refused read draws nothing');
+  const bad=await projectsPage(t,{list:{...projectsAnswer(),extra:1}});
+  assert.equal(visible(projectsBox(bad.l)),false,'an answer with other keys draws nothing');
+});
+test('projects: Remove posts exactly one request-run project frame with fleet, intent and name, and nothing else is sent',async t=>{
+  const {l}=await projectsPage(t);
+  const before=l.h.calls.length;
+  projectButtons(l)[1].click();await flush();
+  assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),
+    [[{type:'claudfather.workspace.request-run',version:1,run:'project',fleet:'web-app',intent:'remove_project',name:'notes'},SHELL]]);
+  assert.deepEqual(Object.keys(runRequests(l)[0][0]).sort(),['fleet','intent','name','run','type','version']);
+  assert.equal(l.h.calls.length,before,'the view asks the computer nothing itself');
+  assert.ok(projectLines(l).includes('Waiting for your OK on this page…'));
+  projectButtons(l).find(n=>n.textContent==='Add a project')?.click();await flush();
+  assert.equal(runRequests(l).length,1,'one press at a time');
+});
+test('projects: New project and Add a project post their own intents; a name outside the rule posts nothing',async t=>{
+  const {l}=await projectsPage(t);
+  const button=text=>projectButtons(l).find(n=>n.textContent===text);
+  button('New project').click();await flush();
+  const field=descendants(projectsBox(l)).find(n=>n.tagName==='INPUT');
+  assert.equal(visible(field),true);assert.equal(l.h.ui.document.activeElement,field);
+  field.value='Bad Name';button('New project').click();await flush();
+  assert.equal(runRequests(l).length,0);
+  field.value='recipes';button('New project').click();await flush();
+  assert.deepEqual(runRequests(l).map(([m])=>[m.intent,m.name]),[['new_project','recipes']]);
+  deliver(l,runEnded({run:'project',outcome:'declined'}));await flush();
+  button('Add a project').click();await flush();
+  button('scratch').click();await flush();
+  assert.deepEqual(runRequests(l).map(([m])=>[m.intent,m.name]),[['new_project','recipes'],['add_project','scratch']]);
+});
+test('projects: approved, the view says the change runs at once, then follows it on a timer until it is done',async t=>{
+  const {l,holder,lists}=await projectsPage(t);
+  projectButtons(l)[1].click();await flush();
+  holder.answer=changeAnswer('changing');
+  lists.list=projectsAnswer({change:{state:'changing',request_id:PROJECT_RID,line:null}});
+  const reads=stateCalls(l.h).length,listReads=projectCalls(l).length;
+  deliver(l,runEnded({run:'project',outcome:'approved'}));await flush();
+  assert.equal(stateCalls(l.h).length,reads+1,'read again at once');
+  assert.equal(projectCalls(l).length,listReads+1,'and the list with it');
+  assert.ok(projectLines(l).includes(CHANGING),'in words, in place');
+  assert.deepEqual(projectButtons(l),[],'no other change while it runs');
+  assert.equal(followTimers(l).length,1,'one follow-up read is due');
+  lists.list=projectsAnswer({projects:[projectRow('first-project'),projectRow('notes',{copies:{lead:'made',engineer:'waiting',reviewer:'waiting'}})],
+    change:{state:'changing',request_id:PROJECT_RID,line:null}});
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.ok(projectLines(l).includes('Each bot gets its copy as it restarts.'),'copies are made as the bots restart');
+  assert.equal(followTimers(l).length,1,'still changing: it keeps following');
+  holder.answer=changeAnswer('done');
+  lists.list=projectsAnswer({projects:[projectRow('first-project')],change:{state:'done',request_id:PROJECT_RID,line:null}});
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.deepEqual(projectLines(l),['Projects','first-project · on this computer']);
+  assert.deepEqual(projectButtons(l).map(n=>n.textContent),['New project','Add a project']);
+  assert.equal(followTimers(l).length,0,'a finished change is not read on a timer');
+});
+test('projects: a change the parts read reports, from any page, is followed too',async t=>{
+  const {l,holder}=await projectsPage(t,{state:'changing',list:projectsAnswer({change:{state:'changing',request_id:PROJECT_RID,line:null}})});
+  assert.ok(projectLines(l).includes(CHANGING));
+  assert.equal(followTimers(l).length,1);
+  holder.answer=changeAnswer('failed');
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.equal(followTimers(l).length,1,'the list still says changing: one more read');
+});
+test('projects: refused (other) means the page cannot run it: the buttons go, nothing is read; other refusals read again',async t=>{
+  const {l}=await projectsPage(t);
+  projectButtons(l)[0].click();await flush();
+  const reads=stateCalls(l.h).length;
+  deliver(l,runEnded({run:'project',outcome:'refused',reason:'preview_lapsed'}));await flush();
+  assert.equal(stateCalls(l.h).length,reads+1);
+  assert.deepEqual(projectButtons(l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
+  deliver(l,runEnded({run:'project',outcome:'refused',reason:'ready_preview_lapsed'}));await flush();
+  assert.equal(stateCalls(l.h).length,reads+2,'core\'s ready_ endings are answers too');
+  projectButtons(l)[0].click();await flush();
+  deliver(l,runEnded({run:'project',outcome:'refused',reason:'other'}));await flush();
+  assert.equal(stateCalls(l.h).length,reads+2,'nothing ran: nothing is read');
+  assert.deepEqual(projectButtons(l),[]);
+  assert.ok(projectLines(l).includes('notes · on this computer'),'the list stays');
+});
+test('projects: the page\'s answer frame needs exact keys and a project reason',async t=>{
+  const {l}=await projectsPage(t);
+  const before=stateCalls(l.h).length;
+  for(const wrong of [{...runEnded({run:'project',outcome:'approved'}),extra:1},runEnded({run:'project',outcome:'refused',reason:null}),
+    runEnded({run:'project',outcome:'refused',reason:'request_gone'}),runEnded({run:'project',outcome:'refused',reason:'ready_change_unconfirmed'}),
+    runEnded({run:'project',outcome:'declined',reason:'busy'}),runEnded({run:'projects',outcome:'approved'})]){deliver(l,wrong);await flush();}
+  assert.equal(stateCalls(l.h).length,before);
+});
+test('projects: a press the page never answers offers Stop waiting once the wait lasted, which gives the buttons back',async t=>{
+  const {l}=await projectsPage(t);
+  projectButtons(l)[0].click();await flush();
+  assert.deepEqual(projectButtons(l).filter(n=>!n.disabled).map(n=>n.textContent),[]);
+  l.h.timer(STOP_AFTER_MS);await flush();
+  projectButtons(l).find(n=>n.textContent==='Stop waiting').click();await flush();
+  assert.deepEqual(projectButtons(l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
+  assert.equal(projectButtons(l).some(n=>n.disabled),false);
+});
+test('projects lay out at 340px: wrapping buttons with 44px targets, no pixel widths, long names wrap, the same primary look',async()=>{
+  const css=(await read('workspace.css')).replace(/\/\*[\s\S]*?\*\//g,'').replace(/\s+/g,' ');
+  const rules=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([sel])=>/part-project/.test(sel));
+  assert.ok(rules.length>=10);
+  assert.equal(rules.some(([,,body])=>/(?:^|[;\s])(?:width|min-width|max-width):\s*\d+px/.test(body)),false,'no pixel widths that could overflow 340px');
+  assert.ok(rules.some(([sel,,body])=>/part-projects \.pill\b/.test(sel)&&/min-height:44px/.test(body)),'44px targets');
+  assert.ok(rules.some(([sel,,body])=>/part-project-name/.test(sel)&&/overflow-wrap:anywhere/.test(body)),'long names wrap');
+  assert.ok(rules.some(([sel,,body])=>/part-projects \.setup-actions \.pill/.test(sel)&&/flex:1 1 120px/.test(body)),'two buttons fit one line at 340px or wrap');
+  assert.ok(rules.some(([sel,,body])=>/part-projects \.pill\.setup-primary/.test(sel)&&/background:var\(--accent\)/.test(body)&&/color:var\(--panel\)/.test(body)),'the same primary look as Start team');
+  assert.ok(rules.some(([sel,,body])=>/part-projects-field/.test(sel)&&/font-size:16px/.test(body)),'no zoom on a phone field');
+  assert.equal(rules.some(([,,body])=>/#[0-9a-f]{3,6}\b|rgb\(/i.test(body)),false,'colour names only: the website owns the colours');
+});
+test('projects: an approved change shows its line until the computer confirms it, never flickering off for one read',async t=>{
+  const {l,holder}=await projectsPage(t);
+  assert.equal(holder.answer.team.projects_change,undefined,'the parts read never moves here: only the list can confirm');
+  projectButtons(l)[1].click();await flush();
+  const hold=deferred();
+  l.h.overrides.set(setupURL+'projects',()=>hold.promise);
+  deliver(l,runEnded({run:'project',outcome:'approved'}));await flush();
+  assert.ok(projectLines(l).includes(CHANGING),'a parts read that has not moved yet keeps the line while the list is read');
+  hold.resolve(reply(200,projectsAnswer({change:{state:'done',request_id:PROJECT_RID,line:null}})));await flush();
+  assert.equal(projectLines(l).includes(CHANGING),false,'the list read after the answer says where it stands');
+});
+test('projects: following a change has a budget; past it the view stops reading on a timer until a focus refresh',async t=>{
+  const {PROJECT_READS}=await import(partsURL);
+  const {l,holder,lists}=await projectsPage(t);
+  projectButtons(l)[1].click();await flush();
+  holder.answer=changeAnswer('changing');
+  lists.list=projectsAnswer({change:{state:'changing',request_id:PROJECT_RID,line:null}});
+  deliver(l,runEnded({run:'project',outcome:'approved'}));await flush();
+  const reads=stateCalls(l.h).length;
+  for(let i=0;i<PROJECT_READS;i++){l.h.timer(FOLLOW_MS);await flush();}
+  assert.equal(stateCalls(l.h).length,reads+PROJECT_READS);
+  assert.equal(followTimers(l).length,0,'no more timed reads');
+  assert.ok(projectLines(l).includes(CHANGING),'nothing new is said: the line stays');
+  await focusPage(l);
+  assert.equal(followTimers(l).length,1,'a focus refresh follows it again');
+  // A hidden view's timer reads nothing and spends nothing.
+  l.h.ui.document.visibilityState='hidden';
+  const before=stateCalls(l.h).length;
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.equal(stateCalls(l.h).length,before);
+});
