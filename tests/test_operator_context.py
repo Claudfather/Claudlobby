@@ -40,11 +40,12 @@ def test_current_bot_ancestry_refuses_even_without_bot_environment(monkeypatch, 
             assert function == "svc_inventory_catalog"
             return "catalog"
 
-        def call(self, function, file, target, pid):
+        def call(self, function, pid, file, target, timeout=30):
+            # One question about every unit; this unit's line says it hosts the caller.
             assert (function, Path(file), target) == (
-                "svc_activation_assert_external", installed, "worker.service")
+                "svc_activation_assert_external_each", installed, "worker.service")
             assert int(pid) > 0
-            return SimpleNamespace(returncode=1)
+            return SimpleNamespace(returncode=0, stdout="1\n")
 
     monkeypatch.setattr(supervision_inventory, "Adapter", Native)
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
@@ -149,8 +150,8 @@ def _gate_stand_ins(monkeypatch, tmp_path, answers):
         def read(self, function):
             return "catalog"
 
-        def call(self, function, file, target, pid):
-            return SimpleNamespace(returncode=0)
+        def call(self, function, pid, file, target, timeout=30):
+            return SimpleNamespace(returncode=0, stdout="0\n")
 
     monkeypatch.setattr(supervision_inventory, "Adapter", Native)
     for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
@@ -224,7 +225,7 @@ def test_the_gate_never_reads_again_after_any_other_refusal(monkeypatch, tmp_pat
     reads = _gate_stand_ins(monkeypatch, tmp_path, answers)
     if refusal == "bot_ancestry":
         class Inside(supervision_inventory.Adapter):
-            def call(self, *_args):
+            def call(self, *_args, **_kwargs):
                 return SimpleNamespace(returncode=1)
         monkeypatch.setattr(supervision_inventory, "Adapter", Inside)
     waits = _clock(monkeypatch)
