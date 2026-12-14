@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 #: The home folder holding the shared repositories of new local projects.
 PROJECTS_FOLDER = "claudfather-projects"
@@ -273,6 +274,54 @@ def parse_merge_target(target: str):
         return None
     project, branch, commit = found.groups()
     return (project, branch, commit) if merge_scope(project, branch, commit).target == target else None
+
+
+#: The longest one read of a bot's copy may take.
+COPY_READ_SECONDS = 1.0
+
+
+def copy_state(bot_dir: Path, project, *, changing: bool = False, deadline: float | None = None) -> str:
+    """Where one bot's copy of a git project stands, as ``clone_project_copies`` would find it. Reads only.
+
+    ``made``: a clone whose ``remote.origin.url`` is the project's origin. ``waiting``: no copy yet while
+    the team's projects change is in progress (*changing*); ``missing``: no copy at any other time.
+    ``other``: a link, something that is not a clone, or a clone of another URL. ``unknown``: the read
+    did not finish, because *deadline* (a ``time.monotonic()`` value) has passed or git timed out or
+    could not run.
+
+    A bot can write its own copy, so nothing in it is trusted: git runs with no system or global
+    configuration, and only ``git config --file <copy>/.git/config`` reads it (never a command that
+    would read the copy's own hooks or filters), without following includes, for at most
+    ``COPY_READ_SECONDS`` and never past *deadline*.
+    """
+    projects = Path(bot_dir) / "projects"
+    copy = projects / project.name
+    git = copy / ".git"
+    config = git / "config"
+    try:
+        if projects.is_symlink() or copy.is_symlink():
+            return "other"
+        if not os.path.lexists(copy):
+            return "waiting" if changing else "missing"
+        if not copy.is_dir() or git.is_symlink() or not git.is_dir() or config.is_symlink() or not config.is_file():
+            return "other"
+    except OSError:
+        return "unknown"
+    limit = COPY_READ_SECONDS
+    if deadline is not None:
+        limit = min(limit, deadline - time.monotonic())
+        if limit <= 0:
+            return "unknown"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    try:
+        result = subprocess.run(["git", "config", "--file", str(config), "--no-includes", "--get", "remote.origin.url"],
+                                env=env, cwd="/", capture_output=True, text=True, timeout=limit)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    if result.returncode not in (0, 1):
+        return "unknown"
+    return "made" if result.returncode == 0 and result.stdout.strip() == project.clone_url else "other"
 
 
 def _shared(project) -> Path:

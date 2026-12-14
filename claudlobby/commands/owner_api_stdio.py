@@ -35,7 +35,7 @@ _FIELDS = {
     'status': (), 'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
     'session-challenge': (), 'session-issue': ('nonce', 'assertion'),
     'session-status': (), 'session-renew': (), 'session-logout': (), 'setup-context': (), 'setup-state': (),
-    'setup-team': (), 'setup-requests': (), 'setup-instructions': ('bot',),
+    'setup-team': (), 'setup-requests': (), 'setup-projects': (), 'setup-instructions': ('bot',),
     'setup-signin-begin': ('generation', 'attempt_id'), 'setup-signin-status': ('generation', 'attempt_id'),
     'setup-signin-cancel': ('generation', 'attempt_id'), 'setup-signin-code': ('generation', 'attempt_id', 'code'),
     'setup-preview': ('generation', 'goal'),

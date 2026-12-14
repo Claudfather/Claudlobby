@@ -845,8 +845,17 @@ class SetupEngine:
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
             "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
-            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package)},
+            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
+                    "projects_change":self._projects_change(package)},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
+
+    def _projects_change(self,package):
+        """``team.projects_change``: where the team projects edit in the update record stands, as
+        ``{"state","request_id"}`` (``changing``, ``done``, ``failed`` or ``refused``), or None when the
+        record is not one or cannot be read."""
+        from .projects_read import change_record
+        found=change_record(package.installation,self.root)
+        return None if found is None else {"state":found[1],"request_id":found[2]}
 
     def _requests_waiting(self,package):
         """``team.requests_waiting``: the team requests waiting for an answer, up to 99 (0 when unreadable)."""
@@ -863,6 +872,16 @@ class SetupEngine:
         from .team_answer import waiting
         self.store.session(reader)
         return waiting(self.store.access,managed_setup(self.root))
+
+    def projects(self,reader):
+        """The projects read: each team's projects, each bot's copy, and the repositories on this computer.
+
+        Reads only; admitted by a connected session alone, like ``requests``. The shape, the caps and the
+        time budget are in ``projects_read``.
+        """
+        from .projects_read import read_projects
+        self.store.session(reader)
+        return read_projects(self.root,managed_setup(self.root))
 
     def _starter_shown(self, installation):
         """Whether the workspace may show the starter team: nothing configured, launching or launched. Reads only.
