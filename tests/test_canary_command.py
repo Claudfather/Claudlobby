@@ -400,7 +400,10 @@ for module in (yaml, jinja2, pydantic):
 """, install.source], check=True, env=constructed_env(), cwd=base)
 
 
-@pytest.mark.parametrize("case", ["gone", "wrong-target", "still-loaded", "still-running", "refused"])
+@pytest.mark.parametrize("case", [
+    "gone", "wrong-target", "still-loaded", "still-running", "refused",
+    "settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial",
+])
 def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypatch, case):
     """A late native inventory failure can follow a successful de-enrollment."""
     import hashlib
@@ -424,6 +427,25 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
 
     def stop(args, **kw):
         calls.append(args[-3:])
+        if case == "settled" and len(calls) == 2:
+            file.unlink()
+            return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "data": {}}), "")
+        if case in {"settled", "unresolved", "changed", "vanished", "other-unit", "untyped", "partial"}:
+            if case == "changed":
+                file.write_bytes(b"foreign")
+            if case == "vanished":
+                file.unlink()
+            name = "other.plist" if case == "other-unit" else file.name
+            cause = f"incomplete enrollment inventory: {name}: declared launchd activity changed during inventory"
+            data = dict(fleet="canary", bot="manager", requested="stop", native_outcome="unattempted",
+                        runtime_state="unknown", cause=cause)
+            if case == "untyped":
+                del data["native_outcome"]
+            if case == "partial":
+                data["native_outcome"] = "unknown"
+            response = {"ok": False, "command": "bot.stop", "data": data,
+                        "error": {"code": "unavailable", "message": f"bot native state cannot be established: {cause}"}}
+            return subprocess.CompletedProcess(args, 6, json.dumps(response), "")
         file.unlink()
         response = {"ok": False, "command": "bot.stop",
                     "data": {"native_outcome": "unknown", "target": "other" if case == "wrong-target" else target},
@@ -443,16 +465,17 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
         return SimpleNamespace(details={"socket_state": "absent"})
 
     monkeypatch.setattr(canary.subprocess, "run", stop)
+    monkeypatch.setattr(canary.time, "sleep", lambda _: None)
     monkeypatch.setattr(canary, "assert_native_absent", absent)
     monkeypatch.setattr(canary, "assert_quiescent", quiet)
-    if case == "gone":
+    if case in {"gone", "settled"}:
         canary._teardown(private, object())
         assert not private.base.exists()
     else:
-        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained"):
+        with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained|changed|cannot be established"):
             canary._teardown(private, object())
         assert private.marker.exists()
-    assert calls == [["bot", "stop", "manager"]]
+    assert calls == [["bot", "stop", "manager"]] * (2 if case in {"settled", "unresolved"} else 1)
 
 
 @pytest.mark.parametrize("case", [

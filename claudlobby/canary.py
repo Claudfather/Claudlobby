@@ -354,6 +354,26 @@ def _published(canary, adapter, publication):
     return native, files, watchdog[0] if watchdog else None
 
 
+def _stop_bot(canary, adapter, publication, native, bot, file):
+    args = ("--fleet", FLEET, "bot", "stop", bot)
+    try:
+        canary.command(*args)
+        return
+    except _Refusal as exc:
+        # launchd can finish the initial job while inventory is reading
+        # it. Only this exact pre-effect refusal permits a second stop.
+        cause = f"incomplete enrollment inventory: {file.name}: declared launchd activity changed during inventory"
+        if (native.manager != "Darwin" or exc.command != "bot.stop" or exc.code != "unavailable"
+                or exc.data != dict(fleet=FLEET, bot=bot, requested="stop", native_outcome="unattempted",
+                                    runtime_state="unknown", cause=cause)):
+            raise
+        time.sleep(1)
+        if canary.check() != publication or not file.is_file():
+            raise
+        _published(canary, adapter, publication)
+    canary.command(*args)
+
+
 def _teardown(canary, adapter):
     from .active_config import _snapshot_path
 
@@ -372,7 +392,7 @@ def _teardown(canary, adapter):
                 continue
             if bot:
                 try:
-                    canary.command("--fleet", FLEET, "bot", "stop", bot)
+                    _stop_bot(canary, adapter, publication, native, bot, file)
                 except _Refusal as exc:
                     # A late inventory failure can follow de-enrollment. Never
                     # reissue a stop with unknown effects. Demand fresh proof
