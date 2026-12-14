@@ -448,11 +448,15 @@ def _waiting_rows(access, package, limit):
                             _current(ctx, conn, permission)
                         except (TaskConflictError, TaskQueryError):
                             answerable = False
+                    project = None
                     if answerable and permission.scope.action == "merge":
-                        answerable = _merge_parts(ctx, permission) is not None
+                        parts = _merge_parts(ctx, permission)
+                        answerable = parts is not None
+                        project = None if parts is None else parts[0].name
                     rows.append((asked_at, {"permission_id": permission.permission_id, "fleet": fleet,
                         "kind": permission.scope.action, "asked_by": _short(permission.requester),
-                        "task_title": task.title, "asked_at": asked_at, "answerable": answerable}))
+                        "task_title": task.title, "asked_at": asked_at, "answerable": answerable,
+                        "project": project}))
         except Exception:
             continue  # a team that cannot be read lists nothing
     rows.sort(key=lambda item: item[0], reverse=True)

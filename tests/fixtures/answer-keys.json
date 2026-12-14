@@ -42,7 +42,7 @@
     "operation": "setup-requests",
     "input": [],
     "answer": ["more", "requests", "version"],
-    "row": ["answerable", "asked_at", "asked_by", "fleet", "kind", "permission_id", "task_title"],
+    "row": ["answerable", "asked_at", "asked_by", "fleet", "kind", "permission_id", "project", "task_title"],
     "rowsMax": 20,
     "state": { "path": ["team", "requests_waiting"], "max": 99 }
   },

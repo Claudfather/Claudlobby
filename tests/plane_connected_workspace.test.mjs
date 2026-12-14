@@ -7191,7 +7191,7 @@ test('first connect ride: dispose or Disconnect mid-ride leaves no timer and sen
 // The request banner and its list (workspace-parts.js): the only way into answering a team's request from the view.
 // Review and Not yet only ask the page (request-run, run 'answer'); the page draws the card and the computer records.
 const PERM=n=>'perm_'+n.toString(16).padStart(32,'0');
-const reqRow=(n,changes={})=>({permission_id:PERM(n),fleet:'team-one',kind:'merge',asked_by:'lead',task_title:'Ship checkout',asked_at:'2026-12-13T10:00:00Z',answerable:true,...changes});
+const reqRow=(n,changes={})=>({permission_id:PERM(n),fleet:'team-one',kind:'merge',asked_by:'lead',task_title:'Ship checkout',asked_at:'2026-12-13T10:00:00Z',answerable:true,project:'shop',...changes});
 const waitingAnswer=(count,changes={})=>partsAnswer({provider:{state:'linked',link:'available'},teams:1,team:{state:'none',requests_waiting:count},...changes});
 const requestsPage=async(t,count,rows=[reqRow(1)],{more=false,mode='workspace'}={})=>{
   const holder={rows,more};
@@ -7232,11 +7232,21 @@ test('opening the banner reads setup-requests and lists merge, deploy, spend and
   assert.equal(requestCalls(l).length,1);
   assert.equal(bannerOf(l).attributes['aria-expanded'],'true');
   const words=descendants(askList(l)).filter(n=>n.className==='part-request-words').map(n=>n.textContent);
-  assert.deepEqual(words,['lead asks to add work to your project','builder asks to deploy','ops asks to spend money','janitor asks to delete data']);
+  assert.deepEqual(words,['lead asks to add work to shop','builder asks to deploy','ops asks to spend money','janitor asks to delete data']);
   assert.deepEqual(askButtons(l).map(n=>n.textContent),['Review','Not yet','Review','Not yet','Review','Not yet','Review','Not yet']);
   assert.ok(askButtons(l).every(n=>/\bpill\b/.test(n.className)&&n.tagName==='BUTTON'),'real buttons, not text links');
   await openBanner(l);
   assert.equal(visible(askList(l)),false,'pressing again closes the list');
+});
+test('a merge row without a project says your project, and a row needs exactly the new key set',async t=>{
+  const {l}=await requestsPage(t,1,[reqRow(1,{project:null})]);
+  await openBanner(l);
+  assert.equal(descendants(askList(l)).find(n=>n.className==='part-request-words').textContent,'lead asks to add work to your project');
+  for(const bad of [(({project,...rest})=>rest)(reqRow(1)),{...reqRow(1),project:5}]){
+    const w=await claudePage(t,waitingAnswer(1),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'requests',()=>reply(200,{version:1,requests:[bad],more:false}))});await flush();
+    await openBanner(w.l);
+    assert.deepEqual(askButtons(w.l),[],'rejected');
+  }
 });
 test('a row that is not answerable offers only Not yet',async t=>{
   const {l}=await requestsPage(t,2,[reqRow(1,{answerable:false}),reqRow(2)]);
@@ -7297,7 +7307,7 @@ test('a bot\'s words in a row are text: hidden and direction characters are remo
   const {l}=await requestsPage(t,1,[reqRow(1,{asked_by:'le‮ad​<b>x</b>',task_title:'<img src=x>'+'z'.repeat(300)})]);
   await openBanner(l);
   const words=descendants(askList(l)).find(n=>n.className==='part-request-words').textContent;
-  assert.equal(words,'lead<b>x</b> asks to add work to your project');
+  assert.equal(words,'lead<b>x</b> asks to add work to shop');
   const task=descendants(askList(l)).find(n=>n.className==='part-request-task').textContent;
   assert.ok(task.length<=120&&task.startsWith('<img src=x>'));
   assert.equal(descendants(askList(l)).some(n=>n.tagName==='IMG'||n.tagName==='B'),false);

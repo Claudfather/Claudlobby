@@ -111,11 +111,11 @@ export const REQUEST_TEXT = Object.freeze({
   review:'Review', notYet:'Not yet', more:'More requests are waiting. Answer these and the rest will appear here.',
   loading:'Looking for your requests…', failed:'Your requests couldn’t be loaded. Close this list and open it again.',
   none:'No requests are waiting for you.',
-  merge:name => `${name} asks to add work to your project`,
+  merge:(name, project) => `${name} asks to add work to ${project || 'your project'}`,
   other:{deploy:'deploy', spend:'spend money', delete:'delete data'}});
 const REQUEST_KINDS = Object.freeze(['merge','deploy','spend','delete']);
 const PERMISSION_ID = /^perm_[0-9a-f]{32}$/;
-const ROW_KEYS = ['answerable','asked_at','asked_by','fleet','kind','permission_id','task_title'];
+const ROW_KEYS = ['answerable','asked_at','asked_by','fleet','kind','permission_id','project','task_title'];
 // A bot's words are shown as text only, with hidden and direction-changing characters taken out and a bound on length.
 const plain = (value, max) => { const text = withoutUncarried(value).replace(/\s+/g, ' ').trim();
   return text.length > max ? text.slice(0, max - 1) + '…' : text; };
@@ -126,13 +126,13 @@ export function requestList(value) {
   const rows = [];
   for (const r of value.requests) {
     if (!keys(r, ROW_KEYS) || !PERMISSION_ID.test(r.permission_id) || !REQUEST_KINDS.includes(r.kind) || typeof r.answerable !== 'boolean'
-      || typeof r.asked_by !== 'string' || typeof r.task_title !== 'string' || typeof r.fleet !== 'string') return null;
+      || (r.project !== null && typeof r.project !== 'string') || typeof r.asked_by !== 'string' || typeof r.task_title !== 'string' || typeof r.fleet !== 'string') return null;
     rows.push(Object.freeze({permission_id:r.permission_id, kind:r.kind, answerable:r.answerable,
-      asked_by:plain(r.asked_by, 40) || 'A bot', task_title:plain(r.task_title, 120)}));
+      asked_by:plain(r.asked_by, 40) || 'A bot', project:r.project === null ? null : plain(r.project, 60) || null, task_title:plain(r.task_title, 120)}));
   }
   return Object.freeze({rows:Object.freeze(rows), more:value.more});
 }
-export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row.asked_by)
+export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row.asked_by, row.project)
   : `${row.asked_by} asks to ${REQUEST_TEXT.other[row.kind]}`;
 
 // One computer's parts. client: its connected read client; name(): its saved name; names: partNames() or null;
