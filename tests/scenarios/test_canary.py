@@ -57,6 +57,7 @@ def fleet(test_cli, request):
         scratch = ScratchPlaneEnv(root.parent, test_cli)
         recording = scratch(root, socket=Path(fixture["socket"]), cli=Path(fixture["cli"]))
         env = constructed_env(**recording, HOME=fixture["home"], TMPDIR=fixture["tmpdir"],
+                              GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                               XDG_CONFIG_HOME=Path(fixture["home"]) / ".config")
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"

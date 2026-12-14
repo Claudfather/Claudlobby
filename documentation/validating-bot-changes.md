@@ -41,8 +41,9 @@ selector. Keep the launching Python environment available until teardown.
 The result names the private CLI, data root, HOME, TMPDIR, fleet and ID.
 Start **every** private CLI command, including reload and pulse, from an
 empty environment. Supply only a trusted PATH, a UTF-8 locale, the returned
-HOME and TMPDIR, and on Linux the user manager's XDG_RUNTIME_DIR. Inherited
-escalation settings can route alerts outside the fixture.
+HOME and TMPDIR, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`
+and on Linux the user manager's XDG_RUNTIME_DIR. Host Git settings can hide
+untracked files. Inherited escalation settings can route alerts outside the fixture.
 Run `--json --root ROOT --fleet canary fleet reconcile`. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
