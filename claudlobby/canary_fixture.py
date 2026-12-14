@@ -10,13 +10,13 @@ import sqlite3
 import subprocess
 import venv
 
+from .canary_agent import RELOAD_CASES
 from .installation import Installation, install_launcher, write_installation
 from .resources import get_resources
 
 BOTS = ("manager", "worker")
 FLEET = "canary"
 LEGACY = "legacy"
-RELOAD_CASES = ("held", "stalled")
 
 
 def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
@@ -74,14 +74,12 @@ def commit_fixture(installation):
 
 
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
-    def environment():
-        env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
-               "CANARY_WORKER_ACTIVITY": worker_activity or ""}
-        if worker_activity == "turn" or worker_activity in RELOAD_CASES:
-            env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
-        if worker_activity in RELOAD_CASES:
-            env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
-        return env
+    env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
+           "CANARY_WORKER_ACTIVITY": worker_activity or ""}
+    if worker_activity == "turn" or worker_activity in RELOAD_CASES:
+        env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
+    if worker_activity in RELOAD_CASES:
+        env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
 
     return {"fleet": {
         "name": fleet_name, "manager": "manager", "service_prefix": prefix,
@@ -94,7 +92,7 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
         "defaults": {"channels": [], "mcp": [], "model": "sonnet",
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
-                        "env": environment(),
+                        "env": dict(env),
                         **role}
                  for name, expertise, role in (
                      ("manager", "orchestration", {"manages": ["worker"]}),

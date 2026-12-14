@@ -22,10 +22,12 @@ import tty
 
 FAULT_EXIT_SECONDS = 15
 HOOK_SHELL = ("/bin/bash", "-c")
+RELOAD_CASES = ("held", "stalled")
+_APPEND = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 def open_fault(path):
-    return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    return os.open(path, _APPEND)
 
 
 @contextmanager
@@ -83,7 +85,7 @@ def _receipt_log(directory):
     # The public log reader can observe the offline provider's side of a
     # submission. Never retain prompts, arguments or unsubmitted text.
     path = directory / "logs/canary-input.log"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_APPEND | os.O_NONBLOCK, 0o600)
+    fd = os.open(path, _APPEND | os.O_CREAT, 0o600)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
         os.close(fd)
@@ -127,10 +129,11 @@ def main():
     inputs = [0]
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
-    receipts = _receipt_log(directory) if activity in ("held", "stalled") else None
+    reload_case = activity in RELOAD_CASES
+    receipts = _receipt_log(directory) if reload_case else None
     if receipts:
         print("listening", file=receipts)
-    if receipts or (directory.name == "worker" and activity == "tool"):
+    if reload_case or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the reload cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
