@@ -1,3 +1,3 @@
 ### Added — cold boot subreaper checks (#3070, #2158)
 
-The cold fleet canary checks for separate Linux bot subreapers and tmux servers in the startup reports, the explicit macOS exemption, and no fallback event on either platform.
+At cold boot the canary checks each bot’s startup log for its own subreaper and tmux server on Linux or the explicit exemption on macOS. Neither platform should report a `bot_subreaper_unavailable` event.
