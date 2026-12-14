@@ -135,6 +135,30 @@ The workstation needs the CLI and SSH access. No remote roster is copied.
 A missing or incompatible destination fails the command. There is no fallback
 to another machine. Omit `--host` or use `--host local` to inspect this machine.
 
+### Speed up repeated reads over SSH
+
+If you often run several commands in a row, OpenSSH can reuse the connection
+for one alias. The first call still connects normally. Each call starts the
+remote CLI and reads current state. The connection closes after 30 idle seconds.
+
+For the example above, add these lines to the existing `Host team-mini`
+entry in `~/.ssh/config`, before any matching defaults. Keep `~/.ssh` private
+to your account. Use a distinct socket prefix for each alias.
+
+```sshconfig
+Host team-mini
+    ControlMaster auto
+    ControlPath ~/.ssh/team-mini-%C
+    ControlPersist 30s
+```
+
+Run `claudlobby --host mini bot list`, then `ssh -O check team-mini` to
+verify reuse is available. The [OpenSSH settings](https://man.openbsd.org/ssh_config.5#ControlMaster)
+apply to every command using that alias, including sends. If you need fresh
+authentication for each command, leave sharing off. Before changing the
+destination or account, let the connection expire or close it with
+`ssh -O exit team-mini` once other commands finish.
+
 ## Send a message and recover it
 
 ```bash
