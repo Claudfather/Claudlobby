@@ -38,6 +38,8 @@ def register_subparsers(sub) -> None:
                                help="Include an inert leftover directory for the roster check")
             route.add_argument("--worker-activity", choices=("turn", "tool", "held", "stalled"),
                                help="Model an active turn, recent Read, held draft or stalled turn")
+            route.add_argument("--manager-dialog", action="store_true",
+                               help="Show an unrecognized manager pane after a live reload")
             route.add_argument("--with-legacy-pulse", action="store_true",
                                help="Standalone socket check. Pulse only --fleet legacy in this fixture")
         if action in {"down", "servers", "crash", "clear", "tick"}:

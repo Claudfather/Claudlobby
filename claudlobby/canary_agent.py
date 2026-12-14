@@ -146,10 +146,11 @@ def main():
     controls = {}
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
-    receipts = _receipt_log(directory) if activity else None
+    dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
+    receipts = _receipt_log(directory) if activity or dialog else None
     if receipts:
         print("listening", file=receipts)
-    if activity in AGED_READ_CASES or (directory.name == "worker" and activity == "tool"):
+    if dialog or activity in AGED_READ_CASES or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
@@ -227,6 +228,10 @@ def main():
             if receipts:
                 print(_receipt(prompt), file=receipts)
             _hooks(directory, sid, "UserPromptSubmit", prompt=prompt)
+            if dialog and prompt == "/reload-skills":
+                # Replace the prompt with neither a running turn nor an input box.
+                print("\x1b[2J\x1b[Herror: pathspec did not match any file", flush=True)
+                print("dialog shown", file=receipts)
 
 
 if __name__ == "__main__":
