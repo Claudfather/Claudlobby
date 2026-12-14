@@ -277,7 +277,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
                                    identities=identities, supervision=placement)
     if existing and (existing.get("mission_edit") or {}).get("kind") == "projects":
         from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"], package=adapter.package)
+        check_candidate(current, candidate, rendered, existing["mission_edit"], package=adapter.package,
+                        candidate_source=existing.get("candidate_source"))
     elif existing and existing.get("mission_edit"):
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, existing["mission_edit"])

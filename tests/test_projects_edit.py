@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -194,21 +195,31 @@ def _conf(*names):
 
 
 class _Rendered:
-    def __init__(self, contents, previous, effects, inputs=None):
+    def __init__(self, contents, previous, effects, inputs):
         self.blobs = {_sha(data): data for data in contents.values() if data is not None}
         self.changes = [ConfigChange(target, {"resolved": target, "node": previous[target]},
                                      {**previous[target], "sha256": _sha(data)} if data is not None else previous[target])
                         for target, data in contents.items()]
-        self.effects, self.inputs = effects, inputs or {}
+        self.effects, self.inputs = effects, inputs
 
     def content(self, change):
         return self.blobs[change.after["sha256"]]
 
 
+def _stamped(name, digest, at):
+    return json.dumps({"composed_at": at, "fleet": name, "files": {"fleet.yaml": {"sha256": digest}}}).encode()
+
+
+def _input(path, data):
+    return {"follow_links": True, "state": {"resolved": str(path), "node": {"kind": "file", "mode": 0o644,
+                                                                              "sha256": _sha(data)}}}
+
+
 def _candidate_case(tmp_path, monkeypatch):
-    """A one-team snapshot, its publication, and the render of adding `second-project`."""
+    """Two teams' snapshot, its publication, the unspliced render, and the render of adding `second-project`."""
     root = tmp_path / "data"
     manifest = str(root / "local/sample/fleet.yaml")
+    theirs = str(root / "local/other/fleet.yaml")
     text = _TEAM.format(first=_origin("first-project"), notes=_origin("notes"))
     change = _add("second-project")
     proposed = edit.splice_projects(text.encode(), change)
@@ -217,32 +228,47 @@ def _candidate_case(tmp_path, monkeypatch):
     for path in bots.values():
         files[str(path / "bot.conf")] = _conf("first-project", "notes")
     stamp = str(root / "local/sample/runtime/composed.json")
+    other_stamp = str(root / "local/other/runtime/composed.json")
     other = str(bots["engineer"] / ".mcp.json")
-    files.update({stamp: b"{}\n", other: b"{}\n"})
+    files.update({stamp: _stamped("sample", _sha(text.encode()), "published"),
+                  other_stamp: _stamped("other", "o" * 64, "published"), other: b"{}\n"})
     previous = {target: {"kind": "file", "mode": 0o644, "sha256": _sha(data)} for target, data in files.items()}
-    current = {"fingerprint": "f" * 64, "units": [], "fleets": {"sample": {"fleet": text, "manifest": manifest,
-                                                                         "projects": None}},
+    other_team = {"fleet": "fleet: {}\n", "manifest": theirs, "projects": None}
+    current = {"fingerprint": "f" * 64, "units": [], "fleets": {
+                   "sample": {"fleet": text, "manifest": manifest, "projects": None}, "other": other_team},
                "owned_outputs": [{"target": target, "state": state} for target, state in previous.items()]}
-    candidate = {"units": [], "fleets": {"sample": {"fleet": proposed.decode(), "manifest": manifest, "projects": None}}}
+    candidate = {"units": [], "fleets": {"sample": {"fleet": proposed.decode(), "manifest": manifest, "projects": None},
+                                         "other": other_team}}
     edit_record = {"kind": "projects", "fleet": "sample", "snapshot": "f" * 64, "source": _sha(text.encode()),
                    "proposed": _sha(proposed), "change": change, "authority": LABEL, "review": "r" * 64}
-    effects = {"authored_edit": manifest, "fleet_manifests": {"sample": manifest},
+    effects = {"authored_edit": manifest, "fleet_manifests": {"sample": manifest, "other": theirs},
                "bot_paths": {f"sample/{bot}": [str(path)] for bot, path in bots.items()}}
     rendered = {target: None for target in files}
     for path in bots.values():
         rendered[str(path / "bot.conf")] = _conf("first-project", "notes", "second-project")
     rendered[str(bots["lead"] / "CLAUDE.md")] = b"lead CLAUDE.md with second-project\n"
-    rendered[stamp] = b'{"fleet": "new"}\n'
-    prior = SimpleNamespace(inputs={}, effects=effects,
-                            changes={target: SimpleNamespace(after=state) for target, state in previous.items()})
-    monkeypatch.setattr(edit, "_render", lambda package, snapshot: prior)
+    # Every stamp is composed again, at its own time; this team's names its new declaration.
+    rendered[stamp] = _stamped("sample", _sha(proposed), "candidate")
+    rendered[other_stamp] = _stamped("other", "o" * 64, "candidate")
+    unspliced = {stamp: _stamped("sample", _sha(text.encode()), "unspliced"),
+                 other_stamp: _stamped("other", "o" * 64, "unspliced")}
+    package_file = tmp_path / "source/library/role.md"
+    inputs = {str(root / "local/sample/library/role.md"): _input(root / "local/sample/library/role.md", b"role"),
+              str(package_file): _input(package_file, b"package")}
+    prior = SimpleNamespace(inputs=inputs, effects=effects, contents={_sha(data): data for data in unspliced.values()},
+                            changes={target: SimpleNamespace(after={**state, "sha256": _sha(unspliced[target])}
+                                                             if target in unspliced else state)
+                                     for target, state in previous.items()})
+    monkeypatch.setattr(edit, "_render", lambda package, snapshot, path, content: prior)
 
-    def check(contents=rendered, extra=None, **overrides):
-        stand_in = _Rendered(contents, {**previous, **(extra or {})}, effects)
-        edit.check_candidate({**current, **overrides}, candidate, stand_in, edit_record, package=None)
+    def check(contents=rendered, extra=None, inputs=inputs, package=None, candidate_source=None, **overrides):
+        stand_in = _Rendered(contents, {**previous, **(extra or {})}, effects, inputs)
+        edit.check_candidate({**current, **overrides}, candidate, stand_in, edit_record, package=package,
+                             candidate_source=candidate_source)
 
     return SimpleNamespace(check=check, rendered=rendered, prior=prior, previous=previous, bots=bots, other=other,
-                           current=current, candidate=candidate, record=edit_record)
+                           stamp=stamp, other_stamp=other_stamp, inputs=inputs, package_file=package_file,
+                           current=current, candidate=candidate, record=edit_record, effects=effects)
 
 
 def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkeypatch):
@@ -261,10 +287,47 @@ def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkey
     new = str(case.bots["lead"] / ".gitconfig")
     with pytest.raises(MissionConflict, match="ownership"):
         case.check({**case.rendered, new: b"[user]\n"}, extra={new: {"kind": "absent"}})
+    # Another team's stamp, or this team's beyond its declaration's digest.
+    with pytest.raises(MissionConflict, match="stamp"):
+        case.check({**case.rendered, case.other_stamp: _stamped("other", "e" * 64, "candidate")})
+    with pytest.raises(MissionConflict, match="stamp"):
+        case.check({**case.rendered, case.stamp: _stamped("sample", "e" * 64, "candidate")})
+    # An output unchanged since publication that the unspliced declaration no longer renders.
+    case.prior.changes[case.other] = SimpleNamespace(after={**case.previous[case.other], "sha256": "0" * 64})
+    with pytest.raises(MissionConflict, match="other generated"):
+        case.check()
+    case.prior.changes[case.other] = SimpleNamespace(after=case.previous[case.other])
     # A team file the unspliced declaration no longer renders as published: only the splice may explain a change.
     case.prior.changes[str(case.bots["engineer"] / "CLAUDE.md")] = SimpleNamespace(after={"sha256": "0" * 64})
     with pytest.raises(MissionConflict, match="published files differ"):
         case.check()
+
+
+def test_the_candidate_read_every_input_the_unspliced_render_read(tmp_path, monkeypatch):
+    from claudlobby.git_update import MissionConflict
+
+    case = _candidate_case(tmp_path, monkeypatch)
+    overlay, package_file = list(case.inputs)
+    # An input this stage read that the candidate did not, or read in another state.
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={overlay: case.inputs[overlay]})
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={**case.inputs, overlay: _input(Path(overlay), b"edited role")})
+    # The one expected difference: the package's own files, read from the candidate's checkout of the same revision.
+    package = SimpleNamespace(installation=SimpleNamespace(source=tmp_path / "source"))
+    checkout = tmp_path / "candidate"
+    moved = str(checkout / "library/role.md")
+    case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"package")},
+               package=package, candidate_source=str(checkout))
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"another package")},
+                   package=package, candidate_source=str(checkout))
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={overlay: case.inputs[overlay]}, package=package, candidate_source=str(checkout))
+    # An input the candidate read that this stage did not.
+    extra = str(tmp_path / "data/local/sample/library/extra.md")
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={**case.inputs, extra: _input(Path(extra), b"extra")})
 
 
 def test_the_candidate_check_refuses_a_changed_snapshot_or_mode(tmp_path, monkeypatch):
@@ -276,14 +339,15 @@ def test_the_candidate_check_refuses_a_changed_snapshot_or_mode(tmp_path, monkey
     with pytest.raises(MissionConflict, match="other team configuration"):
         case.check(units=[{"fleet": "sample"}])
     lead_md = str(case.bots["lead"] / "CLAUDE.md")
-    stand_in = _Rendered(case.rendered, case.previous, case.prior.effects)
+    stand_in = _Rendered(case.rendered, case.previous, case.effects, case.inputs)
     stand_in.changes = [ConfigChange(change.target, change.before, {**change.after, "mode": 0o600})
                         if change.target == lead_md else change for change in stand_in.changes]
     with pytest.raises(MissionConflict, match="metadata"):
         edit.check_candidate(case.current, case.candidate, stand_in, case.record, package=None)
     # Another change than the reviewed one.
     with pytest.raises(MissionConflict, match="other team configuration"):
-        edit.check_candidate(case.current, case.candidate, _Rendered(case.rendered, case.previous, case.prior.effects),
+        edit.check_candidate(case.current, case.candidate, _Rendered(case.rendered, case.previous, case.effects,
+                                                                     case.inputs),
                              {**case.record, "change": _add("third-project")}, package=None)
 
 
@@ -323,6 +387,8 @@ def _host(tmp_path, monkeypatch, scratch_plane_env):
     for key, value in scratch_plane_env(host.root).items():
         monkeypatch.setenv(key, str(value))
     host.start()
+    # The stages' own package is the started computer's, at the revision it now runs.
+    host.native.package = package
     return host, paths, package
 
 
@@ -351,6 +417,21 @@ def test_preview_refusals_on_a_started_computer(tmp_path, monkeypatch, scratch_p
         return edit.preview_projects(package, kwargs.pop("fleet", "sample"), op, name, authority=LABEL, **kwargs)
 
     _refused("no_team", preview, "remove", "notes", fleet="missing")
+    # A declaration whose recorded path is redirected is not a team here.
+    from claudlobby import mission_edit
+    alias = host.root / "local/alias"
+    alias.symlink_to(paths.fleet_dir)
+    current = mission_edit.read_current_config
+
+    def redirected(*args, **kwargs):
+        snapshot = current(*args, **kwargs)
+        moved = {**snapshot["fleets"]["sample"], "manifest": str(alias / "fleet.yaml")}
+        return {**snapshot, "fleets": {**snapshot["fleets"], "sample": moved}}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mission_edit, "read_current_config", redirected)
+        _refused("no_team", preview, "remove", "first-project")
+    alias.unlink()
     _refused("github_project", preview, "remove", "site")
     _refused("project_has_bar", preview, "remove", "notes")
     _refused("not_added", preview, "remove", "second-project")
@@ -502,3 +583,28 @@ def test_a_stage_time_conflict_retires_the_render_and_is_refused(tmp_path, monke
     assert edit.projects_status(package, "sample", preview["request_id"])["phase"] == "refused"
     assert paths.fleet_yaml.read_bytes() == original and _team_files(paths) == files
     assert host.dispatches == dispatches
+
+
+def test_an_approval_label_meets_the_operator_gate_never_the_owner_process(tmp_path, monkeypatch, scratch_plane_env):
+    from claudlobby import git_update as updater
+    from claudlobby.git_update import UpdateError, read_update
+
+    host, paths, package = _host(tmp_path, monkeypatch, scratch_plane_env)
+    first, dispatches = read_update(host.installation), list(host.dispatches)
+    gates = []
+    stage = host.stage
+
+    def refusing(store, name, **kwargs):
+        if name == "authorize":
+            gates.append(kwargs.get("mission_owner", False))
+            raise UpdateError("application stage authorize refused: no operator context")
+        return stage(store, name, **kwargs)
+
+    monkeypatch.setattr(updater, "_application_stage", refusing)
+    preview = edit.preview_projects(package, "sample", "remove", "first-project", authority=LABEL)
+    with pytest.raises(UpdateError, match="no operator context"):
+        edit.apply_projects(package, "sample", preview["change"], preview["request_id"], preview["review"],
+                            authorize=lambda: LABEL)
+    # The card's label goes to the operator gate, and a refusal there reserves nothing.
+    assert gates == [False]
+    assert read_update(host.installation) == first and host.dispatches == dispatches

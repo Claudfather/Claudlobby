@@ -197,8 +197,9 @@ def _proven(path, updated, projects_yaml, listed, change):
     return team
 
 
-def _render(package, snapshot):
-    """Every committed team rendered in memory, as the updater renders it. No output is written."""
+def _render(package, snapshot, path, content):
+    """Every committed team rendered in memory, as the updater renders a reviewed edit, but with the
+    declaration at ``path`` kept as ``content``. No output is written."""
     from .config_plan import ConfigPlanBuilder
     from .config_staging import _render_configuration
 
@@ -206,7 +207,8 @@ def _render(package, snapshot):
     fleet_paths = [Paths(root, package=package, fleet_dir=None if Path(item["manifest"]).parent == root
                          else Path(item["manifest"]).parent) for item in snapshot["fleets"].values()]
     return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
-                                 log=lambda _message: None, validation_warning=None, declaration_edit=None)
+                                 log=lambda _message: None, validation_warning=None,
+                                 declaration_edit=(path, content, content))
 
 
 def _team_files(effects, fleet):
@@ -230,7 +232,8 @@ def _review(package, fleet, op, name, origin, request_id, authority):
 
     try:
         _, path = _selected(package, fleet)
-    except MissionError as exc:
+    except (MissionError, UpdateError) as exc:
+        # Not launched here, or its declaration's path is redirected.
         raise ProjectsRefused("no_team") from exc
     root = package.installation.data_root
     if not path.is_relative_to(root / "local"):
@@ -243,7 +246,7 @@ def _review(package, fleet, op, name, origin, request_id, authority):
             raise MissionError("The selected team declaration changed.")
         # The team's published files must still be what its current declaration renders, so the
         # splice alone explains what the update changes in them.
-        builder = _render(package, snapshot)
+        builder = _render(package, snapshot, path, content)
         published = {row["target"]: row["state"] for row in snapshot["owned_outputs"]}
         current = _as_published(builder, published, _team_files(builder.effects, fleet))
         text = content.decode()
@@ -357,17 +360,60 @@ def _projects_line(data):
     return words[0] if len(words) == 1 else None
 
 
-def check_candidate(current, candidate, rendered, edit, *, package):
-    """A reviewed projects change publishes the splice and nothing else; anything more is a conflict."""
+def check_candidate(current, candidate, rendered, edit, *, package, candidate_source=None):
+    """A reviewed projects change publishes the splice and nothing else; anything more is a conflict.
+
+    ``candidate_source`` is the checkout the candidate was rendered from (the record's), when it is
+    not this stage's own.
+    """
     try:
-        _check(current, candidate, rendered, edit, package)
+        _check(current, candidate, rendered, edit, package, candidate_source)
     except MissionConflict:
         raise
     except (MissionError, ValueError, KeyError, TypeError, OSError, yaml.YAMLError, RecursionError) as exc:
         raise MissionConflict("the reviewed projects change cannot be proven; recompose refused") from exc
 
 
-def _check(current, candidate, rendered, edit, package):
+def _same_inputs(prior, rendered, source, candidate):
+    """Whether the candidate read exactly the inputs this stage's render read, in the same state.
+
+    The one expected difference: this stage reads the package's own files (its library, templates
+    and scripts) from its checkout ``source``, and the candidate from its ``candidate`` checkout of
+    the same revision. Those are compared by their place in the checkout and their content. No
+    other input may be missing or extra.
+    """
+    moved = source is not None and candidate is not None and candidate != source
+    matched = set()
+    for key, state in prior.inputs.items():
+        path = Path(key)
+        if moved and path.is_relative_to(source):
+            theirs_key = str(candidate / path.relative_to(source))
+            theirs = rendered.inputs.get(theirs_key)
+            if (theirs is None or theirs["follow_links"] != state["follow_links"]
+                    or theirs["state"]["node"] != state["state"]["node"]):
+                return False
+        elif rendered.inputs.get(key) != state:
+            return False
+        else:
+            theirs_key = key
+        matched.add(theirs_key)
+    return matched == set(rendered.inputs)
+
+
+def _stamp(data, swap=None):
+    """A composed.json stamp without its compose time. ``swap`` is ``(proposed, source)``: the stamp
+    must name the approved declaration, which is put back to the original for the comparison."""
+    stamp = json.loads(data)
+    stamp.pop("composed_at")
+    if swap is not None:
+        declared = stamp["files"]["fleet.yaml"]
+        if declared["sha256"] != swap[0]:
+            return None
+        declared["sha256"] = swap[1]
+    return stamp
+
+
+def _check(current, candidate, rendered, edit, package, candidate_source):
     from .config_install import change_effect
     from .config_plan import ConfigChange
 
@@ -391,8 +437,9 @@ def _check(current, candidate, rendered, edit, package):
         raise MissionConflict("configuration output ownership changed; recompose refused")
     # Render the unspliced declaration here, in this stage: each team file must be exactly its
     # publication, so the splice is the only thing that can explain a difference in the candidate.
-    prior = _render(package, current)
-    if any(prior.inputs[key] != rendered.inputs[key] for key in prior.inputs.keys() & rendered.inputs.keys()):
+    prior = _render(package, current, Path(manifest), original["fleet"].encode())
+    source = package.installation.source if package is not None and package.installation is not None else None
+    if not _same_inputs(prior, rendered, source, Path(candidate_source) if candidate_source else None):
         raise MissionConflict("configuration inputs changed during recompose")
     team = _team_files(rendered.effects, fleet)
     if team != _team_files(prior.effects, fleet) or not _as_published(prior, previous, team):
@@ -401,8 +448,9 @@ def _check(current, candidate, rendered, edit, package):
     sources = {Path(paths[0]) / "bot.conf": " ".join(f"{project.name}={project.clone_url}"
                                                      for project in spliced.bots[name.removeprefix(fleet + "/")].projects)
                for name, paths in rendered.effects["bot_paths"].items() if name.startswith(fleet + "/")}
-    stamps = {str(Path(path).parent / "runtime" / "composed.json")
-              for path in rendered.effects["fleet_manifests"].values()}
+    # Every stamp carries its compose time, and this team's its declaration's digest too.
+    stamps = {str(Path(path).parent / "runtime" / "composed.json"): name
+              for name, path in rendered.effects["fleet_manifests"].items()}
     for change in changes:
         if change.after["kind"] == "directory" and change.target not in previous:
             raise MissionConflict("new runtime directories require a separate update")
@@ -413,8 +461,15 @@ def _check(current, candidate, rendered, edit, package):
         if change.target in team:
             if change.after != {**old, "sha256": change.after["sha256"]}:
                 raise MissionConflict("team file metadata changed; recompose refused")
-            source = sources.get(Path(change.target))
-            if source is not None and _projects_line(rendered.content(change)) != source:
+            listed = sources.get(Path(change.target))
+            if listed is not None and _projects_line(rendered.content(change)) != listed:
                 raise MissionConflict("rendered projects differ from the reviewed change")
-        elif change.target not in stamps and change.after != old:
+            continue
+        theirs = prior.changes.get(change.target)
+        if change.target in stamps:
+            swap = (edit["proposed"], edit["source"]) if stamps[change.target] == fleet else None
+            if theirs is None or _stamp(rendered.content(change), swap) != _stamp(prior.contents[theirs.after["sha256"]]):
+                raise MissionConflict("a team's stamp differs from its declaration; recompose refused")
+        elif change.after != old or change.after["kind"] != "directory" and (theirs is None or theirs.after != change.after):
+            # Unchanged since publication, and exactly what the unspliced declaration renders.
             raise MissionConflict("other generated settings changed; recompose refused")

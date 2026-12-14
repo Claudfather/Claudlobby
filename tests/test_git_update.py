@@ -3727,6 +3727,9 @@ _MISSION_EDIT = {"fleet": "example", "authority": "operator", "mission": "Exampl
     {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "merge": "ask"}},
     {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"local": "relative.git"}}},
     {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"github": "not a repository"}}},
+    # A GitHub project is shown, never changed: no preview produces either.
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"github": "example-org/site"}}},
+    {**_PROJECTS_EDIT, "change": {"op": "remove", "name": "site", "origin": {"github": "example-org/site"}}},
     {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"],
                                   "origin": {"local": "/home/example/a.git", "github": "example-org/a"}}},
     {**_MISSION_EDIT, "kind": "projects"},
@@ -3744,8 +3747,7 @@ def test_a_forged_reviewed_edit_is_never_recorded(update, edit):
 
 
 @pytest.mark.parametrize("edit", [_MISSION_EDIT, _PROJECTS_EDIT,
-                                  {**_PROJECTS_EDIT, "change": {"op": "remove", "name": "site",
-                                                                "origin": {"github": "example-org/site"}}}])
+                                  {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "op": "remove"}}])
 def test_both_reviewed_edit_shapes_keep_their_receipts(update, edit):
     from uuid import uuid4
     from claudlobby import git_update as updater
@@ -3771,7 +3773,9 @@ def test_both_reviewed_edit_shapes_keep_their_receipts(update, edit):
         assert public["kind"] == "projects" and public["change"] == edit["change"]
         assert "mission_digest" not in archived and "target" not in public
     else:
-        assert "kind" not in archived and "change" not in archived and archived["mission_digest"]
+        # The archived mission receipt keeps its original keys, in their original order.
+        assert list(archived) == ["request_id", "fleet", "review", "phase", "mission_digest", "config_committed",
+                                  "dispatch", "failed_stage", "health_errors"]
     # The mission status command shows mission operations only.
     result = subprocess.run(
         [str(installation.cli), "--fleet", "example", "config", "mission", "status", "--request-id", request_id,
@@ -3793,3 +3797,10 @@ def test_a_reviewed_edit_never_reserves_over_a_pending_update(update):
             updater._prepare_update_locked(store, target=revision, reserve_mission=lambda: pytest.fail(
                 "a pending update reached a reviewed edit's reservation"))
         assert store.load() == pending
+
+
+def test_the_written_out_project_patterns_are_configs():
+    from claudlobby import config, git_update
+
+    assert git_update._PROJECT_NAME.pattern == config.PROJECT_NAME_RE.pattern
+    assert git_update._PROJECT_PATH.pattern == config._PROJECT_PATH_RE.pattern

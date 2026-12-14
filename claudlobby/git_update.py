@@ -65,23 +65,22 @@ class MissionConflict(UpdateError):
 # (no `kind`, the original shape) or a team's git projects (`kind: projects`).
 _MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
 _PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
-# config.PROJECT_NAME_RE, GITHUB_REPO_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
+# config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
 _PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
-_GITHUB_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}")
 _PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
 
 
 def valid_projects_change(change):
-    """`{"op": "add" | "remove", "name", "origin": {"local": PATH} | {"github": "OWNER/NAME"}}`, exactly."""
+    """`{"op": "add" | "remove", "name", "origin": {"local": PATH}}`, exactly.
+
+    Only a project on this computer is ever added or removed: a GitHub project is shown, never changed.
+    """
     if type(change) is not dict or set(change) != {"op", "name", "origin"} or change["op"] not in {"add", "remove"}:
         return False
     origin = change["origin"]
-    if not isinstance(change["name"], str) or not _PROJECT_NAME.fullmatch(change["name"]) or type(origin) is not dict:
-        return False
-    if set(origin) == {"local"}:
-        return isinstance(origin["local"], str) and _PROJECT_PATH.fullmatch(origin["local"]) is not None
-    return (set(origin) == {"github"} and isinstance(origin["github"], str)
-            and _GITHUB_REPO.fullmatch(origin["github"]) is not None)
+    return (isinstance(change["name"], str) and _PROJECT_NAME.fullmatch(change["name"]) is not None
+            and type(origin) is dict and set(origin) == {"local"} and isinstance(origin["local"], str)
+            and _PROJECT_PATH.fullmatch(origin["local"]) is not None)
 
 
 def _valid_edit(edit):
@@ -599,13 +598,15 @@ def read_update(installation):
 def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
     edit = record["mission_edit"]
-    if edit.get("kind") == "projects":
-        detail = {"kind": "projects", "change": edit["change"]}
-    else:
-        detail = {**mission_target_fields(mission_target(edit)), "mission_digest": _digest(edit["mission"].encode())}
-    return {"request_id": record["request_id"], "fleet": edit["fleet"], **detail,
-            "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
-            "config_committed": record.get("config_committed", False),
+    projects = edit.get("kind") == "projects"
+    outcome = {"request_id": record["request_id"], "fleet": edit["fleet"],
+               **({"kind": "projects", "change": edit["change"]} if projects
+                  else mission_target_fields(mission_target(edit))),
+               "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
+    if not projects:
+        # A mission receipt keeps its original key order, so its archive is unchanged.
+        outcome["mission_digest"] = _digest(edit["mission"].encode())
+    return {**outcome, "config_committed": record.get("config_committed", False),
             "dispatch": (record.get("job_dispatch") or {}).get("state"),
             "failed_stage": (record.get("stage_error") or {}).get("stage"),
             "health_errors": len(record.get("health_errors", {}))}
