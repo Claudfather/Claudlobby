@@ -910,7 +910,7 @@ against mistakes, not a wall between bots: every bot runs as the same account
 ([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).
 Each project is also a derived registry project at tier `review`
 ([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).
-Fleets without `projects` compose as before.
+A declared `projects.yaml` does not drop them: each stays in the registry at tier `review`, unless projects.yaml declares the same key, whose entry wins. Fleets without `projects` compose as before.
 
 ### `bots.<name>.mounts`
 

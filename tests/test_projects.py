@@ -222,3 +222,54 @@ def test_a_git_project_kept_on_this_computer_needs_no_repository_to_validate(tmp
     paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=git_package(tmp_path / "data"))
     assert fleet.projects_derived and fleet.projects["first-project"].repos == []
     assert not [error for error in validate(fleet, paths).errors if "repos is empty" in error]
+
+
+def _declared(tmp_path, projects_yaml, projects=None, **defaults):
+    body = {"fleet": {"name": "web-app", "manager": "lead", "service_prefix": "com.example.web-app",
+                      "defaults": {**({"projects": projects} if projects is not None else {}), **defaults},
+                      "bots": {"lead": {"expertise": ["project-team"]}}}}
+    content = yaml.safe_dump(projects_yaml).encode() if projects_yaml is not None else None
+    return load_fleet_snapshot(tmp_path / "fleet.yaml", yaml.safe_dump(body).encode(), content)[0]
+
+
+_SHOP = {"projects": {"shop": {"title": "Shop", "repos": ["example-org/shop"], "validation": {"tier": "preview"}}}}
+
+
+def test_a_declared_projects_yaml_keeps_the_git_projects_fleet_yaml_names(tmp_path):
+    fleet = _declared(tmp_path, _SHOP, [{"name": "first-project", "origin": {"local": _local()}}],
+                      scope={"org": "example-org", "repos": ["other"]}, mounts={"project": str(tmp_path / "dir")})
+    assert not fleet.projects_derived
+    # scope.repos and mounts.project stay replaced by the declared file.
+    assert set(fleet.projects) == {"shop", "first-project"}
+    assert fleet.projects["shop"].validation.tier == "preview" and fleet.projects["shop"].git is None
+    kept = fleet.projects["first-project"]
+    assert kept.git == GitProject("first-project", local=_local()) and kept.validation.tier == "review"
+
+
+def test_a_declared_entry_wins_a_key_it_shares_with_a_git_project(tmp_path):
+    fleet = _declared(tmp_path, {"projects": {"site": {"title": "Site", "repos": ["example-org/site"],
+                                                       "validation": {"tier": "preview"}}}},
+                      [{"name": "site", "origin": {"github": "example-org/site"}}])
+    assert set(fleet.projects) == {"site"}
+    assert fleet.projects["site"].title == "Site" and fleet.projects["site"].git is None
+    assert fleet.projects["site"].validation.tier == "preview"
+
+
+def test_without_projects_yaml_the_derived_registry_is_unchanged(tmp_path):
+    fleet = _declared(tmp_path, None, [{"name": "first-project", "origin": {"local": _local()}}])
+    assert fleet.projects_derived and set(fleet.projects) == {"first-project"}
+    assert fleet.projects["first-project"].git == GitProject("first-project", local=_local())
+
+
+def test_the_validator_labels_a_kept_git_project_derived_and_a_declared_one_not(tmp_path):
+    from claudlobby.validator import validate
+
+    fleet = _declared(tmp_path, {"projects": {"shop": {"title": "Shop", "repos": ["bad repo"]}}},
+                      [{"name": "first-project", "origin": {"local": _local()}}])
+    paths = Paths(root=tmp_path / "data", fleet_dir=tmp_path / "data", package=git_package(tmp_path / "data"))
+    errors = validate(fleet, paths).errors
+    assert any(e.startswith("project 'shop'") and "whitespace" in e for e in errors)
+    assert not [e for e in errors if "repos is empty" in e]
+    fleet.projects["first-project"].title = "a|b"
+    errors = validate(fleet, paths).errors
+    assert any(e.startswith("derived project 'first-project'") for e in errors)

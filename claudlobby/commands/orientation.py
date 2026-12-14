@@ -287,7 +287,7 @@ def _project(context, project):
             "directory": project.directory, **git, "mission_file": project.mission_file,
             "mission_base": str(context.paths.fleet_config_dir),
             "validation": {"tier": project.validation.tier, "source": source,
-                           "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived
+                           "source_path": str(context.paths.fleet_yaml if context.fleet.projects_derived or project.git is not None
                                               else context.paths.projects_yaml),
                            "checks_observed": "unknown", "executed_by_this_command": False}}
 

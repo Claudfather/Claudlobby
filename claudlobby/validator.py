@@ -1876,9 +1876,10 @@ def _validate_projects(
     # slug and whitespace rules are properties of what composes, not of who
     # wrote it — but every message says which it is, or it sends the operator
     # looking for a projects.yaml entry they never wrote.
-    kind = "derived project" if fleet.projects_derived else "project"
+    # A git project from fleet.yaml `projects` is derived even beside a declared file.
     for key, project in fleet.projects.items():
-        label = f"{kind} '{key}'"
+        derived = fleet.projects_derived or project.git is not None
+        label = f"{'derived project' if derived else 'project'} '{key}'"
 
         if not _PROJECT_KEY_RE.match(key):
             report.errors.append(

@@ -42,7 +42,11 @@ breaks a shipped door:
 - **A declared file REPLACES the derivation wholesale — never a merge.** A
   fleet that declared one project and inherited three derived ones would have
   a closure ladder nobody can read from the manifest. List every project you
-  want, not only the ones you are changing.
+  want, not only the ones you are changing. The one exception is a git project
+  that `fleet.yaml` `projects` declares: it stays in the registry beside a
+  declared file (projects.yaml cannot write one, and the bots clone it
+  regardless), at tier `review`. A declared entry with the same key wins and
+  keeps its tier.
 - **Repo names are qualified to `org/repo`.** `scope.repos` is conventionally
   bare names beside a separate `scope.org`, while `repos:` here is
   `org/repo` — the same join key in two shapes. The derivation bridges them
