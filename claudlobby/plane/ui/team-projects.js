@@ -122,7 +122,7 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     const list = make('ul','part-projects-list'); list.setAttribute('role','list');
     const notes = make('div','part-projects-notes');
     const actions = make('div','setup-actions part-projects-actions');
-    const create = button(PROJECT_TEXT.create,'setup-primary',() => pressNew());
+    const create = button(PROJECT_TEXT.create,'setup-primary',pressNew);
     const add = button(PROJECT_TEXT.add,'ghost',() => { open = open === 'add' ? null : 'add'; onChange(); });
     create.setAttribute('aria-controls','part-projects-new'); add.setAttribute('aria-controls','part-projects-here');
     actions.append(create, add);
@@ -168,10 +168,10 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
       const signature = [p.github, p.why, missing.join()].join('|');
       let entry = mount.rows.get(p.name);
       if (entry?.signature !== signature) {
-        const item = mount.make('li','part-project'), words = mount.make('span','part-project-name', p.github ? PROJECT_TEXT.github(p.name) : PROJECT_TEXT.local(p.name));
+        const item = mount.make('li','part-project'), label = mount.make('span','part-project-name', p.github ? PROJECT_TEXT.github(p.name) : PROJECT_TEXT.local(p.name));
         const remove = mount.button(PROJECT_TEXT.remove,'ghost',() => send('remove_project', p.name));
         remove.setAttribute('aria-label', `${PROJECT_TEXT.remove} ${p.name}`);
-        item.append(words, remove);
+        item.append(label, remove);
         if (missing.length) item.append(mount.make('p','part-projects-note',PROJECT_TEXT.noCopy(missing)));
         if (p.why === 'project_has_bar') item.append(mount.make('p','part-projects-note',PROJECT_TEXT.hasBar(p.name)));
         entry = {signature, item, remove}; mount.rows.set(p.name, entry);
