@@ -266,6 +266,21 @@ def test_explicit_stop_survives_watchdog_tick(fleet):
     worker = roster(fleet)["worker"]
     assert not worker["enrolled"] and worker["state"] == "stopped" and worker["session"] == "absent"
 
+    # Reload considers live sessions, even when both bots are declared.
+    # A second eligible sweep must not repeat the manager's activation.
+    before = fleet.exercise("servers")["servers"]
+    assert before["manager"] and before["worker"] is None
+    assert not fleet("event", "list", "--type", "keepalive_reload")["items"]
+    reload = fleet("fleet", "reload")
+    assert not reload["plugins_refreshed"] and reload["bots_marked"] == ["manager"]
+    for ticks in (2, 3):
+        fleet.exercise("tick")
+        assert_watchdog_samples(fleet, ticks, 0)
+        assert fleet("bot", "status", "manager")["bot"]["pane_state"] == "IDLE"
+        activation, = fleet("event", "list", "--type", "keepalive_reload")["items"]
+        assert activation["bot"] == "manager" and activation["source"] == "keepalive"
+        assert fleet.exercise("servers")["servers"] == before
+
 
 def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
     """Today's control is one real supervisor kick per due watchdog sweep."""
