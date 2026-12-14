@@ -1,4 +1,4 @@
 ### Docs — Faster repeated SSH reads (#3424)
 
-The operator guide shows how to reuse an OpenSSH connection for a short
-burst of remote inventory reads and verify when it closes.
+The operator guide shows how to let an agent reuse an OpenSSH connection
+between commands and close it automatically after three idle minutes.

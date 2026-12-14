@@ -137,9 +137,11 @@ to another machine. Omit `--host` or use `--host local` to inspect this machine.
 
 ### Speed up repeated reads over SSH
 
-If you often run several commands in a row, OpenSSH can reuse the connection
-for one alias. The first call still connects normally. Each call starts the
-remote CLI and reads current state. The connection closes after 30 idle seconds.
+For an agent chaining tasks, let OpenSSH reuse a connection for up to three
+minutes between commands on the same alias. The first call connects normally.
+Each call starts the remote CLI and reads current state. The idle timer starts
+over when the last active command finishes, so the chain can run longer than
+three minutes.
 
 For the example above, add these lines to the existing `Host team-mini`
 entry in `~/.ssh/config`, before any matching defaults. Keep `~/.ssh` private
@@ -149,7 +151,7 @@ to your account. Use a distinct socket prefix for each alias.
 Host team-mini
     ControlMaster auto
     ControlPath ~/.ssh/team-mini-%C
-    ControlPersist 30s
+    ControlPersist 3m
 ```
 
 Run `claudlobby --host mini bot list`, then `ssh -O check team-mini` to
