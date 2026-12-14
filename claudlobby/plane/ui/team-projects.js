@@ -76,7 +76,8 @@ export function projectsRead(value) {
   }
   const local = [];
   for (const r of value.local) {
-    if (!keys(r, ['name','path','teams']) || !name(r.name) || typeof r.path !== 'string' || !Array.isArray(r.teams) || !r.teams.every(fleet)) return null;
+    if (!keys(r, ['name','path','teams']) || !name(r.name) || typeof r.path !== 'string' || !Array.isArray(r.teams) || r.teams.length > 64
+      || !r.teams.every(fleet) || local.some(l => l.name === r.name)) return null;
     local.push(Object.freeze({name:r.name, teams:Object.freeze([...r.teams])}));
   }
   return Object.freeze({teams:Object.freeze(teams), local:Object.freeze(local)});
@@ -94,12 +95,15 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
   // data: the last usable read for this connection. notHere: the page answered a press refused (other), so it cannot
   // run one: the buttons go until a new connection. open: the New project field or the Add picker. pressed: the press
   // the page has not answered (one at a time). invalid: a New project press with a name outside the rule.
-  let data = null, notHere = false, open = null, pressed = null, stopShown = false, stopTimer = null, invalid = false, mount = null, disposed = false;
+  // usable: the last render offered presses (a live connection, an editable team, nothing under way); a press checks it
+  // again, so one that lands after the connection dropped asks nothing.
+  let data = null, notHere = false, open = null, pressed = null, stopShown = false, stopTimer = null, invalid = false, mount = null, disposed = false,
+    usable = false;
   const team = () => data?.teams.length === 1 ? data.teams[0] : null;
   function endPress() { clearTimeout(stopTimer); stopTimer = null; stopShown = false; pressed = null; }
   function send(intent, projectName) {
     const t = team();
-    if (!t || pressed || request({intent, fleet:t.fleet, name:projectName}) !== true) return;
+    if (!t || pressed || !usable || request({intent, fleet:t.fleet, name:projectName}) !== true) return;
     pressed = {intent, name:projectName};
     stopTimer = setTimeout(() => { stopTimer = null; if (!disposed && pressed) { stopShown = true; onChange(); } }, stopAfter);
     onChange();
@@ -152,13 +156,14 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     if (!mount) return;
     const t = team();
     mount.root.hidden = !shown || !t;
-    if (mount.root.hidden) return;
+    if (mount.root.hidden) { usable = false; return; }
     const moving = changing || t.change === 'changing';
     setText(mount.line, moving ? PROJECT_TEXT.changing : t.editable === 'not_a_project_team' ? PROJECT_TEXT.folder
       : t.editable ? PROJECT_TEXT.edited : '');
     mount.line.hidden = !mount.line.textContent;
     // Controls only where a change can be asked for: an editable team, no change under way, a page that runs it.
-    const offered = !moving && t.editable === null && !notHere, usable = offered && live && !pressed;
+    const offered = !moving && t.editable === null && !notHere;
+    usable = offered && live && !pressed;
     if (!offered) { open = null; invalid = false; }
     const removable = offered && t.projects.length > 1;
     const seen = new Set(), rows = [];

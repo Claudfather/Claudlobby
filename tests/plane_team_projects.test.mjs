@@ -117,6 +117,8 @@ test('the read: exactly the fixture\'s keys at every level, its states, and its 
     answer({teams:[team({projects:[project('a', {why:'locked'})]})]}), answer({teams:[team({projects:[project('a'), project('a')]})]}),
     answer({teams:[team({projects:Array.from({length:read.projectsMax + 1}, (_, i) => project('p' + i))})]}),
     answer({local:[{name:'a', path:'~/a.git', teams:[], extra:1}]}), answer({local:[{name:'Bad', path:'~/a.git', teams:[]}]}),
+    answer({local:[{name:'a', path:'~/a.git', teams:[]}, {name:'a', path:'~/b.git', teams:[]}]}),
+    answer({local:[{name:'a', path:'~/a.git', teams:Array.from({length:65}, (_, i) => 't' + i)}]}),
     answer({local:Array.from({length:read.localMax + 1}, (_, i) => ({name:'p' + i, path:'~/p.git', teams:[]}))}), null, [], 'x'];
   for (const value of bad) assert.equal(projectsRead(value), null, JSON.stringify(value)?.slice(0, 160));
 });
@@ -294,4 +296,20 @@ test('every string reaches the page as text: the module never writes markup', as
   const source = await readFile(new URL('../claudlobby/plane/ui/team-projects.js', import.meta.url), 'utf8');
   assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(source), false);
   assert.equal(/^import /m.test(source), false, 'it imports nothing, so the publisher pins it as a leaf');
+});
+
+test('a press re-checks that the view can carry it: one that lands after the connection dropped asks nothing', () => {
+  const v = view();
+  v.m.set(projectsRead(answer())); v.draw();
+  const remove = buttons(v.root).find(b => b.textContent === 'Remove');
+  v.draw({live:false});
+  remove.handlers.click(); // as if the press was already on its way when the connection dropped
+  assert.deepEqual(v.asks, []);
+  v.draw(); press(v.root, 'Add a project'); v.draw(); v.draw({live:false});
+  const pick = buttons(v.root).find(b => b.textContent === 'scratch');
+  pick.handlers.click();
+  assert.deepEqual(v.asks, []);
+  v.draw();
+  press(v.root, 'scratch');
+  assert.deepEqual(v.asks, [{intent:'add_project', fleet:'web-app', name:'scratch'}]);
 });

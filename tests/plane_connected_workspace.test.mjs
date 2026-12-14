@@ -7513,3 +7513,34 @@ test('projects lay out at 340px: wrapping buttons with 44px targets, no pixel wi
   assert.ok(rules.some(([sel,,body])=>/part-projects-field/.test(sel)&&/font-size:16px/.test(body)),'no zoom on a phone field');
   assert.equal(rules.some(([,,body])=>/#[0-9a-f]{3,6}\b|rgb\(/i.test(body)),false,'colour names only: the website owns the colours');
 });
+test('projects: an approved change shows its line until the computer confirms it, never flickering off for one read',async t=>{
+  const {l,holder}=await projectsPage(t);
+  assert.equal(holder.answer.team.projects_change,undefined,'the parts read never moves here: only the list can confirm');
+  projectButtons(l)[1].click();await flush();
+  const hold=deferred();
+  l.h.overrides.set(setupURL+'projects',()=>hold.promise);
+  deliver(l,runEnded({run:'project',outcome:'approved'}));await flush();
+  assert.ok(projectLines(l).includes(CHANGING),'a parts read that has not moved yet keeps the line while the list is read');
+  hold.resolve(reply(200,projectsAnswer({change:{state:'done',request_id:PROJECT_RID,line:null}})));await flush();
+  assert.equal(projectLines(l).includes(CHANGING),false,'the list read after the answer says where it stands');
+});
+test('projects: following a change has a budget; past it the view stops reading on a timer until a focus refresh',async t=>{
+  const {PROJECT_READS}=await import(partsURL);
+  const {l,holder,lists}=await projectsPage(t);
+  projectButtons(l)[1].click();await flush();
+  holder.answer=changeAnswer('changing');
+  lists.list=projectsAnswer({change:{state:'changing',request_id:PROJECT_RID,line:null}});
+  deliver(l,runEnded({run:'project',outcome:'approved'}));await flush();
+  const reads=stateCalls(l.h).length;
+  for(let i=0;i<PROJECT_READS;i++){l.h.timer(FOLLOW_MS);await flush();}
+  assert.equal(stateCalls(l.h).length,reads+PROJECT_READS);
+  assert.equal(followTimers(l).length,0,'no more timed reads');
+  assert.ok(projectLines(l).includes(CHANGING),'nothing new is said: the line stays');
+  await focusPage(l);
+  assert.equal(followTimers(l).length,1,'a focus refresh follows it again');
+  // A hidden view's timer reads nothing and spends nothing.
+  l.h.ui.document.visibilityState='hidden';
+  const before=stateCalls(l.h).length;
+  l.h.timer(FOLLOW_MS);await flush();
+  assert.equal(stateCalls(l.h).length,before);
+});

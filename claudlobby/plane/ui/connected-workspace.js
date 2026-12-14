@@ -2,7 +2,7 @@
 import { createConnectedReadClient, isConnectedReadRoute } from "./connected-read-client.js";
 import { createWorkspaceEnrollment, jwt } from "./workspace-enrollment.js";
 import { createGuidedSetup } from "./guided-setup.js";
-import { createWorkspaceParts, partNames, PROJECT_RUN_REASONS, TEAM_RUN_REASONS } from "./workspace-parts.js";
+import { createWorkspaceParts, partNames, FLEET_NAME, PROJECT_INTENTS, PROJECT_NAME, PROJECT_RUN_REASONS, TEAM_RUN_REASONS } from "./workspace-parts.js";
 import { createWorkspaceReadTransport, MAX_SAVED_COMPUTERS, MAX_WORKSPACE_CONTEXT_BYTES } from "./two-source-read.js";
 
 export { MAX_WORKSPACE_CONTEXT_BYTES };
@@ -47,10 +47,8 @@ const RUN_REASONS = ['revision_differs','installation_changed','not_started','al
   'busy','credential_present','environment_format','install_failed','use_full_guide','other'];
 const RUNS = ['link','update','team','answer','project'];
 // A project run's press (team-projects.js): exactly {intent, fleet, name}, in core's own forms.
-const PROJECT_INTENTS = ['add_project','new_project','remove_project'];
 const projectAsk = value => keys(value, ['intent','fleet','name']) && PROJECT_INTENTS.includes(value.intent)
-  && typeof value.fleet === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value.fleet)
-  && typeof value.name === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(value.name);
+  && typeof value.fleet === 'string' && FLEET_NAME.test(value.fleet) && typeof value.name === 'string' && PROJECT_NAME.test(value.name);
 function runEndedMessage(data) {
   if (!keys(data, ['type','version','run','outcome','reason']) || data.type !== 'claudfather.workspace.run-ended' || data.version !== 1
     || !RUNS.includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)

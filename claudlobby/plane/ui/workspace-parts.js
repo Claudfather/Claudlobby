@@ -6,8 +6,8 @@
 import { createClaudeSignin, SIGNIN_PROGRESS, linkEnding, LINK_ENDING_BUTTONS, LINK_CLOSING } from "./claude-signin.js";
 import { createTeamChart, TEAM_TEXT } from "./team-chart.js";
 import { createTeamStart, seenRunning, stateKind, TEAM_STATUS, TEAM_RUN_REASONS, TEAM_START_TEXT, withoutUncarried } from "./team-start.js";
-import { createTeamProjects, projectsChange, projectsRead, PROJECT_RUN_REASONS } from "./team-projects.js";
-export { TEAM_RUN_REASONS, PROJECT_RUN_REASONS };
+import { createTeamProjects, projectsChange, projectsRead, FLEET_NAME, PROJECT_INTENTS, PROJECT_NAME, PROJECT_RUN_REASONS } from "./team-projects.js";
+export { TEAM_RUN_REASONS, FLEET_NAME, PROJECT_INTENTS, PROJECT_NAME, PROJECT_RUN_REASONS };
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
 const has = (value, fields) => value && typeof value === 'object' && !Array.isArray(value) && fields.every(key => Object.hasOwn(value, key));
@@ -39,6 +39,10 @@ const MOVING = Object.freeze(['planning','launching']);
 // as often, this many times per start: the poll looks for a new team's bots once a minute.
 export const SETTLE_READS = 8;
 const SETTLING = Object.freeze(['sampling','down']);
+// A change to the team's projects is read again as often, at most this many times (about 10 minutes) from a press, a
+// focus refresh or a new connection: a computer that never says the change ended, or whose reads keep failing, is not
+// read on a timer forever. Past that the view keeps what it shows and reads again on the next focus.
+export const PROJECT_READS = 40;
 // The start shown once the page answered this view's team run approved, until a read answers: the computer may be
 // restarting its services for it, so that read can be lost.
 const LAUNCHING = Object.freeze({state:'launching', request_id:null, line:null, goal:null});
@@ -179,8 +183,11 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let stopNode = null;
   // The team's projects (team-projects.js): its list is the session-only setup-projects read, read once for each
   // connection, on a focus refresh, after a project run, and on each read while a change runs or once its state moved.
-  // approvedChange: the page answered this view's project run approved, until a read answers.
-  let projects = null, projectsToken = 0, projectsFor = null, projectsSeen = null, approvedChange = false;
+  // approvedChange: the page answered this view's project run approved, until the computer confirms it (a parts read
+  // whose projects_change moved from approvedFrom, or a list read sent after the answer). projectReads: the timed
+  // reads left for following a change (PROJECT_READS).
+  let projects = null, projectsToken = 0, projectsFor = null, projectsSeen = null, approvedChange = false, approvedFrom = null, approvedToken = 0,
+    projectReads = PROJECT_READS;
   let followTimer = null; // the next read of a team start under way
   let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
@@ -223,6 +230,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     else {
       if (state.epoch !== before.epoch) { // a new connection: the page is asked again
         noOffer = linkNotHere = false; team?.connectionChanged(); projects?.connectionChanged(); projectsFor = projectsSeen = null; approvedChange = false; ++projectsToken;
+        projectReads = PROJECT_READS;
       }
       if (current && (current.epoch !== state.epoch || !acceptsParts(state.state))) { current = null; dropSignin(); }
     }
@@ -246,7 +254,11 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       try { value = answer(await client.setupState()); } catch { value = null; }
       if (disposed || !ready() || client.snapshot().epoch !== epoch) return false;
       // An unusable or lost refresh keeps an answer already shown for this connection.
-      if (value) { current = {...value, epoch, host:client.snapshot().read_profile?.host_uid ?? null}; approvedChange = false; }
+      if (value) {
+        current = {...value, epoch, host:client.snapshot().read_profile?.host_uid ?? null};
+        if (approvedChange && JSON.stringify(value.projectsChange) !== approvedFrom) approvedChange = false;
+      }
+      if (value && force) projectReads = PROJECT_READS;
       else if (current?.epoch !== epoch) { current = null; dropSignin(); }
       if (value) { syncSignin(); if (value.link !== null) noOffer = false; }
       // No team and no Launch under way: read the starter team once for this connection (again on a focus refresh).
@@ -275,13 +287,17 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   function follow() {
     clearTimeout(followTimer); followTimer = null;
     if (disposed || !current) return;
-    const start = current.start, kind = stateKind(start), moving = MOVING.includes(kind) || projectsChanging();
+    const start = current.start, kind = stateKind(start), starting = MOVING.includes(kind);
+    const change = !starting && projectsChanging() && projectReads > 0, moving = starting || change;
     if (!moving && kind === 'running' && SETTLING.includes(start.live)) {
       if (settle.id !== start.request_id) settle = {id:start.request_id, left:SETTLE_READS};
       if (settle.left === 0) return;
       settle.left -= 1;
     } else if (!moving) return;
-    followTimer = setTimeout(() => { followTimer = null; if (!disposed && visible()) void read(); }, FOLLOW_MS);
+    followTimer = setTimeout(() => {
+      followTimer = null;
+      if (!disposed && visible()) { if (change) projectReads -= 1; void read(); }
+    }, FOLLOW_MS);
   }
   const signinKey = () => current?.signin ? `${current.signin.generation}/${current.signin.phase}/${current.signin.attempt_id}` : null;
   function dropSignin() {
@@ -386,6 +402,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (disposed || token !== projectsToken || client.snapshot().epoch !== epoch || !value) return;
     const was = projectsChanging();
     projects?.set(value);
+    if (token > approvedToken) approvedChange = false; // read after the answer: the list says where the change stands
     // The list may say a change runs that the parts read has not seen yet, or that it ended: follow it, or stop.
     if (projectsChanging() !== was) follow();
     onChange();
@@ -453,7 +470,10 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       // so until a read answers, then follows it. Refused (other): nothing ran, and the page cannot run one, so the
       // buttons go until a new connection and nothing is read again.
       projects?.runEnded(message);
-      if (message.outcome === 'approved') approvedChange = true;
+      if (message.outcome === 'approved') {
+        approvedChange = true; approvedFrom = JSON.stringify(current?.projectsChange ?? null); approvedToken = projectsToken;
+        projectReads = PROJECT_READS;
+      }
       onChange();
       if (!(message.outcome === 'refused' && message.reason === 'other')) await read(true);
       return true;
