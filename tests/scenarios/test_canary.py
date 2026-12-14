@@ -61,8 +61,8 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False):
-            return result(fixture["cli"], env, "--root", root, "--fleet", fixture["fleet"], *args,
+        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
+            return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
                           delivery_failure=delivery_failure)
 
         def exercise(action, *options):
@@ -234,6 +234,41 @@ def sweep_after_loss(fleet):
     assert result["worker_socket_before"] in {"absent", "refused"}
 
 
+def recover_worker(fleet, before):
+    # Leaving the worker crashed can leave its Linux oneshot active/exited
+    # with no live group for stop to verify. Let the real watchdog recover
+    # the session before asking for normal teardown.
+    sweep_after_loss(fleet)
+    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
+    after = fleet.exercise("servers")["servers"]
+    assert after["manager"] == before["manager"]
+    assert after["worker"]["pane"] != before["worker"]["pane"]
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_pulse_resolves_socket_independently_of_service(fleet):
+    before = fleet.exercise("servers")["servers"]
+    for column, sessions in (("up", ["up"]), ("DOWN", ["missing", "up"])):
+        if column == "DOWN":
+            fleet.exercise("crash")
+            assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        pulse = fleet("fleet", "pulse", scope="legacy")
+        assert pulse["tick"] == "completed"
+        rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
+        assert ["manager", "up", "ok"] in rows  # no service to check
+        assert ["worker", column, "unit-missing"] in rows  # socket differs from service
+        events = fleet("event", "list", "--source", "pulse", scope="legacy")
+        assert events["next_cursor"] is None
+        assert not any(row["type"] in {"session_missing", "service_down"} for row in events["items"])
+        missing = [row for row in events["items"] if row["type"] == "unit_missing"]
+        assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
+        assert sorted(row["data"]["session"] for row in missing) == sessions
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    assert not fleet("event", "list", "--type", "unit_missing")["items"]
+    recover_worker(fleet, before)
+    assert_watchdog_samples(fleet, 1, 1)
+
+
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
 def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     # Uptime sees directories with bot.conf, reconcile sees declarations.
@@ -252,9 +287,7 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     assert events["next_cursor"] is None
     assert not any(row["bot"] == "retired" for row in events["items"])
     assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
-    sweep_after_loss(fleet)
-    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
-    assert fleet.exercise("servers")["servers"]["manager"] == before["manager"]
+    recover_worker(fleet, before)
     assert_watchdog_samples(fleet, 1, 1)
 
 
@@ -283,11 +316,7 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     missed = fleet(*send, delivery_failure=True)
     assert missed["delivery"] == "failed" and missed["recording"] == "committed"
     assert missed["request_persisted"] and not missed["replayed"]
-    sweep_after_loss(fleet)
-    assert wait_for_session(fleet, "ready", time.monotonic() + 120)["state"] == "healthy"
-    after = fleet.exercise("servers")["servers"]
-    assert after["manager"] == before["manager"]
-    assert after["worker"]["pane"] != before["worker"]["pane"]
+    recover_worker(fleet, before)
     replay = fleet(*send, delivery_failure=True)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
