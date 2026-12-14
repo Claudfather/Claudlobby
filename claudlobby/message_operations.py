@@ -20,7 +20,7 @@ from typing import Callable, Mapping
 from uuid import UUID
 
 from .message_context import HumanReplyRoute, MessageRoute
-from .message_payload import (MessageBody, encode_communication, encode_transmission,
+from .message_payload import (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER, MessageBody, encode_communication, encode_transmission,
                               native_message_envelope, native_unlinked_report_envelope)
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
@@ -414,7 +414,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
-                 provenance: dict | None = None) -> MessageSendResult:
+                 provenance: dict | None = None,
+                 emitter: str = MESSAGE_EMITTER) -> MessageSendResult:
     """Send once under caller-held runtime admission; inspect or explicitly retry later.
 
     ReceiptBusy/ReceiptError/MessageConflict and capture-policy failures are
@@ -521,20 +522,34 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                                route.caller.uid, route.peer.uid, semantic,
                                (StagePlan("recording"), StagePlan("delivery")),
                                message_id=message_id, route=frozen_route)
-        if _report is not None:
-            raw = encode_report_facts(_report, fleet=route.selected.fleet.name,
-                                      sender=route.caller.alias, recipient=route.manager.alias,
-                                      msg_id=message_id, event_ids=event_ids,
-                                      occurred_at=at.isoformat(), link=None)
+        def _facts(emitter_name):
+            if _report is not None:
+                made = encode_report_facts(_report, fleet=route.selected.fleet.name,
+                                           sender=route.caller.alias, recipient=route.manager.alias,
+                                           msg_id=message_id, event_ids=event_ids,
+                                           occurred_at=at.isoformat(), link=None)
+            else:
+                made = encode_communication(intent, body, request_id=request_id,
+                                            event_id=event_ids[0], occurred_at=at.isoformat(),
+                                            kind=None if parent_message_id else kind,
+                                            parent_message_id=parent_message_id, emitter=emitter_name)
+            made_raws = made if isinstance(made, tuple) else (made,)
+            return made, tuple(expected_fact(validate_item(item, modes)[0], host_uid=route.host_uid,
+                                             fleet_uid=route.selected_fleet_uid, parties=parties)
+                               for item in made_raws)
+
+        if existing is None:
+            raw, facts = _facts(emitter)
         else:
-            raw = encode_communication(intent, body, request_id=request_id,
-                                       event_id=event_ids[0], occurred_at=at.isoformat(),
-                                       kind=None if parent_message_id else kind,
-                                       parent_message_id=parent_message_id)
+            # A replay keeps the emitter its receipt recorded: an older release prepared the notice under
+            # the default, a rolled-back one under the notice marker. Any other emitter fails closed.
+            for candidate in (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER):
+                raw, facts = _facts(candidate)
+                if existing.intent.stages[0].facts == facts:
+                    break
+            else:
+                raise ReceiptConflict("capture policy or communication projection changed")
         raws = raw if isinstance(raw, tuple) else (raw,)
-        facts = tuple(expected_fact(validate_item(item, modes)[0], host_uid=route.host_uid,
-                                    fleet_uid=route.selected_fleet_uid, parties=parties)
-                      for item in raws)
         intent = RequestIntent(operation, 1, route.host_uid, route.selected_fleet_uid,
                                route.caller.uid, route.peer.uid, semantic,
                                (StagePlan("recording", facts), StagePlan("delivery")),

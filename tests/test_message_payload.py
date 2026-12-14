@@ -7,7 +7,7 @@ import json
 import pytest
 
 from claudlobby.message_payload import (
-    MessageBody, MessagePayloadError, encode_communication, encode_transmission,
+    MessageBody, MessagePayloadError, PERMISSION_NOTICE_EMITTER, encode_communication, encode_transmission,
     native_message_envelope,
 )
 from claudlobby.plane.emit_api import validate_item
@@ -164,3 +164,15 @@ def test_transmission_states_do_not_promote_uncertain_native_effects(tmp_path):
     assert _transmission(linked, TransportObservation("submitted", proof, 42, 0))["payload"] == submitted["payload"]
     with pytest.raises(MessagePayloadError, match="unsupported"):
         _transmission(replace(intent, operation="task.admit"), TransportObservation("submitted", proof, 42, 0))
+
+
+def test_emitter_defaults_to_the_message_emitter_and_accepts_only_known_markers(tmp_path):
+    intent = _intent(tmp_path)
+    body = MessageBody.from_input("hello")
+    assert _communication(intent, body)["emitter"] == "claudlobby.message.v1"
+    marked = _communication(intent, body, kind="notice", emitter=PERMISSION_NOTICE_EMITTER)
+    assert marked["emitter"] == "claudlobby.permission.notice.v1"
+    assert marked["payload"]["message_class"] == "notice"
+    validate_item(marked, {})
+    with pytest.raises(MessagePayloadError, match="emitter"):
+        _communication(intent, body, emitter="claudlobby.tasks.v1")

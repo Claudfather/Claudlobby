@@ -63,6 +63,7 @@ def decide_and_notify_permission(ctx, package, request_id, permission_id, *, dec
     from .message_context import resolve_message_route
     from .task_permissions import decide_permission, permission_runtime_fields
     from .application_messages import deliver_bound_message
+    from .message_payload import PERMISSION_NOTICE_EMITTER
 
     runtime = permission_runtime_fields(release_id=release_id, source_revision=source_revision,
                                         config_fingerprint=config_fingerprint)
@@ -87,7 +88,7 @@ def decide_and_notify_permission(ctx, package, request_id, permission_id, *, dec
                 admit_notification()
             child, body = _notification(request_id, permission, decision)
             deliver_bound_message(route, body=body, request_id=child, kind="notice",
-                                  caller_context=ctx, require_durable_request=True)
+                                  caller_context=ctx, require_durable_request=True, emitter=PERMISSION_NOTICE_EMITTER)
         except Exception:
             pass  # The recorded decision survives an unavailable bot or carrier.
     return result, inspect_permission_notification(ctx, request_id, result.permission, decision)
