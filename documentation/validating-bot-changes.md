@@ -63,6 +63,15 @@ the 180-second activity window after the Read. Expect one
 `pane_stuck` for the manager and none for the worker. Without either option
 both panes should trigger the alert.
 
+For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
+This adds a second roster called `legacy` inside the disposable installation.
+Only `canary` owns the sessions. The second roster observes those same private
+sockets with no manager service name and a different, absent worker service.
+Run `--fleet legacy fleet pulse` with the fixture CLI. Expect `manager up ok`
+and `worker up unit-missing`. After `canary crash ID`, expect the worker
+session to change to `DOWN` while the manager stays up. Use this fixture
+only for pulse checks. The extra roster has no units, channels or timers.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated

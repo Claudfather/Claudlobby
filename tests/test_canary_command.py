@@ -12,7 +12,7 @@ from tests.conftest import constructed_env
 
 @pytest.mark.parametrize("action", [
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
-    ("down", "a" * 20),
+    ("up", "--with-legacy-pulse"), ("down", "a" * 20),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):

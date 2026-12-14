@@ -84,7 +84,33 @@ def _manifest(base, prefix, *, worker_activity=None):
     }}
 
 
-def _render(paths, prefix, base, *, worker_activity=None):
+def _legacy_pulse(paths, prefix, base):
+    """A second pulse roster observes the same two private sessions (#611).
+
+    The compositor always binds each managed socket to its service name.
+    Supply the old layout as fixture input before publication. No unit,
+    timer or provider starts from this roster.
+    """
+    import yaml
+
+    legacy = replace(paths, fleet_dir=paths.root / "local/legacy")
+    legacy_prefix = prefix + "legacy"
+    config = _manifest(base, legacy_prefix)
+    config["fleet"]["name"] = "legacy"
+    legacy.fleet_yaml.parent.mkdir(parents=True)
+    legacy.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
+    for bot in BOTS:
+        directory = legacy.bot_runtime(bot)
+        (directory / "data").mkdir(parents=True)
+        service = f"{legacy_prefix}.{bot}" if bot == "worker" else ""
+        # No manager push destination. This roster only samples the real panes.
+        (directory / "bot.conf").write_text(
+            f"BOT_NAME={bot}\nBOT_ID={bot}\n"
+            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n")
+    return legacy
+
+
+def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=False):
     import yaml
 
     from . import composer
@@ -100,11 +126,15 @@ def _render(paths, prefix, base, *, worker_activity=None):
     config = _manifest(base, prefix, worker_activity=worker_activity)
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
-    builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={
-        "fleet_manifests": {FLEET: str(manifest)}, "units": []})
-    builder.effects["fleet_sources"] = {FLEET: {
+    rosters = {FLEET: paths}
+    if with_legacy_pulse:
+        rosters["legacy"] = _legacy_pulse(paths, prefix, base)
+    builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
+        "fleet_manifests": {name: str(p.fleet_yaml) for name, p in rosters.items()}, "units": []})
+    builder.effects["fleet_sources"] = {name: {
         kind: {"path": str(path), "sha256": builder.input_content(path)}
-        for kind, path in (("fleet", manifest), ("projects", paths.projects_yaml))}}
+        for kind, path in (("fleet", p.fleet_yaml), ("projects", p.projects_yaml))}
+        for name, p in rosters.items()}
 
     def family(directory, label, *, scope, phase, bot=None):
         files = {}
@@ -152,7 +182,8 @@ def _render(paths, prefix, base, *, worker_activity=None):
     return builder.freeze(paths.package.source_revision)
 
 
-def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None):
+def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
+            with_legacy_pulse=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -177,7 +208,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
         (base / "home" / bot).mkdir()
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
-    rendered = _render(paths, prefix, base, worker_activity=worker_activity)
+    rendered = _render(paths, prefix, base, worker_activity=worker_activity, with_legacy_pulse=with_legacy_pulse)
     if with_undeclared_dir:
         # Model residue outside the plan before publication. No unit, account
         # or server. Even an accidental probe names a private canary socket.

@@ -36,6 +36,8 @@ def register_subparsers(sub) -> None:
                                help="Include an inert leftover directory for the roster check")
             route.add_argument("--worker-activity", choices=("turn", "tool"),
                                help="Hold the offline worker in a turn or a Read tool call")
+            route.add_argument("--with-legacy-pulse", action="store_true",
+                               help="Include a legacy pulse fixture with separate service and socket names")
         if action in {"down", "servers", "crash", "clear", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "crash":

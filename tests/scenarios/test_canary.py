@@ -61,8 +61,8 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False):
-            return result(fixture["cli"], env, "--root", root, "--fleet", fixture["fleet"], *args,
+        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
+            return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
                           delivery_failure=delivery_failure)
 
         def exercise(action, *options):
@@ -232,6 +232,29 @@ def wait_for_session(fleet, state, deadline):
 def sweep_after_loss(fleet):
     result = fleet.exercise("tick")
     assert result["worker_socket_before"] in {"absent", "refused"}
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_pulse_resolves_socket_independently_of_service(fleet):
+    before = fleet.exercise("servers")["servers"]
+    for session, column in (("up", "up"), ("missing", "DOWN")):
+        if session == "missing":
+            fleet.exercise("crash")
+            assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        pulse = fleet("fleet", "pulse", scope="legacy")
+        assert pulse["tick"] == "completed"
+        rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
+        assert ["manager", "up", "ok"] in rows  # no service to check
+        assert ["worker", column, "unit-missing"] in rows  # socket differs from service
+        events = fleet("event", "list", "--type", "unit_missing", scope="legacy")["items"]
+        assert all(row["fleet"] == "legacy" and row["bot"] == "worker" and row["source"] == "pulse"
+                   for row in events)
+        assert sorted(row["data"]["session"] for row in events) == (
+            ["up"] if session == "up" else ["missing", "up"])
+        for event in ("session_missing", "service_down"):
+            assert not fleet("event", "list", "--type", event, scope="legacy")["items"]
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    assert not fleet("event", "list", "--type", "unit_missing")["items"]
 
 
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
