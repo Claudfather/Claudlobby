@@ -1546,6 +1546,36 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent):
                                              "request_id": record["request_id"] if record else None})
 
 
+def _intent_first(paths, installation, profile, state, *, consent, ssh):
+    """The intent-first run's own reads: what a page's status read and plain computer run checked first.
+
+    A team or answer intent may be the first guide on a started computer, with ``binding_sha256`` null
+    and no ``update_record``: the page read nothing before it. The prelude and the profile have checked
+    the account against the page's account id, the installed source exactly at the page's revision
+    (``revision_differs``), and the whole preparation receipt, whose binding the computer reads itself;
+    a revision past the receipt's is admitted only by the clean finished record on disk. Then here, in
+    this order, before any card and writing nothing: ``not_here`` (not Linux, or over SSH),
+    ``not_started``, ``use_full_guide`` while the update record is anything but a clean finish (an
+    update or a team launch under way, or one that stopped), and ``start_failed`` when the lasting
+    service does not answer as the plain run's ``computer_ready`` requires. A page may answer any of
+    these once with its full sequence."""
+    from ..git_update import UpdateError, healthy_done, read_update
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    from .owner_stdio import StdioRefused
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    try:
+        record = read_update(installation)
+    except (UpdateError, OSError, ValueError):
+        raise StdioRefused("use_full_guide") from None
+    if record is not None and not healthy_done(record):
+        raise StdioRefused("use_full_guide")
+    _computer_ready(paths, installation, profile, None, {}, consent)
+
+
 def _link_claude(paths, store, package, state, *, consent, profile, ssh):
     """The computer run with the link intent: one link approval for Claude sign-ins on a started computer.
 
@@ -1794,10 +1824,11 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     which goes to ``_link_claude`` instead, and no team card without the team
     intent (``args.start_team``, a dict), which goes to ``_team_run``, and no answer card without the
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``. A start
-    carries at most one. ``ssh`` is as for ``run``.
+    carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    start with no binding: only with the team or answer intent, after ``_intent_first``'s checks.
     """
     from . import host_owner as console
-    from .owner_setup_consent import admitted_update
+    from .owner_setup_consent import admitted_update, own_update
     from .owner_stdio import StdioRefused
     from ..config import load_host_jobs
     from ..plane import owner_start
@@ -1810,10 +1841,11 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         raise CommandFailure("invalid_argument", "SSH-controlled setup requires the managed Mac runtime profile")
     package = managed_setup(paths.root)
     installation = package.installation
+    first = getattr(args, "intent_first", False) is True
     # Admission at the installed revision: the profile checked it; the run checks it again.
     if profile.receipt_revision != package.source_revision:
         admitted_update(installation, profile.receipt_revision, package.source_revision,
-                        getattr(args, "update_record", None))
+                        own_update(installation) if first else getattr(args, "update_record", None))
     retained = OwnerSetup(store).retained_state() if os.path.lexists(store.path) else None
     if retained is not None and (retained.state != "absent" or retained.launch_id is not None):
         raise StdioRefused("use_full_guide")
@@ -1826,6 +1858,10 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     answer = answer if type(answer) is dict else None
     if sum(intent is not None for intent in (team, answer)) + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
+    if first:
+        if team is None and answer is None:
+            raise StdioRefused("invalid_request")
+        _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
     if getattr(args, "link_claude", False) is True:
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh)
     if team is not None:

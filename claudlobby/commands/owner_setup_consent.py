@@ -81,6 +81,17 @@ def admitted_update(installation, receipt_revision, revision, named):
     return record
 
 
+def own_update(installation):
+    """The intent-first run's name for the update record on disk, which no page read: its request id and
+    target, or None. ``admitted_update`` then reads that record as strictly as one a page named."""
+    from ..git_update import UpdateError, read_update
+    try:
+        record = read_update(installation)
+    except (UpdateError, OSError, ValueError):
+        return None
+    return None if not isinstance(record, dict) else [record.get("request_id"), record.get("target")]
+
+
 class FixedOwnerProfile:
     """One account-database profile; a preparation receipt never licenses repair."""
     def __init__(self, paths, request, *, updated_source=False, computer=False):
@@ -90,7 +101,10 @@ class FixedOwnerProfile:
         ``computer`` is the computer run. It carries no finish tuple. At the
         receipt's revision it is admitted as today's guide is; at a later
         installed revision only when its ``update_record`` names the finished
-        update that moved the computer there (``admitted_update``)."""
+        update that moved the computer there (``admitted_update``). An
+        intent-first computer run sends a null binding and no record: the
+        receipt is read the same way, and a later revision is admitted by the
+        record on disk (``own_update``)."""
         self._computer = computer  # prepare_provider checks the profile again the same way
         try:
             uid = os.getuid()
@@ -134,7 +148,10 @@ class FixedOwnerProfile:
                     or re.fullmatch(r"[0-9a-f]{64}", receipt["lock_sha256"]) is None):
                 raise StdioRefused("installation_changed")
             binding = {key: receipt[key] for key in fields}
-            if hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest() != request["binding_sha256"]:
+            self.binding_sha256 = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+            # Intent-first (the computer run only) sends no binding: the receipt read above is this computer's own.
+            if request["binding_sha256"] is None and not computer or (
+                    request["binding_sha256"] is not None and self.binding_sha256 != request["binding_sha256"]):
                 raise StdioRefused("installation_changed")
             interpreter = Path(receipt["interpreter"])
             if (not interpreter.is_absolute() or interpreter.resolve() != interpreter
@@ -165,7 +182,9 @@ class FixedOwnerProfile:
                 if installation.preflight(expected_revision=request["source_revision"]) != request["source_revision"]:
                     raise StdioRefused("installation_changed")
                 if computer and receipt["ref"] != request["source_revision"]:
-                    admitted_update(installation, receipt["ref"], request["source_revision"], request["update_record"])
+                    admitted_update(installation, receipt["ref"], request["source_revision"],
+                                    own_update(installation) if request["binding_sha256"] is None
+                                    else request["update_record"])
         except (OSError, ValueError, KeyError, TypeError):
             raise StdioRefused("installation_changed") from None
 
@@ -220,7 +239,7 @@ class FixedOwnerProfile:
         consent.approve("install_provider", {"version": observed.version, "platform": observed.platform,
             "sha256": observed.sha256, "binary": str(self.provider), "download_host": "downloads.claude.ai",
             "account_uid": self.uid, "source_revision": self.request["source_revision"],
-            "binding_sha256": self.request["binding_sha256"],
+            "binding_sha256": self.binding_sha256,
             "effects": ["download and install this immutable public Claude executable on this host only",
                         "no provider sign-in, model work, service start or messages"]})
         consent.check_cancel()

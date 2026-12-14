@@ -356,6 +356,27 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
+**Intent-first.** A team or answer run may be the first guide a page sends to
+a started computer, with no status read and no plain computer run before it.
+Its admission line and `start` frame carry `binding_sha256: null` and
+`update_record: null`, together with `start_team` or `answer`; a null binding
+with the link intent, with no intent, with a named record or in any other mode
+is `invalid_request`. `expected_uid` and `source_revision` stay required: the
+page takes the account id from its read-only check and the revision from its
+own pin. The computer then does what the skipped reads did, each before any
+card and writing nothing: the account must be that account id; the installed
+source must be exactly that revision (`revision_differs` from the prelude);
+the whole preparation receipt is read as for any guide, and its binding is
+this computer's own; a revision past the receipt's is admitted only by the
+update record on disk, read as strictly as a named one (`installation_changed`
+otherwise). Then, in this order: `not_here` (not Linux, or over SSH),
+`not_started`, `use_full_guide` when the update record is anything but a clean
+finish (an update or a team launch under way, or one that stopped), and
+`start_failed` when the lasting service does not answer as `computer_ready`
+requires. Only then does the run take its intent, with its own refusals and
+card. A page may answer any refusal before the card once with its full
+sequence. A start that carries a binding is checked as before.
+
 ## Updating a started computer
 
 The preparation script `host-install-v1.sh` has three more actions. Each reads

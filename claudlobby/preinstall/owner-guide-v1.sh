@@ -92,7 +92,10 @@ def request(fd, deadline, action="setup"):
                 or type(value["schema_version"]) is not int or value["schema_version"] != 1
                 or type(value["expected_uid"]) is not int or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str) or not re.fullmatch(SHA, value["source_revision"])
-                or not isinstance(value["binding_sha256"], str) or not re.fullmatch(DIGEST, value["binding_sha256"])
+                # Intent-first: a null binding only with the answer or team intent and no record; the computer reads its own.
+                or not (value["binding_sha256"] is None and action == "computer" and value["update_record"] is None
+                        and ("answer" in value or "start_team" in value))
+                and (not isinstance(value["binding_sha256"], str) or not re.fullmatch(DIGEST, value["binding_sha256"]))
                 or wire(value) != raw):
             raise ValueError()
         finish = value["finish_setup"]
@@ -635,12 +638,13 @@ def validate(value, deadline, action="setup"):
                 or state["revision"] != state["ref"] or state["complete"] is not True or state["environment_owned"] is not True
                 or not isinstance(state["lock_sha256"], str) or not re.fullmatch(DIGEST, state["lock_sha256"])
                 or not recorded_python(state, python)
-                or hashlib.sha256(json.dumps({key: state[key] for key in BINDING_FIELDS}, sort_keys=True).encode()).hexdigest() != value["binding_sha256"]
+                or value["binding_sha256"] is not None and hashlib.sha256(json.dumps({key: state[key] for key in BINDING_FIELDS}, sort_keys=True).encode()).hexdigest() != value["binding_sha256"]
                 or value["finish_setup"] is None and action not in {"api", "computer", "connector-status", "connector-revoke", "connector-enroll", "connector-login"} and state["ref"] != value["source_revision"]):
             # The API, computer and connector modes carry no finish tuple: each is admitted at the
             # exact current installed source (source_check below) while the original
             # preparation binding, ref and receipt above stay verified unchanged; a
             # computer run at a later revision is admitted by its record in Python.
+            # An intent-first computer run sends no binding: every receipt field is still read here.
             raise Refusal()
         identity = read_json(install / "installation.json", 4096)
         if identity != {"schema": 1, "data_root": str(data)} or type(identity.get("schema")) is not int:
