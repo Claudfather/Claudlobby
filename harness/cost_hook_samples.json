@@ -1,0 +1,160 @@
+[
+  {
+    "session_id": "canary-baseline",
+    "transcript_path": "$BOT_DIR/data/canary-baseline.jsonl",
+    "cwd": "$BOT_DIR",
+    "prompt_id": "canary-prompt",
+    "permission_mode": "default",
+    "effort": {
+      "level": "<redacted>"
+    },
+    "model": "<redacted>",
+    "context_window": {
+      "context_window_size": 0
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status --short",
+      "description": "Check worktree status"
+    },
+    "tool_use_id": "canary-bash"
+  },
+  {
+    "session_id": "canary-baseline",
+    "transcript_path": "$BOT_DIR/data/canary-baseline.jsonl",
+    "cwd": "$BOT_DIR",
+    "prompt_id": "canary-prompt",
+    "permission_mode": "default",
+    "effort": {
+      "level": "<redacted>"
+    },
+    "model": "<redacted>",
+    "context_window": {
+      "context_window_size": 0
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "$BOT_DIR/CLAUDE.md"
+    },
+    "tool_use_id": "canary-read"
+  },
+  {
+    "session_id": "canary-baseline",
+    "transcript_path": "$BOT_DIR/data/canary-baseline.jsonl",
+    "cwd": "$BOT_DIR",
+    "prompt_id": "canary-prompt",
+    "permission_mode": "default",
+    "effort": {
+      "level": "<redacted>"
+    },
+    "model": "<redacted>",
+    "context_window": {
+      "context_window_size": 0
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git status --short",
+      "description": "Check worktree status"
+    },
+    "tool_response": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+    },
+    "tool_use_id": "canary-bash",
+    "duration_ms": 0
+  },
+  {
+    "session_id": "canary-baseline",
+    "transcript_path": "$BOT_DIR/data/canary-baseline.jsonl",
+    "cwd": "$BOT_DIR",
+    "prompt_id": "canary-prompt",
+    "permission_mode": "default",
+    "effort": {
+      "level": "<redacted>"
+    },
+    "model": "<redacted>",
+    "context_window": {
+      "context_window_size": 0
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "$BOT_DIR/CLAUDE.md"
+    },
+    "tool_response": {
+      "type": "text",
+      "file": {
+        "filePath": "$BOT_DIR/CLAUDE.md",
+        "content": "Canary note\n\nRead-only check.\n",
+        "numLines": 4,
+        "startLine": 1,
+        "totalLines": 4
+      }
+    },
+    "tool_use_id": "canary-read",
+    "duration_ms": 2
+  },
+  {
+    "session_id": "canary-baseline",
+    "transcript_path": "$BOT_DIR/data/canary-baseline.jsonl",
+    "cwd": "$BOT_DIR",
+    "prompt_id": "canary-prompt",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Canary measurement"
+  },
+  {
+    "session_id": "canary-baseline",
+    "transcript_path": "$BOT_DIR/data/canary-baseline.jsonl",
+    "cwd": "$BOT_DIR",
+    "prompt_id": "canary-prompt",
+    "permission_mode": "default",
+    "effort": {
+      "level": "<redacted>"
+    },
+    "model": "<redacted>",
+    "context_window": {
+      "context_window_size": 0
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "Canary complete",
+    "background_tasks": [
+      {
+        "id": "<redacted>",
+        "type": "<redacted>",
+        "status": "<redacted>",
+        "description": "<redacted>",
+        "agent_type": "<redacted>"
+      },
+      {
+        "id": "<redacted>",
+        "type": "<redacted>",
+        "status": "<redacted>",
+        "description": "<redacted>",
+        "agent_type": "<redacted>"
+      },
+      {
+        "id": "<redacted>",
+        "type": "<redacted>",
+        "status": "<redacted>",
+        "description": "<redacted>",
+        "agent_type": "<redacted>"
+      },
+      {
+        "id": "<redacted>",
+        "type": "<redacted>",
+        "status": "<redacted>",
+        "description": "<redacted>",
+        "agent_type": "<redacted>"
+      }
+    ],
+    "session_crons": []
+  }
+]

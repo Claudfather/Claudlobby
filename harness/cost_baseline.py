@@ -1,7 +1,8 @@
 """One sample of each #3070 path on a fresh offline canary. No root argument.
 
 Run with the prepared export's .venv/bin/python. stdout is JSON Lines. Hook
-sets replay fixed synthetic provider inputs in settings order. The measurement
+sets replay the recorded, de-identified inputs in cost_hook_samples.json in
+settings order. Only the installed settings supply commands. The measurement
 excludes preparation and teardown. For each set, sum the individual command
 walls (sequential service cost, not provider scheduling). Linux counts execve
 attempts, including failed lookups, in the measured process trees. strace
@@ -17,6 +18,7 @@ submit hook. A refused or unconfirmed operation is a failed sample.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +33,8 @@ from claudlobby.canary_agent import HOOK_SHELL, hook_commands
 from claudlobby.context import native_environment
 from claudlobby.paths import Paths
 from claudlobby.resources import get_resources, selected_cli
+
+HOOK_SAMPLES = Path(__file__).with_name("cost_hook_samples.json")
 
 
 def execves(summary):
@@ -72,22 +76,20 @@ def measure(commands, *, env, directory, label):
             "counter": "strace" if linux else "wall only", "failed_exits": failures}
 
 
-def hook_sets(settings, directory):
-    inputs = {"Bash": {"command": "printf canary"}, "Read": {"file_path": str(directory / "CLAUDE.md")}}
-    for event in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"):
-        for tool in (inputs if event.endswith("ToolUse") else [""]):
-            data = dict(hook_event_name=event, cwd=str(directory), session_id="canary-baseline")
-            if tool:
-                data.update(tool_name=tool, tool_input=inputs[tool])
-            if event == "PostToolUse":
-                data["tool_response"] = {"content": "canary"}
-            if event == "UserPromptSubmit":
-                data["prompt"] = "Canary measurement"
-            if event == "Stop":
-                data.update(stop_hook_active=False, last_assistant_message="Canary complete")
-            payload = json.dumps(data)
-            commands = [([*HOOK_SHELL, cmd], payload) for cmd in hook_commands(settings, event, tool)]
-            yield event + ("." + tool if tool else ""), commands
+def hook_sets(settings, directory, *, samples=None):
+    def bind_paths(record):
+        # Bind after JSON decoding so quotes in paths remain data.
+        for key, value in record.items():
+            if isinstance(value, str) and (value == "$BOT_DIR" or value.startswith("$BOT_DIR/")):
+                record[key] = str(directory) + value.removeprefix("$BOT_DIR")
+        return record
+
+    for data in json.loads(HOOK_SAMPLES.read_bytes() if samples is None else samples, object_hook=bind_paths):
+        event = data["hook_event_name"]
+        tool = data.get("tool_name", "")
+        payload = json.dumps(data)
+        commands = [([*HOOK_SHELL, cmd], payload) for cmd in hook_commands(settings, event, tool)]
+        yield event + ("." + tool if tool else ""), commands
 
 
 def prime_recipient(cli, env, root):
@@ -131,8 +133,11 @@ def samples(fixture):
     # Sample the idle manager before tool events advance its activity clock.
     yield measure([([paths.package.runtime_native / "keepalive.sh", directory], None)],
                   label="keepalive", env=context, directory=directory)
-    for label, commands in hook_sets(settings, directory):
-        yield measure(commands, label=label, env=context, directory=directory)
+    recordings = HOOK_SAMPLES.read_bytes()
+    digest = hashlib.sha256(recordings).hexdigest()
+    for label, commands in hook_sets(settings, directory, samples=recordings):
+        yield {**measure(commands, label=label, env=context, directory=directory),
+               "hook_samples_sha256": digest}
     cli = [canary.install.cli, "--root", root]
     for label, args in (
         ("fleet.pulse", ["fleet", "pulse"]),

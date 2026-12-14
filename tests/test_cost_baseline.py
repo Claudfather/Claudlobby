@@ -1,4 +1,5 @@
 """Validate the counter and path inventory without a speed threshold."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -6,8 +7,34 @@ import sys
 
 import pytest
 
-from harness.cost_baseline import execves, hook_sets
+from harness.cost_baseline import HOOK_SAMPLES, execves, hook_sets
 from tests.conftest import constructed_env
+
+
+def test_recorded_inputs_keep_provider_pairs_and_rebase_paths(tmp_path):
+    tmp_path = tmp_path / 'bot "with quotes"'
+    group = [{"hooks": [{"type": "command", "command": "example"}]}]
+    settings = {"hooks": dict.fromkeys(("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"), group)}
+    rows = list(hook_sets(settings, tmp_path))
+    assert [label for label, _ in rows] == [
+        "PreToolUse.Bash", "PreToolUse.Read", "PostToolUse.Bash", "PostToolUse.Read", "UserPromptSubmit", "Stop"]
+    inputs = {label: json.loads(commands[0][1]) for label, commands in rows}
+    for label, payload in inputs.items():
+        assert payload["cwd"] == str(tmp_path)
+        assert Path(payload["transcript_path"]).is_relative_to(tmp_path)
+        assert payload["hook_event_name"] == label.partition(".")[0]
+    for tool in ("Bash", "Read"):
+        pre, post = inputs[f"PreToolUse.{tool}"], inputs[f"PostToolUse.{tool}"]
+        assert pre["tool_input"] == post["tool_input"]
+        assert pre["tool_use_id"] == post["tool_use_id"]
+        assert "tool_response" not in pre
+    assert inputs["PreToolUse.Bash"]["tool_input"]["command"] == "git status --short"
+    assert inputs["PostToolUse.Bash"]["tool_response"]["stdout"] == ""
+    read = inputs["PostToolUse.Read"]
+    assert read["tool_input"]["file_path"] == str(tmp_path / "CLAUDE.md")
+    assert read["tool_response"]["file"]["filePath"] == read["tool_input"]["file_path"]
+    assert inputs["UserPromptSubmit"]["prompt"]
+    assert inputs["Stop"]["stop_hook_active"] is False
 
 
 def test_replay_matches_the_whole_tool_in_settings_order(tmp_path):
@@ -48,6 +75,8 @@ def test_cost_baseline_on_disposable_canary(test_cli):
                 "message.send", "noop"}
     assert len(rows) == len(expected)
     assert {row["path"] for row in rows} == expected
+    digest = hashlib.sha256(HOOK_SAMPLES.read_bytes()).hexdigest()
+    assert [row["hook_samples_sha256"] for row in rows if "hook_samples_sha256" in row] == [digest] * 6
     for row in rows:
         assert not row["failed_exits"]
         assert row["commands"] > 0 and len(row["load"]) == 3 and row["started_utc"]
