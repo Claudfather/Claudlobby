@@ -44,6 +44,18 @@ class _Refusal(CanaryError):
         self.message = error.get("message", "unspecified error")
         super().__init__(f"{operation} refused: {self.message}")
 
+    def transient_bot_inventory(self, bot, filename):
+        # If the transition precedes launchctl print, the same unit can
+        # disagree with the first list both at print and at the final list.
+        changed = f"{filename}: declared launchd activity changed during inventory"
+        printed = f"{filename}: cannot observe effective definition: launchd list/print activity changed"
+        prefix = "incomplete enrollment inventory: "
+        cause = self.data.get("cause")
+        return (self.command == "bot.stop" and self.code == "unavailable"
+                and cause in (prefix + changed, f"{prefix}{printed}; {changed}")
+                and self.data == dict(fleet=FLEET, bot=bot, requested="stop", native_outcome="unattempted",
+                                      runtime_state="unknown", cause=cause))
+
     def transient_recorder_inventory(self):
         # Only the pre-effect operator check emits this exact cause. An
         # uncertain stop instead reports member outcomes. Never replay it.
@@ -354,6 +366,26 @@ def _published(canary, adapter, publication):
     return native, files, watchdog[0] if watchdog else None
 
 
+def _stop_bot(canary, adapter, publication, native, bot, file):
+    # launchd can finish the initial job while inventory is reading it.
+    # Only an exact pre-effect refusal permits a second stop.
+    for delay in (1, None):
+        try:
+            canary.command("--fleet", FLEET, "bot", "stop", bot)
+            return
+        except _Refusal as exc:
+            if native.manager != "Darwin" or delay is None or not exc.transient_bot_inventory(bot, file.name):
+                raise
+            time.sleep(delay)
+            if canary.check() != publication:
+                raise
+            _published(canary, adapter, publication)
+            # Other units may already be gone during teardown. This
+            # particular definition must still be present after the read.
+            if not file.is_file() or file.is_symlink():
+                raise
+
+
 def _teardown(canary, adapter):
     from .active_config import _snapshot_path
 
@@ -372,7 +404,7 @@ def _teardown(canary, adapter):
                 continue
             if bot:
                 try:
-                    canary.command("--fleet", FLEET, "bot", "stop", bot)
+                    _stop_bot(canary, adapter, publication, native, bot, file)
                 except _Refusal as exc:
                     # A late inventory failure can follow de-enrollment. Never
                     # reissue a stop with unknown effects. Demand fresh proof
