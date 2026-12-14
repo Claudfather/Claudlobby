@@ -137,18 +137,17 @@ to another machine. Omit `--host` or use `--host local` to inspect this machine.
 
 ### Speed up repeated reads over SSH
 
-For an agent chaining tasks, let OpenSSH reuse a connection for up to three
-minutes between commands on the same alias. The first call connects normally.
-Each call starts the remote CLI and reads current state. The idle timer starts
-over when the last active command finishes, so the chain can run longer than
-three minutes.
+An agent running the operator CLI can reuse an SSH connection between tasks.
+Each command starts the remote CLI and reads current state. The connection
+closes after three minutes of inactivity, measured from when the last active
+command finishes.
 
-For the example above, add these lines to the existing `Host team-mini`
-entry in `~/.ssh/config`, before any matching defaults. Keep `~/.ssh` private
-to your account. Use a distinct socket prefix for each alias.
+For the example above, add these three settings inside the existing
+`Host team-mini` entry in `~/.ssh/config`, before any matching defaults.
+Keep `~/.ssh` private to your account. Use a distinct socket prefix for
+each alias.
 
 ```sshconfig
-Host team-mini
     ControlMaster auto
     ControlPath ~/.ssh/team-mini-%C
     ControlPersist 3m
