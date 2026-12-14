@@ -106,7 +106,9 @@ def test_full_fleet_boots_cold_ready(fleet):
         log = bot_log(fleet, row["bot"], "startup.log")
         assert " READY — non-channel bot" in log
         # The launcher reports adoption only after checking the server's parent.
-        report, = re.findall(r" SUBREAPER (.*)", log)
+        reports = re.findall(r" SUBREAPER (.*)", log)
+        assert len(reports) == 1, (row["bot"], "expected one SUBREAPER report", reports)
+        report = reports[0]
         if linux:
             pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
             assert pair, (row["bot"], report)
