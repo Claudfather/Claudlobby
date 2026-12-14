@@ -27,7 +27,7 @@ import time
 import uuid
 
 from claudlobby.canary import Canary
-from claudlobby.canary_agent import hook_commands
+from claudlobby.canary_agent import HOOK_SHELL, hook_commands
 from claudlobby.context import native_environment
 from claudlobby.paths import Paths
 from claudlobby.resources import get_resources, selected_cli
@@ -86,7 +86,7 @@ def hook_sets(settings, directory):
             if event == "Stop":
                 data.update(stop_hook_active=False, last_assistant_message="Canary complete")
             payload = json.dumps(data)
-            commands = [(cmd, payload) for cmd in hook_commands(settings, event, tool)]
+            commands = [([*HOOK_SHELL, cmd], payload) for cmd in hook_commands(settings, event, tool)]
             yield event + ("." + tool if tool else ""), commands
 
 

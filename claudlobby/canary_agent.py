@@ -21,6 +21,7 @@ import tty
 
 
 FAULT_EXIT_SECONDS = 15
+HOOK_SHELL = ("/bin/bash", "-c")
 
 
 def open_fault(path):
@@ -68,14 +69,14 @@ def hook_commands(settings, event, tool=""):
         for hook in group["hooks"]:
             if hook["type"] != "command":
                 raise ValueError("unsupported provider hook type")
-            yield ["/bin/bash", "-c", hook["command"]]
+            yield hook["command"]
 
 
 def _hooks(directory, sid, event, **fields):
     settings = json.loads((directory / ".claude/settings.local.json").read_text())
     payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields))
     for command in hook_commands(settings, event, fields.get("tool_name", "")):
-        subprocess.run(command, input=payload, text=True, stdout=subprocess.DEVNULL, timeout=15)
+        subprocess.run([*HOOK_SHELL, command], input=payload, text=True, stdout=subprocess.DEVNULL, timeout=15)
 
 
 def main():

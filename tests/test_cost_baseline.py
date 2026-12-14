@@ -16,7 +16,8 @@ def test_replay_matches_the_whole_tool_in_settings_order(tmp_path):
                                        ("Bash", "shell"), ("*", "all"))]
     settings = {"hooks": dict(PreToolUse=groups, PostToolUse=[], UserPromptSubmit=[], Stop=[])}
     replay = dict(hook_sets(settings, tmp_path))
-    assert [cmd[-1] for cmd, _ in replay["PreToolUse.Read"]] == ["always", "both", "all"]
+    assert [cmd for cmd, _ in replay["PreToolUse.Read"]] == [
+        ["/bin/bash", "-c", command] for command in ("always", "both", "all")]
     assert [cmd[-1] for cmd, _ in replay["PreToolUse.Bash"]] == ["always", "both", "shell", "all"]
 
 
