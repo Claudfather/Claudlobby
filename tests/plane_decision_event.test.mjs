@@ -6,7 +6,7 @@ import { permissionDecisionLine } from "../claudlobby/plane/ui/workspace-display
 
 const notice = (decision, extra = {}) => ({
   emitter: "claudlobby.permission.notice.v1", message_class: "notice", recipient_short: "lead",
-  sender_short: "Owner", msg_id: "msg_" + "1".repeat(32), occurred_at: "2026-12-13T10:00:00Z",
+  sender_short: "Owner", sender_alias: "human:owner", msg_id: "msg_" + "1".repeat(32), occurred_at: "2026-12-13T10:00:00Z",
   body: `[Claudlobby permission decision]\nDecision: ${decision}\nPermission: perm_x\nTask: wi_x\nAssignment: asg_x\nDecision request: r\nCheck permission again.`,
   ...extra });
 
@@ -29,6 +29,9 @@ test("an ordinary message is unchanged, even one that copies the notice text", (
   assert.equal(permissionDecisionLine({ ...notice("approve"), message_class: "chat" }), null);
   assert.equal(permissionDecisionLine({ message_class: "chat", body: "hello" }), null);
   assert.equal(permissionDecisionLine(null), null);
+  // A non-owner emitter claiming the marker and class stays an ordinary message.
+  assert.equal(permissionDecisionLine({ ...notice("approve"), sender_alias: "bot:example/lead" }), null);
+  assert.equal(permissionDecisionLine({ ...notice("approve"), sender_alias: undefined }), null);
 });
 
 test("the room draws the notice as an event row with text only and message info", async () => {

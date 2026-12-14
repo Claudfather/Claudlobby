@@ -174,6 +174,18 @@ function thread(reason = 'Any update?') {
 }
 const html = t => api.threadArticle(t).innerHTML;
 const visible = text => text.replace(/<details>[\s\S]*?<\/details>/g, '');
+const decisionNotice = (extra = {}) => ({ ...thread().messages[0], emitter: 'claudlobby.permission.notice.v1', message_class: 'notice',
+  command_type: null, recipient_short: 'lead <i>x</i>', body: '[Claudlobby permission decision]\nDecision: approve\nPermission: perm_x', body_words: 'x', ...extra });
+test('the task panel draws a decision notice as one escaped sentence, not its body', () => {
+  const out = visible(html({ ...thread(), messages: [decisionNotice()] }));
+  assert.match(out, /You allowed lead &lt;i&gt;x&lt;\/i&gt;&#39;s request\./);
+  assert.doesNotMatch(out, /perm_x|Decision: approve|<i>x<\/i>/);
+});
+test('the task panel leaves an ordinary or bot-sent message as it was', () => {
+  const ordinary = html({ ...thread(), messages: [decisionNotice({ emitter: 'claudlobby.message.v1' })] });
+  const bot = html({ ...thread(), messages: [decisionNotice({ sender_alias: 'bot:example/lead' })] });
+  for (const out of [ordinary, bot]) assert.doesNotMatch(out, /You allowed/);
+});
 
 for (const outcome of ['healthy','unavailable','mixed','room','session','input','inflight','scheduled','stale','stale-epoch','partial-denied','partial-not_connected'])
 test(`explicit activity recovery reuses guarded reads and preserves keyboard focus: ${outcome}`,async()=>{
