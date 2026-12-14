@@ -59,6 +59,17 @@ def _start():
     return ticks, f"linux:{machine}:{os.readlink('/proc/self/ns/pid')}"
 
 
+def _hooks(directory, sid, event, **fields):
+    settings = json.loads((directory / ".claude/settings.local.json").read_text())
+    payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields))
+    for group in settings["hooks"][event]:
+        if group.get("matcher") and not re.search(group["matcher"], fields.get("tool_name", "")):
+            continue
+        for hook in group["hooks"]:
+            subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
+                           text=True, stdout=subprocess.DEVNULL, timeout=15)
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         print("2.1.330 (Claude Code fixture)")
@@ -86,6 +97,11 @@ def main():
     inputs = [0]
     crash_at = None
     if directory.name == "worker":
+        activity = os.environ.get("CANARY_WORKER_ACTIVITY")
+        if activity == "tool":
+            # Pause before a Read. Only the composed hook records activity.
+            _hooks(directory, sid, "PreToolUse", tool_name="Read",
+                   tool_input={"file_path": str(directory / "CLAUDE.md")})
         # Pin the fault present at launch before accepting new requests.
         # Hold no lock during the delay, so clear can disarm immediately.
         try:
@@ -101,7 +117,7 @@ def main():
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
     if directory.name == "worker":
-        print("Canary worker waiting", flush=True)
+        print("Working (esc to interrupt)" if activity == "turn" else "Canary worker waiting", flush=True)
     else:
         print("> ", end="", flush=True)
     pending = bytearray()
@@ -133,13 +149,7 @@ def main():
         while b"\r" in pending:
             raw, _, pending = pending.partition(b"\r")
             prompt = raw.decode("utf-8", errors="replace")
-            settings = json.loads((directory / ".claude/settings.local.json").read_text())
-            payload = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid,
-                                  "cwd": str(directory), "prompt": prompt})
-            for group in settings["hooks"]["UserPromptSubmit"]:
-                for hook in group["hooks"]:
-                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
-                                   text=True, stdout=subprocess.DEVNULL, timeout=15)
+            _hooks(directory, sid, "UserPromptSubmit", prompt=prompt)
 
 
 if __name__ == "__main__":
