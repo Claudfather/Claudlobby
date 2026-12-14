@@ -231,7 +231,7 @@ class Adapter:
     _FUNCTIONS = frozenset({
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_inventory_state", "svc_bot_unit_owned_by",
         "svc_inventory_failed",
-        "svc_activation_snapshot", "svc_activation_assert_external",
+        "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
         "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
@@ -342,6 +342,107 @@ class Adapter:
         if result.returncode:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
+
+    def one_pass(self, catalog: str) -> OnePassAdapter:
+        """This adapter for one whole read that has just read ``catalog`` (the operator gate's)."""
+        return OnePassAdapter(self, catalog)
+
+
+class OnePassAdapter:
+    """The same native answers as ``adapter``, in a few processes, for one whole read.
+
+    The operator gate reads every unit fresh on each call; this only changes how many
+    processes one such read starts, never what it asks or concludes:
+
+    - ``catalog``, which the reader has just read, answers the next catalog read once:
+      the inventory opens on it, and its closing catalog read is still fresh.
+    - ``prefetch_properties`` asks one ``svc_inventory_properties`` about many units.
+      Each block whose ``Id`` is its unit answers that unit's next property read, once;
+      any other unit, or a batch that fails or does not answer one block per unit, is
+      read alone, as before.
+    - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
+      this process: the same reader the shell function runs in a child, on the same
+      paths, with the same 0/1/2/3 statuses.
+
+    Nothing is kept beyond the read: a new read makes a new adapter.
+    """
+
+    def __init__(self, adapter: Adapter, catalog: str):
+        self._adapter = adapter
+        self.package = adapter.package
+        self._catalog = catalog
+        self._properties: dict[str, str] = {}
+        self._owner = None
+
+    def __getattr__(self, name):
+        return getattr(self._adapter, name)
+
+    def read(self, function, *args) -> str:
+        if function == "svc_inventory_catalog" and not args and self._catalog is not None:
+            catalog, self._catalog = self._catalog, None
+            return catalog
+        if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
+            return self._properties.pop(args[0])
+        return self._adapter.read(function, *args)
+
+    def call(self, function, *args, **kwargs):
+        if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
+            main = self._owner_reader()
+            if main is not None:
+                unit, directory = (str(arg) for arg in args)
+                status = main(unit, directory)
+                if status in (0, 1, 2):
+                    return subprocess.CompletedProcess((function, unit, directory), status, "", "")
+                return subprocess.CompletedProcess(
+                    (function, unit, directory), 3, "",
+                    f"unit ownership unknown; preserving {unit} (reader unavailable or unsupported unit)\n")
+        return self._adapter.call(function, *args, **kwargs)
+
+    def _owner_reader(self):
+        """The selected release's ``bot-unit-owner.py`` ``main``, or None to ask the shell function."""
+        if self._owner is None:
+            self._owner = False
+            native = self.package.native
+            reader = native / "bot-unit-owner.py"
+            if native.is_absolute() and (native / "supervisor.sh").is_file():
+                try:
+                    # Compiled from its bytes, as `python3 bot-unit-owner.py` runs it: no
+                    # import, so no bytecode is written beside the release's script.
+                    namespace = {"__name__": "_claudlobby_bot_unit_owner", "__file__": str(reader)}
+                    exec(compile(reader.read_bytes(), str(reader), "exec"), namespace)
+                    self._owner = namespace["main"]
+                except Exception:
+                    self._owner = False
+        return self._owner or None
+
+    def prefetch_properties(self, names) -> None:
+        """Read the properties of every unit in ``names`` with one native call (Linux)."""
+        names = tuple(names)
+        if len(names) < 2:
+            return
+        try:
+            result = self._adapter.call("svc_inventory_properties", *names)
+        except (OSError, subprocess.SubprocessError, InventoryError):
+            return
+        if result.returncode:
+            return
+        text = result.stdout or ""
+        # One block per unit, as the single read prints it, a blank line between two.
+        blocks = (text[:-1] if text.endswith("\n") else text).split("\n\n")
+        if len(blocks) != len(names):
+            return
+        for name, block in zip(names, blocks):
+            # Only a block shaped like one unit's whole read answers for it: every property
+            # the read shows, nothing else, each once, and its own Id. Anything else (a value
+            # holding a blank line, say) leaves that unit to be read alone.
+            try:
+                values = _key_values(block.splitlines())
+            except InventoryError:
+                continue
+            if (values.get("Id") == name and name not in self._properties
+                    and _SHOWN_PROPERTIES <= values.keys()
+                    and values.keys() <= _SHOWN_PROPERTIES | _SHOWN_SERVICE_PROPERTIES):
+                self._properties[name] = block + "\n"
 
 
 @dataclass(frozen=True)
@@ -674,11 +775,16 @@ def systemd_show_blocks(text: str) -> list[dict[str, str]]:
     return [values for _, values in _show_blocks(text)]
 
 
+#: The properties ``svc_inventory_properties`` shows of every unit, and those it shows of a service.
+_SHOWN_PROPERTIES = frozenset({"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
+                               "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"})
+_SHOWN_SERVICE_PROPERTIES = frozenset({"WorkingDirectory", "Environment", "ExecStart"})
+
+
 def _properties(text, *, foreign=False, parked=False):
     result = _key_values(text.splitlines())
-    required = {"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
-                "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"}
-    service_fields = {"WorkingDirectory", "Environment", "ExecStart"}
+    required = set(_SHOWN_PROPERTIES)
+    service_fields = set(_SHOWN_SERVICE_PROPERTIES)
     allowed = required | service_fields
     if result.get("Id", "").endswith(".service"):
         # systemctl show omits an empty ExecStart list. An absent unit (not-found,
@@ -1256,14 +1362,15 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     properties = {}
     disabled = {}
     if manager == "Linux":
-        for name in sorted(names | set(expected)):
-            if not name.endswith(_SUFFIXES):
-                continue
-            if name not in loaded and _TEMPLATE.fullmatch(name):
-                # A template has no unit for systemctl show, declared or not.
-                # Its installed bytes are still read, hashed and ownership-
-                # checked below; each loaded instance is its own catalog name.
-                continue
+        # A template has no unit for systemctl show, declared or not. Its
+        # installed bytes are still read, hashed and ownership-checked below;
+        # each loaded instance is its own catalog name.
+        shown = [name for name in sorted(names | set(expected)) if name.endswith(_SUFFIXES)
+                 and not (name not in loaded and _TEMPLATE.fullmatch(name))]
+        prefetch = getattr(adapter, "prefetch_properties", None)
+        if prefetch is not None:
+            prefetch(shown)  # one native call answers each unit's read below
+        for name in shown:
             try:
                 props = _properties(adapter.read("svc_inventory_properties", name),
                                     foreign=name not in expected, parked=name in parked_by_name)

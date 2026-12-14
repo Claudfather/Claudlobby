@@ -54,21 +54,21 @@ def _read_operator_context(root):
         from ..active_config import read_current_config
         snapshot = read_current_config(root_path, installation=installation, revision=package.source_revision)
         adapter = Adapter(package)
-        manager, _, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        catalog = adapter.read("svc_inventory_catalog")
+        manager, _, _, _, _ = _catalog(catalog)
+        one_pass = getattr(adapter, "one_pass", None)
+        if one_pass is not None:
+            adapter = one_pass(catalog)  # the same reads, in a few processes
         declarations = current_git_declarations(snapshot, manager)
         inventory = collect_enrollment(root_path, declarations, adapter=adapter).require_complete()
-        checked = 0
-        for unit in inventory.units:
-            if not unit.installed or is_unit_template(unit.target):
-                continue  # a template runs nothing, so it can host no caller
-            checked += 1
-            verdict = adapter.call("svc_activation_assert_external", unit.installed[0].path,
-                                   unit.target, str(os.getpid()))
-            if verdict.returncode == 1:
+        # a template runs nothing, so it can host no caller
+        units = [unit for unit in inventory.units if unit.installed and not is_unit_template(unit.target)]
+        for status in _external_statuses(adapter, units, str(os.getpid())):
+            if status == 1:
                 raise CommandFailure("conflict", "operation requires an operator shell outside a managed unit")
-            if verdict.returncode != 0:
+            if status != 0:
                 raise CommandFailure("unavailable", "operator ancestry could not be verified")
-        if not checked:
+        if not units:
             raise CommandFailure("unavailable", "selected host has no native unit ancestry evidence")
     except CommandFailure:
         raise
@@ -85,3 +85,24 @@ def _read_operator_context(root):
             data["loaded_ownership_unobservable"] = True
         raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
                              data=data) from exc
+
+
+def _external_statuses(adapter, units, caller):
+    """Each unit's ``svc_activation_assert_external`` status, in order: 0 external, 1 it hosts the caller.
+
+    One ``svc_activation_assert_external_each`` asks about every unit, as that verb asks about
+    one; an answer other than one 0, 1 or 3 per unit is set aside, and each unit is then asked
+    alone, in order, until one is not external.
+    """
+    if not units:
+        return
+    pairs = [(str(unit.installed[0].path), unit.target) for unit in units]
+    batch = adapter.call("svc_activation_assert_external_each", caller,
+                         *(part for pair in pairs for part in pair), timeout=30 * len(pairs))
+    lines = (getattr(batch, "stdout", None) or "").split("\n")
+    if (getattr(batch, "returncode", None) == 0 and len(lines) == len(pairs) + 1 and lines[-1] == ""
+            and all(line in ("0", "1", "3") for line in lines[:-1])):
+        yield from (int(line) for line in lines[:-1])
+        return
+    for path, target in pairs:
+        yield adapter.call("svc_activation_assert_external", path, target, caller).returncode

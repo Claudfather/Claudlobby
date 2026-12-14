@@ -692,6 +692,24 @@ svc_activation_clear_runtime_mask() {
     [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ]
 }
 
+# The names a Linux activation read asks the manager about; anything else
+# refuses before any manager call.
+_svc_activation_linux_target() {
+    case "$2" in *[!a-zA-Z0-9_.@-]*|'') return 3 ;; esac
+    case "$2" in *.service|*.timer|*.socket|*.path) ;; *) return 3 ;; esac
+    [ "${1##*/}" = "$2" ] || return 3
+}
+
+# The one property read behind _svc_activation_read on Linux, for one or more
+# units: one block each, separated by a blank line.
+_svc_activation_show() {
+    systemctl --user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID "$@"
+}
+
+# _svc_activation_read <file> <target> [shown]
+# SHOWN, Linux only, is this unit's block of one _svc_activation_show of
+# several units (svc_activation_assert_external_each); it is checked exactly
+# as the read of this unit alone.
 _svc_activation_read() {
     local file="$1" target="$2" output key value seen=" " uid manager pid status label extra count=0
     case "$file" in /*) ;; *) _svc_activation_unknown "installed path is not absolute"; return 3 ;; esac
@@ -699,10 +717,12 @@ _svc_activation_read() {
     SVC_ACT_MAIN_PID=""; SVC_ACT_CONTROL_PID=""
     case "$_OS" in
         Linux)
-            case "$target" in *[!a-zA-Z0-9_.@-]*|'') return 3 ;; esac
-            case "$target" in *.service|*.timer|*.socket|*.path) ;; *) return 3 ;; esac
-            [ "${file##*/}" = "$target" ] || return 3
-            output=$(systemctl --user show --property=Id,LoadState,ActiveState,SubState,UnitFileState,FragmentPath,ControlGroup,MainPID,ControlPID "$target") || return 3
+            _svc_activation_linux_target "$file" "$target" || return 3
+            if [ "$#" -ge 3 ]; then
+                output="$3"
+            else
+                output=$(_svc_activation_show "$target") || return 3
+            fi
             local identity="" fragment=""
             while IFS='=' read -r key value; do
                 case "$seen" in *" $key "*) return 3 ;; esac
@@ -881,37 +901,157 @@ svc_activation_snapshot() {
     printf '%s %s %s\n' "$SVC_ACT_FILE_STATE" "$SVC_ACT_LOAD" "$SVC_ACT_ACTIVE"
 }
 
-# rc 0 external, 1 hosted by this unit, 3 unable to establish either fact.
-# Kernel ancestry/control-group data only: never BOT_SERVICE/env or argv text.
-svc_activation_assert_external() {
-    local file="$1" target="$2" caller="${3:-$$}" rc=0
-    local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
-    _svc_activation_read "$file" "$target" || { _svc_activation_unknown "$target state/domain"; return 3; }
+# _svc_activation_external_check <file> <target> [shown]
+# What svc_activation_assert_external asks about one unit, from its state:
+# SVC_ACT_CHECK is the supervisor-caller.py predicate (cgroup, unit or
+# launchd) and SVC_ACT_CHECK_ARG its argument, or SVC_ACT_CHECK=rc and the
+# status itself. A state that cannot be read says so and returns 3, with
+# SVC_ACT_CHECK=unread.
+_svc_activation_external_check() {
+    local file="$1" target="$2"
+    shift 2
+    SVC_ACT_CHECK=unread; SVC_ACT_CHECK_ARG=3
+    _svc_activation_read "$file" "$target" "$@" || { _svc_activation_unknown "$target state/domain"; return 3; }
+    SVC_ACT_CHECK=rc; SVC_ACT_CHECK_ARG=0
     case "$_OS" in
         Linux)
             if [ -n "$SVC_ACT_GROUP" ]; then
-                "$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" cgroup "$caller" "$SVC_ACT_GROUP" || rc=$?
+                SVC_ACT_CHECK=cgroup; SVC_ACT_CHECK_ARG="$SVC_ACT_GROUP"
             elif [ "${target##*.}" = service ]; then
                 case "$SVC_ACT_ACTIVE:$SVC_ACT_SUB:$SVC_ACT_MAIN_PID:$SVC_ACT_CONTROL_PID" in
                     activating:auto-restart:0:0|failed:*:0:0)
-                        "$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" unit "$caller" "$target" || rc=$?
+                        SVC_ACT_CHECK=unit; SVC_ACT_CHECK_ARG="$target"
                         ;;
-                    active:*|activating:*|deactivating:*) rc=3 ;;
+                    active:*|activating:*|deactivating:*) SVC_ACT_CHECK_ARG=3 ;;
                 esac
             fi
             ;;
         Darwin)
             # A detached/reparented child can lack the target's current PID in
             # its chain. Prove a different loaded job owns the chain, or block.
-            "$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" launchd "$caller" "$SVC_ACT_PID:$SVC_ACT_JOB_PIDS" || rc=$?
+            SVC_ACT_CHECK=launchd; SVC_ACT_CHECK_ARG="$SVC_ACT_PID:$SVC_ACT_JOB_PIDS"
             ;;
-        *) rc=3 ;;
+        *) SVC_ACT_CHECK_ARG=3 ;;
     esac
-    case "$rc" in
+}
+
+# The status svc_activation_assert_external returns for TARGET, from the
+# predicate status RC, saying why when it is not 0.
+_svc_activation_external_verdict() {
+    case "$2" in
         0) return 0 ;;
-        1) printf 'activation refused: %s hosts the caller ancestry\n' "$target" >&2; return 1 ;;
-        *) _svc_activation_unknown "$target caller ancestry"; return 3 ;;
+        1) printf 'activation refused: %s hosts the caller ancestry\n' "$1" >&2; return 1 ;;
+        *) _svc_activation_unknown "$1 caller ancestry"; return 3 ;;
     esac
+}
+
+# rc 0 external, 1 hosted by this unit, 3 unable to establish either fact.
+# Kernel ancestry/control-group data only: never BOT_SERVICE/env or argv text.
+svc_activation_assert_external() {
+    local file="$1" target="$2" caller="${3:-$$}" rc
+    local python="${CLAUDLOBBY_NATIVE_PYTHON-python3}"
+    _svc_activation_external_check "$file" "$target" || return 3
+    rc="$SVC_ACT_CHECK_ARG"
+    if [ "$SVC_ACT_CHECK" != rc ]; then
+        rc=0
+        "$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" "$SVC_ACT_CHECK" "$caller" "$SVC_ACT_CHECK_ARG" || rc=$?
+    fi
+    _svc_activation_external_verdict "$target" "$rc"
+}
+
+# svc_activation_assert_external_each <caller> <file> <target> [<file> <target>]...
+# svc_activation_assert_external for each unit, in one process: one line per
+# unit, in order, holding the status that verb returns for it (0, 1 or 3),
+# with its messages. On Linux one show reads every unit when every target
+# passes the single read's name checks and the show answers one block per
+# target; otherwise each unit is read alone. One supervisor-caller.py answers
+# every unit that needs a kernel ancestry check, reading that ancestry once.
+svc_activation_assert_external_each() {
+    local caller="${1:-}" python="${CLAUDLOBBY_NATIVE_PYTHON-python3}" nl=$'\n'
+    local shown="" line block="" i=0 j=0 n output failed=3
+    local -a files=() targets=() blocks=() kinds=() statuses=() args=() asked=()
+    [ "$#" -ge 3 ] && [ $(( ($# - 1) % 2 )) -eq 0 ] || return 3
+    shift
+    while [ "$#" -gt 0 ]; do
+        files[${#files[@]}]="$1"; targets[${#targets[@]}]="$2"
+        shift 2
+    done
+    n=${#targets[@]}
+    if [ "$_OS" = Linux ]; then
+        shown=checked
+        while [ "$i" -lt "$n" ]; do
+            case "${files[$i]}" in /*) ;; *) shown="" ;; esac
+            case "${targets[$i]}" in -*) shown="" ;; esac
+            _svc_activation_linux_target "${files[$i]}" "${targets[$i]}" || shown=""
+            i=$((i + 1))
+        done
+        if [ -n "$shown" ] && shown=$(_svc_activation_show "${targets[@]}"); then
+            while IFS= read -r line; do
+                if [ -n "$line" ]; then
+                    block="${block:+$block$nl}$line"
+                else
+                    blocks[${#blocks[@]}]="$block"; block=""
+                fi
+            done <<EOF
+$shown
+EOF
+            blocks[${#blocks[@]}]="$block"
+        fi
+        [ "${#blocks[@]}" -eq "$n" ] || blocks=()
+        # An empty block, or one without its Id line, is no whole unit read:
+        # then every unit is read alone.
+        i=0
+        while [ "$i" -lt "${#blocks[@]}" ]; do
+            case "$nl${blocks[$i]}" in *"${nl}Id="*) i=$((i + 1)) ;; *) blocks=() ;; esac
+        done
+    fi
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        if [ "${#blocks[@]}" -eq "$n" ]; then
+            _svc_activation_external_check "${files[$i]}" "${targets[$i]}" "${blocks[$i]}" || true
+        else
+            _svc_activation_external_check "${files[$i]}" "${targets[$i]}" || true
+        fi
+        kinds[$i]="$SVC_ACT_CHECK"; statuses[$i]="$SVC_ACT_CHECK_ARG"
+        case "$SVC_ACT_CHECK" in
+            rc|unread) ;;
+            *) args[${#args[@]}]="$SVC_ACT_CHECK"; args[${#args[@]}]="$SVC_ACT_CHECK_ARG" ;;
+        esac
+        i=$((i + 1))
+    done
+    if [ "${#args[@]}" -gt 0 ]; then
+        # A checker that fails gives each predicate its exit status, as it
+        # would give one; one that answers other than one status per
+        # predicate leaves each unknown.
+        if output=$("$python" "$_SUPERVISOR_LIB_DIR/supervisor-caller.py" each "$caller" "${args[@]}"); then
+            while IFS= read -r line; do
+                asked[${#asked[@]}]="$line"
+            done <<EOF
+$output
+EOF
+            [ "${#asked[@]}" -eq $(( ${#args[@]} / 2 )) ] || asked=()
+        else
+            failed=$?
+        fi
+    fi
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        case "${kinds[$i]}" in
+            unread) printf '3\n' ;;
+            *)
+                if [ "${kinds[$i]}" != rc ]; then
+                    statuses[$i]="${asked[$j]:-$failed}"
+                    j=$((j + 1))
+                fi
+                if _svc_activation_external_verdict "${targets[$i]}" "${statuses[$i]}"; then
+                    printf '0\n'
+                else
+                    printf '%s\n' "$?"
+                fi
+                ;;
+        esac
+        i=$((i + 1))
+    done
 }
 
 _svc_activation_saved() {
