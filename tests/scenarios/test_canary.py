@@ -284,9 +284,9 @@ def check_running_only_reload(fleet):
         assert fleet.exercise("servers")["servers"] == before
         return fleet("event", "list", "--type", "keepalive_reload")["items"]
 
-    activation, = idle_sweep(2)
-    assert activation["bot"] == "manager" and activation["source"] == "keepalive"
-    assert idle_sweep(3) == [activation]
+    recorded, = idle_sweep(2)
+    assert recorded["bot"] == "manager" and recorded["source"] == "keepalive"
+    assert idle_sweep(3) == [recorded]
     worker = roster(fleet)["worker"]
     assert worker["state"] == "stopped" and not worker["enrolled"] and worker["session"] == "absent"
 
