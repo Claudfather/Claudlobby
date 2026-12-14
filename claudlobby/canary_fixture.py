@@ -61,7 +61,7 @@ def commit_fixture(installation):
                         "commit", "--quiet", "-m", "Private harness source"], check=True)
 
 
-def _manifest(base, prefix):
+def _manifest(base, prefix, *, worker_activity=None):
     return {"fleet": {
         "name": FLEET, "manager": "manager", "service_prefix": prefix,
         # Use the shipped event hooks for baseline measurements. All
@@ -74,7 +74,9 @@ def _manifest(base, prefix):
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
                         "env": {"CLAUDE_BIN": str(base / "claude"),
-                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1"},
+                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
+                                # An inherited native manager value must not arm the control.
+                                "CANARY_WORKER_ACTIVITY": (worker_activity or "") if name == "worker" else ""},
                         **role}
                  for name, expertise, role in (
                      ("manager", "orchestration", {"manages": ["worker"]}),
@@ -95,8 +97,7 @@ def _render(paths, prefix, base, *, worker_activity=None):
     manifest.parent.mkdir(parents=True)
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
-    config = _manifest(base, prefix)
-    config["fleet"]["bots"]["worker"]["env"]["CANARY_WORKER_ACTIVITY"] = worker_activity or "quiet"
+    config = _manifest(base, prefix, worker_activity=worker_activity)
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={

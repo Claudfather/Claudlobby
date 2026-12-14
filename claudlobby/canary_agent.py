@@ -96,8 +96,8 @@ def main():
     # listens to the fixture FIFO, and only while this session is alive.
     inputs = [0]
     crash_at = None
+    activity = os.environ.get("CANARY_WORKER_ACTIVITY")
     if directory.name == "worker":
-        activity = os.environ.get("CANARY_WORKER_ACTIVITY")
         if activity == "tool":
             # Pause before a Read. Only the composed hook records activity.
             _hooks(directory, sid, "PreToolUse", tool_name="Read",
