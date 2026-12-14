@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import venv
 
-from .canary_agent import RELOAD_CASES, worker_controls
+from .canary_agent import AGED_READ_CASES, worker_controls
 from .installation import Installation, install_launcher, write_installation
 from .resources import get_resources
 
@@ -76,9 +76,9 @@ def commit_fixture(installation):
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
            "CANARY_WORKER_ACTIVITY": worker_activity or ""}
-    if worker_activity == "turn" or worker_activity in RELOAD_CASES:
+    if worker_activity == "turn" or worker_activity in AGED_READ_CASES:
         env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
-    if worker_activity in RELOAD_CASES:
+    if worker_activity in AGED_READ_CASES:
         env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
 
     return {"fleet": {
@@ -140,7 +140,7 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
     config = _manifest(base, prefix, worker_activity=worker_activity)
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
-    if worker_activity in RELOAD_CASES and fleet.plugins.required:
+    if worker_activity and fleet.plugins.required:
         raise ValueError("reload fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
@@ -211,7 +211,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     installation = Installation(base / "install", base / "data")
     package = Path(__file__).resolve().parent
     install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
-                    empty_mcp=worker_activity in RELOAD_CASES)
+                    empty_mcp=bool(worker_activity))
     commit_fixture(installation)
     selected = get_resources(installation=installation)
     agent = base / "claude"
