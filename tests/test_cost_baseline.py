@@ -12,13 +12,16 @@ from harness.cost_baseline import HOOK_SAMPLES, execves, hook_sets
 from tests.conftest import constructed_env
 
 
+HOOK_PATHS = ["PreToolUse.Bash", "PreToolUse.Read", "PostToolUse.Bash", "PostToolUse.Read",
+              "UserPromptSubmit", "Stop"]
+
+
 def test_recorded_inputs_keep_provider_pairs_and_rebase_paths(tmp_path):
     tmp_path = tmp_path / 'bot "with quotes"'
     group = [{"hooks": [{"type": "command", "command": "example"}]}]
     settings = {"hooks": dict.fromkeys(("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"), group)}
     rows = list(hook_sets(settings, tmp_path, HOOK_SAMPLES.read_bytes()))
-    assert [label for label, _ in rows] == [
-        "PreToolUse.Bash", "PreToolUse.Read", "PostToolUse.Bash", "PostToolUse.Read", "UserPromptSubmit", "Stop"]
+    assert [label for label, _ in rows] == HOOK_PATHS
     inputs = {label: json.loads(commands[0][1]) for label, commands in rows}
     assert "$BOT_DIR" not in json.dumps(inputs)
     session, = {payload["session_id"] for payload in inputs.values()}
@@ -73,14 +76,12 @@ def test_cost_baseline_on_disposable_canary(test_cli):
                             env=constructed_env())
     assert result.returncode == 0, (result.stdout, result.stderr)
     rows = [json.loads(line) for line in result.stdout.splitlines()]
-    hooks = {"PreToolUse.Bash", "PreToolUse.Read", "PostToolUse.Bash", "PostToolUse.Read",
-             "UserPromptSubmit", "Stop"}
-    expected = hooks | {"keepalive", "fleet.pulse", "fleet.reconcile", "message.send", "noop"}
+    expected = set(HOOK_PATHS) | {"keepalive", "fleet.pulse", "fleet.reconcile", "message.send", "noop"}
     assert len(rows) == len(expected)
     assert {row["path"] for row in rows} == expected
     digest = hashlib.sha256(HOOK_SAMPLES.read_bytes()).hexdigest()
     for row in rows:
-        if row["path"] in hooks:
+        if row["path"] in HOOK_PATHS:
             assert row["hook_samples_sha256"] == digest
         assert not row["failed_exits"]
         assert row["commands"] > 0 and len(row["load"]) == 3 and row["started_utc"]

@@ -2,9 +2,8 @@
 
 Run with the prepared export's .venv/bin/python. stdout is JSON Lines. Hook
 sets replay the recorded, de-identified inputs in cost_hook_samples.json in
-settings order. The measurement
-excludes preparation and teardown. For each set, sum the individual command
-walls (sequential service cost, not provider scheduling). Linux counts execve
+settings order. Measurement excludes setup and teardown. For each set, sum
+the command wall times to measure sequential service cost. Linux counts execve
 attempts, including failed lookups, in the measured process trees. strace
 overhead is included. The independently supervised receiver is outside that
 tree. Send is measured after one distinct, untimed handshake. A destination
@@ -130,12 +129,13 @@ def samples(fixture):
     context = {**env, **native_environment(paths), "BOT_DIR": str(directory),
                "BOT_ID": "manager", "BOT_NAME": "manager", "FLEET_NAME": fleet}
     settings = json.loads((directory / ".claude/settings.local.json").read_text())
+    recordings = HOOK_SAMPLES.read_bytes()
+    digest = hashlib.sha256(recordings).hexdigest()
+    replay = list(hook_sets(settings, directory, recordings))
     # Sample the idle manager before tool events advance its activity clock.
     yield measure([([paths.package.runtime_native / "keepalive.sh", directory], None)],
                   label="keepalive", env=context, directory=directory)
-    recordings = HOOK_SAMPLES.read_bytes()
-    digest = hashlib.sha256(recordings).hexdigest()
-    for label, commands in hook_sets(settings, directory, recordings):
+    for label, commands in replay:
         yield {**measure(commands, label=label, env=context, directory=directory),
                "hook_samples_sha256": digest}
     cli = [canary.install.cli, "--root", root]
