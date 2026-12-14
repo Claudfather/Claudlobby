@@ -390,3 +390,31 @@ def test_the_count_stops_at_99(team, monkeypatch):
     rows = [("2026-12-12T00:00:00Z", {})] * 150
     monkeypatch.setattr(answer_module, "_waiting_rows", lambda access, package, limit: (rows, True))
     assert answer_module.waiting_count(team.access, team.package) == 99
+
+
+def test_the_cli_list_matches_the_workspace_list_and_leaves_out_decided_requests(team):
+    bindings = {"host_uid": team.lead.host_uid, "fleet_uid": team.lead.fleet_uid}
+    fleet = team.lead.context.fleet
+    task, commit, merge = _merge_request(team, "APPROVE {commit}")
+    deploy = team.ask(team.task("Ship it"), "deploy", "the shop to production")
+    declined = team.ask(team.task("Not this"), "spend", "100 USD")
+    answer_module.answer(team.access, team.package, team.plan(declined, "decline"))
+
+    @contextmanager
+    def reader():
+        from claudlobby.plane.db import connect_ro, db_file
+        conn = connect_ro(db_file(team.lead.root))
+        conn.execute("BEGIN")
+        try:
+            yield conn
+        finally:
+            conn.close()
+    with reader() as conn:
+        rows, more = answer_module.cli_rows(conn, team.lead.root, fleet, bindings)
+    assert more is False
+    assert [row["permission_id"] for row in rows] == [
+        row["permission_id"] for row in answer_module.waiting(team.access, team.package)["requests"]] == [
+        deploy.permission_id, merge.permission_id]
+    by_id = {row["permission_id"]: row for row in rows}
+    assert (by_id[merge.permission_id]["project"], by_id[merge.permission_id]["branch"]) == ("shop", "task/shop-page")
+    assert by_id[merge.permission_id]["task_id"] == task.task_id and "project" not in by_id[deploy.permission_id]

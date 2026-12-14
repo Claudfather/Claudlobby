@@ -19,6 +19,7 @@ from contextlib import closing, contextmanager
 import json
 import os
 import re
+from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 
 from ..git_projects import (ProjectGitError, _shared, branch_tip, merge_scope, parse_merge_target)
@@ -393,6 +394,31 @@ def _waiting_rows(access, package, limit):
         except Exception:
             continue  # a team that cannot be read lists nothing
     rows.sort(key=lambda item: item[0], reverse=True)
+    return rows, more
+
+
+def cli_rows(conn, root, fleet, bindings):
+    """``task permission list``: the selected fleet's waiting requests, from the same query the workspace's
+    request list uses, as (rows, more). A row carries the request, its task, the target and when it was asked,
+    and a merge also its project and branch. Reads only."""
+    from ..task_permissions import list_waiting_permissions
+    from ..task_queries import TaskQueryError, show_task
+    from ..task_state import TaskStateError
+    items, more = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
+                                           fleet_uid=bindings["fleet_uid"], limit=50)
+    rows = []
+    for permission, asked_at in sorted(items, key=lambda item: item[1], reverse=True):
+        try:
+            task = show_task(conn, permission.task_id, fleet_uid=bindings["fleet_uid"]).require_resolved()
+        except (TaskQueryError, TaskStateError):
+            continue
+        row = {"permission_id": permission.permission_id, "kind": permission.scope.action,
+               "asked_by": _short(permission.requester), "task_id": task.task_id, "task_title": task.title,
+               "target": permission.scope.target, "asked_at": asked_at}
+        if permission.scope.action == "merge":
+            parts = _merge_parts(SimpleNamespace(context=SimpleNamespace(fleet=fleet)), permission)
+            row.update(project=None if parts is None else parts[0].name, branch=None if parts is None else parts[1])
+        rows.append(row)
     return rows, more
 
 
