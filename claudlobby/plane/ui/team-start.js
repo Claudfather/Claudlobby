@@ -46,6 +46,7 @@ export const TEAM_REASON_TEXT = Object.freeze({
   setup_denied:'Your access to this computer changed. Open your workspace again.',
   preview_lapsed:'That took too long. Press Start team again.',
   project_exists:'A folder your team needs is already on your computer.',
+  project_unavailable:'Your computer couldn’t make the project. Nothing was started. Press Start team to try again.',
   not_here:'Starting a team from the website works on Linux computers for now.',
   not_started:'Your computer isn’t set up yet.',
   goal_format:'Keep your goal to one paragraph, then press Start team again.',

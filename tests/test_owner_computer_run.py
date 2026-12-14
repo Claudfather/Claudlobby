@@ -49,10 +49,12 @@ class Channel:
 
     def __init__(self, codes, *, decline=(), cancel=False):
         self.codes, self.decline, self.cards, self.states, self.events = codes, set(decline), [], [], []
+        self.scopes = []
         self.cancel, self.cancel_checks = cancel, 0
 
     def approve(self, action, scope, **kwargs):
         self.cards.append(action)
+        self.scopes.append(scope)
         self.events.append(("card", action))
         if action in self.decline:
             raise StdioRefused("declined")
@@ -91,7 +93,8 @@ class Computer:
         home.mkdir(mode=0o700)
         family = home / ".local/share/claudlobby-browser"
         family.mkdir(parents=True, mode=0o700)
-        profile = SimpleNamespace(runtime=None, units=case.directory, project=home / "projects/first-team",
+        profile = SimpleNamespace(runtime=None, units=case.directory, _computer=True,
+            projects=home / "claudfather-projects", project=home / "claudfather-projects/first-team",
             account=family / "provider-profile", policy=family / "host-policy/system.yaml",
             provider=family / "provider-bin/claude", data=case.root, receipt_revision=case.target,
             origin=lambda: HOST)
@@ -183,6 +186,10 @@ def test_a_fresh_computer_asks_the_computer_cards_and_returns_at_quiesce_before_
     result = computer.run()
     channel = computer.channel
     assert channel.cards == CARDS and not NEVER & set(channel.cards)
+    # The folders card lists the projects folder, and no first-team folder: the team start makes its project.
+    home = tmp_path / "home"
+    assert channel.scopes[0]["directories"][0] == str(home / "claudfather-projects")
+    assert not any("first-team" in path for path in channel.scopes[0]["directories"])
     assert channel.states == ["pairing_ready", "workspace_ready"]
     # Both of the guide's listeners were drained before the start card was asked.
     assert channel.events[-1] == ("card", "start_workspace")

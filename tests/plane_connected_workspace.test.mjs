@@ -47,6 +47,7 @@ function dom({rail=true}={}) {
     get disabled(){return this._disabled;}
     adopt(node){node.parentNode?.children&&(node.parentNode.children=node.parentNode.children.filter(c=>c!==node));node.parentNode=this;return node;}
     append(...nodes){for(const node of nodes)this.children.push(this.adopt(node));}
+    insertBefore(node,ref){if(node===ref)return;this.adopt(node);const at=ref?this.children.indexOf(ref):-1;if(at<0)this.children.push(node);else this.children.splice(at,0,node);}
     prepend(...nodes){this.children.unshift(...nodes.map(node=>this.adopt(node)));}
     remove(){if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(c=>c!==this);this.parentNode=null;this.isConnected=false;}
     replaceChildren(...nodes){for(const c of this.children){c.isConnected=false;c.parentNode=null;}this.children=[];this.append(...nodes);this.textContent='';}
@@ -4023,7 +4024,7 @@ const {PART_TEXT,partNames}=await import(partsURL);
 const partsAnswer=(changes={})=>({version:1,computer:'started',provider:{state:'not_linked'},team:{state:'none'},teams:0,bots:[],helper:{state:'asleep'},...changes});
 const partsOf=host=>host.children.find(n=>n.className==='workspace-parts');
 // Each shown part as [part, state, name, status].
-const partRows=root=>root.children[0].children.filter(visible).map(n=>[n.dataset.part,n.dataset.state,
+const partRows=root=>root.children.find(n=>n.className==='parts-list').children.filter(visible).map(n=>[n.dataset.part,n.dataset.state,
   n.children.find(c=>c.className==='part-name').textContent,n.children.find(c=>c.className==='part-status').textContent]);
 const stateCalls=h=>h.calls.filter(c=>c.url.endsWith('/api/owner/connected/setup/state'));
 // A native workspace for one computer whose parts read answers `answer`; document changes as given.
@@ -7186,4 +7187,181 @@ test('first connect ride: dispose or Disconnect mid-ride leaves no timer and sen
   assert.equal(shown(l,CONNECTING),false);
   await focusPage(l);
   assert.equal(challenges(l),1,'after Disconnect nothing connects by itself');
+});
+
+// The request banner and its list (workspace-parts.js): the only way into answering a team's request from the view.
+// Review and Not yet only ask the page (request-run, run 'answer'); the page draws the card and the computer records.
+const PERM=n=>'perm_'+n.toString(16).padStart(32,'0');
+const reqRow=(n,changes={})=>({permission_id:PERM(n),fleet:'team-one',kind:'merge',asked_by:'lead',task_title:'Ship checkout',asked_at:'2026-12-13T10:00:00Z',answerable:true,project:'shop',...changes});
+const waitingAnswer=(count,changes={})=>partsAnswer({provider:{state:'linked',link:'available'},teams:1,team:{state:'none',requests_waiting:count},...changes});
+const requestsPage=async(t,count,rows=[reqRow(1)],{more=false,mode='workspace',...rest}={})=>{
+  const holder={rows,more};
+  const w=await claudePage(t,waitingAnswer(count),{mode,teams:1,...rest,before:h=>h.overrides.set(setupURL+'requests',init=>{assert.equal(init.body,'{}');return reply(200,{version:1,requests:holder.rows,more:holder.more});})});
+  await flush();
+  return {...w,holder};
+};
+const bannerOf=l=>descendants(partsOf(l.host)).find(n=>n.id==='part-requests-banner');
+const askList=l=>descendants(partsOf(l.host)).find(n=>n.id==='part-requests-list');
+const askButtons=l=>descendants(askList(l)).filter(n=>n.tagName==='BUTTON'&&visible(n));
+const askLines=l=>visibleLeaves(askList(l));
+const requestCalls=l=>l.h.calls.filter(c=>c.url===setupURL+'requests');
+const openBanner=async l=>{bannerOf(l).click();await flush();};
+test('the banner is hidden at 0 requests, and says 1 request or N requests',async t=>{
+  for(const [count,words] of [[0,null],[1,'1 request waiting for you'],[2,'2 requests waiting for you'],[99,'99 requests waiting for you']]){
+    const {l}=await requestsPage(t,count);
+    const banner=bannerOf(l);
+    assert.equal(banner&&visible(banner),words!==null?true:false,'count '+count);
+    if(words)assert.equal(banner.textContent,words);
+    assert.equal(requestCalls(l).length,0,'the list is read only once the banner is opened');
+  }
+});
+test('the banner shows only on the workspace page and reads team.requests_waiting (capped, malformed is none)',async t=>{
+  const {l}=await requestsPage(t,3,[reqRow(1)],{mode:'setup'});
+  assert.equal(bannerOf(l)&&visible(bannerOf(l)),false,'not on the setup frame');
+  for(const bad of [-1,1.5,'3',null]){
+    const {l:other}=await requestsPage(t,bad);
+    assert.equal(visible(bannerOf(other)),false,String(bad));
+  }
+  const {l:big}=await requestsPage(t,500);
+  assert.equal(bannerOf(big).textContent,'99 requests waiting for you');
+});
+test('opening the banner reads setup-requests and lists merge, deploy, spend and delete rows with Review and Not yet',async t=>{
+  const rows=[reqRow(1),reqRow(2,{kind:'deploy',asked_by:'builder'}),reqRow(3,{kind:'spend',asked_by:'ops'}),reqRow(4,{kind:'delete',asked_by:'janitor'})];
+  const {l}=await requestsPage(t,4,rows);
+  assert.equal(visible(askList(l)),false,'closed until pressed');
+  await openBanner(l);
+  assert.equal(requestCalls(l).length,1);
+  assert.equal(bannerOf(l).attributes['aria-expanded'],'true');
+  const words=descendants(askList(l)).filter(n=>n.className==='part-request-words').map(n=>n.textContent);
+  assert.deepEqual(words,['lead asks to add work to shop','builder asks to deploy','ops asks to spend money','janitor asks to delete data']);
+  assert.deepEqual(askButtons(l).map(n=>n.textContent),['Review','Not yet','Review','Not yet','Review','Not yet','Review','Not yet']);
+  assert.ok(askButtons(l).every(n=>/\bpill\b/.test(n.className)&&n.tagName==='BUTTON'),'real buttons, not text links');
+  await openBanner(l);
+  assert.equal(visible(askList(l)),false,'pressing again closes the list');
+});
+test('a merge row without a project says your project, and a row needs exactly the new key set',async t=>{
+  const {l}=await requestsPage(t,1,[reqRow(1,{project:null})]);
+  await openBanner(l);
+  assert.equal(descendants(askList(l)).find(n=>n.className==='part-request-words').textContent,'lead asks to add work to your project');
+  for(const bad of [(({project,...rest})=>rest)(reqRow(1)),{...reqRow(1),project:5}]){
+    const w=await claudePage(t,waitingAnswer(1),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'requests',()=>reply(200,{version:1,requests:[bad],more:false}))});await flush();
+    await openBanner(w.l);
+    assert.deepEqual(askButtons(w.l),[],'rejected');
+  }
+});
+test('a row that is not answerable offers only Not yet',async t=>{
+  const {l}=await requestsPage(t,2,[reqRow(1,{answerable:false}),reqRow(2)]);
+  await openBanner(l);
+  assert.deepEqual(askButtons(l).map(n=>n.textContent),['Not yet','Review','Not yet']);
+});
+test('Review and Not yet post exactly one request-run answer frame, and nothing else is sent',async t=>{
+  for(const [index,decision] of [[0,'approve'],[1,'decline']]){
+    const {l}=await requestsPage(t,1,[reqRow(7)]);
+    await openBanner(l);
+    askButtons(l)[index].click();await flush();
+    assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),
+      [[{type:'claudfather.workspace.request-run',version:1,run:'answer',permission_id:PERM(7),decision},SHELL]]);
+    assert.deepEqual(Object.keys(runRequests(l)[0][0]).sort(),['decision','permission_id','run','type','version']);
+    assert.equal(l.h.calls.some(c=>/permission|action-|mission-/.test(c.url)),false,'no permission call from the view');
+    assert.equal(askButtons(l).filter(n=>n.textContent!=='Stop waiting').every(n=>n.disabled),true,'one press at a time');
+    assert.ok(askLines(l).includes('Waiting for your OK on this page…'));
+    askButtons(l)[0].click();await flush();
+    assert.equal(runRequests(l).length,1,'a second press asks nothing more');
+  }
+});
+test('the page\'s answer to an answer run reads the state and the list again',async t=>{
+  const {l,holder}=await requestsPage(t,2,[reqRow(1),reqRow(2,{kind:'deploy'})]);
+  await openBanner(l);
+  askButtons(l)[1].click();await flush();
+  holder.rows=[reqRow(2,{kind:'deploy'})];l.h.overrides.set(setupURL+'state',()=>reply(200,waitingAnswer(1)));
+  const reads=stateCalls(l.h).length,lists=requestCalls(l).length;
+  deliver(l,runEnded({run:'answer',outcome:'declined'}));await flush();
+  assert.equal(stateCalls(l.h).length,reads+1);assert.equal(requestCalls(l).length,lists+1);
+  assert.equal(bannerOf(l).textContent,'1 request waiting for you');
+  assert.deepEqual(askButtons(l).map(n=>n.textContent),['Review','Not yet']);
+  assert.equal(askLines(l).includes('Waiting for your OK on this page…'),false);
+  // Refused with a core name, and a name the view does not know.
+  for(const reason of ['branch_moved','preview_lapsed','request_gone']){deliver(l,runEnded({run:'answer',outcome:'refused',reason}));await flush();}
+  const before=stateCalls(l.h).length;
+  deliver(l,runEnded({run:'answer',outcome:'refused',reason:'made_up'}));await flush();
+  assert.equal(stateCalls(l.h).length,before,'an unknown reason is not a message to the view');
+  // The last one answered: the banner and the list go.
+  l.h.overrides.set(setupURL+'state',()=>reply(200,waitingAnswer(0)));
+  deliver(l,runEnded({run:'answer',outcome:'approved'}));await flush();
+  assert.equal(visible(bannerOf(l)),false);assert.equal(visible(askList(l)),false);
+});
+test('more: a line says more requests are waiting, and a list that cannot be read says so',async t=>{
+  const {l,holder}=await requestsPage(t,99,[reqRow(1)],{more:true});
+  await openBanner(l);
+  assert.ok(askLines(l).includes('More requests are waiting. Answer these and the rest will appear here.'));
+  holder.more=false;await openBanner(l);await openBanner(l);
+  assert.equal(askLines(l).some(x=>/More requests/.test(x)),false);
+  for(const bad of [{version:2,requests:[],more:false},{version:1,requests:[{...reqRow(1),extra:1}],more:false},{version:1,requests:[reqRow(1,{kind:'grant'})],more:false},
+    {version:1,requests:[reqRow(1,{permission_id:'perm_x'})],more:false}]){
+    const w=await claudePage(t,waitingAnswer(1),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'requests',()=>reply(200,bad))});await flush();
+    await openBanner(w.l);
+    assert.deepEqual(askButtons(w.l),[],JSON.stringify(bad));
+    assert.ok(askLines(w.l).some(x=>/couldn’t be loaded/.test(x)));
+  }
+});
+test('a bot\'s words in a row are text: hidden and direction characters are removed and length is bounded',async t=>{
+  const {l}=await requestsPage(t,1,[reqRow(1,{asked_by:'le‮ad​<b>x</b>',task_title:'<img src=x>'+'z'.repeat(300)})]);
+  await openBanner(l);
+  const words=descendants(askList(l)).find(n=>n.className==='part-request-words').textContent;
+  assert.equal(words,'lead<b>x</b> asks to add work to shop');
+  const task=descendants(askList(l)).find(n=>n.className==='part-request-task').textContent;
+  assert.ok(task.length<=120&&task.startsWith('<img src=x>'));
+  assert.equal(descendants(askList(l)).some(n=>n.tagName==='IMG'||n.tagName==='B'),false);
+});
+test('the view posts an answer run only for the exact keys, on the workspace page, and the page\'s answer frame needs exact keys',async t=>{
+  const {l}=await requestsPage(t,1);
+  const before=stateCalls(l.h).length;
+  for(const wrong of [{...runEnded({run:'answer',outcome:'declined'}),extra:1},runEnded({run:'answer',outcome:'refused',reason:null}),runEnded({run:'answer',outcome:'approved',reason:'busy'})]){deliver(l,wrong);await flush();}
+  assert.equal(stateCalls(l.h).length,before);
+});
+test('the connected Permissions panel offers no decision control and points at the banner',async()=>{
+  const css=await read('permission-panel.js');
+  assert.match(css,/Answer requests from the banner at the top of your workspace\./);
+});
+test('the request list lays out at 340px: wrapping buttons with 44px targets, no pixel widths, and the same primary look as Start team',async()=>{
+  const css=(await read('workspace.css')).replace(/\/\*[\s\S]*?\*\//g,'').replace(/\s+/g,' ');
+  const rules=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([,sel])=>/part-request/.test(sel));
+  assert.ok(rules.length>=8);
+  assert.equal(rules.some(([,,body])=>/(?:^|[;\s])(?:width|min-width|max-width):\s*\d+px/.test(body)),false,'no pixel widths that could overflow 340px');
+  assert.ok(rules.some(([sel,,body])=>/part-requests \.pill\b/.test(sel)&&/min-height:44px/.test(body)),'44px targets');
+  assert.ok(rules.some(([,,body])=>/overflow-wrap:anywhere/.test(body)),'long words wrap');
+  assert.ok(rules.some(([sel,,body])=>/setup-actions \.pill/.test(sel)&&/flex:1 1 120px/.test(body)),'two buttons fit one line at 340px or wrap');
+  assert.ok(rules.some(([sel,,body])=>/pill\.setup-primary/.test(sel)&&/background:var\(--accent\)/.test(body)&&/color:var\(--panel\)/.test(body)),'the same primary look as Start team');
+});
+
+test('an open list keeps its order across reads: a new request goes at the end and an answered one goes in place',async t=>{
+  const {l,holder}=await requestsPage(t,3,[reqRow(1),reqRow(2,{kind:'deploy'}),reqRow(3,{kind:'spend'})]);
+  await openBanner(l);
+  const order=()=>descendants(askList(l)).filter(n=>n.className==='part-request-words').map(n=>n.textContent);
+  const first=order();
+  holder.rows=[reqRow(3,{kind:'spend'}),reqRow(2,{kind:'deploy'}),reqRow(1)];await focusPage(l);
+  assert.deepEqual(order(),first,'the server\'s order does not reorder what is shown');
+  holder.rows=[reqRow(4,{kind:'delete',asked_by:'janitor'}),reqRow(3,{kind:'spend'}),reqRow(1)];await focusPage(l);
+  assert.deepEqual(order(),['lead asks to add work to shop','lead asks to spend money','janitor asks to delete data']);
+});
+test('a press right after the rows change is ignored, and works once the moment has passed',async t=>{
+  let at=1800000000;
+  const {l,holder}=await requestsPage(t,2,[reqRow(1),reqRow(2,{kind:'deploy'})],{dependencies:{now:()=>at}});
+  await openBanner(l);
+  const notYet=()=>askButtons(l).filter(n=>n.textContent==='Not yet');
+  holder.rows=[reqRow(2,{kind:'deploy'})];await focusPage(l);
+  const button=notYet()[0];
+  button.click();await flush();
+  assert.equal(runRequests(l).length,0,'ignored while the rows just changed');
+  at+=0.401;button.click();await flush();
+  assert.deepEqual(runRequests(l).map(([m])=>[m.permission_id,m.decision]),[[PERM(2),'decline']]);
+});
+test('keyboard focus stays on the same button when the list is read again',async t=>{
+  const {l,holder}=await requestsPage(t,2,[reqRow(1),reqRow(2,{kind:'deploy'})]);
+  await openBanner(l);
+  const target=askButtons(l)[3];target.focus();
+  assert.equal(l.h.ui.document.activeElement,target);
+  holder.rows=[reqRow(1),reqRow(2,{kind:'deploy'}),reqRow(5,{kind:'spend'})];await focusPage(l);
+  assert.equal(askButtons(l).includes(target),true,'the same node');
+  assert.equal(l.h.ui.document.activeElement,target);
 });

@@ -138,7 +138,7 @@ export function createPermissionPanel({api, storage, onSummaryChange}) {
     close(); element = node; task = selectedTask;
     if (!element) return;
     const token = epoch;
-    note = typeof api.permissionContext === 'function' ? 'Checking permission requests…' : 'Answer this from your workspace.'; paint();
+    note = typeof api.permissionContext === 'function' ? 'Checking permission requests…' : 'Answer requests from the banner at the top of your workspace.'; paint();
     if (typeof api.permissionContext !== 'function') return;
     try {
       const value = await api.permissionContext(task.fleet,task.task_id);

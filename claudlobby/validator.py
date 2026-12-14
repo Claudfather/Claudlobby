@@ -1876,9 +1876,10 @@ def _validate_projects(
     # slug and whitespace rules are properties of what composes, not of who
     # wrote it — but every message says which it is, or it sends the operator
     # looking for a projects.yaml entry they never wrote.
-    kind = "derived project" if fleet.projects_derived else "project"
+    # A git project from fleet.yaml `projects` is derived even beside a declared file.
     for key, project in fleet.projects.items():
-        label = f"{kind} '{key}'"
+        derived = fleet.projects_derived or not project.declared
+        label = f"{'derived project' if derived else 'project'} '{key}'"
 
         if not _PROJECT_KEY_RE.match(key):
             report.errors.append(
@@ -1903,8 +1904,9 @@ def _validate_projects(
                 f"{hint(project.validation.tier, VALID_TIERS)}"
             )
 
-        # A project derived from a `project` mount is joined by its folder.
-        if not project.repos and project.directory is None:
+        # A project derived from a `project` mount is joined by its folder; a git project kept on this
+        # computer (no GitHub repository) by its own name.
+        if not project.repos and project.directory is None and project.git is None:
             report.errors.append(
                 f"{label}: repos is empty — repos is the join key that maps "
                 f"work to this project's closure bar"

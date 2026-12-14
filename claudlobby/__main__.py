@@ -129,7 +129,7 @@ For delivery and verification, see claudlobby message send --help.""",
                         help="Schema-1 result for migrated public operations")
 
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="cmd", title="commands")
-    register_subparsers(sub)
+    register_subparsers(sub, sys.argv[1:] if argv is None else argv)
 
     args = parser.parse_args(argv)
     if args.global_json:

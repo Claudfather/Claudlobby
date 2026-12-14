@@ -12,14 +12,14 @@ from .owner_source import source_host_uid
 from .starter_team import BOT
 
 PREFIX="/api/owner/connected/setup/"
-OPERATIONS=frozenset({"context","state","team","requests","instructions","preview","launch","receipt","signin-begin","signin-status","signin-code","signin-cancel"})
+OPERATIONS=frozenset({"context","state","team","requests","projects","instructions","preview","launch","receipt","signin-begin","signin-status","signin-code","signin-cancel"})
 #: Admitted by a connected session alone: the parts read and the two starter-team reads need no setup approval
 #: and change nothing. They describe the signed-in owner's own computer, sent over the direct road to that
 #: owner's session, which the connected reads already trust with far more (tasks, conversations). So a
 #: read-only connection may send them too: the workspace page's Bots step reads the two starter-team parts.
-SESSION_ONLY=frozenset({"state","team","requests","instructions"})
+SESSION_ONLY=frozenset({"state","team","requests","projects","instructions"})
 #: Exempt from the generation check: they read no approval.
-NO_GENERATION=frozenset({"context","state","team","requests","instructions"})
+NO_GENERATION=frozenset({"context","state","team","requests","projects","instructions"})
 #: The sign-in calls: a team approval's or a link approval's. On a computer that holds no link approval
 #: they admit the team approval first, as every other call does, so their answers are today's; on one
 #: that does, the approval is read once the payload names its generation (SetupEngine.signin_approval).
@@ -58,7 +58,7 @@ class SetupHTTP(ConnectedActionsHTTP):
         if binding.issuer!=self.config.issuer or binding.operational_origin!=self.config.operational_origin: raise AccessDenied("setup_denied")
         payload=await asyncio.wait_for(_json(receive,32768),5)
         expected={"signin-begin":{"generation","attempt_id"},"signin-status":{"generation","attempt_id"},
-            "signin-code":{"generation","attempt_id","code"},"signin-cancel":{"generation","attempt_id"},"context":set(),"state":set(),"team":set(),"requests":set(),"instructions":{"bot"},"preview":{"generation","goal"},"launch":{"generation","request_id","config_fingerprint","source_revision"},"receipt":{"generation","request_id","config_fingerprint","source_revision"}}[operation]
+            "signin-code":{"generation","attempt_id","code"},"signin-cancel":{"generation","attempt_id"},"context":set(),"state":set(),"team":set(),"requests":set(),"projects":set(),"instructions":{"bot"},"preview":{"generation","goal"},"launch":{"generation","request_id","config_fingerprint","source_revision"},"receipt":{"generation","request_id","config_fingerprint","source_revision"}}[operation]
         if set(payload)!=expected: raise InvalidRequest
         if operation not in NO_GENERATION and (not _uuid(payload["generation"]) or grant is not None and payload["generation"]!=grant.generation): raise InvalidRequest
         if operation=="instructions" and (not isinstance(payload["bot"],str) or not BOT.fullmatch(payload["bot"])): raise InvalidRequest
@@ -93,7 +93,7 @@ class SetupHTTP(ConnectedActionsHTTP):
         operation=scope["path"][len(PREFIX):]
         if operation not in OPERATIONS:
             await JSONResponse({"state":"denied"},404,headers={"Cache-Control":"private, no-store"})(scope,receive,send);return
-        mapped={"signin-begin":"prepare","signin-status":"receipt","signin-code":"prepare","signin-cancel":"receipt","context":"context","state":"context","team":"context","requests":"context","instructions":"context","preview":"prepare","launch":"send","receipt":"receipt"}[operation]
+        mapped={"signin-begin":"prepare","signin-status":"receipt","signin-code":"prepare","signin-cancel":"receipt","context":"context","state":"context","team":"context","requests":"context","projects":"context","instructions":"context","preview":"prepare","launch":"send","receipt":"receipt"}[operation]
         # Concurrent requests must never modify an instance callback. Dispatch
         # translation belongs in the protected method using immutable path.
         translated={**scope,"path":"/api/owner/connected/actions/"+mapped,"setup_operation":operation}

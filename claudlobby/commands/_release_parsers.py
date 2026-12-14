@@ -127,9 +127,16 @@ def _route(sub, name, command, help):
     return parser
 
 
-def register_release_subparsers(sub):
+def _register_operator_stdio(hosts):
+    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
+    adapter.set_defaults(func=lazy(".operator_stdio"))
+
+
+def register_release_subparsers(sub, *, stdio_only=False):
     host = sub.add_parser("host", help="List known hosts, review SSH routes and manage this installation")
     hosts = host.add_subparsers(dest="host_command", required=True)
+    if stdio_only:
+        return _register_operator_stdio(hosts)
     listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")
     listing.set_defaults(func=lazy(".host_list"), public_command="host.list")
@@ -154,8 +161,7 @@ def register_release_subparsers(sub):
     add.add_argument("--ssh", action=SingleSelector, metavar="ALIAS", help="SSH alias or DNS name (default: host label)")
     add.add_argument("--cli", action=SingleSelector, metavar="PATH", help="Absolute path to the stable launcher on the destination")
     add.set_defaults(func=lazy("..remote_operator"))
-    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
-    adapter.set_defaults(func=lazy(".operator_stdio"))
+    _register_operator_stdio(hosts)
     spec = _route(hosts, "spec", "host.spec",
                   "Read this host's facts, each with its source, and what its OS can enforce; changes nothing")
     spec.set_defaults(func=_dispatch_host_spec)

@@ -459,6 +459,8 @@ def test_fixed_directory_effects_are_explicit_create_only_and_revalidated(fixed_
                 profile.project.parent.symlink_to(home)
     if decision == "approve":
         profile.prepare_directories(Consent(), paths)
+        # Today's typed guide makes its one project folder, beside the projects folder it sits in.
+        assert proposals[0]["directories"][:2] == [str(profile.project.parent), str(profile.project)]
         assert profile.project.is_dir() and profile.account.is_dir() and profile.units.is_dir()
         assert (profile.data / ".env").read_bytes() == b""
         assert (profile.data / ".env").stat().st_mode & 0o777 == 0o600
@@ -1699,7 +1701,8 @@ def test_stdio_computer_start_takes_the_team_intent(pipes, value):
     *[{"start_team": value} for value in (True, False, None, 1, "goal", [], {"goal": ""}, {"goal": "x" * 2001},
                                           {"goal": "\U0001F600" * 2001}, {"goal": "a\0b"}, {"goal": "a\ud800b"},
                                           {"goal": 1}, {"goal": None}, {"goal": "x", "name": "human:ada"},
-                                          {"name": "human:ada"})],
+                                          {"name": "human:ada"}, {"goal": "x", "project": "first-project"},
+                                          {"project": "first-project"})],
     {"start_team": {"goal": "x"}, "link_claude": True},
     {"start_team": {}, "link_claude": True},
 ])
@@ -1787,7 +1790,7 @@ def test_dispatch_carries_the_team_intent_only_when_sent(fixed_profile, monkeypa
 
 
 @pytest.mark.parametrize("refusal", ["not_here", "not_started", "team_start_failed", "not_linked", "team_exists", "busy",
-                                     "use_full_guide", "setup_denied", "goal_format", "project_exists", "declined",
+                                     "use_full_guide", "setup_denied", "goal_format", "project_exists", "project_unavailable", "declined",
                                      "expired", "sender_name_refused", "preview_lapsed", "no_team", "goal_unsendable"])
 def test_team_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeypatch, refusal):
     """A team run's refusal is an error frame with exactly code, state and retry."""
@@ -1955,3 +1958,144 @@ def test_answer_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monke
     code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
     assert code == 4 and frames[-1]["type"] == "error" and frames[-1]["code"] == refusal
     assert sorted(frames[-1]) == ["code", "retry", "seq", "session_id", "state", "type", "version"]
+
+
+# Intent-first: the team or answer intent as the computer run's first guide, with no binding and no record.
+FIRST = {"update_record": None, "binding_sha256": None}
+ANSWER = {"answer": {"permission_id": PERMISSION, "decision": "approve"}}
+
+
+@pytest.mark.parametrize("intent", [ANSWER, {"answer": {"permission_id": PERMISSION, "decision": "decline"}},
+                                    {"start_team": {"goal": "Build a small page"}}, {"start_team": {}}])
+def test_stdio_computer_start_takes_an_intent_first_start(pipes, intent):
+    console, session, _raw = _computer_console(pipes, binding_sha256=None, **intent)
+    assert console.start(computer=True) == start(session, **FIRST, **intent)
+
+
+@pytest.mark.parametrize("extra", [
+    {},  # no intent
+    {"link_claude": True},  # the link run always names its binding
+    {**ANSWER, "update_record": ["33333333-3333-4333-8333-333333333333", "a" * 40]},  # a record the page never read
+    {"start_team": {}, "update_record": ["33333333-3333-4333-8333-333333333333", "a" * 40]},
+    {**ANSWER, "binding_sha256": ""}, {**ANSWER, "binding_sha256": "B" * 64}, {**ANSWER, "binding_sha256": 0},
+])
+def test_stdio_computer_start_refuses_a_missing_binding_otherwise(pipes, extra):
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    os.write(pipes[2], wire(start(hello["session_id"], **{**FIRST, **extra})))
+    with pytest.raises(StdioRefused) as refused:
+        console.start(computer=True)
+    assert refused.value.code == "invalid_request" and refused.value.data == {}
+
+
+@pytest.mark.parametrize("connector", [False, "status", "revoke"])
+def test_stdio_other_starts_never_take_a_missing_binding(pipes, connector):
+    """Today's guide, the status read and every connector start keep their binding."""
+    from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    extra = {} if not connector else {"workspace": {"issuer": "https://site.example.test",
+        "subject": "11111111-1111-4111-8111-111111111111", "workspace_id": "22222222-2222-4222-8222-222222222222"}}
+    os.write(pipes[2], wire(start(hello["session_id"], binding_sha256=None, **extra)))
+    with pytest.raises(StdioRefused) as refused:
+        console.start(**({"connector": connector} if connector else {}))
+    assert refused.value.code == "invalid_request"
+    # The same start with a binding is taken: only the missing binding refused it.
+    console = OwnerStdio(pipes[0], pipes[1])
+    console.hello()
+    hello = read_frame(pipes[3])
+    os.write(pipes[2], wire(start(hello["session_id"], **extra)))
+    assert console.start(**({"connector": connector} if connector else {}))["binding_sha256"] == "b" * 64
+
+
+def test_an_intent_first_profile_reads_its_own_binding(fixed_profile):
+    """The computer run with no binding reads the whole receipt as any guide does and keeps its own binding;
+    any other profile with no binding is installation_changed."""
+    from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
+    from claudlobby.commands.owner_stdio import StdioRefused
+    paths, request, home, _ = fixed_profile
+    before = sorted(str(p) for p in home.rglob("*"))
+    profile = FixedOwnerProfile(paths, dict(request, **FIRST, **ANSWER), computer=True)
+    assert profile.binding_sha256 == request["binding_sha256"] and profile.receipt_revision == "a" * 40
+    for kwargs in ({}, {"updated_source": True}):
+        with pytest.raises(StdioRefused, match="^installation_changed$"):
+            FixedOwnerProfile(paths, dict(request, binding_sha256=None), **kwargs)
+    assert sorted(str(p) for p in home.rglob("*")) == before
+
+
+@pytest.mark.parametrize("change, code", [("account", "account_changed"), ("revision", "installation_changed"),
+                                          ("incomplete", "installation_changed"), ("remote", "installation_changed"),
+                                          ("interpreter", "installation_changed"), ("binding", "installation_changed")])
+def test_an_intent_first_profile_still_checks_account_revision_and_receipt(fixed_profile, change, code):
+    """No binding sent is not less checked: the account id, the installed revision and every receipt field.
+    A binding that is sent must still match."""
+    from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
+    from claudlobby.commands.owner_stdio import StdioRefused
+    paths, request, _home, path = fixed_profile
+    computer = dict(request, **FIRST, **ANSWER)
+    if change == "account":
+        computer["expected_uid"] = os.getuid() + 1
+    elif change == "revision":
+        computer["source_revision"] = "e" * 40
+    elif change == "binding":
+        computer["binding_sha256"] = "f" * 64
+    else:
+        receipt = json.loads(path.read_bytes())
+        if change == "incomplete":
+            receipt["complete"] = False
+        elif change == "remote":
+            receipt["remote"] = "https://example.test/another.git"
+        else:
+            receipt["interpreter_sha256"] = "not a digest"
+        path.write_bytes(json.dumps(receipt, sort_keys=True).encode())
+    with pytest.raises(StdioRefused, match=f"^{code}$"):
+        FixedOwnerProfile(paths, computer, computer=True)
+
+
+def test_an_intent_first_run_at_a_later_revision_is_admitted_by_the_record_on_disk(moved_profile):
+    from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
+    paths, request, _home, world = moved_profile
+    profile = FixedOwnerProfile(paths, dict(request, **FIRST, **ANSWER), computer=True)
+    assert profile.receipt_revision == "e" * 40 and profile.binding_sha256 == request["binding_sha256"]
+    assert world.git == [("merge-base", "--is-ancestor", "e" * 40, "a" * 40)]
+
+
+@pytest.mark.parametrize("change", ["no_record", "health_errors", "not_done", "maintenance", "stage_error",
+                                    "another_target", "not_an_ancestor"])
+def test_an_intent_first_run_at_a_later_revision_refuses_any_other_record(moved_profile, change):
+    """The record on disk is read as strictly as one a page named."""
+    from claudlobby.commands.owner_setup_consent import FixedOwnerProfile
+    from claudlobby.commands.owner_stdio import StdioRefused
+    paths, request, _home, world = moved_profile
+    if change == "no_record":
+        world.record = None
+    elif change == "health_errors":
+        world.record["health_errors"] = {"claudlobby-plane-owner.service": "unit failed to start"}
+    elif change == "not_done":
+        world.record["phase"] = "restore"
+    elif change == "maintenance":
+        world.record["maintenance"] = True
+    elif change == "stage_error":
+        world.record["stage_error"] = "failed"
+    elif change == "another_target":
+        world.record["target"] = "b" * 40
+    else:
+        world.ancestor = False
+    with pytest.raises(StdioRefused, match="^installation_changed$"):
+        FixedOwnerProfile(paths, dict(request, **FIRST, **ANSWER), computer=True)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_dispatch_marks_an_intent_first_run_only_when_no_binding_is_sent(fixed_profile, monkeypatch, first):
+    from claudlobby.command_result import CommandOutput
+    request = dict(fixed_profile[1], update_record=None, **ANSWER, **({"binding_sha256": None} if first else {}))
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append((args.intent_first, args.update_record, profile.binding_sha256 == fixed_profile[1]["binding_sha256"]))
+        return CommandOutput({"state": "answered", "decision": "approve", "notified": True})
+    code, frames = _dispatch_computer(fixed_profile, monkeypatch, request, run_computer)
+    assert code == 0 and seen == [(first, None, True)] and frames[-1]["state"] == "answered"

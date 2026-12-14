@@ -65,7 +65,8 @@ def _alert_tiers(route):
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
-                          require_durable_request=False, provenance=None, replay_only=False) -> ApplicationOutcome:
+                          require_durable_request=False, provenance=None, replay_only=False,
+                          emitter=None) -> ApplicationOutcome:
     """Send and observe an authorized, frozen route under the caller's runtime admission.
 
     The caller must already hold runtime mutation admission and authorize the
@@ -111,7 +112,8 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                parent_message_id=parent_message_id,
                                retry_uncertain=retry_uncertain,
                                require_durable_request=require_durable_request, replay_only=replay_only,
-                               trusted_tiers=trusted_tiers, provenance=provenance)
+                               trusted_tiers=trusted_tiers, provenance=provenance,
+                               **({} if emitter is None else {"emitter": emitter}))
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:
         data["report_status"] = report.status

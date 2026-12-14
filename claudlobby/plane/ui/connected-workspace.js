@@ -39,12 +39,15 @@ const computerLabel = reference => {
 // update request is only ever answered stopped or refused/other. A team run is refused with core's names for the
 // team intent (team-start.js). Anything else is not a message to this view.
 const RUN_OUTCOMES = ['approved','declined','timed_out','refused','stopped'];
+// An answer run's refusals (core's names for the answer intent, and the page's own).
+const ANSWER_RUN_REASONS = ['not_here','not_started','no_team','request_gone','not_waiting','no_alias','request_unreadable','branch_moved',
+  'busy','use_full_guide','setup_denied','preview_lapsed','revision_differs','installation_changed','other'];
 const RUN_REASONS = ['revision_differs','installation_changed','not_started','already_linked','signin_live','signin_unconfirmed',
   'busy','credential_present','environment_format','install_failed','use_full_guide','other'];
 function runEndedMessage(data) {
   if (!keys(data, ['type','version','run','outcome','reason']) || data.type !== 'claudfather.workspace.run-ended' || data.version !== 1
-    || !['link','update','team'].includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
-    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
+    || !['link','update','team','answer'].includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
+    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : data.run === 'answer' ? ANSWER_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
     || data.run === 'update' && !(data.outcome === 'stopped' || data.outcome === 'refused' && data.reason === 'other')) return null;
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
@@ -135,11 +138,18 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // 'team', on the workspace page only: the computer run with the team intent, whose card the page shows. With a goal
   // (one paragraph, team-start.js teamGoal) it starts the first team; with none it sends the goal of a team that runs.
   // Exactly these keys: {type, version, run} and, for a team start, goal.
+  // 'answer', on the workspace page only: the person's press on a waiting request (workspace-parts.js). Its argument is
+  // exactly {permission_id, decision}; the page shows the card for approve, and the computer records. The message is
+  // {type, version, run, permission_id, decision} and nothing else.
   function requestRun(run, goal = null) {
     const view = mount?.document.defaultView;
-    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update','team'].includes(run)
-      || run === 'team' && (mode !== 'workspace' || goal !== null && typeof goal !== 'string') || run !== 'team' && goal !== null) return false;
-    const message = {type:'claudfather.workspace.request-run',version:1,run,...(typeof goal === 'string' ? {goal} : {})};
+    const answer = run === 'answer' && keys(goal, ['permission_id','decision']) && /^perm_[0-9a-f]{32}$/.test(goal.permission_id)
+      && ['approve','decline'].includes(goal.decision);
+    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update','team','answer'].includes(run)
+      || run === 'team' && (mode !== 'workspace' || goal !== null && typeof goal !== 'string')
+      || run === 'answer' && (mode !== 'workspace' || !answer) || !['team','answer'].includes(run) && goal !== null) return false;
+    const message = {type:'claudfather.workspace.request-run',version:1,run,
+      ...(run === 'answer' ? {permission_id:goal.permission_id, decision:goal.decision} : typeof goal === 'string' ? {goal} : {})};
     try { view.parent.postMessage(message, doc.shell_origin); return true; }
     catch { return false; }
   }

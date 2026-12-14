@@ -374,9 +374,10 @@ def test_the_list_has_waiting_requests_only_with_no_scope_reason_or_review_text(
     assert listed["version"] == 1 and listed["more"] is False
     assert [row["permission_id"] for row in listed["requests"]] == [deploy.permission_id, merge.permission_id]
     for row in listed["requests"]:
-        assert set(row) == {"permission_id", "fleet", "kind", "asked_by", "task_title", "asked_at", "answerable"}
+        assert set(row) == {"permission_id", "fleet", "kind", "asked_by", "task_title", "asked_at", "answerable", "project"}
         assert row["answerable"] is True and row["fleet"] == "example" and row["asked_by"] == "manager"
     assert [row["task_title"] for row in listed["requests"]] == ["Ship it", "Add the shop page"]
+    assert [row["project"] for row in listed["requests"]] == [None, "shop"], "only a merge names its project"
     assert answer_module.waiting_count(team.access, team.package) == 2
 
 
@@ -387,6 +388,8 @@ def test_a_row_is_not_answerable_without_a_name_or_a_target_that_parses_or_a_cur
     tasks.withdraw(team.lead, str(uuid4()), closing.task_id, reason="No longer needed")
     rows = {row["permission_id"]: row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]}
     assert rows == {merge.permission_id: True, odd.permission_id: False, closing.permission_id: False}
+    projects = {row["permission_id"]: row["project"] for row in answer_module.waiting(team.access, team.package)["requests"]}
+    assert projects == {merge.permission_id: "shop", odd.permission_id: None, closing.permission_id: None}
     team.aliases.clear()
     assert {row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]} == {False}
 
@@ -431,6 +434,8 @@ def test_the_cli_list_matches_the_workspace_list_and_leaves_out_decided_requests
         row["permission_id"] for row in answer_module.waiting(team.access, team.package)["requests"]] == [
         deploy.permission_id, merge.permission_id]
     by_id = {row["permission_id"]: row for row in rows}
+    waiting_projects = {row["permission_id"]: row["project"] for row in answer_module.waiting(team.access, team.package)["requests"]}
+    assert waiting_projects[merge.permission_id] == by_id[merge.permission_id]["project"]
     assert (by_id[merge.permission_id]["project"], by_id[merge.permission_id]["branch"]) == ("shop", "task/shop-page")
     assert by_id[merge.permission_id]["task_id"] == task.task_id and "project" not in by_id[deploy.permission_id]
 

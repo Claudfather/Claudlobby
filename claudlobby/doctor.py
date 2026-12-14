@@ -28,7 +28,7 @@ from .claudron_compat import (
     PROBE_API,
     PROBE_VERB_PREFIX,
 )
-from .config import FleetConfig, derived_project_sources
+from .config import FleetConfig, declared_project_source, derived_project_sources
 from .context import native_environment
 from .paths import Paths, tmux_socket_for_bot, vault_api_available
 from .validator import validate, warning_summary
@@ -1430,7 +1430,7 @@ def check_goal_binding(
         return
 
     source = ("derived from " + " and ".join(derived_project_sources(fleet.projects))
-              if fleet.projects_derived else "projects.yaml")
+              if fleet.projects_derived else declared_project_source(fleet.projects))
     report.add(
         "goal-binding",
         "pass",

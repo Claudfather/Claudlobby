@@ -910,7 +910,20 @@ against mistakes, not a wall between bots: every bot runs as the same account
 ([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).
 Each project is also a derived registry project at tier `review`
 ([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).
-Fleets without `projects` compose as before.
+A declared `projects.yaml` does not drop them: each stays in the registry at tier `review`, unless projects.yaml declares the same key, whose entry adds its bar to that project. Fleets without `projects` compose as before.
+
+A team whose bots all keep `defaults.projects` (no bot has its own list) can add
+or remove one local project at a time through the managed updater
+(`claudlobby.projects_edit`), in the same reviewed slot as a mission edit. The
+change splices one item into the list, or takes one out, leaving every other
+byte of the team file; it is refused when a bot has its own `projects`, when
+the list is flow style or carries an anchor or alias, when the team's published
+files are no longer what its declaration renders, or when another update is
+pending. A GitHub project, a project `projects.yaml` gives its own bar and a
+team's last project cannot be removed this way. The update restarts every
+enrolled bot on the computer. An added project's copies are cloned as each bot
+starts; a removed project's copies stay where they are, and its key leaves the
+registry, so `--project` refuses it from then on.
 
 ### `bots.<name>.mounts`
 

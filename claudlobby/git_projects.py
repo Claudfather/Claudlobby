@@ -12,6 +12,8 @@ so these are accident guards, not a wall.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -19,6 +21,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 #: The home folder holding the shared repositories of new local projects.
 PROJECTS_FOLDER = "claudfather-projects"
@@ -56,6 +59,21 @@ BRANCH_RE = re.compile(r"(?!main$)(?!.*(?:\.\.|//|/\.))[A-Za-z0-9][A-Za-z0-9._/-
 MERGE_CONSTRAINTS = "into main on this computer; history kept"
 
 
+#: Seconds one git command may take. A caller holding a lock raises it down with ``git_timeout``.
+_TIMEOUT = ContextVar("git_projects_timeout", default=120)
+
+
+@contextmanager
+def git_timeout(seconds: float):
+    """Every git command run inside the block gets at most *seconds*: a hung git then ends as
+    ``unavailable`` rather than holding the caller's lock for minutes."""
+    token = _TIMEOUT.set(seconds)
+    try:
+        yield
+    finally:
+        _TIMEOUT.reset(token)
+
+
 class ProjectGitError(Exception):
     """A refusal with a stable reason; the shared repository is unchanged."""
 
@@ -75,7 +93,7 @@ def _run(git_dir: Path, *args: str, input: str | None = None,
                    GIT_COMMITTER_NAME=identity[0], GIT_COMMITTER_EMAIL=identity[1])
     try:
         return subprocess.run(["git", f"--git-dir={git_dir}", *args], input=input, env=env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=_TIMEOUT.get())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProjectGitError("unavailable", "git could not run on the shared repository") from exc
 
@@ -131,18 +149,36 @@ def _guard(path: Path) -> None:
 
 
 def is_fresh_project(path: Path, name: str) -> bool:
-    """Whether *path* is exactly what create_local_project made: `main` alone, at its starting commit."""
+    """Whether *path* is exactly what create_local_project made: `main` alone, at its starting commit,
+    owned by this account.
+
+    False means "not that repository" (a plain folder, another owner, other refs or commits). A git
+    that cannot run or times out is not an answer: that raises ``ProjectGitError("unavailable")``.
+    """
     if path.is_symlink() or not path.is_dir():
         return False
     try:
-        if (_git(path, "rev-parse", "--is-bare-repository") != "true"
-                or _git(path, "for-each-ref", "--format=%(refname)") != _MAIN):
+        if path.lstat().st_uid != os.getuid():
             return False
-        parents, subject, tree = _git(path, "log", "-1", "--format=%P%x00%s%x00%T", _MAIN).split("\0")
-        blob = _git(path, "hash-object", "--stdin", input=STARTING_GITIGNORE)
-        return (parents, subject) == ("", f"Start {name}") and _git(path, "ls-tree", tree) == f"100644 blob {blob}\t.gitignore"
-    except (ProjectGitError, ValueError):
+    except OSError:
+        raise ProjectGitError("unavailable", "the shared repository could not be read") from None
+
+    def read(*args: str, **kwargs) -> str | None:
+        result = _run(path, *args, **kwargs)  # a timeout or OS failure raises: git is unavailable
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    if read("rev-parse", "--is-bare-repository") != "true" or read("for-each-ref", "--format=%(refname)") != _MAIN:
         return False
+    head = read("log", "-1", "--format=%P%x00%s%x00%T", _MAIN)
+    blob = read("hash-object", "--stdin", input=STARTING_GITIGNORE)
+    if head is None or blob is None:
+        return False
+    try:
+        parents, subject, tree = head.split("\0")
+    except ValueError:
+        return False
+    return ((parents, subject) == ("", f"Start {name}")
+            and read("ls-tree", tree) == f"100644 blob {blob}\t.gitignore")
 
 
 def ensure_local_project(path: Path, name: str) -> str:
@@ -238,6 +274,54 @@ def parse_merge_target(target: str):
         return None
     project, branch, commit = found.groups()
     return (project, branch, commit) if merge_scope(project, branch, commit).target == target else None
+
+
+#: The longest one read of a bot's copy may take.
+COPY_READ_SECONDS = 1.0
+
+
+def copy_state(bot_dir: Path, project, *, changing: bool = False, deadline: float | None = None) -> str:
+    """Where one bot's copy of a git project stands, as ``clone_project_copies`` would find it. Reads only.
+
+    ``made``: a clone whose ``remote.origin.url`` is the project's origin. ``waiting``: no copy yet while
+    the team's projects change is in progress (*changing*); ``missing``: no copy at any other time.
+    ``other``: a link, something that is not a clone, or a clone of another URL. ``unknown``: the read
+    did not finish, because *deadline* (a ``time.monotonic()`` value) has passed or git timed out or
+    could not run.
+
+    A bot can write its own copy, so nothing in it is trusted: git runs with no system or global
+    configuration, and only ``git config --file <copy>/.git/config`` reads it (never a command that
+    would read the copy's own hooks or filters), without following includes, for at most
+    ``COPY_READ_SECONDS`` and never past *deadline*.
+    """
+    projects = Path(bot_dir) / "projects"
+    copy = projects / project.name
+    git = copy / ".git"
+    config = git / "config"
+    try:
+        if projects.is_symlink() or copy.is_symlink():
+            return "other"
+        if not os.path.lexists(copy):
+            return "waiting" if changing else "missing"
+        if not copy.is_dir() or git.is_symlink() or not git.is_dir() or config.is_symlink() or not config.is_file():
+            return "other"
+    except OSError:
+        return "unknown"
+    limit = COPY_READ_SECONDS
+    if deadline is not None:
+        limit = min(limit, deadline - time.monotonic())
+        if limit <= 0:
+            return "unknown"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    try:
+        result = subprocess.run(["git", "config", "--file", str(config), "--no-includes", "--get", "remote.origin.url"],
+                                env=env, cwd="/", capture_output=True, text=True, timeout=limit)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    if result.returncode not in (0, 1):
+        return "unknown"
+    return "made" if result.returncode == 0 and result.stdout.strip() == project.clone_url else "other"
 
 
 def _shared(project) -> Path:
