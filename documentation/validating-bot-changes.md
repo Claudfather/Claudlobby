@@ -61,8 +61,9 @@ To check the busy worker exemption (#611), start a fresh canary with
 `--worker-activity turn` for a static interrupt hint or `--worker-activity tool`
 for a simulated Read that runs the composed PreToolUse hooks. In the latter
 case confirm a single worker `tool_call` in `event list`. Run `fleet pulse`
-twice at least one second apart before the first watchdog tick and within
-the 180-second activity window after the Read. Expect one
+twice at least one second apart before the first watchdog tick. For the tool
+case, finish both pulses, the reload and the tick within 180 seconds of
+the Read. Expect one
 `pane_stuck` for the manager and none for the worker. Without either option
 both panes should trigger the alert.
 
@@ -75,8 +76,8 @@ activity window. Only the idle manager should receive both reload commands.
 The turn and tool workers must stay BUSY on an interrupt hint alone or
 a recent Read at an empty prompt, respectively.
 
-For a held or stalled worker, check the alert after the tick.
-After another second, `fleet pulse` should report `input_held` or
+For a held or stalled worker, wait another second after the tick.
+Then `fleet pulse` should report `input_held` or
 `activity_stuck` for the worker respectively. In `bot logs manager`,
 `canary-input.log` records input arrivals and a fixed set of received
 command and alert phrases. The worker should receive no keystrokes.
