@@ -481,6 +481,10 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
         assert adapter.plain_session(*args) is None
         server.bind(str(endpoint))
         assert adapter.plain_session(*args) == expected
+        # A link to an owned socket must still check every window of the exact session.
+        target = endpoint.rename(endpoint.with_name("real"))
+        endpoint.symlink_to(target)
+        assert adapter.plain_session(*args) == expected
 
 
 def test_plain_pane_requires_an_unambiguous_no_bridge_binding():

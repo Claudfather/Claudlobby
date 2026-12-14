@@ -293,7 +293,9 @@ class Adapter:
             raise InventoryError("invalid private session binding")
         socket = private_socket_path(tmpdir, label)
         try:
-            info = socket.lstat()
+            # Match the shell observer's -S and -O even through a link. Falling
+            # back there would inspect only the current window of this session.
+            info = socket.stat()
         except FileNotFoundError:
             return None
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
