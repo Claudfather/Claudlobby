@@ -378,33 +378,40 @@ def _same_inputs(prior, rendered, source, candidate):
     """Whether the candidate read exactly the inputs this stage's render read, in the same state.
 
     The one expected difference: this stage reads the package's own files (its library, templates
-    and scripts) from its checkout ``source``, and the candidate from its ``candidate`` checkout of
-    the same revision. Those are compared by their place in the checkout and their content. No
-    other input may be missing or extra.
+    and scripts) from its own checkout ``source``, and the candidate may read them from its
+    ``candidate`` checkout of the same revision. Such a file is matched by its place in the
+    checkout and its content. No other input may be missing or extra.
     """
     moved = source is not None and candidate is not None and candidate != source
     matched = set()
     for key, state in prior.inputs.items():
+        if rendered.inputs.get(key) == state:
+            matched.add(key)
+            continue
         path = Path(key)
-        if moved and path.is_relative_to(source):
-            theirs_key = str(candidate / path.relative_to(source))
-            theirs = rendered.inputs.get(theirs_key)
-            if (theirs is None or theirs["follow_links"] != state["follow_links"]
-                    or theirs["state"]["node"] != state["state"]["node"]):
-                return False
-        elif rendered.inputs.get(key) != state:
+        if not moved or not path.is_relative_to(source):
             return False
-        else:
-            theirs_key = key
+        theirs_key = str(candidate / path.relative_to(source))
+        theirs = rendered.inputs.get(theirs_key)
+        if (theirs is None or theirs["follow_links"] != state["follow_links"]
+                or theirs["state"]["node"] != state["state"]["node"]):
+            return False
         matched.add(theirs_key)
     return matched == set(rendered.inputs)
 
 
-def _stamp(data, swap=None):
+def _stamp(data, swap=None, moved=None):
     """A composed.json stamp without its compose time. ``swap`` is ``(proposed, source)``: the stamp
-    must name the approved declaration, which is put back to the original for the comparison."""
+    must name the approved declaration, which is put back to the original for the comparison.
+    ``moved`` is ``(candidate, source)``: a package file the candidate read from its own checkout (its
+    system.yaml) is named by its place in this stage's checkout, as in ``_same_inputs``."""
     stamp = json.loads(data)
     stamp.pop("composed_at")
+    if moved is not None:
+        for entry in stamp["files"].values():
+            path = Path(entry["path"])
+            if path.is_relative_to(moved[0]):
+                entry["path"] = str(moved[1] / path.relative_to(moved[0]))
     if swap is not None:
         declared = stamp["files"]["fleet.yaml"]
         if declared["sha256"] != swap[0]:
@@ -438,9 +445,12 @@ def _check(current, candidate, rendered, edit, package, candidate_source):
     # Render the unspliced declaration here, in this stage: each team file must be exactly its
     # publication, so the splice is the only thing that can explain a difference in the candidate.
     prior = _render(package, current, Path(manifest), original["fleet"].encode())
-    source = package.installation.source if package is not None and package.installation is not None else None
-    if not _same_inputs(prior, rendered, source, Path(candidate_source) if candidate_source else None):
+    # The checkout this stage's package reads from: its seeds sit at the checkout's top.
+    source = Path(package.seeds) if package is not None else None
+    checkout = Path(candidate_source) if candidate_source else None
+    if not _same_inputs(prior, rendered, source, checkout):
         raise MissionConflict("configuration inputs changed during recompose")
+    moved = (checkout, source) if source is not None and checkout is not None and checkout != source else None
     team = _team_files(rendered.effects, fleet)
     if team != _team_files(prior.effects, fleet) or not _as_published(prior, previous, team):
         raise MissionConflict("the team's published files differ from its declaration; recompose refused")
@@ -468,7 +478,8 @@ def _check(current, candidate, rendered, edit, package, candidate_source):
         theirs = prior.changes.get(change.target)
         if change.target in stamps:
             swap = (edit["proposed"], edit["source"]) if stamps[change.target] == fleet else None
-            if theirs is None or _stamp(rendered.content(change), swap) != _stamp(prior.contents[theirs.after["sha256"]]):
+            if (theirs is None or {**change.after, "sha256": None} != {**theirs.after, "sha256": None}
+                    or _stamp(rendered.content(change), swap, moved) != _stamp(prior.contents[theirs.after["sha256"]])):
                 raise MissionConflict("a team's stamp differs from its declaration; recompose refused")
         elif change.after != old or change.after["kind"] != "directory" and (theirs is None or theirs.after != change.after):
             # Unchanged since publication, and exactly what the unspliced declaration renders.

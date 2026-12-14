@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 from types import SimpleNamespace
 
@@ -207,7 +208,8 @@ class _Rendered:
 
 
 def _stamped(name, digest, at):
-    return json.dumps({"composed_at": at, "fleet": name, "files": {"fleet.yaml": {"sha256": digest}}}).encode()
+    return json.dumps({"composed_at": at, "fleet": name, "files": {
+        "fleet.yaml": {"path": f"/data/local/{name}/fleet.yaml", "sha256": digest, "present": True}}}).encode()
 
 
 def _input(path, data):
@@ -292,6 +294,12 @@ def test_the_candidate_check_allows_the_splice_and_nothing_else(tmp_path, monkey
         case.check({**case.rendered, case.other_stamp: _stamped("other", "e" * 64, "candidate")})
     with pytest.raises(MissionConflict, match="stamp"):
         case.check({**case.rendered, case.stamp: _stamped("sample", "e" * 64, "candidate")})
+    # A stamp whose mode is not the unspliced render's.
+    unspliced = case.prior.changes[case.other_stamp]
+    case.prior.changes[case.other_stamp] = SimpleNamespace(after={**unspliced.after, "mode": 0o600})
+    with pytest.raises(MissionConflict, match="stamp"):
+        case.check()
+    case.prior.changes[case.other_stamp] = unspliced
     # An output unchanged since publication that the unspliced declaration no longer renders.
     case.prior.changes[case.other] = SimpleNamespace(after={**case.previous[case.other], "sha256": "0" * 64})
     with pytest.raises(MissionConflict, match="other generated"):
@@ -314,7 +322,7 @@ def test_the_candidate_read_every_input_the_unspliced_render_read(tmp_path, monk
     with pytest.raises(MissionConflict, match="inputs changed"):
         case.check(inputs={**case.inputs, overlay: _input(Path(overlay), b"edited role")})
     # The one expected difference: the package's own files, read from the candidate's checkout of the same revision.
-    package = SimpleNamespace(installation=SimpleNamespace(source=tmp_path / "source"))
+    package = SimpleNamespace(seeds=tmp_path / "source")
     checkout = tmp_path / "candidate"
     moved = str(checkout / "library/role.md")
     case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"package")},
@@ -608,3 +616,79 @@ def test_an_approval_label_meets_the_operator_gate_never_the_owner_process(tmp_p
     # The card's label goes to the operator gate, and a refusal there reserves nothing.
     assert gates == [False]
     assert read_update(host.installation) == first and host.dispatches == dispatches
+
+
+def _package_copy(package, checkout):
+    """The package's own files copied to ``checkout``, read from there as an update stage reads its checkout."""
+    from dataclasses import replace
+
+    for name in ("library", "templates", "claudlobby/_runtime_scripts"):
+        shutil.copytree(getattr(package, {"library": "library", "templates": "templates"}.get(name, "native")),
+                        checkout / name, symlinks=True)
+    shutil.copy2(package.system_yaml, checkout / "claudlobby/system.yaml")
+    for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
+        shutil.copy2(package.seeds / name, checkout / name)
+    return replace(package, library=checkout / "library", voices=checkout / "library/voices",
+                   templates=checkout / "templates", seeds=checkout, native=checkout / "claudlobby/_runtime_scripts",
+                   system_yaml=checkout / "claudlobby/system.yaml")
+
+
+def test_the_candidate_may_read_the_package_from_its_own_checkout(tmp_path, monkeypatch, scratch_plane_env):
+    """The prepare stage reads the package from its checkout and the render from the candidate's copy of
+    the same revision: an identical copy is the same input, and one changed package file is refused."""
+    from claudlobby import update_entry
+    from claudlobby.git_update import read_update
+
+    host, paths, package = _host(tmp_path, monkeypatch, scratch_plane_env)
+    stage, candidate = tmp_path / "stage-checkout", tmp_path / "candidate-checkout"
+    host.native.package = _package_copy(package, stage)
+    copy = _package_copy(package, candidate)
+    render = update_entry._render_candidate
+    monkeypatch.setattr(update_entry, "_render_candidate", lambda store, record, _package: render(store, record, copy))
+    outcomes, read = [], []
+    check = edit.check_candidate
+
+    def spy(current, candidate_snapshot, rendered, record, *, package, candidate_source):
+        # The candidate was rendered from the copy, not from the record's own worktree.
+        read.extend(key for key in rendered.inputs if Path(key).is_relative_to(candidate))
+        try:
+            outcomes.append(check(current, candidate_snapshot, rendered, record, package=package,
+                                  candidate_source=str(candidate)))
+        except Exception as exc:
+            outcomes.append(str(exc))
+            raise
+
+    monkeypatch.setattr(edit, "check_candidate", spy)
+    preview = edit.preview_projects(package, "sample", "add", "second-project",
+                                    origin={"local": _origin("second-project")}, authority=LABEL)
+    edit.apply_projects(package, "sample", preview["change"], preview["request_id"], preview["review"],
+                        authorize=lambda: LABEL)
+    host.run_job()
+    assert outcomes == [None] and edit.projects_status(package, "sample", preview["request_id"])["phase"] == "done"
+    # The team's render reads the package's library (its skills) and system.yaml, not its templates.
+    changed = candidate / "library/skills/_telegram-formatting.md"
+    assert str(changed) in read
+    # One package file the candidate reads differs from this stage's copy.
+    changed.write_bytes(changed.read_bytes() + b"\n")
+    published, dispatches = _team_files(paths), list(host.dispatches)
+    preview = edit.preview_projects(package, "sample", "remove", "second-project", authority=LABEL)
+    _refused("preview_lapsed", edit.apply_projects, package, "sample", preview["change"], preview["request_id"],
+             preview["review"], authorize=lambda: LABEL)
+    assert outcomes == [None, "configuration inputs changed during recompose"]
+    assert read_update(host.installation)["mission_refused"] and _team_files(paths) == published
+    assert host.dispatches == dispatches
+
+
+def test_a_projects_edit_never_rides_a_newer_revision(tmp_path, monkeypatch, scratch_plane_env):
+    """A reviewed edit recomposes the running revision only; code waits for an ordinary update."""
+    from dataclasses import replace
+    from claudlobby.config_plan import PlanError
+    from claudlobby.git_update import read_update
+
+    host, paths, package = _host(tmp_path, monkeypatch, scratch_plane_env)
+    first, original = read_update(host.installation), paths.fleet_yaml.read_bytes()
+    later = replace(package, source_revision=host.add_target())
+    with pytest.raises(PlanError, match="provenance differs"):
+        edit.preview_projects(later, "sample", "add", "second-project", origin={"local": _origin("second-project")},
+                              authority=LABEL)
+    assert read_update(host.installation) == first and paths.fleet_yaml.read_bytes() == original
