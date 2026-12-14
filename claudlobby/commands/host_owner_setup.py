@@ -36,6 +36,8 @@ _WORKSPACE_ORIGINS = ("https://claudfather.ai", "https://plane.claudfather.ai")
 LINUX_TAILSCALE = Path("/usr/bin/tailscale")
 #: How long a started computer's lasting service has to answer; it is already running.
 READY_SECONDS = 15
+# An intent-first run only confirms a service that is already up; the page's full sequence covers the rest.
+INTENT_FIRST_READY_SECONDS = 3
 #: Core's existing line for an owner listener that did not answer.
 _NOT_READY = "local owner server did not become ready; inspect serving configuration and private socket"
 
@@ -1516,13 +1518,13 @@ def _computer_handoff(outcome, ids):
     raise StdioRefused("unavailable")
 
 
-def _computer_ready(paths, installation, profile, ssh, carrier, consent):
+def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait=None):
     """``computer_ready`` once the started computer answers, never from a guide's own child.
 
     Over SSH nothing listens: the address is the server's own logical key. On
     Linux the lasting service must answer ``/owner`` on the socket its settings
     name, for the origin native Tailscale reads for this computer now, within
-    ``READY_SECONDS``; otherwise ``start_failed``.
+    ``wait`` seconds (``READY_SECONDS`` unless given); otherwise ``start_failed``.
     """
     from ..config import load_host_jobs
     from ..git_update import read_update
@@ -1533,7 +1535,7 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent):
     owner = load_host_jobs()["plane-owner"]
     socket = owner.get("socket")
     if owner.get("enroll") is True and owner.get("origin") == origin and isinstance(socket, str):
-        deadline = time.monotonic() + READY_SECONDS
+        deadline = time.monotonic() + (READY_SECONDS if wait is None else wait)
         while True:
             consent.check_cancel()
             if _ready(Path(socket), origin):
@@ -1553,11 +1555,13 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
     and no ``update_record``: the page read nothing before it. The prelude and the profile have checked
     the account against the page's account id, the installed source exactly at the page's revision
     (``revision_differs``), and the whole preparation receipt, whose binding the computer reads itself;
-    a revision past the receipt's is admitted only by the clean finished record on disk. Then here, in
+    a revision past the receipt's is admitted only by the clean finished record on disk. A retained
+    setup approval or an unrecognised state has already refused ``use_full_guide``. Then here, in
     this order, before any card and writing nothing: ``not_here`` (not Linux, or over SSH),
     ``not_started``, ``use_full_guide`` while the update record is anything but a clean finish (an
     update or a team launch under way, or one that stopped), and ``start_failed`` when the lasting
-    service does not answer as the plain run's ``computer_ready`` requires. A page may answer any of
+    service does not answer within ``INTENT_FIRST_READY_SECONDS`` as the plain run's ``computer_ready``
+    requires. A page may answer any of
     these once with its full sequence."""
     from ..git_update import UpdateError, healthy_done, read_update
     from ..plane.owner_setup import _linux
@@ -1573,7 +1577,7 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
         raise StdioRefused("use_full_guide") from None
     if record is not None and not healthy_done(record):
         raise StdioRefused("use_full_guide")
-    _computer_ready(paths, installation, profile, None, {}, consent)
+    _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
 
 def _link_claude(paths, store, package, state, *, consent, profile, ssh):

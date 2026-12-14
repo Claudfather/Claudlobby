@@ -812,7 +812,8 @@ def test_intent_first_while_a_team_launch_is_under_way_is_use_full_guide(started
 
 
 def test_intent_first_whose_service_does_not_answer_is_start_failed(started, monkeypatch):
-    monkeypatch.setattr(guide, "READY_SECONDS", 0)
+    assert guide.INTENT_FIRST_READY_SECONDS <= 3 < guide.READY_SECONDS
+    monkeypatch.setattr(guide, "INTENT_FIRST_READY_SECONDS", 0)
     refused = _first_refused(started, "start_failed", monkeypatch)
     assert refused.data["line"] == guide._NOT_READY
     _first_refused(started, "start_failed", monkeypatch, {"start_team": {"goal": GOAL}})

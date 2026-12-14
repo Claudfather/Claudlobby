@@ -369,11 +369,12 @@ source must be exactly that revision (`revision_differs` from the prelude);
 the whole preparation receipt is read as for any guide, and its binding is
 this computer's own; a revision past the receipt's is admitted only by the
 update record on disk, read as strictly as a named one (`installation_changed`
-otherwise). Then, in this order: `not_here` (not Linux, or over SSH),
+otherwise). A retained setup approval or an unrecognised state refuses
+`use_full_guide` first. Then, in this order: `not_here` (not Linux, or over SSH),
 `not_started`, `use_full_guide` when the update record is anything but a clean
 finish (an update or a team launch under way, or one that stopped), and
-`start_failed` when the lasting service does not answer as `computer_ready`
-requires. Only then does the run take its intent, with its own refusals and
+`start_failed` when the lasting service does not answer within 3 seconds as
+`computer_ready` requires. Only then does the run take its intent, with its own refusals and
 card. A page may answer any refusal before the card once with its full
 sequence. A start that carries a binding is checked as before.
 
