@@ -23,16 +23,18 @@ concurrency:
 
 env:
   # How many shards run each supported platform's suite. Each shard job's matrix
-  # lists 1..TEST_SPLITS, and each shard refuses to run if the two disagree.
-  # Four, not five: the account runs at most five macOS jobs at once (GitHub's
-  # limit on its plan), and harness-macos is the fifth.
+  # lists 1..its count, and each shard refuses to run if the two disagree.
+  # macOS has two, each running three tests at a time (pytest-xdist): the
+  # account runs at most five macOS jobs at once (GitHub's limit on its plan),
+  # and a full run holds three, the two shards and harness-macos.
   TEST_SPLITS: "4"
+  MACOS_TEST_SPLITS: "2"
 
 # Linux 3.10 runs on every PR and push to main. macOS 3.11 runs on ready PRs
 # with changes outside the docs-only paths, on PRs with the macos-on-draft
 # label, nightly on main, and on a push to main whose PR has no passing macOS
 # gate on its head (unknown means it runs). Missing scope evidence keeps the
-# ready PR's macOS lane enabled. A full run uses all five account macOS slots.
+# ready PR's macOS lane enabled. A full run uses three of the account's five macOS slots.
 # Each platform's gate verifies its shards ran the collected suite exactly
 # once (tests/ci_shards.py), with a separate harness. Linux 3.11 runs on push
 # to main only. Every lane excludes quarantine.
@@ -336,6 +338,21 @@ jobs:
         run: |
           python3 tests/ci_shards.py check --lane 'supported (ubuntu-latest, py3.10)' \
             --splits "$TEST_SPLITS" shards
+      # The times the Linux shards measured, merged, refresh .test_durations
+      # when the shards drift apart (documentation/test-suite.md). This gates
+      # nothing, so it runs only after a passing check and fails quietly.
+      - name: Merge the shards' measured times
+        continue-on-error: true
+        run: python3 tests/ci_shards.py durations shards merged/.test_durations
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: test-durations
+          path: merged/.test_durations
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   # A positive docs-only result is the only new reason to skip a ready PR.
   # The label forces macOS. A push to main skips only when its PR's head
@@ -348,18 +365,18 @@ jobs:
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true' &&
       needs.macos-scope.outputs.merged-pr-macos-passed != 'true')) }}
     runs-on: macos-latest
-    # A shard runs about a quarter of the suite (around 25 minutes).
+    # A shard runs about half the suite, three tests at a time (xdist).
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2]
     env:
       PYTHONHASHSEED: "0"
       TEST_GROUP: ${{ matrix.group }}
     steps:
-      - name: Check the matrix covers TEST_SPLITS
-        run: test "${{ strategy.job-total }}" = "$TEST_SPLITS"
+      - name: Check the matrix covers MACOS_TEST_SPLITS
+        run: test "${{ strategy.job-total }}" = "$MACOS_TEST_SPLITS"
       - uses: actions/checkout@v4
         with:
           # Full history: tests/test_env_cascade.py reads an older start-bot.sh
@@ -418,10 +435,16 @@ jobs:
             result=$?
           fi
           if [ "$result" -eq 0 ]; then
-            .venv/bin/python -m pytest -v --maxfail=20 --junitxml=pytest-results.xml \
+            # Three workers (the runner has three cores). xdist nests each
+            # worker's temp dirs one level deeper (popen-gwN), which pushes Unix
+            # socket paths past macOS's 104-byte limit, so the base stays short.
+            # pytest-split cannot store durations under xdist: durations.json is
+            # the committed file, and the Linux shards measure the times.
+            .venv/bin/python -m pytest -v -n 3 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+              --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
-              --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json --store-durations --clean-durations 2>&1 | tee pytest.log
+              --splits "$MACOS_TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
+              --durations-path durations.json 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -484,7 +507,7 @@ jobs:
       - name: Require the shards to have run the collected suite, each test once
         run: |
           python3 tests/ci_shards.py check --lane 'supported (macos-latest, py3.11)' \
-            --splits "$TEST_SPLITS" \
+            --splits "$MACOS_TEST_SPLITS" \
             --require-passed 'test_native_plutil_accepts_composed_plist' \
             --require-passed 'test_native_launchd_scratch_lifecycle[success]' \
             --require-passed 'test_native_launchd_scratch_lifecycle[assertion-failure]' \
@@ -493,21 +516,6 @@ jobs:
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[early-exit]' \
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[pre-yield]' \
             shards
-      # The times the macOS shards measured, merged, refresh .test_durations
-      # when the shards drift apart (documentation/test-suite.md). This gates
-      # nothing, so it runs only after a passing check and fails quietly.
-      - name: Merge the shards' measured times
-        continue-on-error: true
-        run: python3 tests/ci_shards.py durations shards merged/.test_durations
-      - uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: test-durations
-          path: merged/.test_durations
-          include-hidden-files: true
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
 
   harness:
     runs-on: ubuntu-latest
