@@ -276,9 +276,8 @@ def parse_merge_target(target: str):
     return (project, branch, commit) if merge_scope(project, branch, commit).target == target else None
 
 
-#: The longest one read of a bot's copy may take, and the states it can give.
+#: The longest one read of a bot's copy may take.
 COPY_READ_SECONDS = 1.0
-COPY_STATES = ("made", "waiting", "missing", "other", "unknown")
 
 
 def copy_state(bot_dir: Path, project, *, changing: bool = False, deadline: float | None = None) -> str:

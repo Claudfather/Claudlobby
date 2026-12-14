@@ -41,16 +41,14 @@ from pathlib import Path
 import stat
 import time
 
-from ..git_projects import PROJECTS_FOLDER, ProjectGitError, branch_tip, copy_state, git_timeout
+from ..git_projects import COPY_READ_SECONDS, PROJECTS_FOLDER, ProjectGitError, branch_tip, copy_state, git_timeout
 from .owner_access import AccessUnavailable
 
 #: Projects one team lists, and repositories ``local`` lists.
 TEAM_LIMIT = 20
 LOCAL_LIMIT = 50
-#: Seconds the whole read may take; each git call also gets at most one second.
+#: Seconds the whole read may take; each git call also gets at most ``COPY_READ_SECONDS``.
 BUDGET_SECONDS = 2.0
-_PER_CALL_SECONDS = 1.0
-_STATES = ("none", "changing", "done", "failed", "refused")
 
 
 def _shown(path, home):
@@ -162,7 +160,7 @@ def _local(teams_projects, home, deadline):
         if remaining <= 0:
             return rows, True
         try:
-            with git_timeout(min(_PER_CALL_SECONDS, remaining)):
+            with git_timeout(min(COPY_READ_SECONDS, remaining)):
                 has_main = branch_tip(path, "main") is not None
         except ProjectGitError:
             return rows, True  # git ran out of time or could not run: the rest are not read

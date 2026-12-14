@@ -298,7 +298,7 @@ def test_past_the_time_budget_copies_are_unknown_and_the_rest_of_local_waits(com
 
 
 def test_the_budget_is_two_seconds_and_a_call_is_one_second():
-    assert projects_read.BUDGET_SECONDS == 2.0 and gp.COPY_READ_SECONDS == 1.0 and projects_read._PER_CALL_SECONDS == 1.0
+    assert projects_read.BUDGET_SECONDS == 2.0 and gp.COPY_READ_SECONDS == 1.0
 
 
 def test_an_unreadable_committed_configuration_is_unavailable(computer, monkeypatch):
