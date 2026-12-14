@@ -214,6 +214,10 @@ def remaining_processes(adapter, installed_file: Path, target: str) -> int | Non
     return int(count)
 
 
+def private_socket_path(tmpdir: str, label: str) -> Path:
+    return Path(tmpdir) / f"tmux-{os.getuid()}" / label
+
+
 class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
@@ -287,7 +291,7 @@ class Adapter:
         """Observe an exact unbridged session. Missing sockets need the full observer."""
         if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
             raise InventoryError("invalid private session binding")
-        socket = Path(tmpdir) / f"tmux-{os.getuid()}" / label
+        socket = private_socket_path(tmpdir, label)
         try:
             info = socket.lstat()
         except FileNotFoundError:
@@ -307,17 +311,14 @@ class Adapter:
         return "ready"
 
     def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
-        env = dict(os.environ)
-        env.pop("BASH_ENV", None)
-        env.pop("ENV", None)
+        # Inherited shell functions must not replace uname or the manager.
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("BASH_ENV", "ENV") and not key.startswith("BASH_FUNC_")}
         env["LC_ALL"] = "C"
         # The installed CLI's sys.executable is its release-owned interpreter.
         # Native stdlib readers must not select an unrelated python3 from PATH.
         # Preserve the exact venv spelling; an invalid binding must fail closed.
         env["CLAUDLOBBY_NATIVE_PYTHON"] = sys.executable
-        # Functions inherited through the environment must not replace uname or
-        # the actual manager. Tests use the explicit runner seam instead.
-        env = {key: value for key, value in env.items() if not key.startswith("BASH_FUNC_")}
         if tmux_tmpdir is not None:
             env["TMUX_TMPDIR"] = tmux_tmpdir
         if self._selected_gui_uid is not None:

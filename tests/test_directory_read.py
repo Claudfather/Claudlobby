@@ -474,7 +474,7 @@ def test_direct_tmux_requires_one_exact_live_pane(tmp_path, monkeypatch, rc, out
 
     monkeypatch.delenv("TMUX_BIN", raising=False)
     adapter = Adapter(SimpleNamespace(), runner=run)
-    with TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+    with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
         endpoint = Path(directory) / f"tmux-{os.getuid()}" / "svc-xray"
         endpoint.parent.mkdir()
         args = (tmp_path / "xray", "svc-xray", directory)

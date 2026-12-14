@@ -518,7 +518,6 @@ assert_eq "no-server text for another socket: .tmux-env kept" "true" "$([ -f "$B
 reset_fakes
 
 # A scoped read narrows both systemd listings. Ordinary inventory keeps all units.
-reset_fakes
 as_os Linux
 for names in "" "a.service b.service"; do
     : > "$FAKE_LOG"

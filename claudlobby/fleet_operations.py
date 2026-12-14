@@ -7,7 +7,6 @@ runtime, proves native effects, and preserves stopped or disabled intent.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
@@ -17,7 +16,7 @@ from .bot_operations import (BotLifecycleError, BotLifecycleResult,
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from .stop_record import read_stop
-from .supervision_inventory import Adapter, InventoryError, collect_enrollment
+from .supervision_inventory import Adapter, InventoryError, collect_enrollment, private_socket_path
 
 
 class FleetLifecycleError(RuntimeError):
@@ -179,9 +178,9 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_de
         session = observation.stdout.strip()
         if observation.returncode or session not in {"ready", "absent", "unknown"}:
             raise InventoryError("private bot session observation is unavailable")
-    if session != "ready":
-        socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
-                  / spec.label)
+    if session == "ready":
+        return unit, session
+    socket = private_socket_path(tmpdir, spec.label)
     if session == "absent":
         # A negative shell existence check also fails on inaccessible parents.
         try:
