@@ -1,0 +1,420 @@
+"""Add or remove one of a team's git projects through the managed configuration updater.
+
+One reviewed change per operation: add one project on this computer to the team's
+``fleet.defaults.projects``, or remove one. The change rides the mission edit's slot in the
+update record (``mission_edit`` with ``kind: projects``), so it has the same receipts, status,
+archive and refusal of a render nobody consented to. Nothing here clones, moves or deletes a
+copy: each bot clones a missing copy when it starts, and a removed project's copies stay where
+they are. The caller's approval is the only authority (``apply_projects``).
+
+Refusals carry one fixed ``code`` (``ProjectsRefused``): ``no_team``, ``team_file_edited``,
+``busy``, ``bot_projects``, ``not_a_project_team``, ``not_a_project``, ``already_added``,
+``name_taken``, ``too_many_projects``, ``not_added``, ``github_project``, ``project_has_bar``,
+``last_project`` and ``preview_lapsed``.
+"""
+from __future__ import annotations
+
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import shlex
+from uuid import uuid4
+
+import yaml
+
+from .config import PROJECT_NAME_RE, _parse_projects
+from .git_update import (
+    MissionConflict, UpdateBusyError, UpdateError, _digest, mission_receipt as _receipt, public_mission_outcome,
+    read_update, valid_projects_change,
+)
+from .mission_edit import (
+    MissionError, MissionReceiptMissing, _apply_reviewed, _id, _key, _load, _review_inputs, _selected,
+    reviewed_source,
+)
+from .paths import Paths
+
+#: Projects one team may keep.
+TEAM_LIMIT = 20
+#: The files of each team bot a projects change may change, beside the fleets' composed.json stamps.
+TEAM_FILES = ("bot.conf", "CLAUDE.md", ".claude/settings.local.json")
+
+
+class ProjectsRefused(MissionError):
+    """A refusal the caller can name: ``code`` is one fixed word (see the module docstring)."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _last_end(node):
+    """Where a node's last scalar ends (an empty collection's own end)."""
+    while isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and node.value:
+        node = node.value[-1][1] if isinstance(node, yaml.MappingNode) else node.value[-1]
+    return node.end_mark.index
+
+
+def _line_after(text, index):
+    """The start of the line after ``index``. A block scalar already ends there."""
+    if index and text[index - 1] == "\n":
+        return index
+    newline = text.find("\n", index)
+    return len(text) if newline < 0 else newline + 1
+
+
+def _sequence(text):
+    """The ``fleet.defaults.projects`` block sequence, after the shape refusals."""
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    fleet = _key(root, "fleet")
+    bots = _key(fleet, "bots")
+    if isinstance(bots, yaml.MappingNode):
+        for _, bot in bots.value:
+            if isinstance(bot, yaml.MappingNode) and _key(bot, "projects") is not None:
+                raise ProjectsRefused("bot_projects")
+    defaults = _key(fleet, "defaults")
+    projects = _key(defaults, "projects") if defaults is not None else None
+    if (projects is None or isinstance(projects, yaml.SequenceNode) and not projects.value
+            or isinstance(projects, yaml.ScalarNode) and projects.tag == "tag:yaml.org,2002:null"):
+        raise ProjectsRefused("not_a_project_team")
+    if (not isinstance(projects, yaml.SequenceNode) or projects.flow_style
+            or not all(isinstance(item, yaml.MappingNode) for item in projects.value)):
+        raise ProjectsRefused("team_file_edited")
+    # An anchor or alias on the list or in it would carry the splice somewhere else.
+    start, end = projects.start_mark.index, projects.end_mark.index
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if ((isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None)
+                and start <= event.start_mark.index < end):
+            raise ProjectsRefused("team_file_edited")
+    for item in projects.value:
+        _key(item, "name")
+    return projects
+
+
+def splice_projects(content, change):
+    """Add or remove one item of ``fleet.defaults.projects``, and prove the parsed result changed only that.
+
+    An added item is one JSON flow line at the dash column, after the last item's last scalar.
+    A removed item loses its lines from its dash to the line after its last scalar, so a
+    following comment or key stays. Anything else refuses ``team_file_edited``.
+    """
+    try:
+        text = content.decode()
+        sequence = _sequence(text)
+        expected = yaml.safe_load(text)
+        parent = expected
+        for key in ("fleet", "defaults"):
+            parent[key] = dict(parent[key])
+            parent = parent[key]
+        listed = list(parent["projects"])
+        names = [entry.get("name") for entry in listed]
+        if change["op"] == "add":
+            item = {"name": change["name"], "origin": dict(change["origin"]), "merge": "ask"}
+            newline = "\r\n" if "\r\n" in text else "\n"
+            at = _line_after(text, _last_end(sequence.value[-1]))
+            line = " " * sequence.start_mark.column + "- " + json.dumps(item, ensure_ascii=False) + newline
+            if at == len(text) and not text.endswith("\n"):
+                line = newline + line
+            result = text[:at] + line + text[at:]
+            parent["projects"] = [*listed, item]
+        else:
+            index = names.index(change["name"])
+            node = sequence.value[index]
+            dash = node.start_mark.index - 1
+            while dash >= 0 and text[dash] == " ":
+                dash -= 1
+            start = text.rfind("\n", 0, max(dash, 0)) + 1
+            if dash < 0 or text[dash] != "-" or text[start:dash].strip(" "):
+                raise ProjectsRefused("team_file_edited")
+            result = text[:start] + text[_line_after(text, _last_end(node)):]
+            parent["projects"] = listed[:index] + listed[index + 1:]
+        if yaml.safe_load(result) == expected:
+            return result.encode()
+    except ProjectsRefused:
+        raise
+    except (MissionError, yaml.YAMLError, KeyError, IndexError, TypeError, AttributeError, ValueError,
+            UnicodeError, RecursionError):
+        pass
+    raise ProjectsRefused("team_file_edited")
+
+
+def _listed(team):
+    """The team's one projects list: every bot keeps the fleet default."""
+    lists = {tuple(bot.projects) for bot in team.bots.values()}
+    if len(lists) != 1:
+        raise ProjectsRefused("team_file_edited")
+    return next(iter(lists))
+
+
+def _change(op, name, origin, listed, team):
+    if op not in {"add", "remove"} or not isinstance(name, str) or not PROJECT_NAME_RE.fullmatch(name):
+        raise MissionError("Select one project change.")
+    kept = {project.name: project for project in listed}
+    if op == "add":
+        try:
+            (project,) = _parse_projects([{"name": name, "origin": origin, "merge": "ask"}], "project")
+        except (ValueError, TypeError) as exc:
+            raise ProjectsRefused("not_a_project") from exc
+        if project.local is None or project.origin != origin:
+            raise ProjectsRefused("not_a_project")
+        if name in kept:
+            raise ProjectsRefused("already_added" if kept[name].origin == project.origin else "name_taken")
+        if len(kept) >= TEAM_LIMIT:
+            raise ProjectsRefused("too_many_projects")
+        return {"op": "add", "name": name, "origin": project.origin}
+    if origin is not None:
+        raise MissionError("A removal names its project only.")
+    if name not in kept:
+        raise ProjectsRefused("not_added")
+    if kept[name].github is not None:
+        raise ProjectsRefused("github_project")
+    entry = team.projects.get(name)
+    if entry is not None and entry.declared and not team.projects_derived:
+        # Its own done bar in projects.yaml would be left with no repository.
+        raise ProjectsRefused("project_has_bar")
+    if len(kept) == 1:
+        # A team keeps at least one, so no bot gains or loses a whole output.
+        raise ProjectsRefused("last_project")
+    return {"op": "remove", "name": name, "origin": kept[name].origin}
+
+
+def _proven(path, updated, projects_yaml, listed, change):
+    """The spliced team: every bot keeps exactly the new list, and the registry holds each project."""
+    try:
+        team = _load(path, updated, projects_yaml)
+    except (MissionError, ValueError, yaml.YAMLError) as exc:
+        raise ProjectsRefused("team_file_edited") from exc
+    names = [project.name for project in listed]
+    names = [*names, change["name"]] if change["op"] == "add" else [name for name in names if name != change["name"]]
+    for bot in team.bots.values():
+        if ([project.name for project in bot.projects] != names
+                or change["op"] == "add" and bot.projects[-1].origin != change["origin"]):
+            raise ProjectsRefused("team_file_edited")
+    declared = {repo for entry in team.projects.values() if entry.declared for repo in entry.repos}
+    for project in _listed(team):
+        # A GitHub project may be held by the declared entry that lists its repository.
+        if project.name not in team.projects and not (project.github and project.github in declared):
+            raise ProjectsRefused("team_file_edited")
+    return team
+
+
+def _render(package, snapshot):
+    """Every committed team rendered in memory, as the updater renders it. No output is written."""
+    from .config_plan import ConfigPlanBuilder
+    from .config_staging import _render_configuration
+
+    root = package.installation.data_root
+    fleet_paths = [Paths(root, package=package, fleet_dir=None if Path(item["manifest"]).parent == root
+                         else Path(item["manifest"]).parent) for item in snapshot["fleets"].values()]
+    return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
+                                 log=lambda _message: None, validation_warning=None, declaration_edit=None)
+
+
+def _team_files(effects, fleet):
+    return {str(Path(paths[0]) / name) for bot, paths in effects["bot_paths"].items()
+            if bot.startswith(fleet + "/") for name in TEAM_FILES}
+
+
+def _as_published(builder, published, targets):
+    """Whether each target renders, from the current inputs, to exactly its last publication."""
+    for target in targets:
+        change = builder.changes.get(target)
+        digest = change.after.get("sha256") if change is not None else None
+        if digest is None or digest != (published.get(target) or {}).get("sha256"):
+            return False
+    return True
+
+
+def _review(package, fleet, op, name, origin, request_id, authority):
+    from . import claudron_compat
+    from .validator import validate
+
+    try:
+        _, path = _selected(package, fleet)
+    except MissionError as exc:
+        raise ProjectsRefused("no_team") from exc
+    root = package.installation.data_root
+    if not path.is_relative_to(root / "local"):
+        raise ProjectsRefused("no_team")
+    try:
+        snapshot, path, content = _review_inputs(package, fleet)
+        item = snapshot["fleets"][fleet]
+        team = _load(path, content, item["projects"])
+        if team.name != fleet:
+            raise MissionError("The selected team declaration changed.")
+        # The team's published files must still be what its current declaration renders, so the
+        # splice alone explains what the update changes in them.
+        builder = _render(package, snapshot)
+        published = {row["target"]: row["state"] for row in snapshot["owned_outputs"]}
+        current = _as_published(builder, published, _team_files(builder.effects, fleet))
+        text = content.decode()
+    except (MissionError, ValueError, OSError, yaml.YAMLError) as exc:
+        raise ProjectsRefused("team_file_edited") from exc
+    if not current:
+        raise ProjectsRefused("team_file_edited")
+    try:
+        record = read_update(package.installation)
+    except UpdateError as exc:
+        raise ProjectsRefused("busy") from exc
+    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        raise ProjectsRefused("busy")
+    try:
+        _sequence(text)
+    except ProjectsRefused:
+        raise
+    except (MissionError, yaml.YAMLError, RecursionError) as exc:
+        raise ProjectsRefused("team_file_edited") from exc
+    listed = _listed(team)
+    change = _change(op, name, origin, listed, team)
+    updated = splice_projects(content, change)
+    new = _proven(path, updated, item["projects"], listed, change)
+    try:
+        report = validate(new, Paths(root, package=package, fleet_dir=path.parent),
+                          migration_reader=claudron_compat.vault_migration_reader())
+    except (ValueError, OSError) as exc:
+        raise ProjectsRefused("team_file_edited") from exc
+    if report.has_errors:
+        # A render refusal must never land after the approval.
+        raise ProjectsRefused("team_file_edited")
+    # Activation stops every enrolled bot on the computer and starts it again: this team's first.
+    restart = sorted({f"{unit['fleet']}/{unit['bot']}" for unit in snapshot["units"]
+                      if unit["scope"] == "bot" and unit["enroll"]},
+                     key=lambda unit: (not unit.startswith(fleet + "/"), unit))
+    intent = {"kind": "projects", "fleet": fleet, "snapshot": snapshot["fingerprint"], "source": _digest(content),
+              "proposed": _digest(updated), "change": change, "authority": authority}
+    review = _digest(json.dumps([request_id, intent], sort_keys=True).encode())
+    preview = {"fleet": fleet, "change": change, "projects": sorted(project.name for project in _listed(new)),
+               "restart": restart, "other_teams": any(not unit.startswith(fleet + "/") for unit in restart),
+               "request_id": request_id, "review": review}
+    return preview, {**intent, "review": review}
+
+
+def preview_projects(package, fleet, op, name, *, origin=None, authority):
+    """Review one change with reads only: ``op`` is ``add`` (with ``origin={"local": PATH}``) or ``remove``.
+
+    Returns ``{fleet, change, projects, restart, other_teams, request_id, review}``: the team's
+    project names after the change, every enrolled bot the update restarts (this team first) and a
+    review that binds the snapshot, the declaration before and after, the change and ``authority``.
+    """
+    return _review(package, fleet, op, name, origin, str(uuid4()), authority)[0]
+
+
+def projects_status(package, fleet, request_id):
+    kept = _receipt(package.installation, fleet, _id(request_id))
+    if kept is None or kept.get("kind") != "projects":
+        raise MissionReceiptMissing("The host has no projects operation with that identifier for this team.")
+    return public_mission_outcome(kept)
+
+
+_REFUSALS = {"busy": "busy", "changed": "preview_lapsed", "approval": "preview_lapsed", "conflict": "preview_lapsed"}
+
+
+def apply_projects(package, fleet, change, request_id, review, *, authorize, owner_process=False,
+                   guard=nullcontext):
+    """Dispatch one reviewed change, and return its receipt.
+
+    The caller's approval is the only authority: ``authorize()`` returns its label, the same at both
+    calls under the update lock, or raises. No grant is read or written. With ``owner_process``
+    False the update's authorize stage is the operator gate, as for a team start or an answer:
+    that gate is the boundary. A request id that already has a receipt is refused, never replayed.
+    """
+    if not valid_projects_change(change):
+        raise MissionError("Select one reviewed project change.")
+
+    def reviewed(authority):
+        preview, intent = _review(package, fleet, change["op"], change["name"],
+                                  change["origin"] if change["op"] == "add" else None, request_id, authority)
+        if preview["review"] != review or intent["change"] != change:
+            raise ProjectsRefused("preview_lapsed")
+        return intent
+
+    def replay(_existing):
+        raise ProjectsRefused("preview_lapsed")
+
+    try:
+        return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
+                               guard=guard, owner_process=owner_process, status=projects_status,
+                               refuse=lambda code, _detail=None: ProjectsRefused(_REFUSALS[code]))
+    except UpdateBusyError as exc:
+        raise ProjectsRefused("busy") from exc
+
+
+def reviewed_declaration(package, record):
+    """The original and approved bytes, without writing the declaration."""
+    edit = record["mission_edit"]
+    path, content = reviewed_source(package, record)
+    try:
+        updated = splice_projects(content, edit["change"])
+    except MissionError as exc:
+        raise MissionConflict("the projects change no longer applies to its declaration") from exc
+    if _digest(updated) != edit["proposed"]:
+        raise MissionConflict("the projects change differs from its approved declaration")
+    return path, content, updated
+
+
+def _projects_line(data):
+    lines = [line for line in data.decode().splitlines() if line.startswith("export CLAUDLOBBY_PROJECTS=")]
+    words = shlex.split(lines[0].removeprefix("export CLAUDLOBBY_PROJECTS=")) if len(lines) == 1 else []
+    return words[0] if len(words) == 1 else None
+
+
+def check_candidate(current, candidate, rendered, edit, *, package):
+    """A reviewed projects change publishes the splice and nothing else; anything more is a conflict."""
+    try:
+        _check(current, candidate, rendered, edit, package)
+    except MissionConflict:
+        raise
+    except (MissionError, ValueError, KeyError, TypeError, OSError, yaml.YAMLError, RecursionError) as exc:
+        raise MissionConflict("the reviewed projects change cannot be proven; recompose refused") from exc
+
+
+def _check(current, candidate, rendered, edit, package):
+    from .config_install import change_effect
+    from .config_plan import ConfigChange
+
+    fleet = edit["fleet"]
+    expected = dict(current["fleets"])
+    original = expected[fleet]
+    proposed = splice_projects(original["fleet"].encode(), edit["change"])
+    expected[fleet] = {**original, "fleet": proposed.decode()}
+    if (current["fingerprint"] != edit["snapshot"] or expected != candidate["fleets"]
+            or _digest(original["fleet"].encode()) != edit["source"] or _digest(proposed) != edit["proposed"]
+            or current["units"] != candidate["units"]):
+        raise MissionConflict("other team configuration changed; recompose refused")
+    manifest = original["manifest"]
+    if rendered.effects.get("authored_edit") != manifest:
+        raise MissionConflict("reviewed declaration is missing from publication")
+    changes = [change for change in rendered.changes if change.target != manifest]
+    previous = {row["target"]: row["state"] for row in current["owned_outputs"]}
+    # The builder proposes an ordinary directory only on its first creation.
+    retained = {target for target, state in previous.items() if state["kind"] != "directory"}
+    if retained != {change.target for change in changes if change.after["kind"] != "directory"}:
+        raise MissionConflict("configuration output ownership changed; recompose refused")
+    # Render the unspliced declaration here, in this stage: each team file must be exactly its
+    # publication, so the splice is the only thing that can explain a difference in the candidate.
+    prior = _render(package, current)
+    if any(prior.inputs[key] != rendered.inputs[key] for key in prior.inputs.keys() & rendered.inputs.keys()):
+        raise MissionConflict("configuration inputs changed during recompose")
+    team = _team_files(rendered.effects, fleet)
+    if team != _team_files(prior.effects, fleet) or not _as_published(prior, previous, team):
+        raise MissionConflict("the team's published files differ from its declaration; recompose refused")
+    spliced = _load(Path(manifest), proposed, original["projects"])
+    sources = {Path(paths[0]) / "bot.conf": " ".join(f"{project.name}={project.clone_url}"
+                                                     for project in spliced.bots[name.removeprefix(fleet + "/")].projects)
+               for name, paths in rendered.effects["bot_paths"].items() if name.startswith(fleet + "/")}
+    stamps = {str(Path(path).parent / "runtime" / "composed.json")
+              for path in rendered.effects["fleet_manifests"].values()}
+    for change in changes:
+        if change.after["kind"] == "directory" and change.target not in previous:
+            raise MissionConflict("new runtime directories require a separate update")
+        old = previous[change.target]
+        # Compare the frozen destination to the last publication, including managed trees.
+        if old["kind"] != "directory" and change_effect(ConfigChange(change.target, change.before, old)) != "unchanged":
+            raise MissionConflict("published files have local changes; recompose refused")
+        if change.target in team:
+            if change.after != {**old, "sha256": change.after["sha256"]}:
+                raise MissionConflict("team file metadata changed; recompose refused")
+            source = sources.get(Path(change.target))
+            if source is not None and _projects_line(rendered.content(change)) != source:
+                raise MissionConflict("rendered projects differ from the reviewed change")
+        elif change.target not in stamps and change.after != old:
+            raise MissionConflict("other generated settings changed; recompose refused")

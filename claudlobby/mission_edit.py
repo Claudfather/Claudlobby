@@ -238,69 +238,111 @@ def preview_mission(package, fleet, mission, *, authority="operator", target=ENG
 
 def mission_status(package, fleet, request_id):
     kept = _receipt(package.installation, fleet, _id(request_id))
-    if kept is None:
+    # A receipt of another kind of edit (a team's projects) is not a mission operation.
+    if kept is None or kept.get("kind") is not None:
         raise MissionReceiptMissing("The host has no mission operation with that identifier for this team.")
     return public_mission_outcome(kept)
+
+
+_MISSION_REFUSALS = {
+    "busy": "A host update is still pending. Inspect its status first.",
+    "changed": "The team declaration changed. Preview it again.",
+    "approval": "The approval changed. Preview the current mission again.",
+}
+
+
+def _mission_refusal(code, detail=None):
+    return MissionError(detail if code == "conflict" else _MISSION_REFUSALS[code])
 
 
 def recompose_mission(package, fleet, mission, request_id, review, *, target=ENGINEER,
                       authorize=lambda: "operator", guard=nullcontext):
     """Accept the reviewed source and authority under the updater's single writer lock."""
+    def replay(existing):
+        if (mission_target(existing) != target or existing["review"] != review or not isinstance(mission, str)
+                or existing.get("mission_digest") != _digest(mission.encode())):
+            raise MissionError("The operation identifier belongs to another preview.")
+        return public_mission_outcome(existing)
+
+    def reviewed(authority):
+        preview, intent = _review(package, fleet, mission, request_id, authority, target)
+        if preview["review"] != review:
+            raise MissionError("The declaration or approval changed. Preview the current mission again.")
+        if not preview["changed"]:
+            raise MissionError("This mission is already set.")
+        return intent
+
+    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
+                           guard=guard, owner_process=None, status=mission_status, refuse=_mission_refusal)
+
+
+def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, guard, owner_process, status, refuse):
+    """Reserve and dispatch one reviewed one-team declaration edit under the updater's single writer lock.
+
+    ``reviewed(authority)`` reviews the current inputs again and returns the frozen intent, or raises.
+    ``replay(receipt)`` answers a receipt this request id already has, or raises. ``status`` is the
+    kind's own receipt reader, and ``refuse(code, detail)`` its refusal. ``owner_process`` None means
+    any authority but the operator's demands the enrolled owner process (a mission edit).
+    """
     installation = package.installation
     _id(request_id)
     with UpdateStore(installation) as store:
         authority = authorize()
         existing = _receipt(installation, fleet, request_id)
         if existing is not None:
-            if (mission_target(existing) != target or existing["review"] != review or not isinstance(mission, str)
-                    or existing.get("mission_digest") != _digest(mission.encode())):
-                raise MissionError("The operation identifier belongs to another preview.")
-            return public_mission_outcome(existing)
-        preview, intent = _review(package, fleet, mission, request_id, authority, target)
-        if preview["review"] != review:
-            raise MissionError("The declaration or approval changed. Preview the current mission again.")
-        if not preview["changed"]:
-            raise MissionError("This mission is already set.")
+            return replay(existing)
+        intent = reviewed(authority)
         current = store.load()
         if current is not None and (current["phase"] != "done" or current.get("health_errors")):
-            raise MissionError("A host update is still pending. Inspect its status first.")
+            raise refuse("busy")
         @contextmanager
         def reserve():
             # Recheck all declarations without rendering the roster twice under the writer lock.
             # check_candidate verifies the updater's actual render against the reviewed digests.
             snapshot, _, source = _review_inputs(package, fleet)
             if snapshot["fingerprint"] != intent["snapshot"] or _digest(source) != intent["source"]:
-                raise MissionError("The team declaration changed. Preview it again.")
+                raise refuse("changed")
             with guard():
                 if authorize() == authority:
                     yield {"request_id": request_id, "mission_edit": intent}
                     return
-            raise MissionError("The approval changed. Preview the current mission again.")
+            raise refuse("approval")
         try:
             record = _prepare_update_locked(store, target=package.source_revision, reserve_mission=reserve,
-                                            mission_owner=authority != "operator")
+                                            mission_owner=(authority != "operator" if owner_process is None
+                                                           else owner_process))
         except MissionConflict as exc:
-            raise MissionError(str(exc)) from exc
+            raise refuse("conflict", str(exc)) from exc
         _, dispatch = _dispatch_locked(store, record)
-    return _dispatch_and_read(package, fleet, request_id, dispatch)
+    return _dispatch_and_read(package, fleet, request_id, dispatch, status=status)
 
 
-def _dispatch_and_read(package, fleet, request_id, dispatch):
+def _dispatch_and_read(package, fleet, request_id, dispatch, status=mission_status):
     if dispatch is not None:
         try:
             _run_dispatched(package.installation, dispatch, request_id)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
             # The native start can race its acknowledgement. Only the original
             # worker's durable entry proves that this request actually started.
-            outcome = mission_status(package, fleet, request_id)
+            outcome = status(package, fleet, request_id)
             if outcome.get("dispatch") in {"entered", "finished"}:
                 return outcome
             raise UpdateError("Native dispatch could not be confirmed. Inspect the original operation.") from exc
-    return mission_status(package, fleet, request_id)
+    return status(package, fleet, request_id)
 
 
 def reviewed_declaration(package, record):
     """Return the original and approved bytes without writing the declaration."""
+    edit = record["mission_edit"]
+    path, content = reviewed_source(package, record)
+    updated = replace_mission(content, edit["mission"], mission_target(edit))
+    if _digest(updated) != edit["proposed"]:
+        raise MissionConflict("the mission differs from its approved declaration")
+    return path, content, updated
+
+
+def reviewed_source(package, record):
+    """The reviewed declaration's original bytes, still those its edit was reviewed against."""
     edit = record["mission_edit"]
     snapshot, path = _selected(package, edit["fleet"])
     if snapshot["fingerprint"] != edit["snapshot"] or record["before"] != record["target"]:
@@ -313,10 +355,7 @@ def reviewed_declaration(package, record):
         raise MissionConflict("the reviewed declaration disappeared before recompose") from exc
     if _digest(content) != edit["source"]:
         raise MissionConflict("the reviewed declaration changed before recompose")
-    updated = replace_mission(content, edit["mission"], mission_target(edit))
-    if _digest(updated) != edit["proposed"]:
-        raise MissionConflict("the mission differs from its approved declaration")
-    return path, content, updated
+    return path, content
 
 
 def check_candidate(current, candidate, rendered, edit):

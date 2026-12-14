@@ -61,6 +61,44 @@ class MissionConflict(UpdateError):
     """The frozen mission cannot be prepared against current authored inputs."""
 
 
+# The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
+# (no `kind`, the original shape) or a team's git projects (`kind: projects`).
+_MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
+_PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
+# config.PROJECT_NAME_RE, GITHUB_REPO_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
+_PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
+_GITHUB_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}")
+_PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
+
+
+def valid_projects_change(change):
+    """`{"op": "add" | "remove", "name", "origin": {"local": PATH} | {"github": "OWNER/NAME"}}`, exactly."""
+    if type(change) is not dict or set(change) != {"op", "name", "origin"} or change["op"] not in {"add", "remove"}:
+        return False
+    origin = change["origin"]
+    if not isinstance(change["name"], str) or not _PROJECT_NAME.fullmatch(change["name"]) or type(origin) is not dict:
+        return False
+    if set(origin) == {"local"}:
+        return isinstance(origin["local"], str) and _PROJECT_PATH.fullmatch(origin["local"]) is not None
+    return (set(origin) == {"github"} and isinstance(origin["github"], str)
+            and _GITHUB_REPO.fullmatch(origin["github"]) is not None)
+
+
+def _valid_edit(edit):
+    if type(edit) is not dict:
+        return False
+    if edit.get("kind") == "projects":
+        shape = set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"])
+        digests = ("source", "proposed", "snapshot", "review")
+        texts = ("fleet", "authority")
+    else:
+        shape = valid_mission_target(mission_target(edit)) and set(edit) - {"target"} == _MISSION_EDIT
+        digests = ("source", "proposed", "instructions", "snapshot", "review")
+        texts = ("fleet", "authority", "mission")
+    return (shape and all(isinstance(edit[key], str) and _SHA.fullmatch(edit[key]) for key in digests)
+            and all(isinstance(edit[key], str) and edit[key] for key in texts))
+
+
 class NotContinuable(UpdateError):
     """`continue --expected-request` refuses a team preparation that nothing dispatched.
 
@@ -472,12 +510,7 @@ def _validate(installation, record):
         uuid.UUID(record["request_id"])
         mission = record.get("mission_edit")
         if mission is not None and (
-                type(mission) is not dict or not valid_mission_target(mission_target(mission))
-                or set(mission) - {"target"} != {"fleet", "snapshot", "mission", "source",
-                    "proposed", "instructions", "authority", "review"}
-                or not all(_SHA.fullmatch(mission[key]) for key in ("source", "proposed", "instructions",
-                                                                     "snapshot", "review"))
-                or not all(isinstance(mission[key], str) and mission[key] for key in ("fleet", "authority", "mission"))
+                not _valid_edit(mission)
                 or record["before"] != record["target"] or record.get("conversion_scope") or record.get("initialization_scope")
                 or record.get("addition_scope") is not None):
             raise ValueError()
@@ -566,10 +599,12 @@ def read_update(installation):
 def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
     edit = record["mission_edit"]
-    return {"request_id": record["request_id"], "fleet": edit["fleet"],
-            **mission_target_fields(mission_target(edit)),
+    if edit.get("kind") == "projects":
+        detail = {"kind": "projects", "change": edit["change"]}
+    else:
+        detail = {**mission_target_fields(mission_target(edit)), "mission_digest": _digest(edit["mission"].encode())}
+    return {"request_id": record["request_id"], "fleet": edit["fleet"], **detail,
             "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
-            "mission_digest": _digest(edit["mission"].encode()),
             "config_committed": record.get("config_committed", False),
             "dispatch": (record.get("job_dispatch") or {}).get("state"),
             "failed_stage": (record.get("stage_error") or {}).get("stage"),
@@ -592,8 +627,8 @@ def mission_receipt(installation, fleet, request_id):
 
 
 def public_mission_outcome(kept):
-    return {key: kept[key] for key in ("request_id", "fleet", "target", "phase", "config_committed", "dispatch",
-                                      "failed_stage", "health_errors") if key in kept}
+    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "phase", "config_committed",
+                                      "dispatch", "failed_stage", "health_errors") if key in kept}
 
 
 def healthy_done(record):
@@ -1940,6 +1975,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         _check_initialization_intent(record, proposed)
     if mission_owner and (pending or reserve_mission is None or proposed is not None or convert_sealed or from_prepared_remote):
         raise UpdateError("mission owner admission requires a new reviewed configuration edit")
+    if reserve_mission is not None and pending:
+        # A reviewed edit is its own new operation, whoever approved it.
+        raise UpdateError("a reviewed configuration edit requires a new operation; continue the pending one first")
     if not pending and proposed is not None and (record is not None or target is None):
         raise UpdateError("initialization requires a fresh operation and one frozen target")
     initial_scope = record.get('initialization_scope') if pending else proposed
@@ -2661,7 +2699,7 @@ def _mission_status_cli(installation, argv):
     else:
         try:
             kept = mission_receipt(installation, args.fleet, args.request_id)
-            if kept is None:
+            if kept is None or kept.get("kind") is not None:
                 error = ("conflict", "The host has no mission operation with that identifier for this team.", 4)
             else:
                 data = public_mission_outcome(kept)

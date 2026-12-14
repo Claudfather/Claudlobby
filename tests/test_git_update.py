@@ -3704,3 +3704,92 @@ def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(upda
     expected_voice = "saved after the render\n" if drift_after_render else "unpublished manager change\n"
     assert manager_voice.read_text() == expected_voice
     assert manifest.read_text() == "original declaration\n"
+
+
+_PROJECTS_EDIT = {"kind": "projects", "fleet": "example", "authority": "workspace-card:" + "0" * 64,
+                  "change": {"op": "add", "name": "second-project",
+                             "origin": {"local": "/home/example/claudfather-projects/second-project.git"}},
+                  **dict.fromkeys(("snapshot", "source", "proposed", "review"), SHA)}
+_MISSION_EDIT = {"fleet": "example", "authority": "operator", "mission": "Example mission",
+                 **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
+
+
+@pytest.mark.parametrize("edit", [
+    {**_PROJECTS_EDIT, "mission": "Example mission"},
+    {**_PROJECTS_EDIT, "instructions": SHA},
+    {**_PROJECTS_EDIT, "target": "team"},
+    {key: value for key, value in _PROJECTS_EDIT.items() if key != "change"},
+    {**_PROJECTS_EDIT, "kind": "project"},
+    {**_PROJECTS_EDIT, "source": "not a digest"},
+    {**_PROJECTS_EDIT, "authority": ""},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "op": "rename"}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "name": "Second Project"}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "merge": "ask"}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"local": "relative.git"}}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"github": "not a repository"}}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"],
+                                  "origin": {"local": "/home/example/a.git", "github": "example-org/a"}}},
+    {**_MISSION_EDIT, "kind": "projects"},
+    {**_MISSION_EDIT, "kind": "mission"},
+    {**_MISSION_EDIT, "change": _PROJECTS_EDIT["change"]},
+])
+def test_a_forged_reviewed_edit_is_never_recorded(update, edit):
+    from uuid import uuid4
+
+    installation, revision, _, _ = update
+    with UpdateStore(installation) as store:
+        with pytest.raises(UpdateError):
+            store.prepare_target(revision, request_id=str(uuid4()), mission_edit=edit)
+        assert store.load() is None
+
+
+@pytest.mark.parametrize("edit", [_MISSION_EDIT, _PROJECTS_EDIT,
+                                  {**_PROJECTS_EDIT, "change": {"op": "remove", "name": "site",
+                                                                "origin": {"github": "example-org/site"}}}])
+def test_both_reviewed_edit_shapes_keep_their_receipts(update, edit):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    installation, revision, other, _ = update
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    install_updater(installation, interpreter=interpreter)
+    request_id = str(uuid4())
+    projects = edit.get("kind") == "projects"
+    with UpdateStore(installation) as store:
+        store.prepare_target(revision, request_id=request_id, mission_edit=edit)
+        assert store.load()["mission_edit"] == edit
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+        done = store.load()
+        done.update(phase="done", config_committed=True)
+        store.save(done)
+        store.prepare(other, config_fingerprint=SHA, scope={}, request_id=str(uuid4()))
+    archived = updater.mission_receipt(installation, "example", request_id)
+    public = updater.public_mission_outcome(archived)
+    assert archived["phase"] == "done" and public["config_committed"] is True
+    if projects:
+        assert public["kind"] == "projects" and public["change"] == edit["change"]
+        assert "mission_digest" not in archived and "target" not in public
+    else:
+        assert "kind" not in archived and "change" not in archived and archived["mission_digest"]
+    # The mission status command shows mission operations only.
+    result = subprocess.run(
+        [str(installation.cli), "--fleet", "example", "config", "mission", "status", "--request-id", request_id,
+         "--json"], env=constructed_env(), cwd=installation.data_root, capture_output=True, text=True, timeout=10)
+    assert result.returncode == (4 if projects else 0), result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is not projects
+
+
+def test_a_reviewed_edit_never_reserves_over_a_pending_update(update):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    installation, revision, _, _ = update
+    with UpdateStore(installation) as store:
+        store.prepare_target(revision, request_id=str(uuid4()))
+        pending = store.load()
+        with pytest.raises(UpdateError, match="requires a new operation"):
+            updater._prepare_update_locked(store, target=revision, reserve_mission=lambda: pytest.fail(
+                "a pending update reached a reviewed edit's reservation"))
+        assert store.load() == pending
