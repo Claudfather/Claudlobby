@@ -137,15 +137,26 @@ def _team(root, package, fleet, item, change, deadline, home):
 
 
 def _local(teams_projects, home, deadline):
-    """The bare repositories under ``~/claudfather-projects``, as ``(rows, more)``."""
+    """The bare repositories under ``~/claudfather-projects``, as ``(rows, more)``. The deadline is
+    checked for every entry; a repository whose git read fails or runs out of time is skipped, and
+    the list then says there is more."""
     folder = home / PROJECTS_FOLDER
     try:
-        names = sorted(entry for entry in os.listdir(folder) if entry.endswith(".git"))
+        with os.scandir(folder) as entries:
+            names = sorted(entry.name for entry in entries if entry.name.endswith(".git"))
     except OSError:
         return [], False
     from ..config import PROJECT_NAME_RE
-    rows = []
+    used = {}
+    for fleet, kept in teams_projects.items():
+        for project in kept.values():
+            if project.local is not None:
+                used.setdefault(os.path.realpath(project.local), set()).add(fleet)
+    rows, more = [], False
     for entry in names:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return rows, True
         name = entry[:-4]
         if not PROJECT_NAME_RE.fullmatch(name):
             continue
@@ -156,22 +167,18 @@ def _local(teams_projects, home, deadline):
             continue
         if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
             continue
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return rows, True
         try:
             with git_timeout(min(COPY_READ_SECONDS, remaining)):
                 has_main = branch_tip(path, "main") is not None
         except ProjectGitError:
-            return rows, True  # git ran out of time or could not run: the rest are not read
+            more = True  # git ran out of time or could not run for this one: skip it
+            continue
         if not has_main:
             continue
         if len(rows) == LOCAL_LIMIT:
             return rows, True
-        teams = sorted(fleet for fleet, kept in teams_projects.items()
-                       if any(p.local is not None and os.path.realpath(p.local) == str(path) for p in kept.values()))
-        rows.append({"name": name, "path": _shown(path, home), "teams": teams})
-    return rows, False
+        rows.append({"name": name, "path": _shown(path, home), "teams": sorted(used.get(str(path), ()))})
+    return rows, more
 
 
 def read_projects(root, package):

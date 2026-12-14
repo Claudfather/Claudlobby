@@ -297,6 +297,36 @@ def test_past_the_time_budget_copies_are_unknown_and_the_rest_of_local_waits(com
     assert answer["local"] == [] and answer["more"] is True
 
 
+def test_a_repository_git_cannot_read_is_skipped_and_the_rest_are_listed(computer, home, monkeypatch):
+    folder = home / "claudfather-projects"
+    for name in ("alpha", "beta", "gamma"):
+        (folder / f"{name}.git").mkdir(parents=True, exist_ok=True)
+
+    def tip(path, branch):
+        if path.name == "beta.git":
+            raise gp.ProjectGitError("git_timeout", "timed out")
+        return "a" * 40
+    monkeypatch.setattr(projects_read, "branch_tip", tip)
+    answer = computer.read()
+    assert [row["name"] for row in answer["local"]] == ["alpha", "gamma"] and answer["more"] is True
+
+
+def test_the_deadline_is_checked_for_every_entry_even_ones_that_are_not_listed(computer, home, monkeypatch):
+    folder = home / "claudfather-projects"
+    folder.mkdir(parents=True, exist_ok=True)
+    for index in range(30):
+        (folder / f"Junk{index:02d}.git").write_text("x")
+    checks = []
+    real = projects_read.time.monotonic
+
+    def clock():
+        checks.append(1)
+        return real() + (100.0 if len(checks) > 5 else 0.0)
+    monkeypatch.setattr(projects_read.time, "monotonic", clock)
+    answer = computer.read()
+    assert answer["local"] == [] and answer["more"] is True
+
+
 def test_the_budget_is_two_seconds_and_a_call_is_one_second():
     assert projects_read.BUDGET_SECONDS == 2.0 and gp.COPY_READ_SECONDS == 1.0
 
