@@ -584,7 +584,8 @@ def trial(frozen):
     _commit(plan, package)
     legacy = active_config.read_current_config(root, installation=package.installation)
     context = active_config.context_from_plan(plan, "example", package=package)
-    projection = evidence._settings_projection({"example": context}, policy_sha256="c" * 64)
+    projection = evidence._settings_projection({"example": context}, fleets=plan.fleets,
+                                               policy_sha256="c" * 64)
     extended = {**legacy, "settings_evidence": {
         "schema": "schedule-trial/1", "revision": plan.revision,
         "render_fingerprint": plan.fingerprint, **asdict(projection)}}
@@ -693,7 +694,8 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
     monkeypatch.setattr(config, "_load_system_defaults", lambda: candidate)
     before = _read_trial(extended, package, expected)
     context = active_config.context_from_plan(plan, "example", package=package)
-    after = evidence._settings_projection({"example": context}, policy_sha256=before.policy_sha256)
+    after = evidence._settings_projection({"example": context}, fleets=plan.fleets,
+                                               policy_sha256=before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {"schedules": schedules, "policy": "same"}
     assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
     assert active_config.read_current_config(root, installation=package.installation) == legacy
@@ -702,9 +704,10 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
 def test_trial_distinguishes_missing_and_changed_policy(trial):
     package, _, extended, expected = trial
     before = _read_trial(extended, package, expected)
-    _, contexts = active_config.read_current_snapshot(package.installation.data_root, installation=package.installation)
+    snapshot, contexts = active_config.read_current_snapshot(
+        package.installation.data_root, installation=package.installation)
     for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
-        after = evidence._settings_projection(contexts, policy_sha256=digest)
+        after = evidence._settings_projection(contexts, fleets=tuple(snapshot["fleets"]), policy_sha256=digest)
         assert evidence._compare_evidence(before, after) == {"schedules": "same", "policy": result}
 
 
@@ -712,3 +715,33 @@ def test_trial_never_equates_invalid_digest_types():
     before = evidence._Projection(True, 0)
     after = evidence._Projection(1, False)
     assert evidence._compare_evidence(before, after) == {"schedules": "unknown", "policy": "unknown"}
+
+
+def test_trial_requires_every_fleet_even_when_no_contexts_are_returned(trial):
+    package, _, _, _ = trial
+    _, contexts = active_config.read_current_snapshot(
+        package.installation.data_root, installation=package.installation)
+
+    def project(rows, fleets):
+        return evidence._settings_projection(rows, fleets=fleets, policy_sha256="c" * 64)
+
+    unknown = evidence._Projection(None, None)
+    assert project({}, ("example",)) == unknown
+    assert project(contexts, ("example", "second")) == unknown
+    assert project(contexts, ("example", "example")) == unknown
+    assert project(contexts, ()) == unknown
+    assert project(contexts, ("second",)) == unknown
+    assert project({}, ()).schedules_sha256 is not None
+
+
+@pytest.mark.parametrize("interval", [None, 600])
+def test_trial_pulse_fallback_requires_observability_opt_out(interval):
+    job = {"interval_from": "observability.pulse_interval"}
+    if interval:
+        job["interval"] = interval
+    result = evidence._job_schedule(job, {}, observability=False)
+    assert result["schedule"]["seconds"] == (interval or 300)
+    with pytest.raises(ValueError):
+        evidence._job_schedule(job, {}, observability=True)
+    with pytest.raises(ValueError):
+        evidence._job_schedule(job, {"observability": {"pulse_interval": False}}, observability=False)

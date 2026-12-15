@@ -73,7 +73,7 @@ def _read_evidence(raw: bytes, installation: Installation, *, expected: _Generat
         raise PlanError("configuration evidence is invalid or differs from the expected generation") from None
 
 
-def _job_schedule(job: dict, defaults: dict) -> dict:
+def _job_schedule(job: dict, defaults: dict, *, observability: bool) -> dict:
     """Limit the trial to known schedule inputs. Never include commands or environment values."""
     if (not isinstance(job, dict) or set(job) - {
             "interval", "interval_from", "startup_delay", "schedule", "slot", "persistent",
@@ -82,10 +82,13 @@ def _job_schedule(job: dict, defaults: dict) -> dict:
             or any(not is_pos_int(job[key]) for key in ("interval", "startup_delay") if key in job)
             or type(job.get("randomized_delay", 0)) is not int or job.get("randomized_delay", 0) < 0):
         raise ValueError
-    if "interval_from" in job and (
-            job["interval_from"] != "observability.pulse_interval"
-            or not is_pos_int(defaults.get("observability", {}).get("pulse_interval"))):
-        raise ValueError
+    if "interval_from" in job:
+        section = defaults.get("observability", {})
+        if (job["interval_from"] != "observability.pulse_interval"
+                or not isinstance(section, dict)
+                or ((observability or "pulse_interval" in section)
+                    and not is_pos_int(section.get("pulse_interval")))):
+            raise ValueError
     if "schedule" in job and not re.fullmatch(
             r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\*-\*-\* (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",
             job["schedule"]):
@@ -95,16 +98,21 @@ def _job_schedule(job: dict, defaults: dict) -> dict:
             "enroll": job.get("enroll", True)}
 
 
-def _settings_projection(contexts: dict[str, Context], *, policy_sha256: str | None) -> _Projection:
+def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...],
+                         policy_sha256: str | None) -> _Projection:
     """Use one renderer's parsed contexts and its separate, nonsecret policy proof."""
     if policy_sha256 is not None and not _is_sha256(policy_sha256):
         raise PlanError("invalid policy proof")
+    if (not isinstance(fleets, tuple) or len(fleets) != len(contexts)
+            or not all(isinstance(name, str) and name for name in fleets) or set(fleets) != contexts.keys()):
+        return _Projection(None, None)
     schedules = {}
     try:
         for name, context in contexts.items():
             system = context.fleet.system_defaults
             if (not isinstance(name, str) or not name or name != context.fleet.name
-                    or type(system.enabled) is not bool or type(system.timers) is not bool):
+                    or type(system.enabled) is not bool or type(system.timers) is not bool
+                    or type(system.observability) is not bool):
                 raise ValueError
             if not (system.enabled and system.timers):
                 schedules[name] = None
@@ -112,7 +120,10 @@ def _settings_projection(contexts: dict[str, Context], *, policy_sha256: str | N
             jobs = context.merged_defaults.get("jobs")
             if not isinstance(jobs, dict) or not jobs or not all(isinstance(key, str) and key for key in jobs):
                 raise ValueError
-            schedules[name] = {key: _job_schedule(job, context.merged_defaults) for key, job in jobs.items()}
+            schedules[name] = {
+                key: _job_schedule(job, context.merged_defaults, observability=system.observability)
+                for key, job in jobs.items()
+            }
         return _Projection(_digest(_json(schedules)), policy_sha256)
     except (AttributeError, ValueError, TypeError):
         return _Projection(None, policy_sha256)
