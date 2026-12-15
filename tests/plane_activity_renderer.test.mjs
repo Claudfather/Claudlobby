@@ -252,6 +252,82 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   if(outcome==='session'){assert.equal(view.control().root.hidden,true);assert.equal(button.attributes['aria-disabled'],'false');}
 });
 
+test('while the connection rides through a restart, the chat keeps its last read for the room and says so in one line',()=>{
+  const document={activeElement:null,documentElement:{style:{setProperty(){}}}};
+  class Node {
+    constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.hidden=false;this._html='';this.textContent='';}
+    get firstElementChild(){return this.children[0]||null;}
+    get nextElementSibling(){return this.parentNode?.children[this.parentNode.children.indexOf(this)+1]||null;}
+    insertBefore(node,next){node.remove();node.parentNode=this;this.children.splice(next===null?this.children.length:this.children.indexOf(next),0,node);}
+    get isConnected(){return true;}
+    contains(node){return node===this || this.children.some(c=>c.contains?.(node));}
+    get innerHTML(){return this._html;}
+    set innerHTML(value){this.replaceChildren();this._html=value;}
+    replaceChildren(...nodes){for(const child of this.children)child.parentNode=null;this.children=[];this.append(...nodes);}
+    append(...nodes){for(const node of nodes){if(node.tagName==='fragment'){this.append(...node.children);continue;}node.parentNode=this;this.children.push(node);}}
+    appendChild(node){this.append(node);}
+    remove(){if(this.parentNode)this.parentNode.children=this.parentNode.children.filter(n=>n!==this);this.parentNode=null;}
+    setAttribute(k,v){this.attributes[k]=v;}
+    closest(){return null;}
+    focus(){document.activeElement=this;}
+    querySelectorAll(selector){return selector==='article.thread'?this.children.filter(n=>n.tagName==='article'):[];}
+    querySelector(){return null;}
+  }
+  const page=new Node('section'),channel=new Node();page.append(channel);
+  document.getElementById=id=>id==='channel'?channel:new Node();
+  document.createElement=tag=>new Node(tag);document.createDocumentFragment=()=>new Node('fragment');
+  let room='north / team';const rides=[];
+  const view=runInNewContext(`${rendering}\n({renderChannel,connectionRideChanged,pause(){sessionPaused=true;}})`,
+    {...panel,permissionDecisionLine,stepSummary,recheckLine,taskEventLine,document,conversationTaskLink,sessionPaused:false,
+      currentFleet:null,currentView:'channel',sessionEpoch:1,activeRoom:()=>room,workLoop:{setRide(words){rides.push(words);}}});
+  const shown=()=>channel.children.some(n=>n.tagName==='article');
+  const line=()=>page.children.find(n=>n.className==='note room-ride');
+  const lost={state:'unavailable',remediation:'Open Hosts and check this computer’s connection.'};
+  const riding=(restarting,state='unavailable')=>({computers:[{riding:true,restarting,state}]});
+  view.renderChannel({state:'ok',data:{threads:[thread()]}});
+  assert.ok(shown());assert.equal(line(),undefined,'no line while connected');
+  view.connectionRideChanged(riding(true));
+  assert.deepEqual(rides,['Restarting your team…'],'the composer hears it too');
+  assert.equal(line().textContent,'Restarting your team…');assert.equal(line().hidden,false);assert.equal(line().attributes.role,'status');
+  assert.equal(page.children.indexOf(line()),page.children.indexOf(channel)-1,'just above the chat');
+  view.renderChannel(lost);
+  assert.ok(shown(),'a lost read keeps the conversation');
+  assert.doesNotMatch(channel.innerHTML,/unavailable/);
+  view.connectionRideChanged(riding(false));
+  assert.equal(line().textContent,'Reconnecting…','a ride with no restart said claims none');
+  // Another room has no kept copy: the lost read is shown as before.
+  room='south / team';view.renderChannel(lost);assert.equal(shown(),false);assert.match(channel.innerHTML,/unavailable/);
+  room='north / team';view.renderChannel(lost);assert.ok(shown());
+  // Back, ready: the line goes and the conversation stays until the next read replaces it.
+  view.connectionRideChanged({computers:[{riding:false,restarting:false,state:'ready'}]});
+  assert.equal(line().hidden,true);assert.ok(shown());assert.equal(rides.at(-1),'');
+  view.renderChannel(lost);assert.equal(shown(),false,'with no ride, a lost read shows as before');
+  // A ride that gives up shows the last read as it was.
+  view.renderChannel({state:'ok',data:{threads:[thread()]}});
+  view.connectionRideChanged(riding(true));view.renderChannel(lost);assert.ok(shown());
+  view.connectionRideChanged({computers:[{riding:false,restarting:false,state:'unavailable'}]});
+  assert.equal(shown(),false);assert.match(channel.innerHTML,/unavailable/);assert.equal(line().hidden,true);
+  // A paused session keeps nothing and says nothing.
+  view.renderChannel({state:'ok',data:{threads:[thread()]}});
+  view.connectionRideChanged(riding(true));view.pause();view.renderChannel(lost);
+  assert.equal(shown(),false);assert.equal(line().hidden,true);
+});
+test('a ride that starts before a new room is read never paints the room left behind',()=>{
+  const channel={children:[],innerHTML:'',parentNode:null};
+  const document={documentElement:{style:{setProperty(){}}},getElementById:()=>channel};
+  let room='north / team';const paints={n:0};
+  const view=runInNewContext(`${rendering}\nrenderChannel=()=>{paints.n++;};({rideChannel,connectionRideChanged})`,
+    {...panel,document,sessionPaused:false,activeRoom:()=>room,workLoop:{setRide(){}},paints});
+  const painted=()=>paints.n;
+  view.rideChannel({state:'ok',data:{threads:[thread()]}});
+  room='south / team';
+  view.connectionRideChanged({computers:[{riding:true,restarting:true,state:'unavailable'}]});
+  assert.equal(painted(),0,'the north conversation is not drawn under south');
+  room='north / team';
+  view.connectionRideChanged({computers:[{riding:false,restarting:false,state:'unavailable'}]});
+  assert.equal(painted(),1,'its own room is painted again');
+});
+
 test('activity recovery does not offer retries for paused, denied or unconnected sources',()=>{
   const document={documentElement:{style:{setProperty(){}}},getElementById:()=>({innerHTML:'',focus(){throw Error('unexpected focus');}})};
   const view=runInNewContext(`${rendering}\n({renderChannel,control:()=>activityRecovery,pause(){sessionPaused=true;}})`,{...panel,document,sessionPaused:false,conversationTaskLink,activeRoom:()=>'all'});

@@ -237,10 +237,16 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (['disconnected','signed_out'].includes(connection)) return 'Disconnected from this computer. Choose Connect to continue.';
     return 'The connection to this computer could not be confirmed. Choose Check connection to look again.';
   }
+  // riding: a session that lost its answers by itself is checked again quietly (the ride below), so the view keeps what
+  // it last read. restarting: and the answer it last read said a change that restarts the team was under way (its
+  // parts). An inference from that answer, not word from the update itself.
   const snapshot = () => Object.freeze({phase, accountUnavailable,
-    computers: clients.map(({reference, client, label}) => ({reference_id:reference.reference_id,
-      endpoint_origin:reference.endpoint_origin, ...(reference.transport === undefined ? {} : {transport:reference.transport}),
-      label:label || computerLabel(reference), ...client.snapshot()}))});
+    computers: clients.map(({reference, client, label, ride, parts}) => {
+      const riding = !!ride && !ride.connect;
+      return {reference_id:reference.reference_id,
+        endpoint_origin:reference.endpoint_origin, ...(reference.transport === undefined ? {} : {transport:reference.transport}),
+        label:label || computerLabel(reference), ...client.snapshot(), riding, restarting:riding && parts?.restarting?.() === true};
+    })});
   const invoke = (fn, ...args) => { try { fn?.(...args); } catch { /* consumer callbacks cannot change admission */ } };
   function changed() {
     render();

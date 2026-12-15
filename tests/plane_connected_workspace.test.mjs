@@ -7589,3 +7589,34 @@ test('projects: following a change has a budget; past it the view stops reading 
   l.h.timer(FOLLOW_MS);await flush();
   assert.equal(stateCalls(l.h).length,before);
 });
+
+// An update restarts the computer's owner service last and briefly; the entry says which kind of ride it is, so the
+// chat can keep its conversation and say the team is restarting rather than that the computer is unavailable.
+const rideOf=l=>{const c=l.workspace.snapshot().computers[0];return [c.riding,c.restarting];};
+test('ride-through: a ride while the computer says its team is starting reads as restarting; once back it is neither',async t=>{
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  assert.deepEqual(rideOf(l),[false,false],'nothing rides while connected');
+  const r=restart(l),seen=[];
+  l.workspace.subscribe(snapshot=>seen.push(snapshot.computers[0].restarting));
+  await lapse(l);
+  assert.deepEqual(rideOf(l),[true,true]);
+  assert.ok(seen.includes(true),'subscribers hear it as it starts');
+  r.up();holder.answer=runningAnswer();
+  l.h.timer(RIDE_CHECKS[0]);await flush();
+  assert.equal(l.workspace.snapshot().computers[0].state,'ready');
+  assert.deepEqual(rideOf(l),[false,false]);
+  assert.equal(seen.at(-1),false,'and hear it end');
+});
+test('ride-through: a ride while a projects change runs reads as restarting',async t=>{
+  const {l}=await projectsPage(t,{state:'changing',list:projectsAnswer({change:{state:'changing',request_id:PROJECT_RID,line:null}})});
+  restart(l);await lapse(l);
+  assert.deepEqual(rideOf(l),[true,true]);
+});
+test('ride-through: a ride with no change under way is only riding, and a ride that gives up is neither',async t=>{
+  const {l}=await claudePage(t,runningAnswer(),{mode:'workspace'});
+  restart(l);await lapse(l);
+  assert.deepEqual(rideOf(l),[true,false],'the computer said nothing restarts: no restart is claimed');
+  for(const ms of RIDE_CHECKS){l.h.timer(ms);await flush();}
+  assert.equal(l.workspace.snapshot().computers[0].state,'unavailable');
+  assert.deepEqual(rideOf(l),[false,false]);
+});

@@ -2299,6 +2299,20 @@ test(`action access check preserves the ${mode} and its exact task target`,async
   assert.equal(h.preparations[0].target.assignment_id,null);
 });
 
+test('while the connection rides through a restart, the access line says so instead of asking for a connection check',async()=>{
+  const h=harness(nudgeOptions({interactionContext:()=>null,nudgeContext:()=>{throw actionDenied();}}));
+  h.loop.setRoom('web');await settle();h.update();
+  h.loop.setRide('Restarting your team…');
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…','a readable team keeps its own words');
+  h.update({state:'disconnected'});
+  assert.equal(h.get('work-access-status').textContent,'Restarting your team…');
+  h.loop.setView('tasks');assert.equal(h.get('work-access-status').textContent,'Restarting your team…');
+  h.loop.setView('channel');
+  h.loop.setRide('');
+  assert.equal(h.get('work-access-status').textContent,'Check your team connection before checking message access.');
+  assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0],'nothing is sent meanwhile');
+});
+
 test('action access help distinguishes authorization, unavailable transport and disconnected reads',async()=>{
   const h=harness(nudgeOptions({interactionContext:()=>null,nudgeContext:()=>{throw actionDenied();}}));
   h.loop.setRoom('web');await settle();h.update();
