@@ -522,3 +522,131 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
     with pytest.raises(UpdateError):
         updater._observe_progress(store, record)
     assert native.calls == ["svc_update_job_enroll_exact"]
+
+
+@pytest.mark.harness
+def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypatch, test_cli):
+    """A real job, held by a real reader, in an installation without fleets or channels.
+
+    The synthetic request has no render. After the reader leaves it must
+    refuse quiescence on the same request, before any consumer effect.
+    """
+    import fcntl
+    import select
+    import signal
+    import sys
+    import time
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+    from claudlobby.canary import Native as Placement
+    from claudlobby.canary_fixture import install_fixture, commit_fixture
+    from claudlobby.installation import Installation, install_updater
+    from claudlobby.resources import get_resources
+    from claudlobby.supervision_inventory import Adapter, InventoryError
+    from claudlobby.supervision_runtime import assert_native_absent
+
+    resources = get_resources()
+    base = tmp_path.resolve()
+    home = base / "home"
+    home.mkdir()
+    runtime = {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"} if sys.platform == "linux" else {}
+    env = constructed_env(HOME=home, TMPDIR=base, GIT_CONFIG_NOSYSTEM="1",
+                          GIT_CONFIG_GLOBAL=os.devnull, **runtime)
+    for key in os.environ.keys() - env.keys():
+        monkeypatch.delenv(key)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    install = Installation(base / "install", base / "data")
+    package = Path(updater.__file__).parent
+    install_fixture(install, resources, package, package.parent / "requirements-runtime.lock")
+    commit_fixture(install)
+    interpreter = Path(sys.executable).resolve()
+    install_updater(install, interpreter=interpreter)
+    # The manager supplies its own HOME. A fixture-only exec preserves native
+    # membership and runs the installed program in the same private environment.
+    entry = install.bin / "claudlobby-update"
+    program = entry.rename(entry.with_suffix(".py"))
+    entry.write_text(f"#!{interpreter}\nimport os, sys\n"
+                     f"os.execve({str(program)!r}, [{str(program)!r}, *sys.argv[1:]], {env!r})\n")
+    entry.chmod(0o700)
+    head = install.preflight()
+    adapter = Adapter(resources)
+    native = Placement.observe(adapter)
+    native.directory.mkdir(parents=True, exist_ok=True)
+    job = jobs.update_job_definition(install, manager=native.manager, domain=native.domain,
+                                     install_directory=native.directory)
+
+    def absent():
+        assert_native_absent(adapter, manager=native.manager, domain=native.domain, target=job.target,
+                             installed_file=job.installed, search_directories=native.search)
+
+    def wait_for(observe, seconds=60):
+        deadline = time.monotonic() + seconds
+        while True:
+            if result := observe():
+                return result
+            assert time.monotonic() < deadline, "timed out waiting for this fixture's updater"
+            time.sleep(0.2)
+
+    request = str(uuid4())
+    with updater.UpdateStore(install) as store:
+        record = store.prepare(head, config_fingerprint="a" * 64, scope={}, request_id=request)
+        record.update(phase="quiesce", consumers={}, native_install_directory=str(native.directory))
+        store.save(record)
+        updater._prepare_job_support(store)
+    absent()
+    try:
+        assert jobs.prepare_update_job(install, adapter, native.directory)["state"] == "inactive"
+        with (store.state / "runtime-use.lock").open("rb") as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH)
+            with updater.UpdateStore(install) as locked:
+                jobs.bind_update_job(locked, adapter, native.directory)
+                assert updater._dispatch_update_job(locked)[1] is not None
+            jobs.run_update_job(install, adapter, native.directory)
+            wait_for(lambda: store.load().get("runner_progress", {}).get("wait"))
+            command = [install.cli, "--root", install.data_root, "host", "update", "status",
+                       "--progress", "--expected-request", request, "--json"]
+            read = subprocess.run(command, cwd=base, text=True, capture_output=True, timeout=10)
+            progress = json.loads(read.stdout)
+            assert read.returncode == 0 and progress["state"] == "waiting", progress["state"]
+            assert progress["request_id"] == request and progress["entry_seq"] == 1
+            assert progress["automatic"] and progress["wait"]["reason"] == "drain"
+            assert progress["attempt"] == 1
+            watching = ["--watch" if arg == "--progress" else arg for arg in command]
+            for _ in range(2):
+                with subprocess.Popen(watching, cwd=base, text=True, stdout=subprocess.PIPE,
+                                      start_new_session=True) as observer:
+                    try:
+                        assert select.select([observer.stdout], [], [], 10)[0]
+                        frame = json.loads(observer.stdout.readline())
+                        assert (frame["state"], frame["request_id"], frame["entry_seq"]) == ("waiting", request, 1)
+                        observer.send_signal(signal.SIGINT)
+                        assert observer.wait(timeout=10) == 130
+                    finally:
+                        if observer.poll() is None:
+                            observer.kill()
+            assert store.load()["job_dispatch"] == {"attempt": 1, "state": "entered"}
+        assert wait_for(lambda: store.load().get("job_outcome"))["result"] == "unfinished"
+        final = store.load()
+        assert final["stage_error"]["stage"] == "quiesce"
+        assert final["runtime_waits"][-1]["gate"] == "drain"
+        assert final["runtime_waits"][-1]["outcome"] == "taken"
+        assert final["request_id"] == request and install.preflight() == head
+    finally:
+        if job.installed.exists():
+            def settled():
+                try:
+                    state = jobs.observe_update_job(install, adapter, native.directory)["state"]
+                except (UpdateError, InventoryError):
+                    return None
+                return state if state in {"inactive", "failed", "unloaded"} else None
+
+            state = wait_for(settled)
+            jobs._check_file(job.installed, job.content)
+            if state != "unloaded":
+                assert adapter.read("svc_job_stop_exact", job.source, job.installed, job.target, "0").endswith("stopped\n")
+            jobs._check_file(job.installed, job.content)
+            job.installed.unlink()
+            if native.manager == "Linux":
+                assert adapter.read("svc_job_reload") == "reloaded\n"
+        absent()
