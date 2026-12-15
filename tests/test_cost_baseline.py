@@ -74,23 +74,28 @@ def control_cli(monkeypatch, *receipts, elapsed=2.0):
     from harness import cost_baseline
 
     calls = []
+    now = 0.0
     replies = iter([
         {"ok": False, "error": {"code": "delivery_unknown"},
          "data": {"delivery": "submitted", "receipt_observation": "no_history", "message_id": "control"}},
         *receipts,
     ])
 
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
     def run(command, *, timeout, **kwargs):
         calls.append(command)
         reply = next(replies)
         if command[2] == "receipt":
             assert timeout == float(command[-1])
+            advance(elapsed)
         if isinstance(reply, subprocess.TimeoutExpired):
             raise reply
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(reply))
 
-    clock = iter([0.0, 1.0, elapsed, 3.0, 4.0])
-    monkeypatch.setattr(cost_baseline, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+    monkeypatch.setattr(cost_baseline, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
     monkeypatch.setattr(cost_baseline.subprocess, "run", run)
     return calls
 
@@ -100,7 +105,7 @@ def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monk
                         {"ok": True, "data": {"integrity_verdict": "delivered"}})
     prime_recipient(["cli"], {}, tmp_path)
     assert calls[0][:3] == ["cli", "message", "send"]
-    assert calls[1:] == [["cli", "message", "receipt", "control", "--wait", str(wait)] for wait in (14.0, 12.0)]
+    assert calls[1:] == [["cli", "message", "receipt", "control", "--wait", str(wait)] for wait in (15.0, 12.75)]
 
 
 @pytest.mark.parametrize("code", ["receipt_mismatch", "unavailable"])
@@ -112,7 +117,7 @@ def test_control_stops_on_an_unverified_receipt(tmp_path, monkeypatch, code):
 
 
 @pytest.mark.parametrize("reply", [
-    subprocess.TimeoutExpired(["cli"], 14),
+    subprocess.TimeoutExpired(["cli"], 15),
     {"ok": True, "data": {"integrity_verdict": "delivered"}},
 ])
 def test_control_rejects_a_late_receipt(tmp_path, monkeypatch, reply):
