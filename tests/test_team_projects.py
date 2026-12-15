@@ -826,6 +826,22 @@ def test_new_then_remove_a_project_on_one_card_each(running):
     assert _owner_rows(computer) == owners
 
 
+def test_new_then_remove_from_the_installed_checkout_and_its_candidate_worktree(running, monkeypatch,
+                                                                                tmp_path):  # noqa: F811
+    """As on a computer: the prepare stage reads the installed checkout, the render a fresh worktree of
+    the same revision made under another umask, beside a previous update's (projects_edit's own test)."""
+    from tests.test_projects_edit import from_git_checkouts
+
+    computer = running
+    _, outcomes = from_git_checkouts(computer.case, computer.case.native.package, tmp_path / "checkouts",
+                                     monkeypatch)
+    assert _project(computer, "new_project", "notes")["state"] == "projects_changing"
+    assert computer.case.run_job()["phase"] == "done" and _declared(computer) == ["first-project", "notes"]
+    assert _project(computer, "remove_project", "notes")["state"] == "projects_changing"
+    assert computer.case.run_job()["phase"] == "done" and _declared(computer) == ["first-project"]
+    assert outcomes == [None, None]
+
+
 def test_add_puts_core_s_guard_on_a_hand_made_repository(running, monkeypatch):
     computer = running
     scratch = _hand_made(Path.home().resolve(), "scratch")

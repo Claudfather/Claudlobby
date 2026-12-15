@@ -1091,10 +1091,10 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .part-request-task { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
 .part-request .setup-actions { margin-top:0; display:flex; flex-wrap:wrap; gap:8px; }
 .part-request .setup-actions .pill { flex:1 1 120px; }
-/* The team's projects (team-projects.js), under the Bots row: a title, one line per project, then New project and Add a
+/* The team's projects (team-projects.js), its own full-width block below the status rows: a title, one line per project, then New project and Add a
    project; a status line says in words when a change runs or why nothing can change. Buttons take 44px and wrap two to
    a line on a phone (340px); names wrap anywhere. Existing colour names only. */
-.workspace-parts .part-projects { grid-column:2 / -1; display:grid; gap:8px; min-width:0; margin-top:10px; }
+.workspace-parts .part-projects { grid-column:1 / -1; width:100%; box-sizing:border-box; display:grid; gap:8px; min-width:0; margin-top:10px; }
 .part-projects[hidden], .part-projects [hidden] { display:none; }
 .part-projects-title { margin:0; color:var(--ink); font-size:14px; font-weight:600; }
 .part-projects-line { margin:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
@@ -1184,6 +1184,159 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .room-participant-name { border:0; background:none; color:inherit; font:inherit; padding:0; cursor:pointer;
   text-align:left; text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
 @media(max-width:760px) { #room-history-view { min-height:44px; } }
+
+/* The bar's parts (phone-layout.js): a status word with its mark, Expand chat on wide screens, Menu on phones. */
+.room-status, .phone-menu-button, .room-pins { display:none; }
+.room-status { align-items:center; gap:6px; min-width:0; color:var(--ink); font-size:12px; font-weight:600; white-space:nowrap; }
+.room-status-dot { flex:none; width:8px; height:8px; border:1.5px solid var(--status-idle-edge); border-radius:50%; background:var(--status-idle-bg); }
+.room-status[data-tone="ok"] .room-status-dot { border-color:var(--status-ok-edge); background:var(--status-ok-ink); }
+.room-status[data-tone="ok"] { color:var(--status-ok-ink); }
+.room-status[data-tone="active"] .room-status-dot { border-color:var(--status-active-edge); background:var(--status-active-bg); }
+.room-status[data-tone="attention"] .room-status-dot { border-color:var(--status-warn-edge); background:var(--status-warn-bg); }
+.room-status[data-tone="attention"] { color:var(--status-warn-ink); }
+.room-status[data-tone="bad"] .room-status-dot { border-color:var(--status-bad-edge); background:var(--status-bad-bg); }
+.room-status[data-tone="bad"] { color:var(--status-bad-ink); }
+.plane-workspace:not(.rooms-view) .chat-expand, :root[data-phone-layout] .chat-expand { display:none; }
+.chat-expand { flex:none; white-space:nowrap; }
+
+/* Expand chat (wide screens): the chat floats over most of the page; Put away, Escape or the shade returns it. */
+.chat-expand-scrim, .phone-menu-scrim { position:fixed; inset:0; background:#14231980; }
+.chat-expand-scrim { z-index:40; }
+body.plane-workspace.chat-expanded #rail-channel { position:fixed; z-index:41; inset:max(20px,4dvh) max(20px,4vw); height:auto;
+  padding:16px 20px; border:1px solid var(--edge); border-radius:14px; background:var(--panel); box-shadow:0 18px 48px #14231940; }
+body.plane-workspace.chat-expanded #rail-channel > .setup-focus { display:none; }
+body.plane-workspace.chat-expanded .room-pins:not([hidden]) { display:block; flex:none; margin-bottom:8px; }
+body.plane-workspace.chat-expanded #work-loop { margin-top:10px; }
+
+/* The request bar, pinned above the messages: the same banner and list, a bar wide. */
+.room-pins .part-requests { margin:0; }
+.plane-workspace .room-pins .part-requests-banner { display:flex; width:100%; min-height:44px; align-items:center; justify-content:space-between; gap:10px;
+  padding:10px 14px; border:1px solid var(--status-warn-edge); border-radius:10px; background:var(--status-warn-bg); color:var(--ink);
+  font-size:14px; font-weight:600; text-align:left; cursor:pointer; }
+.plane-workspace .room-pins .part-requests-banner::after { content:"Review ›" / ""; flex:none; color:var(--status-warn-ink); font-size:13px; }
+.plane-workspace .room-pins .part-requests-banner[aria-expanded="true"]::after { content:"▴" / ""; }
+.room-pins .part-requests-list { max-height:min(55dvh,420px); overflow:auto; overscroll-behavior:contain; padding:2px; }
+.plane-workspace .room-pins .part-requests-list .pill { box-sizing:border-box; min-height:44px; padding:10px 18px; border-radius:8px; font-size:14px;
+  font-weight:600; justify-content:center; text-align:center; cursor:pointer; }
+.plane-workspace .room-pins .part-requests-list .pill.setup-primary { border:1px solid var(--accent); background:var(--accent); color:var(--panel); }
+.plane-workspace .room-pins .part-requests-list .pill.ghost { border:1px solid var(--edge); background:var(--panel); color:var(--ink); }
+.room-pins .part-request { background:var(--panel); }
+
+/* Phones (phone-layout.js sets data-phone-layout below its breakpoint, never over the setup form): the chat is the
+   view. A slim bar, the messages taking the rest of the height as the one scroll, and the composer at the bottom.
+   The page is pinned to the visible area (its height and, when a phone scrolls the page under the keyboard, its
+   offset), so the bar stays on screen while typing. */
+html[data-phone-layout="messenger"] body.plane-workspace,
+html[data-phone-layout="messenger"] body.plane-workspace.rooms-view,
+html[data-phone-layout="messenger"] body.plane-workspace.rooms-view.room-options-open {
+  display:flex; flex-direction:column; box-sizing:border-box; height:var(--phone-viewport-height,100dvh); min-height:0; overflow:hidden; padding:0;
+  position:fixed; top:var(--phone-viewport-top,0px); left:0; right:0; margin:0; }
+html[data-phone-layout="messenger"] .plane-workspace > header { display:none; }
+html[data-phone-layout="messenger"] .plane-workspace main,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view main,
+html[data-phone-layout="messenger"] .plane-workspace.agent-directory-view main {
+  display:flex; flex-direction:column; flex:1 1 0; height:auto; min-height:0; gap:0; padding:0; overflow:hidden; }
+/* The reconnect card, when the connection needs it, stays above the chat (its rules above choose what shows). */
+html[data-phone-layout="messenger"] .plane-workspace main > #rail-fleet { flex:none; max-height:45%; overflow:auto; padding:10px 12px; border-bottom:1px solid var(--edge); }
+html[data-phone-layout="messenger"] .plane-workspace main > #rail-channel,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view main > #rail-channel {
+  position:relative; display:flex; flex-direction:column; flex:1 1 0; width:100%; height:auto; min-height:0; }
+/* The bar. */
+html[data-phone-layout="messenger"] .plane-workspace .room-heading {
+  flex:none; flex-wrap:nowrap; align-items:center; gap:8px; min-height:52px; margin:0; box-sizing:border-box;
+  padding:6px 8px 6px 14px;
+  border-bottom:1px solid var(--edge); background:var(--panel); }
+html[data-phone-layout="messenger"] .plane-workspace .room-title-group { flex:1 1 auto; min-width:0; }
+html[data-phone-layout="messenger"] .plane-workspace .room-type { display:block; font-size:11px; line-height:1.3; }
+html[data-phone-layout="messenger"] .plane-workspace .room-title-group h2 { overflow:hidden; font-size:16px; line-height:1.3; white-space:nowrap; text-overflow:ellipsis; }
+html[data-phone-layout="messenger"] .plane-workspace .room-status:not([hidden]) { display:inline-flex; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; }
+html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button { display:inline-flex; flex:none; align-items:center; justify-content:center;
+  width:44px; height:44px; padding:0; border:0; border-radius:10px; background:transparent; color:var(--ink); }
+html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button:is(:hover,[aria-expanded="true"]) { background:var(--chip); }
+.phone-menu-icon, .phone-menu-icon::before, .phone-menu-icon::after { display:block; width:20px; height:2px; border-radius:1px; background:currentColor; }
+.phone-menu-icon { position:relative; }
+.phone-menu-icon::before, .phone-menu-icon::after { content:""; position:absolute; left:0; }
+.phone-menu-icon::before { top:-6px; } .phone-menu-icon::after { top:6px; }
+.phone-menu-label { position:absolute; width:1px; height:1px; margin:-1px; padding:0; border:0; overflow:hidden; white-space:nowrap; }
+html[data-phone-layout="messenger"] .plane-workspace #room-history-status { flex:none; margin:0; padding:6px 14px; border-bottom:1px solid var(--edge); }
+/* The request bar, pinned under it. */
+html[data-phone-layout="messenger"] .plane-workspace .room-pins:not([hidden]) { display:block; flex:none; padding:8px 10px; border-bottom:1px solid var(--edge); background:var(--bg); }
+/* The messages: the one scroll, edge to edge. */
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #channel,
+html[data-phone-layout="messenger"] .plane-workspace #search-results {
+  flex:1 1 0; min-height:0; overflow:auto; overscroll-behavior:contain; margin:0; padding:10px 10px 14px 10px; }
+html[data-phone-layout="messenger"] .plane-workspace :is(#rail-right,#grid,#fleet-room,#trust) {
+  flex:1 1 0; min-height:0; overflow:auto; padding:12px; }
+html[data-phone-layout="messenger"] #channel .room-message { max-width:86%; min-width:0; }
+/* Jump to latest: a small round button just above the composer, only while the reader has scrolled up. */
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view .room-latest {
+  position:absolute; z-index:5; right:12px; bottom:calc(var(--phone-composer-height,96px) + 12px);
+  display:flex; flex-wrap:nowrap; align-items:center; gap:8px; margin:0; }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #rail-channel[data-at-latest="true"] .room-latest,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view .room-latest:has(#room-latest[hidden]) { display:none; }
+html[data-phone-layout="messenger"] #room-latest-status:not(:empty) { padding:6px 10px; border:1px solid var(--edge); border-radius:999px; background:var(--panel);
+  box-shadow:0 2px 8px #1423191f; font-size:12px; }
+html[data-phone-layout="messenger"] .plane-workspace #room-latest { display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px;
+  min-height:44px; padding:0; border:1px solid var(--edge); border-radius:50%; background:var(--panel); color:var(--ink); font-size:0; box-shadow:0 2px 10px #14231929; }
+html[data-phone-layout="messenger"] .plane-workspace #room-latest::before { content:"↓" / ""; font-size:20px; line-height:1; }
+/* The composer: To, the text field that grows to about five lines, and Send. */
+html[data-phone-layout="messenger"] .plane-workspace #work-loop,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop {
+  flex:none; max-height:55%; overflow:auto; margin:0; padding:6px 10px 8px 10px;
+  border:0; border-top:1px solid var(--edge); border-radius:0; background:var(--panel); }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop { overflow:visible; }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop #work-form:not([hidden]) { grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; }
+html[data-phone-layout="messenger"] #work-loop .work-target { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+html[data-phone-layout="messenger"] #work-recipient { position:relative; flex:0 1 auto; }
+html[data-phone-layout="messenger"] #work-recipient > legend,
+html[data-phone-layout="messenger"] #work-recipient:not(.phone-picking) #work-recipient-choices { display:none; }
+.phone-recipient { display:none; }
+html[data-phone-layout="messenger"] .phone-recipient { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-height:32px; padding:4px 10px;
+  border:1px solid var(--edge); border-radius:999px; background:var(--bg); color:var(--ink); font-size:13px; font-weight:600; cursor:pointer; }
+.phone-recipient-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.phone-recipient-arrow { color:var(--dim); font-size:11px; }
+.phone-recipient:disabled { cursor:not-allowed; opacity:.55; }
+html[data-phone-layout="messenger"] #work-recipient.phone-picking #work-recipient-choices {
+  position:absolute; z-index:6; bottom:calc(100% + 6px); left:0; display:flex; flex-direction:column; gap:2px; width:max-content; min-width:180px;
+  max-width:min(320px,calc(100vw - 24px)); max-height:min(50dvh,320px); overflow:auto; padding:6px; border:1px solid var(--edge); border-radius:12px;
+  background:var(--panel); box-shadow:0 8px 24px #14231933; }
+html[data-phone-layout="messenger"] #work-recipient.phone-picking .work-recipient-pill span { min-height:44px; line-height:30px; border:0; border-radius:8px; }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop #work-body {
+  min-height:40px; max-height:132px; padding:9px 12px; overflow:auto; border-radius:20px; font-size:16px; line-height:1.4; }
+html[data-phone-layout="messenger"] #work-loop #work-send { min-height:40px; padding:8px 14px; border-radius:20px; }
+html[data-phone-layout="messenger"] #work-loop :is(#work-notice,#work-unavailable,#work-mode-note) { margin-top:4px; font-size:12px; }
+
+/* The drawer Menu opens: from the right, over a shade; it holds the status rows and Projects, the views, My messages,
+   and Filters & teams with what it opens. */
+.phone-menu-scrim { z-index:50; }
+.phone-menu { position:fixed; z-index:51; top:0; right:0; bottom:0; box-sizing:border-box; display:flex; flex-direction:column;
+  width:min(360px,88vw); overflow:auto; overscroll-behavior:contain;
+  padding:8px 14px 16px 14px;
+  border-left:1px solid var(--edge); background:var(--bg); color:var(--ink); box-shadow:-10px 0 30px #1423192e; animation:phone-menu-in .18s ease-out; }
+@keyframes phone-menu-in { from { right:calc(-1 * min(360px,88vw)); } }
+.phone-menu-head { position:sticky; top:-8px; z-index:1; display:flex; align-items:center; justify-content:space-between;
+  gap:12px; margin:0 -14px; padding:6px 14px 10px; border-bottom:1px solid var(--edge); background:var(--bg); }
+.plane-workspace .phone-menu-title { padding:0; color:var(--ink); font-size:17px; font-weight:650; letter-spacing:0; text-transform:none; }
+.plane-workspace .phone-menu .pill { box-sizing:border-box; min-height:44px; padding:10px 14px; border-radius:10px; font-size:14px; color:var(--ink); }
+.phone-menu-section { display:grid; gap:10px; padding:14px 0; border-bottom:1px solid var(--edge); min-width:0; }
+.phone-menu-section:empty, .phone-menu-section:not(:has(> :not([hidden]))) { display:none; }
+.phone-menu-section:last-child { border-bottom:0; }
+.phone-menu .setup-focus { margin:0; overflow:visible; }
+.phone-menu .workspace-parts { padding:14px; }
+.plane-workspace .phone-menu #view-nav { display:flex; flex-wrap:wrap; gap:8px; }
+.phone-menu #view-nav > .pill { flex:1 1 40%; justify-content:center; }
+.phone-menu .workspace-tools { flex:1 1 100%; }
+.phone-menu .workspace-tools > summary { display:flex; align-items:center; min-height:44px; padding:0 4px; font-size:14px; font-weight:600; }
+.phone-menu .workspace-tools[open] { gap:8px; }
+.phone-menu .workspace-tools[open] > summary { flex:1 1 100%; }
+.phone-menu [data-section="room"] { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
+.phone-menu [data-section="room"] > .pill { justify-content:center; text-align:center; }
+.phone-menu [data-section="options"] { padding-top:0; border-bottom:0; }
+.phone-menu #search { box-sizing:border-box; width:100%; min-height:44px; font-size:16px; }
+.phone-menu #room-focus { margin:0; }
+.plane-workspace .phone-menu #rail-fleet { display:block; width:auto; height:auto; max-height:none; overflow:visible; }
+.plane-workspace.rooms-view:not(.room-options-open) .phone-menu #rail-fleet { display:none; }
+
 /* The starter team as an org chart (team-chart.js): "You", the lead under it, the workers under the lead, joined by
    borders. Nothing here looks running: no presence dots and no status colours, and every card says "Not started" in
    words. Existing colour names only, so a later skin restyles it with the rest. */

@@ -965,7 +965,7 @@ test('one recorded conversation choice reopens its exact thread and keeps the bo
   const channel = nodes.get('channel');
   const rendered = () => channel.children.map(node => node.dataset.msgId || node.textContent);
   const state = {document, clip: (text, limit) => text.slice(0, limit), esc: String, ago: () => '1m ago',
-    clearTimeout() {}, searchTimer: null, nudgeReason: () => null, permissionDecisionLine: () => null,
+    clearTimeout() {}, searchTimer: null, nudgeReason: () => null, permissionDecisionLine: () => null, renderSafeMarkdownIn() {},
     rosterIdentities: new Map([[lead.uid, lead]]), conversationIdentity: id => id === lead.uid,
     rosterMessageRecipient: () => lead, currentFleet: null, activeRoom: () => 'all', activityRecovery: null,
     conversationTaskLink: () => null, bodyBlock: m => m.body_words, deliveryLine: () => '', machineryBlock: () => '',

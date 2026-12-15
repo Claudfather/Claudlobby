@@ -399,7 +399,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     const token = ++projectsToken, epoch = client.snapshot().epoch;
     let value = null;
     try { value = projectsRead(await client.setupProjects()); } catch { value = null; }
-    if (disposed || token !== projectsToken || client.snapshot().epoch !== epoch || !value) return;
+    if (disposed || token !== projectsToken || client.snapshot().epoch !== epoch) return;
+    if (!value) { projects?.readFailed(); onChange(); return; } // no list yet: the view says so; a list already shown stays
     const was = projectsChanging();
     projects?.set(value);
     if (token > approvedToken) approvedChange = false; // read after the answer: the list says where the change stands
@@ -557,7 +558,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     projects?.dispose(); projectsFor = null;
     projects = createTeamProjects({request:ask => request('project', ask), words:{waiting:TEAM_START_TEXT.waiting, stop:CLAUDE_TEXT.stop},
       stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
-    rows.bots.row.append(projects.build(document));
+    root.append(projects.build(document)); // its own full-width block below the status rows, not inside the Bots row
     // The Claude part, inside the provider row: one line, at most one button, and the lifted sign-in step.
     const claudeBox = make('div','part-claude'), line = make('p','part-claude-line'), actions = make('div','setup-actions'),
       button = make('button','pill setup-primary part-claude-button'), stop = make('button','pill ghost part-claude-button',CLAUDE_TEXT.stop),
@@ -581,7 +582,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (!mount) return;
     const {root,rows} = mount, shown = visible && started();
     root.hidden = !shown;
-    if (!shown) return;
+    // The request bar may sit above the chat (phone-layout.js), out from under root: it hides with the view.
+    if (!shown) { mount.asks.hidden = true; return; }
     const set = (part, label, state, text) => {
       const {row,label:node,status} = rows[part];
       if (node.textContent !== label) node.textContent = label;
@@ -608,7 +610,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       chart:starter, linkDisabled:busy || waiting || !!settling});
     renderClaude(claude);
     renderRequests();
-    projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing'});
+    projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing',
+      failed:current.projectsChange?.state === 'failed'});
     // The helper has no name in core: drawn only when the embedding page names it.
     rows.helper.row.hidden = !names?.helper;
     if (names?.helper) set('helper', names.helper, current.helper, current.helper === 'later' ? PART_TEXT.later : PART_TEXT.asleep);

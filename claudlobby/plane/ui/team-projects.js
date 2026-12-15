@@ -17,6 +17,9 @@ export const PROJECT_TEXT = Object.freeze({
   changing:'Changing your team’s projects. Its bots are restarting.',
   edited:'This team’s settings were changed on the computer, so its projects can’t be changed here.',
   folder:'This team works in a folder, not a project.',
+  // Approved 2026-12-14: the list could not be read (and none is shown), and a change that ended failed.
+  unread:'Couldn’t read this team’s projects just now.',
+  failed:'That change didn’t finish. Nothing changed.',
   // The New project field: its label and hint, approved with the first project's name (2026-12-14).
   nameLabel:'Project name', nameHint:'Use lowercase letters, numbers and hyphens. Start with a letter.',
   // A project a declared projects.yaml lists has no Remove here; its own ending says why.
@@ -97,7 +100,7 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
   // the page has not answered (one at a time). invalid: a New project press with a name outside the rule.
   // usable: the last render offered presses (a live connection, an editable team, nothing under way); a press checks it
   // again, so one that lands after the connection dropped asks nothing.
-  let data = null, notHere = false, open = null, pressed = null, stopShown = false, stopTimer = null, invalid = false, mount = null, disposed = false,
+  let data = null, unread = false, notHere = false, open = null, pressed = null, stopShown = false, stopTimer = null, invalid = false, mount = null, disposed = false,
     usable = false;
   const team = () => data?.teams.length === 1 ? data.teams[0] : null;
   function endPress() { clearTimeout(stopTimer); stopTimer = null; stopShown = false; pressed = null; }
@@ -152,14 +155,27 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   // shown: the parts view shows this computer's projects. live: its connection can carry a press. changing: a change
   // the computer runs for this team (the parts read's team.projects_change, or the list's own when it has none).
-  function render({shown, live, changing}) {
+  function render({shown, live, changing, failed = false}) {
     if (!mount) return;
     const t = team();
-    mount.root.hidden = !shown || !t;
+    // No list to show, and the read that was asked for failed: only the title and the plain line. While the first read is
+    // still loading (no failure yet), or for a computer with more than one team, nothing is drawn.
+    const noList = shown && !data && unread;
+    mount.root.hidden = !shown || !(t || noList);
     if (mount.root.hidden) { usable = false; return; }
+    const parts = [mount.list, mount.notes, mount.actions, mount.form, mount.here, mount.waitBox];
+    if (!t) {
+      usable = false; open = null; invalid = false;
+      setText(mount.line, PROJECT_TEXT.unread); mount.line.hidden = false;
+      for (const node of parts) node.hidden = true;
+      return;
+    }
     const moving = changing || t.change === 'changing';
-    setText(mount.line, moving ? PROJECT_TEXT.changing : t.editable === 'not_a_project_team' ? PROJECT_TEXT.folder
+    // A change that ended failed: the list's own state, or the parts read's when the list has not moved past it.
+    const didFail = t.change === 'failed' || (failed && t.change === 'none');
+    setText(mount.line, moving ? PROJECT_TEXT.changing : didFail ? PROJECT_TEXT.failed : t.editable === 'not_a_project_team' ? PROJECT_TEXT.folder
       : t.editable ? PROJECT_TEXT.edited : '');
+    mount.list.hidden = false;
     mount.line.hidden = !mount.line.textContent;
     // Controls only where a change can be asked for: an editable team, no change under way, a page that runs it.
     const offered = !moving && t.editable === null && !notHere;
@@ -225,9 +241,11 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     for (const extra of [...parent.children].slice(nodes.length)) extra.remove();
   }
   return Object.freeze({build, render,
-    set(value) { data = value; },
+    set(value) { data = value; unread = false; },
+    // A read that failed (lost, refused or unusable). It only shows when there is no list yet: a list already shown stays.
+    readFailed() { unread = true; },
     // A new connection: what was read and the page's refusal belong to the old one.
-    connectionChanged() { data = null; notHere = false; open = null; invalid = false; endPress(); },
+    connectionChanged() { data = null; unread = false; notHere = false; open = null; invalid = false; endPress(); },
     // The page's answer to this view's press. Refused (other): the page cannot run it, so the buttons go until a new
     // connection. Approved: the change runs, so the field and the picker close.
     runEnded(message) {
