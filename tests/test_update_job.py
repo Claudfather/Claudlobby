@@ -539,7 +539,7 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
     from uuid import uuid4
     from claudlobby import git_update as updater
     from claudlobby.canary import Native as Placement
-    from claudlobby.canary_fixture import install_fixture, commit_fixture
+    from claudlobby.canary_fixture import install_fixture
     from claudlobby.installation import Installation, install_updater
     from claudlobby.resources import get_resources
     from claudlobby.supervision_inventory import Adapter, InventoryError
@@ -559,7 +559,9 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
     install = Installation(base / "install", base / "data")
     package = Path(updater.__file__).parent
     install_fixture(install, resources, package, package.parent / "requirements-runtime.lock")
-    commit_fixture(install)
+    subprocess.run(["git", "add", "--all"], cwd=install.source, check=True)
+    subprocess.run(["git", "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
+                    "commit", "--quiet", "-m", "Private updater fixture"], cwd=install.source, check=True)
     interpreter = Path(sys.executable).resolve()
     install_updater(install, interpreter=interpreter)
     # The manager supplies its own HOME. A fixture-only exec preserves native
