@@ -67,7 +67,10 @@ and run two more pulses. In `bot logs manager`, the offline agent's
 submission across the three pulses. Run `bot restart manager`, verify a new
 manager pane with `canary servers ID`, then pulse again. Expect one more
 submission after the new `listening` line and four worker events in total.
-Recover the worker with `canary tick ID` before teardown.
+Recover the worker with `canary tick ID`. A healthy pulse must show the
+worker up and leave both counts unchanged. Crash that worker again and
+pulse once more. Expect a fifth worker event and a third submission,
+with no further change of manager. Recover the worker before teardown.
 
 The offline agent keeps hook diagnostics off the input line. If a hook
 writes to stderr or exits nonzero, look for `canary-hooks.log` in
