@@ -593,10 +593,12 @@ def test_a_fast_emission_does_not_pay_a_full_second(tmp_path, *, scratch_plane_e
     ceiling on the whole door also timed starting bash and sourcing lib-common,
     which a loaded macOS runner stretches past any fixed budget with no floor
     present: 1.008s on the 2026-12-15 nightly, and 6 of 90 runs over 0.9s on a
-    loaded Mac, every poll there 50ms. Every `sleep` the door takes is recorded
-    instead, so the floor cannot come back by any path — the poll itself, the
-    `|| sleep 1` fallback, or a new sleep elsewhere — and a load spike cannot
-    fail it. A ceiling only, not the knob's value (`PLANE_EMIT_POLL_S`).
+    loaded Mac, every poll there 50ms. Instead every `sleep` the door finds on
+    its PATH is recorded — the poll itself, the `|| sleep 1` fallback, or a new
+    sleep anywhere in the door or the shim — and a load spike cannot fail it.
+    Not seen: a builtin wait (`read -t`) or a sleep by absolute path; today the
+    poll is the emit path's only sleep. A ceiling only, not the knob's value
+    (`PLANE_EMIT_POLL_S`).
     """
     root, paths, _, _ = _scene(tmp_path)
     bot_dir = _bot_dir(paths, "w1")
@@ -620,9 +622,16 @@ def test_a_fast_emission_does_not_pay_a_full_second(tmp_path, *, scratch_plane_e
     assert r.returncode == 0, r.stderr
     sleeps = slept.read_text().split() if slept.exists() else []
     assert sleeps, "the door never polled its 0.3s child: this test no longer sees the loop's sleeps"
-    assert all(s.replace(".", "", 1).isdigit() and float(s) <= 0.25 for s in sleeps), (
+
+    def short(arg):
+        try:
+            return float(arg) <= 0.25
+        except ValueError:
+            return False
+    assert all(short(s) for s in sleeps), (
         f"the door slept {sleeps} — the 1s poll floor is back (#1602). "
         "This door runs twice per tool call on every bot.")
+
 
 def test_a_slow_but_staged_emission_is_not_reaped(tmp_path, *, scratch_plane_env):
     """The bound must be elapsed TIME, not a count of sleeps — the trap that
