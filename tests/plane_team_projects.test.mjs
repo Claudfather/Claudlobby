@@ -313,3 +313,40 @@ test('a press re-checks that the view can carry it: one that lands after the con
   press(v.root, 'scratch');
   assert.deepEqual(v.asks, [{intent:'add_project', fleet:'web-app', name:'scratch'}]);
 });
+
+test('a read that failed with no list draws a plain line; loading draws none; a list already shown stays; one team only', () => {
+  const v = view();
+  v.draw();
+  assert.equal(v.root.hidden, true, 'still loading: nothing, no failure line');
+  v.m.readFailed(); v.draw();
+  assert.equal(v.root.hidden, false);
+  assert.deepEqual(lines(v.root), ['Projects', 'Couldn’t read this team’s projects just now.']);
+  assert.deepEqual(labels(v.root), []);
+  v.draw({shown:false});
+  assert.equal(v.root.hidden, true, 'off the page: nothing');
+  v.m.set(projectsRead(answer())); v.draw();
+  assert.equal(lines(v.root).includes(PROJECT_TEXT.unread), false, 'a good read clears it');
+  assert.deepEqual(labels(v.root), ['Remove','Remove','New project','Add a project']);
+  v.m.readFailed(); v.draw();
+  assert.equal(lines(v.root).includes(PROJECT_TEXT.unread), false, 'a lost read keeps the list already shown');
+  v.m.connectionChanged(); v.draw();
+  assert.equal(v.root.hidden, true, 'a new connection starts loading again');
+  const many = view();
+  many.m.set(projectsRead(answer({teams:[team(), team({fleet:'other'})]}))); many.m.readFailed(); many.draw();
+  assert.equal(many.root.hidden, true, 'more than one team stays blank');
+});
+
+test('a change that ended failed says so in words, from the list or the parts read, and the buttons stay', () => {
+  assert.equal(PROJECT_TEXT.unread, 'Couldn’t read this team’s projects just now.');
+  assert.equal(PROJECT_TEXT.failed, 'That change didn’t finish. Nothing changed.');
+  const v = view();
+  v.m.set(projectsRead(answer({teams:[team({change:{state:'failed', request_id:RID, line:null}})]}))); v.draw();
+  assert.ok(lines(v.root).includes(PROJECT_TEXT.failed));
+  assert.deepEqual(labels(v.root), ['Remove','Remove','New project','Add a project']);
+  v.m.set(projectsRead(answer())); v.draw({failed:true});
+  assert.ok(lines(v.root).includes(PROJECT_TEXT.failed), 'the parts read says failed, the list has not moved');
+  v.m.set(projectsRead(answer({teams:[team({change:{state:'done', request_id:RID, line:null}})]}))); v.draw({failed:true});
+  assert.equal(lines(v.root).includes(PROJECT_TEXT.failed), false, 'a newer list that says done wins');
+  v.m.set(projectsRead(answer({teams:[team({change:{state:'failed', request_id:RID, line:null}})]}))); v.draw({changing:true});
+  assert.ok(lines(v.root).includes(PROJECT_TEXT.changing) && !lines(v.root).includes(PROJECT_TEXT.failed), 'a new change under way replaces it');
+});

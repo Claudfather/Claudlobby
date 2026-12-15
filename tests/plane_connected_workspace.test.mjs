@@ -7406,9 +7406,31 @@ test('projects: nothing is read or drawn off the workspace page, for more than o
     assert.equal(projectsBox(l)&&visible(projectsBox(l)),false,JSON.stringify(options));
   }
   const w=await claudePage(t,changeAnswer(null),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'projects',()=>reply(403,{state:'denied'}))});await flush();
-  assert.equal(visible(projectsBox(w.l)),false,'a refused read draws nothing');
+  assert.deepEqual(projectLines(w.l),['Projects','Couldn’t read this team’s projects just now.'],'a refused read says so, with no list');
+  assert.deepEqual(projectButtons(w.l),[]);
   const bad=await projectsPage(t,{list:{...projectsAnswer(),extra:1}});
-  assert.equal(visible(projectsBox(bad.l)),false,'an answer with other keys draws nothing');
+  assert.deepEqual(projectLines(bad.l),['Projects','Couldn’t read this team’s projects just now.'],'an unusable answer says so too');
+});
+test('projects: while the first read is still loading nothing is drawn; a later good read replaces the failure line',async t=>{
+  let release;const gate=new Promise(r=>{release=r;});
+  const w=await claudePage(t,changeAnswer(null),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'projects',async()=>{await gate;return reply(503,{});})});await flush();
+  assert.equal(visible(projectsBox(w.l)),false,'loading draws no failure line');
+  release();await flush();await flush();
+  assert.ok(projectLines(w.l).includes('Couldn’t read this team’s projects just now.'));
+  w.l.h.overrides.set(setupURL+'projects',()=>reply(200,projectsAnswer()));
+  await focusPage(w.l);
+  assert.equal(projectLines(w.l).includes('Couldn’t read this team’s projects just now.'),false);
+  assert.ok(projectLines(w.l).includes('notes · on this computer'));
+});
+test('projects: a change that ended failed says so, from the parts read or the list',async t=>{
+  const failedLine='That change didn’t finish. Nothing changed.';
+  const a=await projectsPage(t,{state:'failed'});
+  assert.ok(projectLines(a.l).includes(failedLine),'the parts read says failed');
+  const b=await projectsPage(t,{list:projectsAnswer({change:{state:'failed',request_id:PROJECT_RID,line:null}})});
+  assert.ok(projectLines(b.l).includes(failedLine),'the list says failed');
+  assert.deepEqual(projectButtons(b.l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
+  const many=await projectsPage(t,{state:'failed',teams:2});
+  assert.equal(visible(projectsBox(many.l)),false,'more than one team stays blank');
 });
 test('projects: Remove posts exactly one request-run project frame with fleet, intent and name, and nothing else is sent',async t=>{
   const {l}=await projectsPage(t);
