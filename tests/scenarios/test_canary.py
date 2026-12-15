@@ -298,13 +298,17 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
     assert fleet.exercise("servers")["servers"] == before
     calls = bot_events(fleet, "manager", "tool_call")
     assert len(calls) == 1 and calls[0]["data"]["tool"] == "Read"
-    restart_before_tick(fleet, before, "manager", "worker", rows[0]["data"]["unknown_since_epoch"])
+    stop_start_before_tick(fleet, before, "manager", "worker", rows[0]["data"]["unknown_since_epoch"])
     assert bot_events(fleet, "manager", "pane_unknown") == rows
     assert bot_events(fleet, "manager", "tool_call") == calls
 
 
-def restart_before_tick(fleet, before, bot, peer, since):
-    assert fleet("bot", "restart", bot)["handoff"] == "native_session"
+def stop_start_before_tick(fleet, before, bot, peer, since):
+    # A planned restart requires an idle pane. Exercise startup cleanup
+    # on these disposable sessions with an explicit stop and start.
+    assert fleet("bot", "stop", bot)["state"] == "stopped"
+    assert fleet.exercise("servers")["servers"] == {bot: None, peer: before[peer]}
+    assert fleet("bot", "start", bot)["state"] == "running"
     after = fleet.exercise("servers")["servers"]
     assert after[bot]["pane"] != before[bot]["pane"]
     assert after[peer] == before[peer]
@@ -316,7 +320,7 @@ def restart_before_tick(fleet, before, bot, peer, since):
 
 
 @pytest.mark.parametrize("fleet", [("--worker-activity", "held")], indirect=True)
-def test_restarted_worker_does_not_inherit_the_previous_panes_hold(fleet):
+def test_worker_hold_starts_over_after_stop_and_start(fleet):
     def observe_hold(count):
         time.sleep(2.1)  # age the offline agent's Read beyond its busy window
         fleet.exercise("tick")
@@ -331,7 +335,7 @@ def test_restarted_worker_does_not_inherit_the_previous_panes_hold(fleet):
     first, = observe_hold(1)
     # Only this disposable provider recreates the same synthetic text.
     # Restarting a real bot with held input would discard that input.
-    after = restart_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
+    after = stop_start_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
     assert bot_events(fleet, "worker", "input_held") == [first]
     both = observe_hold(2)
     assert first in both

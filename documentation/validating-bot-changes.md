@@ -81,15 +81,15 @@ The idle manager displays an error after receiving the reload. Wait for
 Its two `bot.heartbeat` samples should show IDLE then UNKNOWN. Run
 `fleet pulse` twice, waiting one second before each sweep. Expect two
 manager `pane_unknown` events with the same `unknown_since_epoch`
-and no manager `activity_stuck`. Restart the offline manager and run
+and no manager `activity_stuck`. Stop and start the offline manager and run
 `fleet pulse` before another tick, within five minutes of the first
 UNKNOWN reading. Expect no third event. This fixture makes its Read
 only at fresh startup so a new tool call cannot hide a stale observation.
 Keep the separate channel check for one page per episode.
 
 In a fresh `--worker-activity held` canary, wait two seconds, tick,
-wait one second and pulse. After one worker `input_held` event, restart
-the disposable worker only. Restart discards input, so this check uses
+wait one second and pulse. After one worker `input_held` event, stop and
+start the disposable worker only. A stop discards input, so this check uses
 an offline provider that recreates the synthetic text. Pulse before
 another tick within that same five-minute window. Expect no new event
 until the next tick and pulse, then a later `held_since_epoch`.
