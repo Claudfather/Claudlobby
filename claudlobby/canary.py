@@ -432,12 +432,13 @@ def _teardown(canary, adapter):
 
 
 def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
-       with_legacy_pulse=False, with_projects=False):
+       with_legacy_pulse=False, with_projects=False, with_env_tiers=False):
     from .active_config import publish_current_config
 
     # Original pulse keeps episode and pane clocks per bot name, even
     # across fleets in one installation. Keep the legacy check standalone.
-    if with_legacy_pulse and (with_undeclared_dir or worker_activity or manager_dialog or with_projects):
+    if with_legacy_pulse and (with_undeclared_dir or worker_activity or manager_dialog or with_projects
+                              or with_env_tiers):
         raise CanaryError("legacy pulse needs a separate canary with no other fixture options")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
@@ -463,7 +464,8 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
             snapshot = prepare(canary.base, canary.prefix, resources, native.placement(),
                                with_undeclared_dir=with_undeclared_dir, worker_activity=worker_activity,
                                manager_dialog=manager_dialog,
-                               with_legacy_pulse=with_legacy_pulse, with_projects=with_projects)
+                               with_legacy_pulse=with_legacy_pulse, with_projects=with_projects,
+                               with_env_tiers=with_env_tiers)
             native.absent(canary, adapter, before=True)
             publish_current_config(snapshot, installation=canary.install, expected_previous=None,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))

@@ -22,7 +22,7 @@ class ChangingInventory(RuntimeError):
     """A reconcile read straddled a launchd activity transition."""
 
 
-def result(cli, env, *args, delivery_failure=False):
+def result(cli, env, *args, expected_error=None):
     run = subprocess.run([cli, "--json", *args], env=env, text=True, capture_output=True)
     if run.returncode and args[-2:] == ("fleet", "reconcile"):
         # Read the actual CLI error. Pytest can truncate its rendering of
@@ -33,10 +33,11 @@ def result(cli, env, *args, delivery_failure=False):
             cause = None  # keep exit status and stderr for a launcher failure
         if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
             raise ChangingInventory(cause)
-    if delivery_failure:
-        assert run.returncode == 5, (run.stdout, run.stderr)
+    if expected_error:
+        status, code = expected_error
+        assert run.returncode == status, (run.stdout, run.stderr)
         response = json.loads(run.stdout)
-        assert response["ok"] is False and response["error"]["code"] == "delivery_failed"
+        assert response["ok"] is False and response["error"]["code"] == code
         return response["data"]
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)
@@ -62,9 +63,9 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
+        def call(*args, expected_error=None, scope=fixture["fleet"]):
             return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
-                          delivery_failure=delivery_failure)
+                          expected_error=expected_error)
 
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
@@ -296,6 +297,40 @@ def test_pane_stuck_fires_on_static_worker(fleet):
     assert len(bot_events(fleet, "worker", "pane_stuck")) == 2
 
 
+@pytest.mark.parametrize("fleet", [("--with-env-tiers",)], indirect=True)
+def test_environment_tiers_survive_worker_stop_and_start(fleet):
+    # The worker reports only the fixed canary labels it received. The
+    # operator command independently explains the sources without values.
+    expected = {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
+                "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}
+
+    def check_launch(count):
+        records = bot_log(fleet, "worker", "canary-tiers.log").splitlines()
+        assert [json.loads(row) for row in records] == [expected] * count
+        for key, value in expected.items():
+            name = f"CANARY_TIER_{key}"
+            blank = key == "BLANK"
+            report = fleet("config", "explain", name, "--bot", "worker",
+                           expected_error=(4, "conflict") if blank else None)
+            item, = report["items"]
+            assert item["name"] == name
+            assert item["tier"] == ("fleet" if blank else value)
+            assert item["state"] == ("BLANKED" if blank else "SET")
+            assert item["blanked"] == (["host"] if blank else [])
+            if key == "CONTEST":
+                assert item["shadowed"] == ["host", "root", "fleet"]
+
+    before = fleet.exercise("servers")["servers"]
+    check_launch(1)
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    assert fleet("bot", "start", "worker")["state"] == "running"
+    after = fleet.exercise("servers")["servers"]
+    assert after["worker"]["pane"] != before["worker"]["pane"]
+    assert after["manager"] == before["manager"]
+    check_launch(2)
+
+
 def test_stopped_worker_stays_down_through_pulse(fleet):
     assert fleet("bot", "stop", "worker")["state"] == "stopped"
     for sweep in range(2):
@@ -515,11 +550,11 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     # The shipped operator command persists a failed delivery. This does
     # not test the separate caller-side send_miss event in the old harness.
     send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
-    missed = fleet(*send, delivery_failure=True)
+    missed = fleet(*send, expected_error=(5, "delivery_failed"))
     assert missed["delivery"] == "failed" and missed["recording"] == "committed"
     assert missed["request_persisted"] and not missed["replayed"]
     recover_worker(fleet, before)
-    replay = fleet(*send, delivery_failure=True)
+    replay = fleet(*send, expected_error=(5, "delivery_failed"))
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
 
