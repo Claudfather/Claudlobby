@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 
-from harness.cost_baseline import HOOK_SAMPLES, execves, hook_sets
+from harness.cost_baseline import HOOK_SAMPLES, execves, hook_sets, prime_recipient
 from tests.conftest import constructed_env
 
 
@@ -70,17 +70,14 @@ def test_count_execve_calls_with_or_without_errors(errors):
         execves(summary.replace("execve", "write"))
 
 
-@pytest.mark.parametrize("verdict", ["delivered", "receipt_mismatch", "unavailable"])
-def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monkeypatch, verdict):
+def control_cli(monkeypatch, *receipts):
     from harness import cost_baseline
 
     calls = []
     replies = iter([
         {"ok": False, "error": {"code": "delivery_unknown"},
          "data": {"delivery": "submitted", "receipt_observation": "no_history", "message_id": "control"}},
-        {"ok": False, "error": {"code": "receipt_unobservable"}},
-        ({"ok": True, "data": {"integrity_verdict": verdict}} if verdict == "delivered"
-         else {"ok": False, "error": {"code": verdict}}),
+        *receipts,
     ])
 
     def run(command, **kwargs):
@@ -90,13 +87,23 @@ def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monk
     clock = iter([0.0, 1.0, 3.0])
     monkeypatch.setattr(cost_baseline, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
     monkeypatch.setattr(cost_baseline.subprocess, "run", run)
-    if verdict == "delivered":
-        cost_baseline.prime_recipient(["cli"], {}, tmp_path)
-    else:
-        with pytest.raises(RuntimeError, match=rf"lacks a verified receipt \({verdict}\)"):
-            cost_baseline.prime_recipient(["cli"], {}, tmp_path)
+    return calls
+
+
+def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monkeypatch):
+    calls = control_cli(monkeypatch, {"ok": False, "error": {"code": "receipt_unobservable"}},
+                        {"ok": True, "data": {"integrity_verdict": "delivered"}})
+    prime_recipient(["cli"], {}, tmp_path)
     assert calls[0][:3] == ["cli", "message", "send"]
     assert calls[1:] == [["cli", "message", "receipt", "control", "--wait", str(wait)] for wait in (14.0, 12.0)]
+
+
+@pytest.mark.parametrize("code", ["receipt_mismatch", "unavailable"])
+def test_control_stops_on_an_unverified_receipt(tmp_path, monkeypatch, code):
+    calls = control_cli(monkeypatch, {"ok": False, "error": {"code": code}})
+    with pytest.raises(RuntimeError, match=rf"lacks a verified receipt \({code}\)"):
+        prime_recipient(["cli"], {}, tmp_path)
+    assert [args[2] for args in calls] == ["send", "receipt"]
 
 
 @pytest.mark.harness

@@ -103,7 +103,7 @@ def prime_recipient(cli, env, root):
     if response["ok"] and response["data"]["delivery"] == "received":
         return
     data = response["data"] or {}
-    if (response["error"]["code"] != "delivery_unknown" or data.get("delivery") != "submitted"
+    if ((response["error"] or {}).get("code") != "delivery_unknown" or data.get("delivery") != "submitted"
             or data.get("receipt_observation") != "no_history"):
         raise RuntimeError("canary control was not submitted")
     deadline = time.monotonic() + 15
