@@ -7461,9 +7461,10 @@ test('projects: New project and Add a project post their own intents; a name out
   button('New project').click();await flush();
   const field=descendants(projectsBox(l)).find(n=>n.tagName==='INPUT');
   assert.equal(visible(field),true);assert.equal(l.h.ui.document.activeElement,field);
-  field.value='Bad Name';button('New project').click();await flush();
+  assert.ok(visible(button('Continue')),'a visible Continue under the name');
+  field.value='Bad Name';button('Continue').click();await flush();
   assert.equal(runRequests(l).length,0);
-  field.value='recipes';button('New project').click();await flush();
+  field.value='recipes';button('Continue').click();await flush();
   assert.deepEqual(runRequests(l).map(([m])=>[m.intent,m.name]),[['new_project','recipes']]);
   deliver(l,runEnded({run:'project',outcome:'declined'}));await flush();
   button('Add a project').click();await flush();
