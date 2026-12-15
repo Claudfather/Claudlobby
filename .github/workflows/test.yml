@@ -366,7 +366,7 @@ jobs:
       needs.macos-scope.outputs.merged-pr-macos-passed != 'true')) }}
     runs-on: macos-latest
     # Each xdist shard runs half the suite. Both shards have reached the
-    # 40-minute limit at 98–99% on slower runners (#3070).
+    # 40-minute limit at 98–99% (#3070).
     timeout-minutes: 50
     strategy:
       fail-fast: false
