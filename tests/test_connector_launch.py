@@ -5,8 +5,9 @@ composed `.mcp.json` entry that runs on the computer. The entry's arguments name
 the server, the variables it reads (names only), the ones it cannot work
 without, and its fragment's global binary. At each start the launcher:
 
-* starts nothing when a REQUIRED key is empty, says why on stderr and records
-  `connector_not_started` (critical);
+* starts nothing when a REQUIRED key is empty (not set, set empty, or the
+  `${NAME}` Claude Code leaves when it cannot fill one), says why on stderr
+  and records `connector_not_started` (critical);
 * starts the server when a key it only NEEDS is empty, and records
   `connector_key_empty`;
 * runs an npx server's exact pin from the copy `host cache warm` installs under
@@ -369,6 +370,38 @@ class TestTheLauncherAtStart:
         [event] = bot.recorded()
         assert event["type"] == "connector_not_started"
         assert event["data"]["server"] == "slack" and event["data"]["empty"] == ["TOKEN"]
+
+    @pytest.mark.parametrize("value", [None, "${TOKEN}", "x-${TOKEN}"],
+                             ids=["not-set", "unfilled", "unfilled-inside"])
+    def test_a_required_key_with_no_value_starts_nothing(self, tmp_path: Path, value):
+        """Claude Code leaves `${TOKEN}` as written when the session has no
+        TOKEN, so an entry passing a key under its own name hands the server
+        those characters. Seen on a canary, 2026-12-15: Notion started with
+        its key the literal placeholder."""
+        bot = _Bot(tmp_path)
+        extra = {} if value is None else {"TOKEN": value}
+        proc, _out, err = bot.run(
+            ["notion", "--needs", "TOKEN", "--required", "TOKEN", "--", str(bot.server)], **extra)
+        assert proc.returncode == 1
+        assert bot.started() is None, "the server ran with no key"
+        assert "notion not started: TOKEN is empty" in err
+        [event] = bot.recorded()
+        assert event["type"] == "connector_not_started" and event["data"]["empty"] == ["TOKEN"]
+
+    def test_an_unfilled_key_it_only_needs_is_recorded_and_the_server_starts(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        proc, _out, err = bot.run(["mine", "--needs", "TOKEN", "--", str(bot.server)],
+                                  TOKEN="${TOKEN}")
+        assert proc.returncode == 0 and bot.started() is not None
+        assert "TOKEN empty; starting anyway" in err
+        [event] = bot.recorded()
+        assert event["type"] == "connector_key_empty" and event["data"]["empty"] == ["TOKEN"]
+
+    @pytest.mark.parametrize("value", ["t0ken", "a$b{c}", "${OTHER}x", "$TOKEN"])
+    def test_a_key_with_a_value_is_not_empty(self, launch, value):
+        """Only a reference to the key's own name is Claude Code's unfilled
+        placeholder; a dollar sign in a real key is the key."""
+        assert launch.is_empty("TOKEN", {"TOKEN": value}) is False
 
     def test_an_empty_key_it_only_needs_is_recorded_and_the_server_starts(self, tmp_path: Path):
         bot = _Bot(tmp_path)

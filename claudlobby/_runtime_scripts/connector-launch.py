@@ -15,11 +15,13 @@ At each start it:
 
 1. Reads the named variables from its own environment: the bot session's,
    which the server inherits, plus the entry's `env`, which Claude Code has
-   already filled in. A REQUIRED one that is empty starts nothing, because the
-   server would start signed in as nobody and every call would fail. It says so
-   on stderr, which Claude Code keeps for a failed server, and records a
-   critical fleet event. One that is needed but not required is recorded, and
-   the server starts as before. A key some check rejected still starts: that
+   already filled in. A variable Claude Code could not fill still holds the
+   reference to itself (`NOTION_TOKEN=${NOTION_TOKEN}`, seen on a canary,
+   2026-12-15), and counts as empty. A REQUIRED one that is empty starts
+   nothing, because the server would start signed in as nobody and every call
+   would fail. It says so on stderr, which Claude Code keeps for a failed
+   server, and records a critical fleet event. One that is needed but not
+   required is recorded, and the server starts as before. A key some check rejected still starts: that
    check may be out of date, and this file reads no check.
 2. For an `npx` server, runs the fragment's exact pin from the copy
    `host cache warm` installs under `state/mcp/npm/`, else the fragment's
@@ -355,6 +357,16 @@ def _missing_copies_main(files) -> int:
     return 0
 
 
+def is_empty(name: str, environ=None) -> bool:
+    """Whether a variable the server reads has no value: unset, empty, or
+    still a reference to itself. Claude Code fills an entry's `env` from the
+    session and leaves `${NAME}` as written when NAME is not set there, so an
+    entry that passes a key under its own name hands the server those
+    characters as its key."""
+    value = (os.environ if environ is None else environ).get(name, "")
+    return not value or "${" + name + "}" in value
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--missing-copies"]:
@@ -366,7 +378,7 @@ def main(argv=None) -> int:
              "[--binary NAME] -- <command> [args...]")
         return 2
 
-    empty = [n for n in entry.needs if not os.environ.get(n)]
+    empty = [n for n in entry.needs if is_empty(n)]
     missing = [n for n in empty if n in entry.required]
     if missing:
         one = len(missing) == 1
