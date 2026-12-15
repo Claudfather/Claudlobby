@@ -550,6 +550,20 @@ test('the team name ▾ opens a menu of the teams in place; a team chosen there 
   assert.equal(switcher.hidden, true, 'no team: no ▾'); assert.equal(tabs.menuOpen, false);
 });
 
+test('the ▾ menu never lists a hidden team, even while Fleets shows hidden teams', () => {
+  const d = dom(), tabs = tabsOf(d), switcher = where(d, 'room-team-switch'), list = where(d, 'fleet-tabs');
+  d.tab.className = 'pill ghost on'; d.tab.dataset.label = 'web-app';
+  const quiet = d.el('button', {text:'Quiet 0 recorded', parent:list}); quiet.dataset.fleet = 'quiet'; quiet.dataset.label = 'Quiet';
+  quiet.dataset.teamHidden = 'true'; // app.js marks a hidden team's button whether or not "Show hidden teams" is on
+  d.el('button', {text:'Docs 0 recorded', parent:list}).dataset.fleet = 'docs';
+  switcher.click();
+  assert.deepEqual([...tabs.menu.children].map(i => i.textContent), ['web-app', 'docs']);
+  // app.js leaves the mark off the selected team (it stays visible in Fleets), so the menu still shows which team is current.
+  delete quiet.dataset.teamHidden; quiet.className = 'pill ghost on'; d.tab.className = 'pill ghost';
+  switcher.click(); // closes the menu; the next press draws it again
+  switcher.click(); assert.equal([...tabs.menu.children].find(i => i.textContent === 'Quiet').getAttribute('aria-checked'), 'true');
+});
+
 test('Bots opens its list, and a bot chosen there opens Rooms where its details are', () => {
   const d = dom(), tabs = tabsOf(d);
   tabButton(d, 'bots').click(); assert.equal(d.bots.open, true);
@@ -663,13 +677,20 @@ test('before a team Rooms is one plain line with one button to the next step, an
 test('before a team Bots shows the starter team, Hosts the computer, and Fleets and Projects their plain lines', () => {
   const d = dom(); beforeTeam(d); tabsOf(d);
   tabButton(d, 'bots').click();
-  assert.equal(where(d, 'tab-page-lede').textContent, START_TEXT.bots); assert.equal(where(d, 'tab-page-empty').hidden, true, 'the starter team is shown');
+  assert.equal(where(d, 'tab-page-title').textContent, 'Bots'); assert.equal(where(d, 'tab-page-lede').hidden, true, 'no second line above the starter team');
+  assert.equal(where(d, 'tab-page-empty').hidden, true, 'the starter team is shown');
   tabButton(d, 'hosts').click(); assert.equal(where(d, 'tab-page-empty').hidden, true);
   for (const name of ['fleets', 'projects']) {
     tabButton(d, name).click();
     assert.equal(where(d, 'tab-page-empty').hidden, false, name); assert.equal(where(d, 'tab-page-empty').textContent, PAGE_TEXT[name].empty, name);
   }
   assert.equal(pageGo(d).hidden, true);
+});
+
+test('on the Bots page the starter-team card drops its own "Bots" heading under the page title', async () => {
+  const css = (await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8')).replace(/\s+/g, ' ');
+  assert.match(css, /:root\[data-workspace-tab="bots"\] [^{]*\.part\[data-part="bots"\] \.part-name \{ display:none; \}/);
+  assert.equal(PAGE_TEXT.bots.title, 'Bots'); assert.equal(START_TEXT.bots, undefined, 'no second line over the starter team');
 });
 
 test('the tabs come as the computer\'s parts say no team yet, open Connectors once, and keep the person\'s choice after', () => {

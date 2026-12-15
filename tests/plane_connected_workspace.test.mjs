@@ -6461,8 +6461,8 @@ test('Meet your team sits directly above Sign in to Claude once the approval is 
   assert.equal(t.step().children.find(c=>c.className==='setup-step-title').textContent,'Meet your team');
   assert.equal(t.step().children.find(c=>c.className==='setup-step-mark').textContent,'','no mark and no number: it is not a task');
   const seen=visibleLeaves(t.step());
-  assert.deepEqual(seen.slice(0,4),['Meet your team','This is your team. Nothing is running yet.',
-    'Sign in to Claude below, then give them their first goal.','This is the team your workspace will start.']);
+  assert.deepEqual(seen.slice(0,3),['Meet your team','Your starter team. Nothing is running yet.',
+    'Sign in to Claude below, then give them their first goal.']);
   for(const title of ['You','Lead','Engineer','Reviewer'])assert.ok(seen.includes(title),title);
   // Compact: on a phone, Sign in to Claude and its button stay within about a screen below the top of this step.
   assert.ok(seen.length<=18,String(seen.length));
@@ -6491,7 +6491,7 @@ test('once Claude is linked the team folds to one line with Show; a kept request
   await t.h.api.run('context');await flush();
   assert.deepEqual(visibleLeaves(t.step()),['Meet your team','Your team: Lead, Engineer, Reviewer','Show']);
   descendants(t.step()).find(n=>n.tagName==='BUTTON'&&n.textContent==='Show').click();
-  assert.ok(visibleLeaves(t.step()).includes('This is your team. Nothing is running yet.'));
+  assert.ok(visibleLeaves(t.step()).includes('Your starter team. Nothing is running yet.'));
   t.h.api.dispose();
   const reserved=teamPanel({context:{launch_reserved:true}});await reserved.h.api.run('context');await flush();
   assert.deepEqual(reserved.teamCalls,[],'a reserved launch: nothing to meet before it');assert.equal(visible(reserved.step()),false);
@@ -6503,7 +6503,7 @@ test('a started computer with no team draws its starter team under the Bots row,
   assert.deepEqual(partRows(parts)[2],['bots','starter','Bots','Starter team · not started']);
   const chart=descendants(parts).find(n=>/\bteam-chart\b/.test(n.className||'')&&n.dataset.variant==='parts');
   assert.equal(visible(chart),true);
-  assert.deepEqual(visibleLeaves(chart).slice(0,2),['This is your team. Nothing is running yet.','This is the team your workspace will start.']);
+  assert.equal(visibleLeaves(chart)[0],'Your starter team. Nothing is running yet.');
   assert.deepEqual(descendants(chart).filter(n=>n.dataset.bot).map(n=>n.dataset.bot),['lead','engineer','reviewer']);
   assert.equal(descendants(parts).some(n=>visible(n)&&n.tagName==='BUTTON'&&n.textContent==='Create a bot'),false);
   assert.deepEqual(w.h.calls.filter(c=>c.url.includes('/connected/setup/')).map(c=>c.url.split('/').at(-1)),['state','team']);
@@ -7048,6 +7048,7 @@ test('first connect ride: the workspace page opened while its computer restarts 
     assert.equal(challenges(l),1,kind+': a focus sends no second Connect beside the ride');
     const rideConnect=buttonOf(l.panel(),'Connect');
     assert.equal(rideConnect.getAttribute('aria-disabled'),'true',kind+': Connect waits while the ride tries');
+    assert.equal(rideConnect.hidden,true,kind+': and nothing greyed out shows while it tries');
     rideConnect.click();await flush();
     assert.equal(challenges(l),1,kind+': a press mid-ride sends no second Connect');
     assert.equal(l.cards()[0].children[1].children[0].disabled,true,kind+': nor does the card\'s own Connect');
