@@ -16,7 +16,7 @@ import * as interactionApi from "./api-client.js";
 import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
-import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
+import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine, stepSummary, recheckLine, taskEventLine } from "./workspace-display.js";
 import { mountPhoneLayout, mountWorkspaceTabs, markViewControls } from "./phone-layout.js";
 import { createTeamBots } from "./team-bots.js";
 
@@ -317,6 +317,8 @@ document.documentElement.style.setProperty("--clamp-lines", String(CLAMP_LINES))
 // DOM node — so the reply that arrived while you were reading re-collapsed
 // the message you had expanded (fold F8).
 const openBodies = new Set();
+// Which team-chat steps show their full message, by msg_id, kept across the same rebuilds.
+const openSteps = new Set();
 
 // Interpret only the canonical task/communication pair, never ordinary JSON
 // prose. The channel projects both facts; ambiguous or partial capture stays raw.
@@ -587,7 +589,8 @@ function threadArticle(t, taskOpener = true) {
   return el;
 }
 
-const ROOM_TASK_EVENTS = { accepted: "Task accepted", completed: "Task completed" };
+// The task records Rooms shows as event lines (their words: workspace-display.js taskEventLine).
+const ROOM_TASK_EVENTS = new Set(["accepted", "escalated", "reassigned", "completed"]);
 const roomSource = key => /^([a-z][a-z0-9-]{0,31})::/.exec(key)?.[1] || "";
 function roomEntries(threads, includeTaskEvents = true) {
   const entries = new Map(), statuses = new Map();
@@ -601,10 +604,13 @@ function roomEntries(threads, includeTaskEvents = true) {
     // participant attribution in the channel projection.
     if (!includeTaskEvents || conversationFocus.bot || !conversationTaskLink(thread)) continue;
     for (const event of thread.task_events || []) {
-      if (!Object.hasOwn(ROOM_TASK_EVENTS, event.event) || !Number.isSafeInteger(event.ingest_seq) || event.ingest_seq <= 0
+      if (!ROOM_TASK_EVENTS.has(event.event) || !Number.isSafeInteger(event.ingest_seq) || event.ingest_seq <= 0
           || event.work_item_id !== thread.work_item_id
-          || (event.event === "accepted" ? !event.assignment_id : thread.terminal !== "completed")) continue;
-      const status = JSON.stringify([source, thread.work_item_id, event.event, event.event === "accepted" ? event.assignment_id : null]);
+          || (event.event === "accepted" ? !event.assignment_id
+            : event.event === "completed" && thread.terminal !== "completed")) continue;
+      // One accepted line per assignment and one completion per task; each escalation and handover is its own step.
+      const once = event.event === "accepted" ? event.assignment_id : event.event === "completed" ? null : event.ingest_seq;
+      const status = JSON.stringify([source, thread.work_item_id, event.event, once]);
       if (statuses.get(status)?.seq <= event.ingest_seq) continue;
       statuses.set(status, {id:`task:${source}:${event.ingest_seq}`, source, thread, event,
         seq: event.ingest_seq, at: Date.parse(event.occurred_at)});
@@ -633,8 +639,7 @@ function roomEntries(threads, includeTaskEvents = true) {
   }
   return ordered;
 }
-function roomParticipant(message, side, proof) {
-  const label = roomAddress(message, side);
+function roomParticipant(message, side, proof, label = roomAddress(message, side)) {
   const peer = directPeerByAlias(proof, message[side + "_alias"]);
   return peer ? `<button class="room-participant-name" type="button" data-room-peer="${esc(peer.uid)}"
     aria-label="Open your chat with ${esc(label)}">${esc(label)}</button>` : esc(label);
@@ -645,11 +650,13 @@ function roomRow(entry, proof) {
   row.dataset.key = entry.id;
   if (event) {
     row.className = "room-task-event";
-    row.innerHTML = `<span class="tag">${ROOM_TASK_EVENTS[event.event]}</span>
-      <span>${esc(threadTitle(thread, null))}</span><time>${esc(ago(event.occurred_at))}</time>`;
+    const {label, text} = taskEventLine(event, threadTitle(thread, null));
+    row.innerHTML = `<span class="tag">${esc(label)}</span>
+      <span>${esc(text)}</span><time>${esc(ago(event.occurred_at))}</time>`;
     return row;
   }
-  const decisionLine = permissionDecisionLine(m);
+  // A decision or a recheck is a machine notice: a plain event line, never a person's bubble.
+  const decisionLine = permissionDecisionLine(m) || recheckLine(m, thread);
   if (decisionLine) {
     // An event, not a chat bubble. The ids stay in message info.
     row.className = "room-task-event room-decision-event room-message";
@@ -663,6 +670,23 @@ function roomRow(entry, proof) {
     return row;
   }
   const reason = nudgeReason(m, thread);
+  const step = reason === null ? stepSummary(m, thread) : null;
+  if (step) {
+    // Bot-to-bot traffic: one plain line, the full message in place behind Show message.
+    const open = openSteps.has(m.msg_id);
+    row.className = "msg room-message room-step";
+    row.dataset.msgId = m.msg_id;
+    const route = `${roomParticipant(m, "sender", proof, step.sender)} → ${roomParticipant(m, "recipient", proof, step.recipient)}`;
+    const kind = step.kind ? ` · <span class="room-step-kind">${esc(step.kind)}</span>` : "";
+    const trouble = step.trouble ? ` <span class="room-step-trouble">${esc(step.trouble)}</span>` : "";
+    row.innerHTML = `<div class="room-step-line"><span class="room-step-text"><b class="room-step-route">${route}</b>${kind}: ${esc(step.text)}${trouble}</span>
+      <time>${esc(ago(m.occurred_at))}</time>
+      <button class="room-step-toggle" type="button" aria-expanded="${open}" aria-label="Full message: ${esc(step.line)}">${open ? "Hide message" : "Show message"}</button>
+      <button class="room-message-info-button" type="button" data-message-info aria-label="Message info for: ${esc(step.line)}">ⓘ</button></div>
+    <div class="room-step-full"${open ? `>${stepMessage(m)}` : " hidden>"}</div>`;
+    renderSafeMarkdownIn(document, row);
+    return row;
+  }
   const human = humanSender(m);
   row.className = "msg room-message";
   row.dataset.msgId = m.msg_id;
@@ -676,6 +700,10 @@ function roomRow(entry, proof) {
     ${deliveryLine(m, reason !== null)}`;
   renderSafeMarkdownIn(document, row);
   return row;
+}
+// A step's full message, drawn only when it is opened.
+function stepMessage(m) {
+  return bodyBlock(m) + deliveryLine(m);
 }
 let roomInfo = null, roomMessages = new Map();
 function roomTaskButton(thread, title) {
@@ -1893,6 +1921,23 @@ function toggleMessageBody(e) {
   }
 }
 $("channel").addEventListener("click", toggleMessageBody);
+// Show message opens a summarised step's full message in place; the choice outlives the row's rebuilds.
+$("channel").addEventListener("click", (e) => {
+  const button = e.target.closest("button.room-step-toggle");
+  const row = button?.closest(".room-step");
+  const full = row?.querySelector(".room-step-full");
+  if (!full) return;
+  const open = full.hidden, entry = roomMessages.get(row.dataset.key);
+  if (open && !full.firstElementChild) {
+    if (!entry) return;
+    full.innerHTML = stepMessage(entry.message);
+    renderSafeMarkdownIn(document, full);
+  }
+  full.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "Hide message" : "Show message";
+  if (open) openSteps.add(row.dataset.msgId); else openSteps.delete(row.dataset.msgId);
+});
 $("task-detail").addEventListener("click", toggleMessageBody);
 
 // ONE delegated listener for the strip's cards (re-rendered on every refresh;

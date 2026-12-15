@@ -838,8 +838,21 @@ body.plane-workspace { padding:0 24px 24px; }
 #channel .room-task-event { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px;
   color:var(--dim); margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
 #channel .room-task-event .tag { color:var(--ink); font-size:12px; }
-/* A decision event shares the message-info hook but is an event line, not a bubble. */
-#channel .room-decision-event.room-message { width:auto; min-width:0; max-width:none; margin:8px 0; border:0; border-radius:0; background:none; cursor:default; }
+/* A decision event and a bot-to-bot step share the message-info hook but are lines, not bubbles. A step is one plain
+   line at every width; Show message opens the message under it, in place. */
+#channel :is(.room-decision-event,.room-step).room-message { width:auto; min-width:0; max-width:none; margin:8px 0; border:0; border-radius:0; background:none; cursor:default; }
+#channel .room-step.room-message { margin:0 0 6px; padding:3px 4px 3px 10px; border-left:2px solid var(--edge); }
+#channel .room-step-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; color:var(--ink); font-size:12.5px; line-height:1.45; }
+#channel .room-step-text { flex:1 1 14rem; min-width:0; overflow-wrap:anywhere; }
+#channel .room-step-route { font-weight:600; }
+#channel .room-step-route .room-participant-name { font-weight:600; }
+#channel .room-step-kind { color:var(--dim); font-weight:600; }
+#channel .room-step-trouble { color:var(--bad); font-weight:600; }
+#channel .room-step-line time { color:var(--dim); font-size:11px; }
+#channel .room-step-toggle { padding:2px 4px; border:0; border-radius:4px; background:none; color:var(--accent); font-size:12px; cursor:pointer; }
+#channel .room-step-full { margin:6px 0 2px; padding:6px 10px; border:1px solid color-mix(in srgb, var(--ink) 15%, var(--edge));
+  border-radius:8px; background:var(--panel); }
+#channel .room-step-full .body { margin:0; }
 #work-receipts > summary { width:fit-content; color:var(--ink); font-size:12px; cursor:pointer; }
 .plane-workspace.rooms-view .work-receipt-records { max-height:min(26dvh,168px); overflow:auto; padding:2px 5px; }
 .plane-workspace.rooms-view .pending-action { flex-wrap:wrap; gap:7px; }
@@ -1274,6 +1287,7 @@ html[data-phone-layout="messenger"] .plane-workspace #search-results {
 html[data-phone-layout="messenger"] .plane-workspace :is(#rail-right,#grid,#fleet-room,#trust) {
   flex:1 1 0; min-height:0; overflow:auto; padding:12px; }
 html[data-phone-layout="messenger"] #channel .room-message { max-width:86%; min-width:0; }
+html[data-phone-layout="messenger"] #channel :is(.room-step,.room-decision-event).room-message { max-width:none; }
 html[data-phone-layout="messenger"] #work-pending .outbox-message { max-width:86%; min-width:0; }
 /* Jump to latest: a small round button just above the composer, only while the reader has scrolled up. */
 html[data-phone-layout="messenger"] .plane-workspace.rooms-view .room-latest {

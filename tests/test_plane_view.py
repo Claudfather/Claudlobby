@@ -531,6 +531,38 @@ def test_channel_projects_canonical_report_content_without_promoting_other_messa
     assert message["body_words"] == failed.reason and message["report"]["status"] == "failed"
 
 
+def test_channel_reads_an_unlinked_report_from_a_bot_as_its_summary(tmp_path):
+    """`fleet reports submit` records a bot's typed report as an ordinary chat to its
+    manager. The channel shows its summary and status, never the JSON envelope; the
+    verbatim body stays in the payload. Only a bot's message is read this way."""
+    from claudlobby.message_payload import MESSAGE_EMITTER
+    from claudlobby.report_payload import ReportPayload
+
+    initialize_plane(tmp_path)
+    _full_capture(tmp_path)
+    report = ReportPayload("completed", summary="Approved with 5 findings.")
+    bodies = {"bot": report.to_body(), "human": report.to_body(),
+              "draft": '{"format":"claudlobby.report","version":1,"status":"done"}'}
+    senders = {"bot": "bot:f/reviewer", "human": "human:owner", "draft": "bot:f/reviewer"}
+    emit_batch(tmp_path, [{"event_type": "communication", "emitter": MESSAGE_EMITTER, "fleet": "f",
+                           "payload": {"msg_id": "msg_" + ch * 32, "sender": senders[name],
+                                       "recipient": "bot:f/lead", "message_class": "chat",
+                                       "body": bodies[name]}}
+                          for name, ch in (("bot", "1"), ("human", "2"), ("draft", "3"))],
+               require_commit=True)
+    data = TestClient(create_app(tmp_path, package=source_package())).get("/api/channel").json()["data"]
+    by_id = {m["msg_id"]: m for t in data["threads"] for m in t["messages"]}
+    bot = by_id["msg_" + "1" * 32]
+    assert bot["body"] == report.to_body()
+    assert bot["body_words"] == "Approved with 5 findings."
+    assert bot["report"] == dict(state="captured", status="completed", percent=None, pr_url=None,
+                                 pr_role=None, artifacts=[], issues=[], skill=None)
+    for other in ("2", "3"):
+        message = by_id["msg_" + other * 32]
+        assert "report" not in message
+        assert message["body_words"] == message["body"]
+
+
 def test_telegram_destination_resolves_to_name_never_raw_id(tmp_path):
     _seed_conversation(tmp_path)
     (tmp_path / "state" / "plane" / "channels.json").write_text(

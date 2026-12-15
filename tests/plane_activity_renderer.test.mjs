@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { taskPermissionSummary } from '../claudlobby/plane/ui/permission-panel.js';
-import { permissionDecisionLine } from '../claudlobby/plane/ui/workspace-display.js';
+import { permissionDecisionLine, stepSummary, recheckLine, taskEventLine } from '../claudlobby/plane/ui/workspace-display.js';
 
 const source = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
 
@@ -146,7 +146,7 @@ const roomDocument = {
 const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
   renderSafeMarkdown, openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
   syncRoomProof, view(value) { currentView=value; }, focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
-  rosterIdentities: recipients, permissionDecisionLine, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
+  rosterIdentities: recipients, permissionDecisionLine, stepSummary, recheckLine, taskEventLine, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
   URL, ResizeObserver: class { constructor(resized) { resizeChannel=resized; } observe() {} },
   ...panel, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
   currentFleet: 'example', currentView:'channel', document: roomDocument,
@@ -212,7 +212,7 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   const channel=new Node(),focusedInput={};
   document.getElementById=()=>channel;document.createElement=tag=>new Node(tag);document.createDocumentFragment=()=>new Node('fragment');
   let resolve;const held=new Promise(r=>{resolve=r;}),reads=[],queued=[];
-  const state={...panel,permissionDecisionLine,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
+  const state={...panel,permissionDecisionLine,stepSummary,recheckLine,taskEventLine,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
     refreshInFlight:false,refreshPending:false,refreshTimer:null,fleetsSeen:true,clearTimeout(){},
     syncWorkRoom(){},fleetQuery:()=>'?fleet='+encodeURIComponent(state.currentFleet),channelUrl(){return '/api/channel?limit=120';},refreshOverview(){},
     agentDirectoryVisible:()=>false,activeRoom:()=>state.currentFleet,
