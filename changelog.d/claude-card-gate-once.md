@@ -1,0 +1,3 @@
+### Changed — an answer or project press from the workspace reads the computer's operator check once, not twice
+
+An intent-first computer run (an answer, or a change to a team's projects, pressed in the workspace) used to read the started computer's operator check twice before its card: once when the run was admitted, and again at the start of the run itself, moments later in the same process. Each read starts several system commands and can wait for the system to settle, so the second could add a second or more to every press. The admission now marks that it read the check, and an intent-first answer or project run whose admission read it skips the second read. Every other run still reads the check itself. The check itself, and what it refuses, are unchanged.

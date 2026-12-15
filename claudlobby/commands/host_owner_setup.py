@@ -1754,7 +1754,7 @@ def _finish_team(paths, store, package, current, *, consent):
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 
-def _answer_run(paths, store, package, state, answer, *, consent, ssh):
+def _answer_run(paths, store, package, state, answer, *, consent, ssh, gated=False):
     """The computer run with the answer intent (``answer``: ``{"permission_id", "decision"}``): one team
     request, answered from the workspace on one confirmation.
 
@@ -1774,7 +1774,8 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    require_operator_context(paths.root)
+    if not gated:
+        require_operator_context(paths.root)
     permission_id, decision = answer["permission_id"], answer["decision"]
     try:
         plan = team_answer.plan_answer(store, package, permission_id, decision)
@@ -1790,13 +1791,14 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
     return CommandOutput({"state": "answered", **recorded})
 
 
-def _project_run(paths, store, package, state, project, *, consent, ssh):
+def _project_run(paths, store, package, state, project, *, consent, ssh, gated=False):
     """The computer run with the project intent (``project``: ``{"intent", "fleet", "name"}``): one change
     to one team's projects, on one card of the intent's name (``add_project``, ``new_project`` or
     ``remove_project``), through ``plane/team_projects.py``.
 
     Reached only after the run's own admission, as the answer intent is. Refused first ``not_here``
-    (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
+    (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate, unless
+    ``gated`` (an intent-first run whose admission read it in this process, before any card); then
     ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
     its origin, the team's projects after the change and every bot that restarts, this team's first;
     it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
@@ -1817,7 +1819,8 @@ def _project_run(paths, store, package, state, project, *, consent, ssh):
         raise StdioRefused("not_here")
     if state not in STARTED:
         raise StdioRefused("not_started")
-    require_operator_context(paths.root)
+    if not gated:
+        require_operator_context(paths.root)
     ready = False
     try:
         change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
@@ -1925,10 +1928,13 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh)
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
+    # An intent-first run shows no card before its own, so its admission's read of the started computer's
+    # operator gate (``owner_stdio._admit``, this process, seconds before) stands for the run's own read.
+    gated = first and getattr(args, "operator_gated", False) is True
     if answer is not None:
-        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh, gated=gated)
     if project is not None:
-        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
+        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh, gated=gated)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

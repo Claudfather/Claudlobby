@@ -1058,6 +1058,38 @@ def test_darwin_stdio_admits_exact_root_only_after_native_operator_context(darwi
     assert _admit(args, request) is paths and observed == ["fresh", "native"]
 
 
+def test_admission_marks_only_a_started_computer_s_gate_it_read(darwin_fixed_profile, monkeypatch):
+    """A started computer's admission reads the rooted operator gate and says so on its arguments
+    (``operator_gated``), so an intent-first run in this same process need not read it again before
+    its card. A fresh computer's rootless read, or a gate that refuses, marks nothing."""
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import operator_context, owner_stdio
+    from claudlobby import context
+    from claudlobby.plane import owner_source
+    paths, request, _home, *_ = darwin_fixed_profile
+    monkeypatch.setattr(context, "resolve_paths", lambda **_kw: paths)
+    monkeypatch.setattr(owner_source, "fresh_owner_setup", lambda *_a, **_kw: None)
+    monkeypatch.setattr(os, "isatty", lambda _fd: False)
+    reads = []
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *a, **k: reads.append(a))
+    fresh = SimpleNamespace(root=str(paths.root), fleet=None, seed=False, json=False, template="revenue-web-app")
+    owner_stdio._admit(fresh, request)
+    assert reads == [()] and getattr(fresh, "operator_gated", False) is False
+    (paths.root / "state").mkdir(parents=True, exist_ok=True)
+    (paths.root / "state/config.json").write_text("{}")
+    started = SimpleNamespace(**vars(fresh))
+    owner_stdio._admit(started, request)
+    assert reads == [(), (paths.root,)] and started.operator_gated is True
+
+    def refuse(*_a, **_k):
+        raise CommandFailure("conflict", "operation requires an operator shell")
+    monkeypatch.setattr(operator_context, "require_operator_context", refuse)
+    refused = SimpleNamespace(**vars(fresh))
+    with pytest.raises(CommandFailure):
+        owner_stdio._admit(refused, request)
+    assert getattr(refused, "operator_gated", False) is False
+
+
 def test_the_guide_admission_answers_within_its_settle_budget(darwin_fixed_profile, monkeypatch):
     """A guide run's admission reads the started computer's gate again for at most
     ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves: the website's connector sign-in run
