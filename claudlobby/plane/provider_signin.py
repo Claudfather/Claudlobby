@@ -1219,11 +1219,17 @@ class ProviderSignin:
         finally:
             try:
                 if process is not None and process.poll() is None:
-                    # The unreaped child pins the PID; never signal a replacement.
-                    if os.getpgid(process.pid)==process.pid: os.killpg(process.pid,signal.SIGTERM)
+                    # The unreaped child pins the PID; never signal a replacement. A child that exits
+                    # after the poll is a zombie, and on Darwin getpgid/killpg on one raise ESRCH: it is
+                    # already gone, so fall through to the reap rather than record it unproven.
+                    try:
+                        if os.getpgid(process.pid)==process.pid: os.killpg(process.pid,signal.SIGTERM)
+                    except ProcessLookupError: pass
                     try: process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
-                        if process.poll() is None and os.getpgid(process.pid)==process.pid: os.killpg(process.pid,signal.SIGKILL)
+                        try:
+                            if process.poll() is None and os.getpgid(process.pid)==process.pid: os.killpg(process.pid,signal.SIGKILL)
+                        except ProcessLookupError: pass
                         process.wait(timeout=2)
             except (OSError,subprocess.TimeoutExpired):
                 state,reason,detail="unknown","child_quiet_unproven",None
