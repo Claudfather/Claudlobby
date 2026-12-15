@@ -66,15 +66,8 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False, scope=fixture["fleet"], reminder=False):
-            command_env = env
-            if reminder:
-                assert args == ("fleet", "pulse")
-                # Make the prior submission overdue even on a whole-second clock.
-                # Shorten the interval for this pulse only.
-                time.sleep(2.1)
-                command_env = dict(env, FLEET_PULSE_RENOTIFY_AFTER_S="1")
-            return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, *args,
+        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
+            return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
                           delivery_failure=delivery_failure)
 
         def exercise(action, *options):
@@ -83,6 +76,16 @@ def fleet(test_cli, request):
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
+        def pulse(*, scope=fixture["fleet"], reminder=False):
+            command_env = env
+            if reminder:
+                # Make the prior submission overdue even on a whole-second clock.
+                # Shorten the interval for this pulse only.
+                time.sleep(2.1)
+                command_env = dict(env, FLEET_PULSE_RENOTIFY_AFTER_S="1")
+            return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, "fleet", "pulse")
+
+        call.pulse = pulse
         call.prime_manager = prime_manager
         call.exercise = exercise
         yield call
@@ -440,7 +443,7 @@ def recover_worker(fleet, before):
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_pulse_resolves_socket_independently_of_service(fleet):
     def check_pulse(column, count, *, reminder=False):
-        pulse = fleet("fleet", "pulse", scope="legacy", reminder=reminder)
+        pulse = fleet.pulse(scope="legacy", reminder=reminder)
         assert pulse["tick"] == "completed"
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
         assert ["manager", "up", "ok"] in rows  # no service to check
@@ -520,11 +523,12 @@ UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
 ABSENT_ALERT = "[FLEET-PULSE] absent session_missing"
 SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
-SESSION_RECEIPTS = MANAGER_START_AND_ALERT + [SESSION_ALERT] + MANAGER_START_AND_ALERT
+SESSION_REMINDER = MANAGER_START_AND_ALERT + [SESSION_ALERT]
+SESSION_RECEIPTS = SESSION_REMINDER + MANAGER_START_AND_ALERT
 
 
 def check_session_pulse(fleet, state, count=None, *, reminder=False):
-    pulse = fleet("fleet", "pulse", reminder=reminder)
+    pulse = fleet.pulse(reminder=reminder)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
     if count is not None:
@@ -601,10 +605,9 @@ def check_session_alert_recipient(fleet, original):
     before = {"manager": original, "worker": None}
     verify_manager_receipts(fleet, before, MANAGER_START_AND_ALERT)
     check_session_pulse(fleet, "DOWN", 4, reminder=True)
-    reminded = MANAGER_START_AND_ALERT + [SESSION_ALERT]
-    verify_manager_receipts(fleet, before, reminded)
+    verify_manager_receipts(fleet, before, SESSION_REMINDER)
     check_session_pulse(fleet, "DOWN", 5)
-    manager = restart_alert_recipient(fleet, before, reminded)
+    manager = restart_alert_recipient(fleet, before, SESSION_REMINDER)
     check_session_pulse(fleet, "DOWN", 6)
     fleet.prime_manager()
     check_alert_receipts(fleet, SESSION_RECEIPTS)
