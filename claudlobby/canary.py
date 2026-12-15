@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import time
 
-from .canary_agent import WORKER_EXIT, WORKER_IDLE
+from .canary_agent import DRAFT_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
 from .resources import get_resources
@@ -496,13 +496,13 @@ def listing():
             continue
 
 
-def _request_worker(canary, control, *, repeat=False):
+def _request_control(canary, control, *, repeat=False):
     pipe = canary.base / control.name
     fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise CanaryError("invalid offline worker control")
+            raise CanaryError("invalid offline agent control")
         fault = canary.base / "repeat-exit"
         if repeat:
             fault.touch(mode=0o600, exist_ok=False)
@@ -671,7 +671,7 @@ def _stop_worker_server(canary, adapter, files):
             raise CanaryError("private server stop was not confirmed")
 
 
-def exercise(identifier, action, *, repeat=False, server=False, activity=False):
+def exercise(identifier, action, *, repeat=False, server=False, activity=False, draft=None):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked() as lock, _isolated(canary):
@@ -683,6 +683,14 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False):
         if action == "servers":
             servers, _ = _servers(canary, adapter, files)
             return {"id": identifier, "servers": servers}
+        if action == "draft":
+            if draft not in DRAFT_CONTROLS:
+                raise CanaryError("expected hold or discard")
+            try:
+                _request_control(canary, DRAFT_CONTROLS[draft])
+            except FileNotFoundError as exc:
+                raise CanaryError("manager draft requires --with-legacy-pulse") from exc
+            return {"id": identifier, "outcome": f"manager draft {draft} requested"}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
@@ -691,7 +699,7 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False):
                 if os.path.lexists(fault):
                     raise CanaryError("clear the recurring fault before resetting activity")
                 try:
-                    _request_worker(canary, WORKER_IDLE)
+                    _request_control(canary, WORKER_IDLE)
                 except FileNotFoundError as exc:
                     raise CanaryError("activity reset requires a held or stalled worker") from exc
                 return {"id": identifier, "outcome": "worker idle requested"}
@@ -705,7 +713,7 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False):
                     raise CanaryError("clear the recurring fault before stopping a server")
                 _stop_worker_server(canary, adapter, files)
                 return {"id": identifier, "outcome": "worker server stop requested"}
-            _request_worker(canary, WORKER_EXIT, repeat=repeat)
+            _request_control(canary, WORKER_EXIT, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")

@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import venv
 
-from .canary_agent import AGED_READ_CASES, worker_controls
+from .canary_agent import AGED_READ_CASES, agent_pipes
 from .installation import Installation, install_launcher, write_installation
 from .resources import get_resources
 
@@ -247,8 +247,9 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     agent.write_bytes(f"#!{installation.environment}/bin/python -I\n".encode()
                       + (package / "canary_agent.py").read_bytes())
     agent.chmod(0o700)
-    for control in worker_controls(worker_activity):
-        os.mkfifo(base / control.name, 0o600)
+    for bot in BOTS:
+        for pipe in agent_pipes(bot, worker_activity, with_legacy_pulse):
+            os.mkfifo(base / pipe, 0o600)
     # Match the concurrent sender control's terminal. The offline agent
     # echoes every byte, so the prompt must stay visible through the trailer.
     (base / "home" / ".tmux.conf").write_text("set -g default-size 250x60\n")

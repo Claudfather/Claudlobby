@@ -1,4 +1,5 @@
 """Fault control and the lifetime of a single canary watchdog sweep."""
+import io
 import os
 from pathlib import Path
 import secrets
@@ -23,7 +24,7 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear", "draft"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
@@ -142,21 +143,56 @@ def test_activity_reset_refuses_a_fixture_without_the_idle_pipe(fixture, monkeyp
         canary.exercise(fixture.id, "clear", activity=True)
 
 
+def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="legacy"):
+        canary.exercise(fixture.id, "draft", draft="hold")
+
+
+@pytest.mark.parametrize("owned, stdin_ready", [(False, False), (True, True)])
+def test_discard_spares_matching_typed_text_and_queued_input(owned, stdin_ready, capsys):
+    from claudlobby.canary_agent import DRAFT_TEXT, _change_draft
+
+    pending = bytearray(DRAFT_TEXT.encode())
+    receipts = io.StringIO()
+    _change_draft(canary.DRAFT_CONTROLS["discard"], pending, owned, stdin_ready, receipts)
+    assert receipts.getvalue() == "draft refused\n"
+    assert pending == DRAFT_TEXT.encode()
+    assert not capsys.readouterr().out
+
+
+def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    pipe = fixture.base / "manager-draft"
+    os.mkfifo(pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        for command in ("discard", "hold"):
+            canary.exercise(fixture.id, "draft", draft=command)
+        assert os.read(reader, 3) == b"dh"
+    finally:
+        os.close(reader)
+
+
 @pytest.mark.parametrize("control, name, token", [
-    (canary.WORKER_EXIT, "worker-exit", b"x"), (canary.WORKER_IDLE, "worker-idle", b"i")])
-def test_worker_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
+    (canary.WORKER_EXIT, "worker-exit", b"x"), (canary.WORKER_IDLE, "worker-idle", b"i"),
+    (canary.DRAFT_CONTROLS["hold"], "manager-draft", b"h"),
+    (canary.DRAFT_CONTROLS["discard"], "manager-draft", b"d")])
+def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
     path = fixture.base / name
     path.write_text("untouched")
     with pytest.raises(canary.CanaryError, match="control"):
-        canary._request_worker(fixture, control)
+        canary._request_control(fixture, control)
     assert path.read_text() == "untouched"
     path.unlink()
     os.mkfifo(path)
     with pytest.raises(OSError):
-        canary._request_worker(fixture, control)
+        canary._request_control(fixture, control)
     reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        canary._request_worker(fixture, control)
+        canary._request_control(fixture, control)
         assert os.read(reader, 2) == token
     finally:
         os.close(reader)
