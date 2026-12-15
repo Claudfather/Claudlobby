@@ -119,9 +119,12 @@ def test_noncolliding_names_env_grants_and_trust_are_unchanged(scene):
     }
     rendered = composer.compose_mcp_json(bot, paths)
     assert list(rendered["mcpServers"]) == list(expected)
+    launcher = str(paths.package.runtime_native / "connector-launch.py")
     for name, token in expected.items():
+        # A fleet's own fragment: its keys are named, none is required (#3399, 1d).
         assert rendered["mcpServers"][name] == {
-            "command": "fixture-command", "args": ["--fixture"],
+            "command": launcher,
+            "args": [name, "--needs", f"{token},SHARED", "--", "fixture-command", "--fixture"],
             "env": {"TOKEN": "${" + token + "}", "SHARED": "${SHARED}"},
         }
     grants = [f"mcp__{name}__read" for name in expected]

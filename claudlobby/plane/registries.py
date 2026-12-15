@@ -333,6 +333,15 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # process the caller did not start (the kinds of target, never the
     # command). The record, never a page.
     "signal_guard_refused": "notice",
+    # #3399, 1d: the connector launcher, at each start of a local MCP server.
+    # A server not started because a key it cannot work without is empty is
+    # critical: the bot runs without that service until someone sets the key,
+    # so it shows in `claudlobby event list --critical` and the bot's brief. It
+    # does not page. A server started with an empty key it may not need, and
+    # one that fell back to npx, are the record.
+    "connector_not_started": "critical",
+    "connector_key_empty": "notice",
+    "connector_npx_fallback": "notice",
     # FLEET ALERTs (emit_failure_alert): each records its caller's own type and
     # pages the manager and Telegram. Where each row lands is in the
     # fleet-observability protocol's table. From the host jobs: disk-monitor,

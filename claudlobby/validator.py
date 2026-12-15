@@ -24,6 +24,7 @@ from . import claudron_compat, dotenv, tool_resolve
 from .claudron_compat import CLAUDRON_INTEGRATION_URL, MigrationReader
 from .config import (
     _RETIRED_BOT_KEYS,
+    _RETIRED_BOT_NOTES,
     _RETIRED_OBSERVABILITY_KEYS,
     _PROJECT_VALIDATION_KEYS,
     _qualified_repo,
@@ -1383,6 +1384,16 @@ def _validate_bots(
             else:
                 shared.add("retired-key", f"{where} has no reader — the key is {read_instead}: (#2145); "
                                           f"rename or remove it", bot_name)
+        for key, now in _RETIRED_BOT_NOTES.items():
+            own = key in bot.retired_keys
+            if not own and key not in fleet.defaults:
+                continue
+            where = f"bot '{bot_name}': {key}" if own else f"defaults.{key}"
+            note = f"{where} does nothing: {now}; remove it"
+            if own:
+                report.warn("retired-key", note)
+            else:
+                shared.add("retired-key", note, bot_name)
 
         # Model validation (warn + pass-through)
         if bot.model and not is_known_model(bot.model):

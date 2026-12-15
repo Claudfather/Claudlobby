@@ -80,9 +80,9 @@ from .mcp_resolve import (
     ExpandedMcp,
     expand_mcp_entries,
     iter_operator_contract_vars,
+    referenced_vars,
     resolve_placeholders,
 )
-from .mcp_grammar import grammar
 from .paths import Paths, _iter_fleet_dirs
 from .supervision import build_supervision_spec, render_launchd_plist, render_systemd_unit
 from .runtime_admission import (
@@ -236,44 +236,25 @@ def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
     }
 
 
+#: Every server a bot runs on the computer starts through this native file
+#: (#3399, 1d). See its header for what it checks and how it starts a server.
+CONNECTOR_LAUNCHER = "connector-launch.py"
+
+
 def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     """Compose one bot's .mcp.json from its merged MCP fragments; returns the config dict.
 
-    An armed bot's servers that must keep npx (#1604) are named in ONE warning,
-    so the saving it forgoes is visible during config planning."""
-    from . import mcp_direct
-
-    merged, npx_fallbacks = mcp_launch_plan(bot, paths)
-    if npx_fallbacks:
-        listed = "; ".join(
-            f"{name} ({spec + ': ' if spec else ''}{why})" for name, spec, why in npx_fallbacks
-        )
-        fix = (
-            " Run `claudlobby --fleet <fleet> host cache warm`, then stage and activate a new config plan."
-            if any(why == mcp_direct.NOT_INSTALLED for _n, _s, why in npx_fallbacks)
-            else ""
-        )
-        _log.warning(
-            "%s: mcp_direct_launch is on, but %d MCP server(s) still launch through npx: %s.%s",
-            bot.bot_id, len(npx_fallbacks), listed, fix,
-        )
-    return merged
-
-
-def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str, str, str]]]:
-    """The composed .mcp.json, and for an ARMED bot every npx server that could
-    not launch directly, as ``(server, spec, reason)``.
-
-    The one plan config staging and `doctor` both read (#1604), so the two cannot
-    disagree about which servers still carry an npm wrapper."""
-    import shutil
-
-    from . import mcp_direct
-
+    A server that runs on the computer (one with a ``command``) starts through
+    `connector-launch.py` (#3399, 1d), by its absolute path in the install, so
+    starting one needs no variable from the session. The entry's arguments name
+    the server, the variables it reads (names only), the ones it cannot work
+    without, and its fragment's global binary; the launcher checks those at each
+    start, picks the pinned copy, the binary or npx, and replaces itself with the
+    server. A server reached by address (``url``) is written as it is.
+    """
+    launcher = str(paths.package.runtime_native / CONNECTOR_LAUNCHER)
+    shipped_dir = paths.base_library / "mcp"
     merged: dict = {"mcpServers": {}}
-    # (server, spec, reason) for every npx server an ARMED bot could not
-    # launch directly, reported once below so the forgone saving is visible.
-    npx_fallbacks: list[tuple[str, str, str]] = []
     identities = _mcp_identities_by_fragment(bot)
     for entry in bot.mcp:
         frag = _load_mcp_fragment(entry.name, paths)
@@ -284,6 +265,16 @@ def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str,
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        # A shipped fragment needs every key it marks secret. A fleet's own may
+        # not, so its server starts as before and an empty key is only reported.
+        frag_path = paths.find_library_file("mcp", entry.name, ".json")
+        shipped = frag_path is not None and frag_path.parent == shipped_dir
+        # Operator-supplied variables, by canonical name: composer-provided ones
+        # (the install's own paths) are not the operator's to fill in.
+        secret = {
+            var.canonical_name: var.secret
+            for var in iter_operator_contract_vars(contract, entry)
+        }
 
         # Find the server config (the non-underscore key)
         server_key = None
@@ -302,45 +293,6 @@ def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str,
 
             instance_config = copy.deepcopy(server_config)
 
-            # #1604, opt-in per bot: the pinned package runs as `node <entry>`
-            # from the copy warm-cache installed, so no `npm exec` wrapper
-            # stays resident beside the server. It goes FIRST: a PATH-global
-            # binary is whatever version someone installed, the copy is the
-            # fragment's exact pin. Anything that cannot launch directly keeps
-            # npx, which cannot break a server, only forgo the saving.
-            direct_why: tuple[str, str] | None = None
-            if bot.mcp_direct_launch and instance_config.get("command") == "npx":
-                direct, spec, why = mcp_direct.direct_launch(
-                    instance_config, paths.root, grammar(paths)
-                )
-                if direct is not None:
-                    instance_config = direct
-                else:
-                    direct_why = (spec, why)
-
-            # Use global binary if available (saves ~0.8s npx overhead per server)
-            resolved_binary = shutil.which(global_binary) if global_binary else None
-            if resolved_binary and instance_config.get("command") == "npx":
-                # DELIBERATELY npx-only, and not an oversight to be tidied up
-                # later: this swap exists because a global `node` binary can
-                # stand in for `npx`, and uvx has no equivalent shape — there
-                # is no already-resolved interpreter path that replaces a uv
-                # tool invocation. What IS shared with uvx is the arg grammar
-                # below, which is why that moved out and this test did not.
-                instance_config["command"] = "node"
-                # [-y, pkg, ...rest] -> [binary, ...rest]. The split is
-                # `claudlobby/_runtime_scripts/mcp-package-grammar.py`'s: warm-cache wants the package
-                # this discards, so one parse decides the boundary for both.
-                _pkg, rest_args = grammar(paths).split_npx_args(
-                    instance_config.get("args", [])
-                )
-                instance_config["args"] = [resolved_binary] + rest_args
-
-            # Only a server still on npx is a fallback: the global-binary swap
-            # above also removes the wrapper, just not at the pinned version.
-            if direct_why is not None and instance_config.get("command") == "npx":
-                npx_fallbacks.append((output_name, *direct_why))
-
             # Resolve ${VAR} placeholders (instance-scoped vars get prefixed)
             for field in ["env", "url", "args", "headers"]:
                 if field in instance_config:
@@ -348,9 +300,28 @@ def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str,
                         instance_config[field], contract, entry, identity.instance
                     )
 
+            command = instance_config.get("command")
+            if command:
+                needs = sorted(
+                    referenced_vars(
+                        [instance_config.get(f) for f in ("env", "url", "args", "headers")]
+                    )
+                    & secret.keys()
+                )
+                launch = [output_name]
+                if needs:
+                    launch += ["--needs", ",".join(needs)]
+                required = [name for name in needs if shipped and secret[name]]
+                if required:
+                    launch += ["--required", ",".join(required)]
+                if global_binary and command == "npx":
+                    launch += ["--binary", global_binary]
+                instance_config["command"] = launcher
+                instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
+
             merged["mcpServers"][output_name] = instance_config
 
-    return merged, npx_fallbacks
+    return merged
 
 
 def _load_mcp_contract(paths: Paths, name: str) -> dict | None:

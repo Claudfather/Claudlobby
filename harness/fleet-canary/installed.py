@@ -138,8 +138,15 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
                 check(bot, "mcp-fields", extra, False)
             servers = object_value(mcp.get("mcpServers"), "mcpServers")
             names(bot, "servers", set(servers), set(profile["servers"]))
+            # A local server starts through the install's connector launcher
+            # (#3399), named by its absolute path: only the command is bound,
+            # since the args and env keep their `${VAR}` placeholders.
+            native = str(install / "src/claudlobby/_runtime_scripts")
             for name, row in profile["servers"].items():
-                check(bot, "server-config", name, servers.get(name) == row["native"])
+                wanted = dict(row["native"])
+                if "command" in wanted:
+                    wanted["command"] = wanted["command"].replace("{native}", native)
+                check(bot, "server-config", name, servers.get(name) == wanted)
             for name in profile["absent"]:
                 check(bot, "absences", name, name not in servers)
 

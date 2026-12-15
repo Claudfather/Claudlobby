@@ -207,6 +207,28 @@ while IFS=$'\t' read -r rt spec bare; do
     [ $found -eq 0 ] && MISSING+=("$rt:$spec")
 done <<< "$TARGETS"
 
+# The pinned copies (#3399, 1d): every bot's npx servers start from the copy
+# `host cache warm` installs under state/mcp/npm, so a missing one counts here
+# and the daily reload installs it. npx still works without it; the copy is
+# what removes the npm process npx keeps beside each server. Asked of the
+# bots' composed files, not the library above: warm installs only the pins a
+# bot uses, so a pin no bot uses must not keep this probe failing. The
+# launcher answers, by its own rule, so this probe holds no copy of it.
+if [ -n "${FLEET_ROOT:-}" ]; then
+    BOTS_DIR="$FLEET_ROOT/runtime/bots"
+else
+    BOTS_DIR=$(resolve_bots_dir "$FLEET")
+fi
+if ! COPIES=$(python3 "$LIB_DIR/connector-launch.py" --missing-copies "$BOTS_DIR"/*/.mcp.json 2>&1); then
+    echo "check-npx-cache: cannot ask $LIB_DIR/connector-launch.py which pinned copies are missing" >&2
+    printf '%s\n' "$COPIES" >&2
+    exit 2
+fi
+NO_COPY=()
+while IFS= read -r _c; do
+    [ -n "$_c" ] && NO_COPY+=("$_c")
+done <<< "$COPIES"
+
 # What this probe still cannot see, stated so a future reader does not mistake
 # a pass for more than it is. Both runtimes: the version is not checked, so a
 # package present at the WRONG version reads as present, and a cache entry that
@@ -225,16 +247,26 @@ _report_extra() {
     done
 }
 _extra_n=$(( ${#GLOBAL[@]} + ${#TOOLED[@]} ))
-if [ ${#MISSING[@]} -eq 0 ]; then
+_report_no_copy() {
+    [ ${#NO_COPY[@]} -eq 0 ] && return 0
+    echo "check-npx-cache: ${#NO_COPY[@]} pinned cop$([ ${#NO_COPY[@]} -eq 1 ] && echo y || echo ies) MISSING (its servers start through npx until installed):"
+    for _n in "${NO_COPY[@]}"; do
+        echo "  - $_n"
+    done
+}
+if [ ${#MISSING[@]} -eq 0 ] && [ ${#NO_COPY[@]} -eq 0 ]; then
     echo "check-npx-cache: all $TOTAL packages resolvable ✓ ($(( TOTAL - _extra_n )) cached, $_extra_n preinstalled)"
     _report_extra
     exit 0
 else
-    echo "check-npx-cache: ${#MISSING[@]}/$TOTAL packages MISSING (not cached, not preinstalled):"
-    for pkg in "${MISSING[@]}"; do
-        echo "  - $pkg"
-    done
+    if [ ${#MISSING[@]} -gt 0 ]; then
+        echo "check-npx-cache: ${#MISSING[@]}/$TOTAL packages MISSING (not cached, not preinstalled):"
+        for pkg in "${MISSING[@]}"; do
+            echo "  - $pkg"
+        done
+    fi
     _report_extra
+    _report_no_copy
     echo ""
     echo "  Fix: claudlobby host cache warm"
     exit 1

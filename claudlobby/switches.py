@@ -651,27 +651,6 @@ SWITCHES: tuple[Switch, ...] = (
              "user respects",
     ),
     Switch(
-        key="mcp-direct-launch",
-        scope=GENERATE,
-        polarity=OPT_IN,
-        carrier=COMPOSE_BOT,
-        config="mcp_direct_launch",
-        compose_steps=("claudlobby --root <data-root> --fleet <fleet> host cache warm,"
-                       " then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA"),
-        takes_effect=("it takes effect when that bot next restarts: .mcp.json is"
-                      " read at session start"),
-        takes_effect_off="back on npx at the bot's next restart",
-        why_opt_in="changes how every MCP server starts; warm the pinned cache "
-                   "and update an independent canary root with one armed bot "
-                   "before widening the manifest",
-        what="launch each exactly pinned npx MCP server as `node <entry>` from "
-             "the copy warm-cache installs under state/mcp/npm, instead of "
-             "through npx, which keeps an idle `npm exec` wrapper resident as "
-             "the parent of every server (#1604: 41 of them held 1.4 GB, "
-             "mostly swap, on the Pi). A server that cannot launch directly "
-             "keeps npx, and composition says which and why",
-    ),
-    Switch(
         key="heavy-slot",
         scope=GENERATE,
         polarity=OPT_IN,

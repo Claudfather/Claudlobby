@@ -126,6 +126,13 @@ class TestTheNpxPathIsUnchanged:
         self, fleet_dir: Path, monkeypatch, caplog
     ):
         equip_bot_with_mcp(fleet_dir, {"npxdemo": NPX})
+        # The exact pin's copy is already installed (#3399, 1d), so the warm is
+        # the npx child alone; installing the copy is test_connector_launch's.
+        bare, _, _version = NPXPKG.rpartition("@")
+        pkg = fleet_dir / "state/mcp/npm" / NPXPKG / "node_modules" / bare
+        (pkg / "dist").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": bare, "bin": "dist/index.js"}))
+        (pkg / "dist/index.js").write_text("#!/usr/bin/env node\n")
         rec = SubprocessRecorder()
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):

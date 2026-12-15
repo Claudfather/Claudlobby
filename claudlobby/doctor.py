@@ -280,91 +280,72 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
 # ----------------------------------------------------------------------
 
 
-def _check_composed_launches(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """What each bot WILL launch: its composed `.mcp.json` (#1991 review).
+def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
+    """How each bot's local servers will start (#3399, 1d).
 
-    A `node` entry inside a `state/mcp/npm/` copy whose script is gone is a
-    server that will not start at the bot's next session, and nothing else says
-    so: the plan below reads what config staging would compose NOW, which is the npx
-    fallback. Every bot is read, armed or not, because a bot disarmed without a
-    new activation still launches whatever its file names. A fleet with no composed
-    direct launch adds no line."""
+    It reads each bot's composed `.mcp.json`, because that is what the bot
+    launches, and asks the launcher itself (`connector-launch.py`, loaded
+    through `mcp_direct`) how each server it wraps would start on this
+    computer now. A server that would fall back to npx is named with the
+    reason, and with `host cache warm` when that fixes it. A server composed
+    before the launcher is named too: it starts as before until the next
+    activation."""
     from . import mcp_direct
+    from .mcp_grammar import GrammarUnavailable, grammar
 
-    marker = mcp_direct.INSTALL_ROOT
-    seen = 0
-    dead: list[str] = []
+    try:
+        launch = mcp_direct.launcher(paths)
+        g = grammar(paths)
+    except (mcp_direct.LauncherUnavailable, GrammarUnavailable) as exc:
+        report.add("mcp-launch", "fail", str(exc))
+        return
+    local = 0
+    npx: list[str] = []
+    before: list[str] = []
+    fixable = False
     for bot in fleet.bots.values():
         try:
             composed = json.loads((paths.bot_runtime(bot.bot_id) / ".mcp.json").read_text())
         except FileNotFoundError:
             continue  # never generated: there is nothing to launch yet
         except (OSError, ValueError) as exc:
-            report.add("mcp-launch-composed", "warn",
+            report.add("mcp-launch", "warn",
                        f"{bot.bot_id}: .mcp.json unreadable ({exc.__class__.__name__})")
             continue
         for name, server in (composed.get("mcpServers") or {}).items():
-            args = server.get("args") or []
-            if server.get("command") != "node" or not args:
+            command = server.get("command")
+            if not command:
+                continue  # reached by address: nothing starts here
+            if Path(str(command)).name != launch.FILENAME:
+                before.append(f"{bot.bot_id}/{name}")
                 continue
-            entry = Path(str(args[0]))
-            # By its path SEGMENTS, not a prefix of this run's root: a file
-            # composed under another spelling of the root is still a copy.
-            parts = entry.parts
-            if not any(parts[i:i + len(marker)] == marker for i in range(len(parts))):
+            try:
+                entry = launch.parse(server.get("args") or [])
+            except launch.UsageError as exc:
+                report.add("mcp-launch", "warn", f"{bot.bot_id}/{name}: {exc}")
                 continue
-            seen += 1
-            if not entry.is_file():
-                dead.append(f"{bot.bot_id}/{name} ({entry})")
-    if dead:
-        shown = ", ".join(dead[:4]) + (f" (+{len(dead) - 4} more)" if len(dead) > 4 else "")
-        report.add("mcp-launch-composed", "fail",
-                   f"{len(dead)} composed MCP server(s) will not start: the state/mcp copy"
-                   f" they launch is gone: {shown} — inspect the owned copy;"
-                   " `host cache warm` may report it unusable, so stage and activate"
-                   " a config plan to publish the npx fallback if it cannot be restored")
-    elif seen:
-        report.add("mcp-launch-composed", "pass",
-                   f"{seen} composed direct launch(es): every entry point exists")
+            local += 1
+            how = launch.resolve(entry.command, entry.args, paths.root, g, entry.binary)
+            if how.how == "npx":
+                npx.append(f"{bot.bot_id}/{name} ({how.spec or 'no package'}: {how.reason})")
+                fixable = fixable or how.reason == launch.NOT_INSTALLED
 
+    def shown(items: list[str], n: int) -> str:
+        return ", ".join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
 
-def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """#1604: an armed bot's npx servers launch directly, or this names each one
-    still carrying an npm wrapper and why.
-
-    It reads the composer's own plan (`mcp_launch_plan`), so doctor and
-    config staging cannot disagree. No armed bot adds no line: off is the shipped
-    default, and the switches rung already names it with its arm line. The
-    composed files are read first and separately (`mcp-launch-composed`),
-    because the plan cannot see a copy removed after compose."""
-    from . import mcp_direct
-    from .composer import mcp_launch_plan
-    from .mcp_grammar import GrammarUnavailable
-
-    _check_composed_launches(fleet, paths, report)
-    armed = [b for b in fleet.bots.values() if b.mcp_direct_launch]
-    if not armed:
-        return
-    left: list[str] = []
-    fixable = False
-    try:
-        for bot in armed:
-            _merged, fallbacks = mcp_launch_plan(bot, paths)
-            for name, _spec, why in fallbacks:
-                left.append(f"{bot.bot_id}/{name} ({why})")
-                fixable = fixable or why == mcp_direct.NOT_INSTALLED
-    except (GrammarUnavailable, ValueError, OSError) as exc:
-        report.add("mcp-launch", "warn", f"could not read the launch plan: {exc}")
-        return
-    if not left:
+    if before:
+        report.add("mcp-launch", "warn",
+                   f"{len(before)} server(s) composed before the connector launcher start as"
+                   f" before until the next activation: {shown(before, 6)}")
+    if npx:
+        fix = (" — run `claudlobby --fleet <fleet> host cache warm` (the daily reload also"
+               " runs it when a copy is missing)" if fixable else "")
+        report.add("mcp-launch", "warn",
+                   f"{len(npx)} server(s) will start through npx, which keeps an npm process"
+                   f" resident beside each: {shown(npx, 6)}{fix}")
+    elif local:
         report.add("mcp-launch", "pass",
-                   f"{len(armed)} armed bot(s): every npx server launches directly")
-        return
-    shown = ", ".join(left[:6]) + (f" (+{len(left) - 6} more)" if len(left) > 6 else "")
-    fix = (" — run `claudlobby --fleet <fleet> host cache warm`, then stage and activate"
-           " a new config plan" if fixable else "")
-    report.add("mcp-launch", "warn",
-               f"{len(left)} server(s) on armed bot(s) still launch through npx: {shown}{fix}")
+                   f"{local} local server(s) start through the connector launcher, none through npx")
 
 
 def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:

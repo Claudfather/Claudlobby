@@ -81,6 +81,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `fleet-state-update.sh` — atomic, flock-locked updates to `state/fleet-state.json`
 - `tg-post.sh` — post a message to Telegram
 - `mcp-package-grammar.py` — how an MCP server's `command` + `args` name a package, in one place
+- `connector-launch.py` — starts every local MCP server: none with a required key empty, an npx pin from its installed copy, then exec
 
 **Dispatch and the task loop**
 - `dispatch.sh` — manager → worker dispatch helper; resolves the worker's tmux socket

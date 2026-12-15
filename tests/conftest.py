@@ -444,6 +444,21 @@ def equip_grammar(root: Path) -> Path:
     return dest
 
 
+def connector_launcher():
+    """The repo's real `connector-launch.py`, loaded as a module (#3399, 1d).
+
+    Loaded from this checkout's native files, never a stub: the composer, doctor
+    and warm-cache all ask this one file how a server starts, so a test of any
+    of them that read a copy would pass exactly when the two had diverged.
+    """
+    from claudlobby.paths import load_lib_module
+
+    repo = Path(__file__).resolve().parent.parent
+    mod = load_lib_module(repo / "claudlobby" / "_runtime_scripts", "connector-launch.py")
+    assert mod is not None, "claudlobby/_runtime_scripts/connector-launch.py did not load"
+    return mod
+
+
 def constructed_env(**overrides):
     """Minimal CONSTRUCTED child env (#846): built from nothing, never from an
     os.environ copy. Inheriting ambient env makes isolation a denylist — every

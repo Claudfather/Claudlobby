@@ -100,6 +100,21 @@ def resolve_placeholders(
     return val
 
 
+def referenced_vars(val: object) -> set[str]:
+    """Every ``${VAR}`` name *val* holds, in strings, lists and dicts alike.
+
+    The launcher arguments name these (#3399, 1d): read after
+    :func:`resolve_placeholders`, they are the canonical names the server will
+    read from its environment."""
+    if isinstance(val, str):
+        return set(_VAR_RE.findall(val))
+    if isinstance(val, dict):
+        return set().union(*(referenced_vars(v) for v in val.values()))
+    if isinstance(val, list):
+        return set().union(*(referenced_vars(v) for v in val))
+    return set()
+
+
 class ContractVar(NamedTuple):
     """One operator-facing env var enumerated from an env contract.
 

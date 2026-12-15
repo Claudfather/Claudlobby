@@ -174,8 +174,13 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     than a nice-to-have.
 
     Which token of a server's args names its package is NOT decided here: that
-    grammar is `claudlobby/_runtime_scripts/mcp-package-grammar.py`, shared with the composer's binary
-    swap and with `check-npx-cache.sh`, the probe that gates this command.
+    grammar is `claudlobby/_runtime_scripts/mcp-package-grammar.py`, shared with the connector
+    launcher and with `check-npx-cache.sh`, the probe that gates this command.
+
+    Each exact npx pin is then installed under ``state/mcp/npm/``, for every
+    bot, because the connector launcher starts every bot's npx servers from
+    that copy when it is there (#3399, 1d). Where the copy lives and what makes
+    it runnable are the launcher's own rules, loaded through `mcp_direct`.
     """
     paths = paths if paths is not None else _resolve_paths(args)
     _load_env(paths)
@@ -186,6 +191,13 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     except GrammarUnavailable as e:
         log.error("%s", e)
         return 1
+    # Without the launcher no copy can be judged, but the caches still warm.
+    launch_broken = ""
+    try:
+        launch = mcp_direct.launcher(paths)
+    except mcp_direct.LauncherUnavailable as e:
+        launch, launch_broken = None, str(e)
+        log.error("%s No pinned copy is installed; the npx and uvx caches still warm.", e)
 
     # Keyed on (runtime, argv) so a package reached by two bots is warmed once,
     # and so a pinned spec plus its separate entry point survives the round
@@ -193,9 +205,9 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     # is the shape three of the four shipped uvx fragments use.
     targets: dict[tuple[str, tuple[str, ...]], str] = {}
     unreadable: set[str] = set()
-    # #1604: spec -> (bare, version) for the copies an ARMED bot launches from.
-    # Only armed bots contribute, so a fleet that armed nobody installs nothing.
-    direct: dict[str, tuple[str, str]] = {}
+    # spec -> (bare, version) for the copies the connector launcher starts
+    # npx servers from, for every bot (#3399, 1d).
+    copies: dict[str, tuple[str, str]] = {}
     for bot in fleet.bots.values():
         for entry in bot.mcp:
             frag_path = paths.find_library_file("mcp", entry.name, ".json")
@@ -215,10 +227,10 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                     continue
                 pkg, prefix = target
                 targets[(runtime, tuple(prefix))] = pkg
-                if bot.mcp_direct_launch and runtime == "npx":
-                    pin = mcp_direct.pinned(g, pkg)
+                if runtime == "npx" and launch is not None:
+                    pin = launch.pinned(g, pkg)
                     if pin is not None:
-                        direct[pkg] = pin
+                        copies[pkg] = pin
 
     if unreadable:
         # Coverage honesty: these servers are NOT warmed and will pay the cold
@@ -290,34 +302,35 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                 )
                 failed.append(pkg)
 
-    # The copies armed bots launch directly (#1604), after the npx warm: with
-    # `--prefer-offline` the install resolves from the tarballs that warm left.
+    # The pinned copies, after the npx warm: with `--prefer-offline` the
+    # install resolves from the tarballs that warm left.
     install_failed: list[str] = []
-    if direct:
-        log.info("direct-launch copies for %d package(s):", len(direct))
-    for spec, (bare, version) in sorted(direct.items()):
+    if copies:
+        log.info("pinned copies for %d package(s):", len(copies))
+    for spec, (bare, version) in sorted(copies.items()):
         if args.dry_run:
-            there = mcp_direct.entry_point(
-                mcp_direct.package_dir(paths.root, bare, version), bare
-            )[0]
+            there = launch.entry_point(launch.package_dir(paths.root, bare, version), bare)[0]
             log.info("  %s: %s", spec, "present" if there else "would install")
             continue
-        outcome, detail = mcp_direct.install(paths.root, bare, version)
+        outcome, detail = mcp_direct.install(launch, paths.root, bare, version)
         if outcome == "failed":
-            log.warning("  failed to install %s for direct launch: %s", spec, detail)
+            log.warning("  failed to install a pinned copy of %s: %s", spec, detail)
             install_failed.append(spec)
         elif outcome == "unusable":
-            # Not a failed warm: the npx launch still works, it only keeps
+            # Not a failed warm: the npx start still works, it only keeps
             # its wrapper. Said, so the forgone saving is visible.
-            log.warning("  %s cannot launch directly (%s); its bots keep npx", spec, detail)
+            log.warning("  %s cannot run from a pinned copy (%s); its servers keep npx",
+                        spec, detail)
         else:
             log.info("  %s: %s", spec, outcome)
 
     if args.dry_run:
         log.info("(dry run — no downloads)")
-    elif failed or install_failed:
+    elif failed or install_failed or launch_broken:
         if summary is not None:
             summary["failed"] = sorted(set(failed + install_failed))
+        if launch_broken:
+            log.warning("no pinned copy was installed: %s", launch_broken)
         if failed:
             log.warning(
                 "%d of %d packages failed to warm: %s",
@@ -325,8 +338,8 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
             )
         if install_failed:
             log.warning(
-                "%d of %d direct-launch copies failed to install: %s",
-                len(install_failed), len(direct), ", ".join(install_failed),
+                "%d of %d pinned copies failed to install: %s",
+                len(install_failed), len(copies), ", ".join(install_failed),
             )
         # Exit non-zero so a caller cannot read silence as success. Note what
         # this still cannot tell you: a non-zero child does NOT prove the cache
