@@ -4327,9 +4327,10 @@ test('on a bridged page a started computer with a team and a ready session shows
   const fleets=await l.workspace.jget('/api/fleets');assert.equal(fleets.state,'ok');assert.equal(fleets.data.fleets.length,1);
   for(const path of ['/api/channel?limit=120','/api/tasks'])assert.equal((await l.workspace.jget(path)).state,'ok',path);
   assert.equal(l.h.calls.filter(c=>/[bc]\.example\.test/.test(c.url)).length,0,'no request is sent toward a hidden computer');
-  // Setup never eats the working room. On a phone the Rooms options button owns the sidebar.
+  // Setup never eats the working room. On a phone the Rooms options button owns the sidebar, and in the phone layout
+  // (phone-layout.js) the header's views and the sidebar sit in the Menu drawer, which the options button opens there.
   for(const selector of await hidingRules())
-    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$/,selector);
+    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$|^html\[data-phone-layout="messenger"\] \.plane-workspace > header$|^\.plane-workspace\.rooms-view:not\(\.room-options-open\) \.phone-menu #rail-fleet$/,selector);
 });
 // The card's disclosure: only connection options in the working form; first-time setup with its paragraph otherwise.
 const disclosure=l=>{const help=descendants(l.cards()[0]).find(n=>n.className==='connection-approval');

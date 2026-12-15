@@ -1121,7 +1121,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (working !== framedWorking) { framedWorking = working; invoke(mount.onFormChange); invoke(mount.onFormPost); }
     }
     if (mount.setupHost) {
-      const focusing = controls.rows.some(row => row.focused), rail = mount.setupHost.parentNode;
+      // The rail the host was mounted in: on a phone the host may sit in the menu drawer (phone-layout.js) meanwhile.
+      const focusing = controls.rows.some(row => row.focused), rail = mount.rail ?? mount.setupHost.parentNode;
       const showing = focusing || controls.rows.some(row => row.partsShown);
       if (mount.setupStatus) {
         // Browser carrier. In the working form the parts are a strip above the teams and the status line is hidden;
@@ -1161,7 +1162,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (setupHost) { setupStatus = document.createElement('p'); setupStatus.className = 'setup-only-status';
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
-    mount = {document,element,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
+    mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
     // Controls this view cannot offer are left out, not shown disabled.
     const disable = () => {
       for (const button of document.querySelectorAll('#view-nav button, [data-bot-inspect]')) {

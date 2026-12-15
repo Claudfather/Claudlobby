@@ -17,6 +17,7 @@ import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
+import { mountPhoneLayout } from "./phone-layout.js";
 
 const $ = (id) => document.getElementById(id);
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
@@ -2981,6 +2982,8 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onActionSourceChange(source) { workLoop.refreshActions(source); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
+// On a phone the chat is the view and the rest sits behind Menu; wider, the chat can float over the page.
+mountPhoneLayout({ document });
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });
 for (const type of ["pointerdown", "wheel"]) $("rail-fleet")?.addEventListener(type, keepComputersOpenOnLine, { passive: true });
