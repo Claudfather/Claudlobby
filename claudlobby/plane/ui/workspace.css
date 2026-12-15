@@ -1453,6 +1453,17 @@ html[data-phone-layout="messenger"] #work-loop :is(#work-notice,#work-unavailabl
 :root[data-workspace-tab="bots"] .plane-workspace #rail-fleet > :not(.sidebar-bots),
 :root[data-workspace-tab="bots"] .plane-workspace .sidebar-bots > summary { display:none !important; }
 :root:is([data-workspace-tab="projects"],[data-workspace-tab="connectors"]) #rail-channel > #setup-focus { display:block !important; }
+/* The Bots page's cards (team-bots.js), under the team's bots: only on that page, never in the drawer. */
+.bot-cards, .bot-cards [hidden] { display:none; }
+:root[data-workspace-tab="bots"] .plane-workspace .bot-cards:not([hidden]) { display:grid; gap:10px; margin-top:12px; min-width:0; }
+.bot-cards-list { display:grid; gap:10px; margin:0; padding:0; list-style:none; min-width:0; }
+.bot-card-about { display:grid; gap:4px; min-width:0; padding:12px 14px; border:1px solid var(--edge); border-radius:8px; background:var(--panel); }
+.bot-card-title { margin:0; color:var(--ink); font-size:15px; font-weight:600; }
+.bot-card-line, .bot-card-told-text { margin:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
+.bot-card-meta, .bot-card-told-title, .bot-cards-line { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.bot-card-told { display:grid; gap:4px; margin-top:6px; min-width:0; }
+.bot-card-told-text { white-space:pre-line; }
+.plane-workspace .bot-cards .pill.bot-card-more { justify-self:start; min-height:44px; padding:10px 18px; font-size:14px; }
 /* Inside the computer's parts: Hosts is the computer, its bots and its helper; Projects the team's projects;
    Connectors the sign-ins (Claude's). The request bar is pinned in Rooms. */
 :root[data-workspace-tab="hosts"] #setup-focus :is(.part-requests, .part-projects, .part[data-part="provider"]),

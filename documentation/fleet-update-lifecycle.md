@@ -44,9 +44,10 @@ The sealed-release routes (`host activate`, its resume, rollback, adoption and r
 
 ### Change a team or member mission
 
-1. In the enrolled owner Plane or an action-enabled connected Plane, select a launched team
-   and open **Team settings**. Choose **Whole team** for the mission shared by every member,
-   or choose any member, including a manager. The list comes from the team's host declaration.
+1. In the enrolled owner Plane, select a launched team and open **Team settings**. A workspace
+   opened from the website shows no Team settings: the website's road carries no instruction
+   edit. Choose **Whole team** for the mission shared by every member, or choose any member,
+   including a manager. The list comes from the team's host declaration.
    On the host, `claudlobby --fleet sample config mission read --team --json` shows the shared
    mission and available targets. Use your team's name in place of `sample`. To edit one member,
    replace `--team` with `--bot MEMBER_NAME` on read, preview and recompose. Older commands

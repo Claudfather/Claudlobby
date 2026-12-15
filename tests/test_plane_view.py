@@ -1082,6 +1082,9 @@ def test_connected_workspace_entry_has_complete_versioned_static_graph(tmp_path)
     assert 'from "./team-chart.js?v=' in parts.text
     assert 'from "./team-start.js?v=' in parts.text
     assert 'from "./team-projects.js?v=' in parts.text
+    app_js = client.get("/app.js")
+    assert app_js.status_code == 200 and app_js.headers["cache-control"] == "no-store"
+    assert 'from "./team-bots.js?v=' in app_js.text and 'from "./phone-layout.js?v=' in app_js.text
     assert "import(" not in workspace.text
     assert "<!--CONNECTED_CONTEXT-->" in client.get("/").text
 

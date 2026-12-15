@@ -475,6 +475,17 @@ test('the tabs: Rooms, Tasks, Fleets, Hosts, Projects, Bots and Connectors, one 
   assert.equal(d.html.dataset.workspaceTab, undefined); assert.equal(where(d, 'room-team-switch'), null);
 });
 
+test('onTab hears each change of the tab shown, a saved tab restored included, and nothing more', () => {
+  const d = dom(), heard = [];
+  tabsOf(d, {storage:memory({[TAB_KEY]:'bots'}), onTab:tab => heard.push(tab)});
+  assert.deepEqual(heard, ['bots'], 'the restored tab is heard once');
+  tabButton(d, 'bots').click(); tabButton(d, 'hosts').click(); tabButton(d, 'rooms').click();
+  assert.deepEqual(heard, ['bots','hosts','rooms']);
+  const quiet = dom(); tabsOf(quiet, {onTab:() => { throw new Error('a listener that fails'); }});
+  tabButton(quiet, 'bots').click();
+  assert.equal(quiet.html.dataset.workspaceTab, 'bots', 'a failing listener never stops the tabs');
+});
+
 test('a page with nothing to show says so in one line', () => {
   const d = dom(); tabsOf(d);
   tabButton(d, 'projects').click();

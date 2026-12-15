@@ -371,7 +371,8 @@ export function markViewControls(document) {
   document.getElementById('room-options')?.querySelector('.room-options-arrow')?.setAttribute('aria-hidden', 'true');
 }
 
-export function mountWorkspaceTabs({document, window = document.defaultView, storage,
+// onTab(tab): told each time the tab shown changes (null: no tab), so a page can read what it shows as it opens.
+export function mountWorkspaceTabs({document, window = document.defaultView, storage, onTab = () => {},
   MutationObserver = window?.MutationObserver, requestFrame = window?.requestAnimationFrame?.bind(window),
   cancelFrame = window?.cancelAnimationFrame?.bind(window)} = {}) {
   const $ = id => document.getElementById(id);
@@ -395,7 +396,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     bots:() => !!$('fleet')?.children.length,
     connectors:() => shownTo(parts()?.querySelector('.part[data-part="provider"]'))};
 
-  let tab = 'rooms', back = 'rooms', lastView = appView(), released = false, disposed = false;
+  let tab = 'rooms', back = 'rooms', lastView = appView(), released = false, disposed = false, heard;
   const read = () => { try { const value = storage?.getItem(TAB_KEY); return TABS.includes(value) ? value : null; } catch { return null; } };
   const save = () => { try { storage?.setItem(TAB_KEY, tab); } catch { /* kept for this page only */ } };
 
@@ -422,6 +423,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     const shown = released || setupOnly() || !TABS.includes(tab) ? null : tab;
     const text = shown ? PAGE_TEXT[shown] : null;
     mark('workspaceTab', shown); mark('workspacePage', text ? '' : null);
+    if (shown !== heard) { heard = shown; try { onTab(shown); } catch (error) { console.error('workspace tab listener', error); } }
     for (const button of tabButtons) {
       const current = button.dataset.tab === tab;
       button.classList.toggle('on', current);
