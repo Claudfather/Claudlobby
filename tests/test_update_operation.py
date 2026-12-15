@@ -414,6 +414,9 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     interpreter = Path(sys.executable).resolve()
     data.update(phase="environment", maintenance=True, git_complete=True,
                 dependencies={"environment_complete": True}, host_interpreter=str(interpreter))
+    operation.record_coverage(data, "fenced")
+    data["job_dispatch"] = {"attempt": 1}
+    data["runner_progress"] = {"request_id": data["request_id"], "attempt": 1, "entry_seq": 2, "entered": {}}
     store, events = Store(data), []
     store.installation = locations.Installation(tmp_path / "installation", tmp_path / "data")
     store.root = store.installation.data_root
@@ -440,6 +443,8 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     def commit(*_args, **_kwargs):
         assert store.load()["phase"] == "commit"
         assert store.load()["maintenance"]
+        assert store.load()["coverage"]["committing"]["entry_seq"] == 2
+        assert "committed" not in store.load()["coverage"]
         assert store.installation.cli.read_bytes() == expected_launcher
         assert updater.read_bytes() == expected_updater
         events.append("config")
@@ -453,6 +458,7 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     assert events == ["files", "config"]
     assert result["phase"] == "restore"
     assert result["config_committed"] and not result["maintenance"]
+    assert result["coverage"]["committed"]["attempt"] == 1
 
 
 def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installed_tree(tmp_path, monkeypatch):
@@ -721,6 +727,9 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
     assert (result["request_id"], result["initialization_scope"]) == (original["request_id"], native_scope)
     assert result["candidate_config"]["identities"] is None and result["consumers"] == {}
     assert result["phase"] == "quiesce"
+    assert result["coverage"]["request_id"] == original["request_id"]
+    assert set(result["coverage"]["fenced"]) == {"at", "monotonic"}
+    assert "job_dispatch" not in result
     assert events == ["inputs", "preflight", ("candidate", None), "publication prepared", "dependencies"]
     assert not operation.db_file(store.root).exists()
     assert not (store.root / "state/config.json").exists()

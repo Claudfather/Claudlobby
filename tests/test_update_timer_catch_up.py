@@ -143,6 +143,12 @@ def restore(tmp_path, monkeypatch, *, due, desired="enabled loaded active"):
     return Store(tmp_path, row), manager
 
 
+def enable_coverage(store):
+    store.record.update(request_id="request", job_dispatch={"attempt": 1},
+                        runner_progress={"request_id": "request", "attempt": 1, "entry_seq": 1, "entered": {}})
+    services.record_coverage(store.record, "fenced")
+
+
 def nothing_held(tmp_path, manager):
     return (manager.loaded == {TIMER: [], SERVICE: []}
             and not [path for path in (tmp_path / "run").rglob("*") if path.is_file()])
@@ -167,6 +173,7 @@ def test_a_timer_restored_to_running_never_runs_its_job_as_catch_up(tmp_path, mo
 
 def test_a_held_start_whose_elapse_never_comes_keeps_its_service_held_and_says_so(tmp_path, monkeypatch):
     store, manager = restore(tmp_path, monkeypatch, due=False)
+    enable_coverage(store)
     manager.on_active = False  # nothing elapses at the start, so nothing proves the hold was used
     monkeypatch.setattr(services, "_HELD_START_WAIT_S", 0)
     with pytest.raises(UpdateError, match="has not taken its held start"):
@@ -174,6 +181,7 @@ def test_a_held_start_whose_elapse_never_comes_keeps_its_service_held_and_says_s
     with pytest.raises(UpdateError, match="has not taken its held start"):
         services.restore_consumer(store, TIMER, manager, {})
     assert manager.loaded[SERVICE] and manager.runs == []
+    assert set(store.record["coverage"]["units"][TIMER]) == {"installing_hold", "hold_loaded", "resuming"}
     manager.elapse()  # its next scheduled time is skipped, not run, and proves the hold
     assert manager.runs == []
     services.restore_consumer(store, TIMER, manager, {})
@@ -204,6 +212,62 @@ def test_a_restore_cut_off_at_its_held_start_releases_it_without_starting_again(
     assert manager.calls.count("svc_activation_resume") == 1
     assert manager.runs == []
     assert nothing_held(tmp_path, manager)
+
+
+def test_release_records_the_mark_before_removal_and_never_replays_a_start(tmp_path, monkeypatch):
+    store, manager = restore(tmp_path, monkeypatch, due=False)
+    enable_coverage(store)
+    original = store.save
+
+    def cut(record):
+        original(record)
+        observations = record["coverage"]["units"].get(TIMER, {})
+        if "installing_hold" in observations and "hold_loaded" not in observations:
+            assert nothing_held(tmp_path, manager)
+        if "releasing" in observations:
+            assert "hold_marked" in observations and "released" not in observations
+            assert manager.loaded[SERVICE] and manager.runs == []
+            raise OSError("release interrupted")
+
+    store.save = cut
+    with pytest.raises(OSError, match="release interrupted"):
+        services.restore_consumer(store, TIMER, manager, {})
+    assert manager.loaded[SERVICE] and manager.runs == []
+    store.save = original
+    store.record["runner_progress"]["entry_seq"] += 1
+    services.restore_consumer(store, TIMER, manager, {})
+    observations = store.record["coverage"]["units"][TIMER]
+    assert {name: value["entry_seq"] for name, value in observations.items()} == {
+        "installing_hold": 1, "hold_loaded": 1, "resuming": 1, "hold_marked": 1,
+        "releasing": 1, "released": 2, "restored": 2}
+    assert manager.calls.count("svc_activation_resume") == 1
+    assert nothing_held(tmp_path, manager) and manager.runs == []
+
+
+@pytest.mark.parametrize("problem", ["still_loaded", "timeout", "malformed"])
+def test_timer_release_needs_both_definitions_even_when_restore_succeeds(tmp_path, monkeypatch, problem):
+    store, manager = restore(tmp_path, monkeypatch, due=False)
+    enable_coverage(store)
+    native = manager.call
+    probes = []
+
+    def incomplete(function, *args, timeout=30):
+        if (function == "svc_inventory_properties" and args == (TIMER,)
+                and manager.calls.count("svc_activation_reload") == 2):
+            probes.append(timeout)
+            if problem == "timeout":
+                raise TimeoutError()
+            if problem == "malformed":
+                return SimpleNamespace(returncode=0, stdout="Id=unknown\n", stderr="")
+            manager.loaded[TIMER] = [str(manager.runtime / "systemd" / "user" / f"{TIMER}.d" / services._HELD_START)]
+        return native(function, *args, timeout=timeout)
+
+    manager.call = incomplete
+    services.restore_consumer(store, TIMER, manager, {})
+    assert probes == [1] and manager.calls.count("svc_activation_resume") == 1
+    assert store.record["consumers"][TIMER]["restore"] == "done" and manager.runs == []
+    events = store.record["coverage"]["units"][TIMER]
+    assert "hold_marked" in events and "releasing" in events and "released" not in events
 
 
 def test_a_timer_restored_stopped_takes_no_hold(tmp_path, monkeypatch):

@@ -3745,6 +3745,78 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     assert _frame(record, "inactive")["state"] == "unknown"
 
 
+def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    assert _frame(record)["coverage"] is None
+    key = "sample.timer"
+    timer = record["consumers"][key]
+
+    def stamp(at, event, name=None):
+        monkeypatch.setattr(updater, "_point", lambda: {"at": at, "monotonic": at - 90})
+        updater.record_coverage(record, event, name)
+
+    stamp(94, "fenced")
+    stamp(101, "pausing", key)
+    stamp(103, "quiet", key)
+    first = _frame(record)["coverage"]
+    assert first["fenced_at"] == updater._utc(94) and first["committed_at"] is None
+    assert first["schedules"]["quieted"] == 1 and first["schedules"]["longest_quiet_s"] is None
+    assert "coverage" not in updater.status_view(record)["update"]
+    assert "sample.timer" not in json.dumps(first)
+
+    record["phase"] = record["runner_progress"]["phase"] = "restore"
+    record["runner_progress"].pop("wait")
+    record["config_committed"] = True
+    stamp(117, "committing")
+    stamp(118, "committed")
+    timer["restore"] = "pending"
+    stamp(120, "installing_hold", key)
+    stamp(121, "hold_loaded", key)
+    stamp(122, "resuming", key)
+    frame = _frame(record)
+    assert frame["coverage"]["schedules"]["release_unconfirmed"] == 1
+    assert "unconfirmed" in updater._progress_text(frame)
+    stamp(125, "hold_marked", key)
+    stamp(126, "releasing", key)
+    stamp(127, "released", key)
+    stamp(129, "restored", key)
+    timer["restore"] = "done"
+    frame = _frame(record)
+    assert frame["coverage"]["committed_at"] == updater._utc(118)
+    assert frame["coverage"]["schedules"] == {
+        "quieted": 1, "restored": 1, "uncertain": 0, "longest_quiet_s": 19, "release_unconfirmed": 0}
+    assert frame["schedules"]["success_after_restore"] is None
+
+    timer["restore_error"] = "PRIVATE"
+    assert _frame(record)["coverage"]["schedules"]["restored"] == 0
+    del timer["restore_error"]
+    # A new entry can see prior evidence but cannot join the two into a duration.
+    record["runner_progress"]["entry_seq"] += 1
+    partial = _frame(record)["coverage"]
+    assert partial["committed_at"] is None and partial["schedules"]["longest_quiet_s"] is None
+    assert partial["schedules"]["uncertain"] == 1 and partial["schedules"]["restored"] == 0
+
+
+def test_progress_coverage_rejects_foreign_or_broken_clocks_without_changing_actions():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    for fence, request in (({"at": 94, "monotonic": 4}, "different"),
+                           ({"at": 94, "monotonic": 40}, REQUEST),
+                           ({"at": 104, "monotonic": 14}, REQUEST)):
+        record["coverage"] = {"request_id": request, "fenced": fence, "units": {}}
+        frame = _frame(record)
+        assert frame["coverage"] is None
+        assert (frame["state"], frame["next"]) == ("waiting", "wait")
+    record["coverage"]["fenced"] = {"at": 94, "monotonic": 4}
+    for invalid in ("PRIVATE", {"sample.timer": "PRIVATE"}, {"sample.timer": {"pausing": "PRIVATE"}}):
+        record["coverage"]["units"] = invalid
+        updater.record_coverage(record, "pausing", "sample.timer")
+        frame = _frame(record)
+        assert frame["coverage"] is None and "PRIVATE" not in json.dumps(frame)
+        assert (frame["state"], frame["next"]) == ("waiting", "wait")
+
+
 def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_done(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()

@@ -16,7 +16,7 @@ import stat
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
-from .git_update import UpdateError, _sync, healthy_done
+from .git_update import UpdateError, _sync, healthy_done, record_coverage
 from .supervision_inventory import (
     FileSnapshot, collect_enrollment, is_unit_template, read_settled, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
@@ -609,6 +609,7 @@ def quiesce_consumer(store, key, adapter):
             from .native_session import verify_live
             verify_live(Path(row["bot_binding"][0]), proof, adapter)
         progress["stop"] = "pending"
+        record_coverage(record, "pausing", key)
         store.save(record)
         capability = ()
         if row["bot_binding"]:
@@ -621,6 +622,7 @@ def quiesce_consumer(store, key, adapter):
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
     progress["stop"] = "done"
+    record_coverage(record, "quiet", key)
     store.save(record)
     return progress
 
@@ -708,6 +710,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
                     temporary.unlink(missing_ok=True)
             _sync(source.parent)
         progress["publication_complete"] = True
+        if row["manager"] == "Linux" and key.endswith(".timer"):
+            record_coverage(record, "installing_hold", key)
         store.save(record)
     if is_unit_template(key):
         progress["restore"] = "done"
@@ -745,6 +749,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
             _prepare_bot_readiness(store, record, progress, row, adapter, current_snapshot["data_root"])
         if held:
             _hold_start(adapter, row, held)
+            record_coverage(record, "hold_loaded", key)
+        record_coverage(record, "resuming", key)
         progress["restore"] = "pending"
         store.save(record)
         _native(adapter, row, "svc_activation_resume", source, key, desired,
@@ -762,7 +768,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
                     timeout=unit_start_budget(source, source.read_bytes()))
             observed = _native(adapter, row, "svc_activation_snapshot", source, key)
     if held:
-        _release_held_start(adapter, row, source, held)
+        _release_held_start(adapter, row, source, held, store, record)
     expected = observed == desired
     if row["manager"] == "Darwin" and row["scheduled"]:
         expected = observed.split()[:2] == desired.split()[:2]
@@ -772,6 +778,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
         raise UpdateError("native restoration remains pending; observation only on retry")
     _darwin(adapter, restored)
     progress["restore"] = "done"
+    record_coverage(record, "restored", key)
     store.save(record)
     return progress
 
@@ -810,9 +817,9 @@ def _held_start(row, key, desired):
             "mark": runtime / "claudlobby-update-held-start" / service}
 
 
-def _drop_ins(adapter, row, unit):
+def _drop_ins(adapter, row, unit, *, timeout=30):
     from .supervision_inventory import _key_values
-    props = _key_values(_native(adapter, row, "svc_inventory_properties", unit).splitlines())
+    props = _key_values(_native(adapter, row, "svc_inventory_properties", unit, timeout=timeout).splitlines())
     if props.get("Id") != unit or "DropInPaths" not in props:
         raise UpdateError("held unit properties are not exact")
     return props["DropInPaths"].split()
@@ -859,16 +866,23 @@ def _await_held_elapse(adapter, row, held):
         time.sleep(0.05)
 
 
-def _release_held_start(adapter, row, source, held):
+def _release_held_start(adapter, row, source, held, store, record):
     """Remove the hold once its elapse is marked, or while the timer is not running."""
     timer_hold, service_hold, mark = held["timer_hold"], held["service_hold"], held["mark"]
     if not (timer_hold.exists() or service_hold.exists()
             or str(service_hold) in _drop_ins(adapter, row, held["service"])
             or str(timer_hold) in _drop_ins(adapter, row, row["target"])):
         return
-    if (not mark.exists() and _native(adapter, row, "svc_activation_snapshot", source,
-                                      row["target"]).split()[-1] == "active"):
+    marked = mark.exists()
+    if (not marked and _native(adapter, row, "svc_activation_snapshot", source,
+                               row["target"]).split()[-1] == "active"):
         raise UpdateError("restored timer has not taken its held start; its service stays held")
+    # Capture the skip before removing its only witness. A marked trigger
+    # can be synthetic. It proves neither a missed schedule nor a job run.
+    if marked:
+        record_coverage(record, "hold_marked", row["target"])
+    if record_coverage(record, "releasing", row["target"]):
+        store.save(record)
     for path in (timer_hold, service_hold):
         path.unlink(missing_ok=True)
         try:
@@ -876,9 +890,19 @@ def _release_held_start(adapter, row, source, held):
         except OSError:
             pass  # the directory holds another drop-in
     _native(adapter, row, "svc_activation_reload")
-    if str(service_hold) in _drop_ins(adapter, row, held["service"]):
+    service_drop_ins = _drop_ins(adapter, row, held["service"])
+    if str(service_hold) in service_drop_ins:
         raise UpdateError("released timer hold is still loaded")
     mark.unlink(missing_ok=True)
+    # The existing restore contract checks only the service. Claim release
+    # in coverage only after observing both definitions clear. An unavailable
+    # extra observation must not change restore health or cause a second start.
+    if marked and not service_drop_ins and record.get("coverage"):
+        try:
+            if not _drop_ins(adapter, row, row["target"], timeout=1):
+                record_coverage(record, "released", row["target"])
+        except (OSError, RuntimeError, ValueError):
+            pass
 
 
 def observe_added_absence(row, adapter):

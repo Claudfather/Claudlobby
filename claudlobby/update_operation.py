@@ -23,7 +23,7 @@ from .config_install import prepare_publication, apply_publication, verify_autho
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, record_progress_wait,
-                         assert_conversion_retired, unconsented_candidate)
+                         assert_conversion_retired, record_coverage, unconsented_candidate)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -314,6 +314,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
     record["phase"] = "quiesce"
+    record_coverage(record, "fenced")
     store.save(record)
     return record
 
@@ -630,6 +631,7 @@ def publish_operation(store):
         apply_publication(rendered, store)
         record = store.load()
         record["phase"] = "commit"
+        record_coverage(record, "committing")
         store.save(record)
     if record.get("initialize", False):
         _initialize_database(store)
@@ -654,6 +656,7 @@ def publish_operation(store):
                            expected_previous=record["previous_config"], before_replace=verify)
     record = store.load()
     record.update(phase="restore", maintenance=False, config_committed=True)
+    record_coverage(record, "committed")
     store.save(record)
     return record
 

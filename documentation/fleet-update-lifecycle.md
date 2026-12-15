@@ -86,6 +86,27 @@ until actual job outcomes are known. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
 are null. `omitted` counts private health errors when available.
 
+The optional `coverage` object describes the current request. Its `fenced_at`
+marks the save that first fences native starts, which can precede dispatch.
+`committed_at` marks the observed configuration commit that admits restores.
+Old records, inconsistent clocks or an unverified worker can leave the object
+or its fields null. No history carries over to the next request.
+
+Within `coverage`, `schedules` includes previously active timers and loaded
+launchd schedules, including the keepalive schedule. `recorders` covers active
+ingest services. For each group, `quieted` and `restored` count observations
+from this runner entry. A unit may count in both. `uncertain` counts units
+without a confirmed pause or whose restoration has started without complete
+evidence in this entry. `longest_quiet_s` measures the longest observed
+interval from a verified quiet unit to its resume request. Open intervals
+have no duration. Native startup can take longer.
+
+On Linux, `coverage.schedules.release_unconfirmed` counts observed timer
+holds without a confirmed release in that interval. A held start deliberately
+skips work to prevent catch-up. Even a restored schedule needs a separately
+verified successful run. Keep the original request and inspect its worker
+before intervening. Never trigger a replacement run to fill the gap.
+
 Watch polls two seconds after the preceding read. It refreshes the terminal
 or prints timestamped changes and a 30-second heartbeat to a pipe. Three
 consecutive unavailable observations end the watch after increasing delays.
