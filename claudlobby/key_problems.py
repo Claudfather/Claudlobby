@@ -38,6 +38,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, FleetCheck, KeyResult
+from .plane.ids import derive_uid
 
 OPENED = "key_problem_opened"
 REMINDED = "key_problem_reminded"
@@ -52,6 +53,10 @@ _WORST = ("rejected", "lacks_permission", "missing", "works", "unknown", "no_ans
 
 class RecordUnusable(RuntimeError):
     """The Plane could not be read, or written, for this run."""
+
+
+def _days(days: int) -> str:
+    return f"{days} day" if days == 1 else f"{days} days"
 
 
 def reminder_due(reminders: int) -> int:
@@ -121,6 +126,8 @@ class Report:
     #: None when the record was used; else why not, as the fallback said.
     record_unusable: str | None
     sent: tuple[str, ...]
+    #: None when this run's samples were recorded; else why not.
+    unrecorded: str | None = None
 
 
 def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Group]:
@@ -136,9 +143,8 @@ def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Grou
         if failing:
             worst = min(failing, key=lambda r: (_WORST.index(r.result), r.bot))
             state = "failing"
-        elif any(r.result not in DEFINITE and r.checked for r in rows):
-            worst = next(r for r in rows if r.result not in DEFINITE and r.checked)
-            state = "unverified"
+        elif unverified := [r for r in rows if r.result not in DEFINITE and r.checked]:
+            worst, state = unverified[0], "unverified"
         elif all(r.result == "works" for r in rows):
             worst, state = rows[0], "works"
         else:
@@ -191,8 +197,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
                 days = (now - problem.since).days
                 if days >= reminder_due(problem.reminders):
                     notices.append(Notice(REMINDED, g, problem.since, problem.reminders + 1,
-                                          f"Key problem, still open after {days} "
-                                          f"{'day' if days == 1 else 'days'}: {body}"))
+                                          f"Key problem, still open after {_days(days)}: {body}"))
         elif g.state == "works" and open_:
             notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
                                   f"Key problem ended: {g.label} ({g.where}) works again. "
@@ -206,8 +211,8 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
             days = (now - since).days
             if days >= reminder_due(reminders):
                 notices.append(Notice(UNVERIFIED, g, since, reminders + 1,
-                                      f"Not verified since {_when(since)} ({days} "
-                                      f"{'day' if days == 1 else 'days'}): {g.label} ({g.where}). "
+                                      f"Not verified since {_when(since)} ({_days(days)}): "
+                                      f"{g.label} ({g.where}). "
                                       f"{g.detail}. No answer is no evidence the key is dead."))
     checked = {g.problem for g in groups}
     for identity, problem in sorted(record.problems.items()):
@@ -249,10 +254,10 @@ _EVENTS_SQL = (
     " ORDER BY julianday(e.occurred_at), e.ingest_seq")
 _SAMPLES_SQL = (
     "SELECT json_extract(value, '$.problem') AS problem,"
-    " MAX(CASE WHEN json_extract(value, '$.result') IN ('works', 'rejected', 'lacks_permission',"
-    " 'missing') THEN julianday(occurred_at) END),"
+    " MAX(CASE WHEN json_extract(value, '$.result') IN (%s) THEN julianday(occurred_at) END),"
     " MIN(julianday(occurred_at))"
-    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' GROUP BY problem")
+    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' GROUP BY problem"
+    % ", ".join(f"'{result}'" for result in sorted(DEFINITE)))
 
 
 def _from_julian(day: float | None) -> datetime | None:
@@ -287,11 +292,24 @@ def _records(conn, uid: str | None) -> list[tuple[str, dict]]:
     return out
 
 
-def read_record(root, fleet: str) -> Record:
-    """The newest problem and no-answer record of each identity in ``fleet``.
-    Raises ``RecordUnusable`` when the Plane cannot answer: an unreadable
-    record is never read as an empty one, which would open every problem
-    again."""
+def _episodes(events: list[tuple[str, dict]]) -> tuple[dict[str, Episode], dict[str, Episode]]:
+    """The newest problem record, and the newest no-answer record, of each identity."""
+    problems: dict[str, Episode] = {}
+    unverified: dict[str, Episode] = {}
+    for event, data in events:
+        episode = Episode(_parse(data["since"]), data.get("reminders", 0), open=event != RECOVERED,
+                          data=data)
+        (unverified if event == UNVERIFIED else problems)[data["problem"]] = episode
+    return problems, unverified
+
+
+def read_record(root, fleet: str, *, samples: bool = True) -> Record:
+    """The newest problem and no-answer record of each identity in ``fleet``,
+    and, with ``samples``, when each was last answered definitely and first
+    seen (only a no-answer reminder needs them, and they cost a pass over the
+    samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
+    unreadable record is never read as an empty one, which would open every
+    problem again."""
     from .plane.db import open_ro
 
     conn, why = open_ro(root)
@@ -300,19 +318,14 @@ def read_record(root, fleet: str) -> Record:
     try:
         uid = _fleet_uid(conn, fleet)
         events = _records(conn, uid)
-        samples = conn.execute(_SAMPLES_SQL, (uid,)).fetchall() if uid else []
+        seen = conn.execute(_SAMPLES_SQL, (uid,)).fetchall() if uid and samples else []
     except (sqlite3.Error, RuntimeError) as exc:
         raise RecordUnusable(f"the Plane cannot be read: {exc}") from exc
     finally:
         conn.close()
-    problems: dict[str, Episode] = {}
-    unverified: dict[str, Episode] = {}
-    for event, data in events:
-        episode = Episode(_parse(data["since"]), data.get("reminders", 0), open=event != RECOVERED,
-                          data=data)
-        (unverified if event == UNVERIFIED else problems)[data["problem"]] = episode
-    last_definite = {p: d for p, d in ((p, _from_julian(day)) for p, day, _ in samples) if p and d}
-    first_seen = {p: d for p, d in ((p, _from_julian(day)) for p, _, day in samples) if p and d}
+    problems, unverified = _episodes(events)
+    last_definite = {p: d for p, d in ((p, _from_julian(day)) for p, day, _ in seen) if p and d}
+    first_seen = {p: d for p, d in ((p, _from_julian(day)) for p, _, day in seen) if p and d}
     return Record(problems, unverified, last_definite, first_seen)
 
 
@@ -321,12 +334,8 @@ def open_problems(conn, fleet: str) -> list[dict]:
     connection the caller holds (``brief`` reads them in its one Plane
     session). Raises ``sqlite3.Error`` or ``RuntimeError`` when the Plane
     cannot answer."""
-    newest: dict[str, tuple[str, dict]] = {}
-    for event, data in _records(conn, _fleet_uid(conn, fleet)):
-        if event != UNVERIFIED:
-            newest[data["problem"]] = (event, data)
-    return sorted((data for event, data in newest.values() if event != RECOVERED),
-                  key=lambda data: data["since"])
+    problems, _ = _episodes(_records(conn, _fleet_uid(conn, fleet)))
+    return sorted((e.data for e in problems.values() if e.open), key=lambda data: data["since"])
 
 
 def samples(fleet: str, results, now: datetime) -> list[dict]:
@@ -351,11 +360,11 @@ def _event_data(notice: Notice, fleet: str) -> dict:
             "reminders": notice.reminders}
 
 
-def events(fleet: str, notices: list[Notice], now: datetime) -> list[dict]:
+def events(fleet: str, notices: list[Notice], now: datetime, *, refused: bool = False) -> list[dict]:
     """The notices' records. Each event id is derived from what it records,
-    so a run that is tried again records nothing twice."""
+    so a run that is tried again records nothing twice. ``refused``: the
+    alert chat is declared with no sender (``AlertRoute.refused``)."""
     from .plane.fleet_events import fleet_event_request
-    from .plane.ids import derive_hex
 
     at = now.astimezone(timezone.utc).isoformat()
     raw = []
@@ -363,7 +372,7 @@ def events(fleet: str, notices: list[Notice], now: datetime) -> list[dict]:
         data = _event_data(notice, fleet)
         key = f"{fleet}:{notice.event}:{data['problem']}:{data['since']}:{data['reminders']}"
         common = dict(fleet=fleet, subject_kind="fleet", subject=fleet, source=SOURCE, data=data,
-                      occurred_at=at, legacy_ts=at, event_id="ev_" + derive_hex(key), key=key)
+                      occurred_at=at, legacy_ts=at, event_id=derive_uid("ev", key), key=key)
         if notice.event == OPENED:
             raw.append(fleet_event_request("key_problem_opened", **common))
         elif notice.event == REMINDED:
@@ -376,9 +385,8 @@ def events(fleet: str, notices: list[Notice], now: datetime) -> list[dict]:
             # The alert chat's own record, under the types fleet-pulse and the
             # observability guide already name for it.
             pair = {**common, "data": {"reason": notice.text},
-                    "event_id": "ev_" + derive_hex("pair:" + key), "key": "pair:" + key}
-            raw.append(fleet_event_request("alert_target_refused", **pair)
-                       if "declared without" in notice.group.detail
+                    "event_id": derive_uid("ev", "pair:" + key), "key": "pair:" + key}
+            raw.append(fleet_event_request("alert_target_refused", **pair) if refused
                        else fleet_event_request("alert_pair_unreachable", **pair))
     return raw
 
@@ -386,14 +394,6 @@ def events(fleet: str, notices: list[Notice], now: datetime) -> list[dict]:
 # ----------------------------------------------------------------------
 # The run
 # ----------------------------------------------------------------------
-
-
-def _alert_chat_row(check: FleetCheck, manager: str) -> list[KeyResult]:
-    route = check.route
-    if route is None or route.answer is None:
-        return []
-    return [KeyResult(manager, ALERT_CHAT, "telegram", "computer", route.answer.result,
-                      route.answer.detail, route.answer.at_fault)]
 
 
 def report(context, check: FleetCheck, *, now: datetime | None = None,
@@ -408,23 +408,24 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         from .plane.emit_api import emit_batch as emit
     notify = notify or _notify
     deliver = deliver or _deliver
-    results = [*check.results, *_alert_chat_row(check, context.fleet.manager)]
-    groups = group_results(results)
+    groups = group_results(check.results)
+    unrecorded = None
     try:
-        emit(root, samples(fleet, results, now))
-    except Exception:  # noqa: BLE001 - samples are history; the problems below still run
-        pass
+        emit(root, samples(fleet, check.results, now))
+    except Exception as exc:  # noqa: BLE001 - samples are history; the problems below still run
+        unrecorded = f"this run's answers were not recorded ({type(exc).__name__})"
     unusable = None
     notices: list[Notice] = []
     try:
-        record = read(root, fleet)
+        record = read(root, fleet, samples=any(g.state == "unverified" for g in groups))
     except RecordUnusable as exc:
         unusable = str(exc)
     else:
         notices = decide(groups, record, now, fleet)
         if notices:
+            refused = bool(check.route and check.route.refused)
             try:
-                emit(root, events(fleet, notices, now), require_commit=True)
+                emit(root, events(fleet, notices, now, refused=refused), require_commit=True)
             except Exception as exc:  # noqa: BLE001 - see the module docstring
                 unusable = f"the Plane could not record this run ({type(exc).__name__})"
                 notices = []
@@ -438,17 +439,16 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
     for notice in notices:
         sent.append(notify(context, check, notice.event, notice.text))
         if notice.event in (OPENED, RECOVERED):
-            ending = notice.event == RECOVERED
             for bot in notice.bots:
                 # A bot no longer in the fleet has no session to tell.
                 if bot != context.fleet.manager and bot in context.fleet.bots:
-                    sent.append(deliver(context, bot, _bot_text(notice, ending)))
-    return Report(tuple(groups), tuple(notices), unusable, tuple(s for s in sent if s))
+                    sent.append(deliver(context, bot, _bot_text(notice)))
+    return Report(tuple(groups), tuple(notices), unusable, tuple(s for s in sent if s), unrecorded)
 
 
-def _bot_text(notice: Notice, ending: bool) -> str:
+def _bot_text(notice: Notice) -> str:
     g = notice.group
-    if ending:
+    if notice.event == RECOVERED:
         now = "is no longer used at that level" if g.state == "gone" else "works again"
         return f"[key problem ended] {g.label} ({g.where}) {now}. Take up the work you paused for it."
     return (f"[key problem] {g.label} ({g.where}) does not work: {g.detail}. "

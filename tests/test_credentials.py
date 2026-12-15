@@ -415,8 +415,7 @@ def test_selected_credential_check_checks_exact_fleet_and_refuses_foreign_bot(
     assert result.source_revision == release.revision
     assert result.config_fingerprint == release.config_fingerprint
     assert checked[-1] == (paths, fleet) and recorded[-1] == (destination, _found(answer))
-    assert result.results == (answer,) and result.report == "the report"
-    assert (result.requests, result.seconds) == (1, 0.25)
+    assert result.found == _found(answer) and result.report == "the report"
     # The shell probe's state is not carried over; another fleet's stays.
     assert not (old_state / "f.json").exists() and (old_state / "g.json").exists()
 
@@ -440,7 +439,7 @@ def test_selected_credential_check_checks_exact_fleet_and_refuses_foreign_bot(
 
         with pytest.raises(check.CredentialCheckError) as stopped:
             check.check_credentials(root=root, fleet="f", check=broken, record=fake_record)
-        assert str(stopped.value) == message and not stopped.value.effect_attempted
+        assert str(stopped.value) == message
     assert not recorded
 
 
@@ -533,18 +532,20 @@ def _checked(*, failing: bool, changed: bool = False):
 
     from claudlobby import key_problems as kp
     from claudlobby.credential_check import CredentialCheckResult
-    from claudlobby.key_checks import AlertRoute, Answer, KeyResult
+    from claudlobby.key_checks import ALERT_CHAT, AlertRoute, Answer, FleetCheck, KeyResult
 
     rows = (KeyResult("worker", "ACME_TOKEN", "acme", "fleet", "rejected" if failing else "works",
                       "api.acme.test: HTTP 401: the provider refused the key" if failing
                       else "HTTP 200 from api.acme.test"),
             KeyResult("worker", "SPOTIFY_TOKEN", "spotify", "bot", "unknown",
-                      "Not checked: no check is written for this key", checked=False))
+                      "Not checked: no check is written for this key", checked=False),
+            KeyResult("manager", ALERT_CHAT, "telegram", "computer", "works",
+                      "sent as manager: the sender can see the alert chat"))
     groups = kp.group_results(rows)
     notices = kp.decide(groups, kp.Record({}, {}, {}, {}), datetime(2026, 12, 1, tzinfo=timezone.utc), "t")
     report = kp.Report(tuple(groups), tuple(notices), None, ("manager",) if notices else ())
     route = AlertRoute("-1001234567890", "manager", {}, Answer("works", "the sender can see the alert chat"))
-    return CredentialCheckResult("t", "r-selected", rows, route, 2, 0.5, report,
+    return CredentialCheckResult("t", "r-selected", FleetCheck(rows, route, 2, 0.5), report,
                                  fleet_source_changed=changed)
 
 
@@ -566,15 +567,17 @@ def test_public_credential_check_reports_each_key_and_fails_on_a_problem(estate,
     data = result["data"]
     assert (data["failing"], data["requests"], data["notices"], data["record_unusable"]) == (0, 2, [], None)
     assert [(k["key"], k["level"], k["result"], k["checked"]) for k in data["keys"]] == [
-        ("ACME_TOKEN", "fleet", "works", True), ("SPOTIFY_TOKEN", "bot", "unknown", False)]
+        ("ACME_TOKEN", "fleet", "works", True), ("SPOTIFY_TOKEN", "bot", "unknown", False),
+        ("alert-chat", "computer", "works", True)]
     assert data["alert_chat"] == {"sender": "manager", "source": "chosen", "result": "works",
                                   "detail": "the sender can see the alert chat"}
     assert main(command) == 0
     out = capsys.readouterr().out
-    assert "t: 2 key answer(s) from 2 request(s) in 0.5 s." in out
+    assert "t: 3 key answer(s) from 2 request(s) in 0.5 s." in out
     assert "works            ACME_TOKEN (fleet): HTTP 200 from api.acme.test [worker]" in out
     assert "not checked      SPOTIFY_TOKEN (bot worker): Not checked" in out
-    assert "alert chat, sent as manager" in out
+    alert = [line for line in out.splitlines() if "The fleet's Telegram alert chat" in line]
+    assert len(alert) == 1 and "sent as manager: the sender can see" in alert[0]
 
     monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: _checked(failing=True))
     assert main([*command, "--json"]) == 4

@@ -1,9 +1,9 @@
 """The one module that contacts a provider to test a key (#3400).
 
 Everything that decides whether a key works is here: the table of checks in
-``key_checks.yaml``, the four kinds of request (``http``, ``graphql``,
-``github`` and ``telegram``), the provider status pages, and the choice of the
-bot that sends the fleet's alerts. ``key_problems`` records what this module
+``key_checks.yaml`` and its three kinds of request (``http``, ``graphql`` and
+``github``), each bot's Telegram token, the provider status pages, and the
+choice of the bot that sends the fleet's alerts. ``key_problems`` records what this module
 answers and decides who hears about it; ``credential_check`` runs both.
 
 **Six results, one meaning each.**
@@ -17,7 +17,7 @@ answers and decides who hears about it; ``credential_check`` runs both.
 
 A result can also name *another* value at fault, such as a project number the
 provider does not know: "The key works. PROJECT was not found." That opens a
-problem as a refusal does (``Answer.failing``).
+problem as a refusal does (``KeyResult.failing``).
 
 **The same levels as a bot.** Each bot's values come from ``env_tiers``, the
 cascade its session starts with, so a key is named with the level that
@@ -35,9 +35,8 @@ are refused, since following one would send the key's header to another host.
 from __future__ import annotations
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
-import http.client
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -47,18 +46,14 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable
-import urllib.error
 import urllib.parse
-import urllib.request
 
 import yaml
 
 from . import dotenv, env_tiers
-from .config import (CHANNEL_TOKEN_FILE, McpEntry, _own_chat, alert_sender_candidates,
-                     telegram_channel_rel, telegram_handle)
-from .recording_alerts import _TIER_KEYS
+from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, McpEntry, _own_chat,
+                     alert_sender_candidates, telegram_channel_rel, telegram_handle)
 
-RESULTS = ("works", "rejected", "lacks_permission", "missing", "no_answer", "unknown")
 #: A refusal or an absence: the answers that open a problem.
 FAILING = frozenset({"rejected", "lacks_permission", "missing"})
 #: The answers that settle anything: they open, or end, a problem.
@@ -75,6 +70,8 @@ TABLE = Path(__file__).with_name("key_checks.yaml")
 #: One request's ordinary network timeout. A request that outlasts it is
 #: ``no_answer``; there is no limit on the run as a whole.
 TIMEOUT_S = 10
+#: Requests in flight at once.
+_WORKERS = 4
 _BODY_LIMIT = 1_000_000
 _DEGRADED = frozenset({"degraded_performance", "partial_outage", "major_outage",
                        "under_maintenance"})
@@ -100,13 +97,6 @@ class Answer:
     result: str
     detail: str
     at_fault: str | None = None
-    #: Choices a check can return, such as the projects a key reaches. Passed
-    #: on to whoever asked, never stored.
-    choices: tuple = ()
-
-    @property
-    def failing(self) -> bool:
-        return self.result in FAILING or self.at_fault is not None
 
 
 @dataclass(frozen=True)
@@ -186,15 +176,15 @@ class Row:
     check: dict
 
 
-def load_table(path: Path = TABLE) -> dict[str, dict[str, Row]]:
+def load_table() -> dict[str, dict[str, Row]]:
     """The table, by service and by each key's own short name."""
-    raw = yaml.safe_load(path.read_text()) or {}
+    raw = yaml.safe_load(TABLE.read_text()) or {}
     table: dict[str, dict[str, Row]] = {}
     for service, keys in raw.items():
         for short, spec in (keys or {}).items():
             check = dict(spec.get("check") or {})
-            if check.get("kind") not in {"http", "graphql", "github", "telegram"}:
-                raise ValueError(f"{path}: {service}.{short} has no known check kind")
+            if check.get("kind") not in {"http", "graphql", "github"}:
+                raise ValueError(f"{TABLE}: {service}.{short} has no known check kind")
             table.setdefault(service, {})[short] = Row(service, short, bool(spec.get("per_instance")),
                                                        check)
     return table
@@ -205,12 +195,17 @@ def load_table(path: Path = TABLE) -> dict[str, dict[str, Row]]:
 # ----------------------------------------------------------------------
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # noqa: D102 - refuse every redirect
-        return None
+@lru_cache(maxsize=None)
+def _opener():
+    """Built at the first request, so importing this module (the brief reads
+    ``key_problems``) loads no network stack."""
+    import urllib.request
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):  # noqa: D102 - refuse every redirect
+            return None
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+    return urllib.request.build_opener(_NoRedirect)
 
 
 @dataclass(frozen=True)
@@ -242,9 +237,13 @@ class _Session:
         self._lock = threading.Lock()
         self._secrets: set[str] = set()
         #: Each status page's document, read once a run whatever component
-        #: asks; the page lock keeps two checks from reading it at once.
+        #: asks; each page's own lock keeps two checks from reading it at once.
         self._pages: dict[str, dict | None] = {}
-        self._page_lock = threading.Lock()
+        self._page_locks: dict[str, threading.Lock] = {}
+
+    @property
+    def github_page(self) -> dict:
+        return {"url": self.endpoints.github_status, "component": "API Requests"}
 
     def hold(self, *values: str | None) -> None:
         with self._lock:
@@ -260,11 +259,15 @@ class _Session:
 
     def fetch(self, method: str, url: str, headers: dict | None = None,
               body: bytes | None = None) -> _Reply:
+        import http.client
+        import urllib.error
+        import urllib.request
+
         with self._lock:
             self.requests += 1
         request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
         try:
-            with _OPENER.open(request, timeout=TIMEOUT_S) as reply:
+            with _opener().open(request, timeout=TIMEOUT_S) as reply:
                 return _Reply(reply.status, {k.lower(): v for k, v in reply.headers.items()},
                               reply.read(_BODY_LIMIT))
         except urllib.error.HTTPError as exc:
@@ -286,7 +289,9 @@ class _Session:
         if not page:
             return None
         url = str(page["url"])
-        with self._page_lock:
+        with self._lock:
+            lock = self._page_locks.setdefault(url, threading.Lock())
+        with lock:
             if url not in self._pages:
                 reply = self.fetch("GET", url)
                 doc = reply.json() if reply.status == 200 else None
@@ -382,7 +387,7 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
                              lacks_permission=tuple(check.get("lacks_permission", (403,))),
                              wrong_value=check.get("wrong_value"))
     if answer is not None:
-        return Answer(answer.result, f"{host}: {answer.detail}", answer.at_fault)
+        return replace(answer, detail=f"{host}: {answer.detail}")
     if check["kind"] == "graphql":
         doc = reply.json()
         if isinstance(doc, dict) and doc.get("errors"):
@@ -404,12 +409,11 @@ def _github_headers(token: str) -> dict:
 def _github_token(session: _Session, token: str) -> Answer:
     """A personal token, or the ``gh`` sign-in's: read what it can reach."""
     session.hold(token)
-    page = {"url": session.endpoints.github_status, "component": "API Requests"}
     reply = session.fetch("GET", f"{session.endpoints.github}/user/repos?per_page=1",
                           _github_headers(token))
-    answer = session.verdict(reply, page=page)
+    answer = session.verdict(reply, page=session.github_page)
     if answer is not None:
-        return Answer(answer.result, f"GitHub: {answer.detail}")
+        return replace(answer, detail=f"GitHub: {answer.detail}")
     repos = reply.json()
     if not isinstance(repos, list):
         return Answer("unknown", "GitHub answered something other than a repository list")
@@ -418,23 +422,28 @@ def _github_token(session: _Session, token: str) -> Answer:
     return Answer("works", "GitHub accepts the token and it reaches repositories")
 
 
-def _sign_jwt(app_id: str, key_path: Path) -> str | None:
+def _sign_jwt(app_id: str, key_path: Path) -> tuple[str | None, Answer | None]:
     """A JWT for the App, signed with ``openssl`` (the standard library has no
-    RSA). The key file's path is an argument; the key never is."""
+    RSA), or the answer when it cannot be. The key file's path is an argument;
+    the key never is. An ``openssl`` that cannot run says nothing of the key."""
     now = int(time.time())
     header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
     claims = {"iat": now - 60, "exp": now + 540, "iss": int(app_id)}
     payload = _b64url(json.dumps(claims, separators=(",", ":")).encode())
     signing_input = f"{header}.{payload}".encode()
-    openssl = shutil.which("openssl", path=_SEARCH_PATH) or "openssl"
+    openssl = shutil.which("openssl", path=_SEARCH_PATH)
+    if openssl is None:
+        return None, Answer("unknown", "openssl is not on this computer, so the App's key cannot be tested")
     try:
         proc = subprocess.run([openssl, "dgst", "-sha256", "-sign", str(key_path), "-binary"],
                               input=signing_input, capture_output=True, timeout=TIMEOUT_S, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, Answer("unknown", f"openssl could not be run ({type(exc).__name__}), so the "
+                                       "App's key cannot be tested")
     if proc.returncode or not proc.stdout:
-        return None
-    return f"{header}.{payload}.{_b64url(proc.stdout)}"
+        return None, Answer("rejected", "openssl cannot sign with the file GITHUB_APP_PRIVATE_KEY_PATH "
+                                        "names: it is not an RSA private key")
+    return f"{header}.{payload}.{_b64url(proc.stdout)}", None
 
 
 def _github_app(session: _Session, app_id: str, installation: str, key_path: str) -> Answer:
@@ -452,12 +461,11 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
         readable = False
     if not readable:
         return Answer("missing", "the file GITHUB_APP_PRIVATE_KEY_PATH names cannot be read")
-    jwt = _sign_jwt(app_id, path)
-    if jwt is None:
-        return Answer("rejected", "openssl cannot sign with the file GITHUB_APP_PRIVATE_KEY_PATH "
-                                  "names: it is not an RSA private key")
+    jwt, failed = _sign_jwt(app_id, path)
+    if failed is not None:
+        return failed
     session.hold(jwt)
-    page = {"url": session.endpoints.github_status, "component": "API Requests"}
+    page = session.github_page
     reply = session.fetch("POST", f"{session.endpoints.github}/app/installations/{installation}"
                                   "/access_tokens", _github_headers(jwt))
     if reply.status == 404:
@@ -469,7 +477,7 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
         if answer.result == "rejected":
             return Answer("rejected", "GitHub refused a token signed with this key for "
                                       "GITHUB_APP_ID: the key is wrong or revoked, or the ID is another App's")
-        return Answer(answer.result, f"GitHub, asking for an installation token: {answer.detail}")
+        return replace(answer, detail=f"GitHub, asking for an installation token: {answer.detail}")
     doc = reply.json()
     token = doc.get("token") if isinstance(doc, dict) else None
     if not isinstance(token, str) or not token:
@@ -479,7 +487,7 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
                           _github_headers(token))
     answer = session.verdict(reply, page=page)
     if answer is not None:
-        return Answer(answer.result, f"GitHub, reading the installation's repositories: {answer.detail}")
+        return replace(answer, detail=f"GitHub, reading the installation's repositories: {answer.detail}")
     doc = reply.json()
     total = doc.get("total_count") if isinstance(doc, dict) else None
     if not isinstance(total, int):
@@ -490,16 +498,15 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
                            f"{'repository' if total == 1 else 'repositories'}")
 
 
-def _telegram_call(session: _Session, token: str, method: str,
-                   data: dict | None = None) -> tuple[Any, _Reply]:
+def _telegram_call(session: _Session, token: str, method: str, data: dict | None = None) -> _Reply:
     session.hold(token)
     body = urllib.parse.urlencode(data).encode() if data else None
-    reply = session.fetch("POST" if body else "GET",
-                          f"{session.endpoints.telegram}/bot{token}/{method}", None, body)
-    return reply.json(), reply
+    return session.fetch("POST" if body else "GET",
+                         f"{session.endpoints.telegram}/bot{token}/{method}", None, body)
 
 
-def _telegram_failure(session: _Session, doc: Any, reply: _Reply, what: str) -> Answer:
+def _telegram_failure(session: _Session, reply: _Reply, what: str) -> Answer:
+    doc = reply.json()
     if reply.status is None:
         return Answer("no_answer", f"{what}: no answer ({reply.failure or 'no reply'})")
     if not isinstance(doc, dict):
@@ -514,9 +521,10 @@ def _telegram_failure(session: _Session, doc: Any, reply: _Reply, what: str) -> 
 
 
 def _telegram_token(session: _Session, token: str, expected: str | None) -> Answer:
-    doc, reply = _telegram_call(session, token, "getMe")
+    reply = _telegram_call(session, token, "getMe")
+    doc = reply.json()
     if not (isinstance(doc, dict) and doc.get("ok") is True):
-        return _telegram_failure(session, doc, reply, "getMe")
+        return _telegram_failure(session, reply, "getMe")
     username = str((doc.get("result") or {}).get("username") or "")
     # Compared with the declared @username, never the handle, which is a
     # state-dir slug that defaults to the bot id (#1097, #1107).
@@ -527,10 +535,11 @@ def _telegram_token(session: _Session, token: str, expected: str | None) -> Answ
 
 
 def _telegram_chat(session: _Session, token: str, chat: str) -> Answer:
-    doc, reply = _telegram_call(session, token, "getChat", {"chat_id": chat})
+    reply = _telegram_call(session, token, "getChat", {"chat_id": chat})
+    doc = reply.json()
     if isinstance(doc, dict) and doc.get("ok") is True:
         return Answer("works", "the sender can see the alert chat")
-    return _telegram_failure(session, doc, reply, "getChat")
+    return _telegram_failure(session, reply, "getChat")
 
 
 def _gh_executable() -> str | None:
@@ -615,21 +624,18 @@ def _read_names(row: Row, decl, declared: set[str]) -> list[tuple[str, str]]:
     """The other values a row's check reads, as (name, short): the instance's
     own name where the bot declares one (LINEAR_WORK_PROJECT), else the short
     name itself."""
-    service = decl.origin.partition("/")[2]
     names = []
     for short in _placeholders(row):
-        name = _canonical(service, decl.instance, short, True)
+        name = _canonical(row.service, decl.instance, short, True)
         names.append((name if name in declared else short, short))
     return names
 
 
-def _service_target(session: _Session, bot_id: str, decl, row: Row, values: dict,
-                    declared: set[str]) -> _Target:
+def _service_target(session: _Session, bot_id: str, decl, row: Row,
+                    reads: list[tuple[str, str]], values: dict) -> _Target:
     """The target for one declared key with a row."""
-    service = decl.origin.partition("/")[2]
     res = values.get(decl.name)
-    target = _Target(bot_id, decl.name, service, _level(res))
-    reads = _read_names(row, decl, declared)
+    target = _Target(bot_id, decl.name, row.service, _level(res))
     if res is None or not res.value:
         detail = _missing(res, decl.name).detail
         if row.check.get("kind") == "github" and decl.name == "GITHUB_PAT":
@@ -656,51 +662,60 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row, values: dict
         target.signature = ("github-token", res.value)
         target.run = lambda: _github_token(session, res.value)
     else:
-        target.signature = (service, row.short, tuple(sorted(inputs.items())))
+        target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
         target.run = lambda: _http_check(session, row, inputs)
     return target
 
 
-def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> _Target | None:
-    """The token the bot's channel runs with: the variable ``token_env``
-    names, as ``start-bot.sh`` exports it, else the token the channel's own
-    ``.env`` holds, which the channel reads when none is exported."""
+def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple[str, _Target] | None:
+    """The token the bot's channel runs with, and its target: the variable
+    ``token_env`` names, as ``start-bot.sh`` exports it, else the token the
+    channel's own ``.env`` holds, which the channel reads when none is
+    exported."""
     handle = telegram_handle(bot)
     if handle is None or str(bot.env.get("EXPECT_NO_TOKEN", "")) == "1":
         return None  # not a channel bot, or one that runs without a token by design
-    name = bot.telegram.token_env or "TELEGRAM_BOT_TOKEN"
+    name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
     res = values.get(name)
     token, level = (res.value, res.tier) if res is not None and res.value else ("", _level(res))
     if not token:
         token = _channel_token(str(Path.home() / telegram_channel_rel(handle)))
         level = "channel" if token else level
     target = _Target(bot_id, name, "telegram", level)
+    if token is None:
+        # Unreadable is never empty: what it holds is not known (#2968).
+        target.level = "channel"
+        target.answer = Answer("unknown", f"{_missing(res, name).detail}, and the channel's own "
+                                          ".env cannot be read")
+        return "", target
     if not token:
         target.answer = Answer("missing", f"{_missing(res, name).detail}, and the channel's own "
                                           ".env holds no token")
-        return target
+        return "", target
     session.hold(token)
     expected = bot.telegram.handle
     target.signature = ("telegram", token, expected)
     target.run = lambda: _telegram_token(session, token, expected)
-    return target
+    return token, target
 
 
 def _uses_sign_in(bot, gh: str | None) -> bool:
     """A bot's GitHub projects clone and push through ``gh``'s credential
     helper, which the composer writes unless the bot's App serves all of
-    github.com (``composer._bot_gitconfig``)."""
+    github.com (``composer._compose_project_gitconfig`` and
+    ``compose_bot_gitconfig``)."""
     app = getattr(bot, "github_app", None)
     return bool(gh) and not (app and app.host_generic) and any(
         getattr(project, "github", None) for project in getattr(bot, "projects", ()) or ())
 
 
-def _channel_token(state_dir: str) -> str:
-    """The token a channel state dir holds, as tg-post reads it."""
+def _channel_token(state_dir: str) -> str | None:
+    """The token a channel state dir holds, as tg-post reads it: "" when the
+    file is absent or holds none, None when it cannot be read."""
     try:
-        return dotenv.read(Path(state_dir).expanduser() / CHANNEL_TOKEN_FILE).get("TELEGRAM_BOT_TOKEN", "")
+        return dotenv.read(Path(state_dir).expanduser() / CHANNEL_TOKEN_FILE).get(TELEGRAM_PLUGIN_TOKEN_VAR, "")
     except (OSError, UnicodeDecodeError, ValueError):
-        return ""
+        return None
 
 
 def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer | None]],
@@ -711,15 +726,17 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
     Otherwise the sender is the first bot ``fleet_alert_sender`` could pick
     whose token works (#3127), so a broken token cannot silence the message
     about itself; the key check's own messages go out as that bot."""
+    from .recording_alerts import _TIER_KEYS
+
     tiers = {key: manager_values[key].value for key in _TIER_KEYS
              if manager_values.get(key) is not None}
     pulse = fleet.fleet_pulse
-    token = ""
+    token: str | None = ""
     if pulse is not None and pulse.escalation_chat_id:
         chat, state_dir, source = str(pulse.escalation_chat_id), pulse.escalation_state_dir, "escalation"
     elif tiers.get("TELEGRAM_GROUP_CHAT_ID") and tiers.get("TELEGRAM_STATE_DIR"):
         chat, state_dir, source = tiers["TELEGRAM_GROUP_CHAT_ID"], tiers["TELEGRAM_STATE_DIR"], "tiers"
-        token = tiers.get("TELEGRAM_BOT_TOKEN", "")
+        token = tiers.get(TELEGRAM_PLUGIN_TOKEN_VAR, "")
     else:
         chat = _own_chat(fleet, fleet.bots[fleet.manager])
         if not chat:
@@ -729,7 +746,7 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
             token, answer = telegram.get(bot_id, ("", None))
             if token and answer is not None and answer.result == "works":
                 chosen = {"TELEGRAM_GROUP_CHAT_ID": chat, "TELEGRAM_STATE_DIR": state_dir,
-                          "TELEGRAM_BOT_TOKEN": token}
+                          TELEGRAM_PLUGIN_TOKEN_VAR: token}
                 return AlertRoute(chat, bot_id, chosen, _telegram_chat(session, token, chat))
         return AlertRoute(chat, None, tiers, Answer(
             "rejected", "no bot in the alert chat has a working Telegram token"
@@ -740,6 +757,9 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
                         "(fleet_pulse.escalation_state_dir)"), source, refused=True)
     sender = Path(state_dir).name.removeprefix("telegram-")
     token = token or _channel_token(state_dir)
+    if token is None:
+        return AlertRoute(chat, sender, tiers, Answer(
+            "unknown", f"the alert sender {sender}'s channel .env cannot be read"), source)
     if not token:
         return AlertRoute(chat, sender, tiers, Answer(
             "missing", f"the alert sender {sender} has no token in its channel's .env"), source)
@@ -749,36 +769,44 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
 
 def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 table: dict[str, dict[str, Row]] | None = None,
-                resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND,
-                workers: int = 4) -> FleetCheck:
-    """Test every key the fleet's bots need, each distinct request once.
+                resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND) -> FleetCheck:
+    """Test every key the fleet's bots need, each distinct request once, and
+    the alert chat, whose row is the manager's.
 
     Raises ``credentials.DeclarationsUnreadable`` when a bot's declarations
     cannot be read and ``env_tiers.ResolverUnavailable`` when its levels
     cannot: either way its keys would read as needing nothing (#2968).
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from .credentials import declared_by_bot
 
     started = time.monotonic()
     session = _Session(endpoints, _gh_executable() if gh is _FIND else gh)
     table = load_table() if table is None else table
+    names = sorted(fleet.bots)
+
+    def read_bot(bot_id):
+        # Each bot's levels come from one run of the runtime's resolver: run
+        # them side by side, not one after another.
+        return (declared_by_bot(bot_id, fleet.bots[bot_id], paths),
+                resolve(paths, bot_name=bot_id, fleet_name=fleet.name))
+
     targets: list[_Target] = []
-    telegram_targets: dict[str, _Target] = {}
-    manager_values: dict = {}
-    for bot_id in sorted(fleet.bots):
+    telegram_targets: dict[str, tuple[str, _Target]] = {}
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        read = dict(zip(names, pool.map(read_bot, names)))
+    for bot_id in names:
         bot = fleet.bots[bot_id]
-        declarations = declared_by_bot(bot_id, bot, paths)
-        values = resolve(paths, bot_name=bot_id, fleet_name=fleet.name)
-        if bot_id == fleet.manager:
-            manager_values = values
+        declarations, values = read[bot_id]
         declared = {d.name for d in declarations}
         seen: set[str] = set()
         bot_targets: list[_Target] = []
         telegram = _telegram_target(session, bot_id, bot, values)
         if telegram is not None:
-            seen.add(telegram.key)
+            seen.add(telegram[1].key)
             telegram_targets[bot_id] = telegram
-            bot_targets.append(telegram)
+            bot_targets.append(telegram[1])
         planned = []
         covered: dict[str, str] = {}
         for decl in declarations:
@@ -790,11 +818,11 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 row = Row(decl.origin, decl.name, False, {"kind": "github", "login": "token"})
             else:
                 row = _row_for(table, service, decl.name, decl.instance)
-            planned.append((decl, row))
-            for name, _short in (_read_names(row, decl, declared) if row else ()):
+            reads = _read_names(row, decl, declared) if row else []
+            planned.append((decl, service, row, reads))
+            for name, _short in reads:
                 covered.setdefault(name, decl.name)
-        for decl, row in planned:
-            kind, _, service = decl.origin.partition("/")
+        for decl, service, row, reads in planned:
             res = values.get(decl.name)
             if decl.name in covered:
                 # Tested by the key whose check reads it (the App's ID under
@@ -808,10 +836,7 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 bot_targets.append(_Target(bot_id, decl.name, service, _level(res),
                                            answer=answer, checked=False))
             else:
-                target = _service_target(session, bot_id, decl, row, values, declared)
-                if kind == "git_credentials":
-                    target.service = decl.origin
-                bot_targets.append(target)
+                bot_targets.append(_service_target(session, bot_id, decl, row, reads, values))
         if _uses_sign_in(bot, session.gh):
             bot_targets.append(_Target(bot_id, SIGN_IN, "github", "computer", ("gh-sign-in",),
                                        run=lambda: _gh_sign_in(session)))
@@ -825,7 +850,7 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
             return signature, job()
         except Exception as exc:  # noqa: BLE001 - one broken check never stops the rest
             return signature, Answer("unknown", f"the check failed ({type(exc).__name__})")
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         answers.update(pool.map(run, jobs.items()))
 
     by_key = {(t.bot, t.key): t for t in targets}
@@ -841,7 +866,12 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
         results.append(KeyResult(target.bot, target.key, target.service, target.level,
                                  answer.result, answer.detail, answer.at_fault,
                                  target.checked, target.part_of))
-    telegram = {bot: (t.signature[1] if t.signature else "", t.answer or answers.get(t.signature))
-                for bot, t in telegram_targets.items()}
-    route = _alert_route(session, fleet, telegram, manager_values)
+    telegram = {bot: (token, t.answer or answers.get(t.signature))
+                for bot, (token, t) in telegram_targets.items()}
+    route = _alert_route(session, fleet, telegram, read[fleet.manager][1] if fleet.manager in read else {})
+    if route is not None and route.answer is not None:
+        answer = route.answer
+        detail = f"sent as {route.sender}: {answer.detail}" if route.sender else answer.detail
+        results.append(KeyResult(fleet.manager, ALERT_CHAT, "telegram", "computer", answer.result,
+                                 detail, answer.at_fault))
     return FleetCheck(tuple(results), route, session.requests, time.monotonic() - started)

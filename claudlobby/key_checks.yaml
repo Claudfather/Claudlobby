@@ -8,7 +8,7 @@
 #
 #   per_instance  true when the key exists once per instance, as Linear's
 #                 API_KEY does (LINEAR_WORK_API_KEY for an instance `work`).
-#   check.kind    http, graphql, github or telegram.
+#   check.kind    http, graphql or github.
 #   check.request "METHOD URL". ${NAME} is a value the bot's .env levels
 #                 supply, by its short name; any value but the key itself is
 #                 another value the check reads, named when it is missing or

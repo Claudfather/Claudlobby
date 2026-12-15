@@ -6,7 +6,10 @@ needs, at the level the bot reads it from (host, root, fleet, bot or channel),
 and gives each one of six answers: works, rejected, lacks permission, missing,
 no answer or unknown. It tests each key once a run, however many bots use it,
 and reads a provider's status page, so an outage reads as "no answer" rather
-than a bad key.
+than a bad key. A check this computer cannot run, such as one that needs
+`openssl` or a channel `.env` it cannot read, reads "unknown", never a bad key.
+The fleet's Telegram alert chat is one more line: whether the bot that sends
+the alerts can see it.
 
 Each answer is recorded in the Plane (`env.key_state`). A key that stops working
 opens a key problem: the manager hears once, each bot that needs the key is told

@@ -31,6 +31,10 @@ def row(bot="worker", key="LINEAR_API_KEY", level="fleet", result="works", detai
     return KeyResult(bot, key, service, level, result, detail, at_fault, checked, part_of)
 
 
+def alert_row(result, detail):
+    return KeyResult("manager", ALERT_CHAT, "telegram", "computer", result, detail)
+
+
 def check(*rows, route=None):
     return FleetCheck(tuple(rows), route, len(rows), 0.1)
 
@@ -226,7 +230,7 @@ def test_retrying_a_run_records_nothing_twice(run):
 
 class TestThePlaneCannotBeUsed:
     def test_an_unreadable_record_sends_one_message_listing_the_failing_keys(self, run):
-        def unreadable(root, fleet):
+        def unreadable(root, fleet, **kwargs):
             raise kp.RecordUnusable("the Plane cannot be read: disk I/O error")
 
         result = run(check(row(result="rejected", detail="HTTP 401"), row(bot="writer", key="X",
@@ -256,15 +260,16 @@ class TestThePlaneCannotBeUsed:
                 raise OSError("spool full")
             return emit_batch(root, raws, require_commit=True)
 
-        run(check(row(result="rejected")), at(), emit=samples_fail)
+        result = run(check(row(result="rejected")), at(), emit=samples_fail)
         assert run.events() == ["key_problem_opened"]
+        assert result.unrecorded == "this run's answers were not recorded (OSError)"
 
 
 class TestTheAlertChat:
     def test_a_sender_that_cannot_see_the_chat_opens_its_own_problem(self, run):
-        route = AlertRoute("-1001234567890", "manager", {}, Answer(
-            "rejected", "getChat: error_code 400 (Bad Request: chat not found)"))
-        run(check(row(), route=route), at())
+        detail = "getChat: error_code 400 (Bad Request: chat not found)"
+        route = AlertRoute("-1001234567890", "manager", {}, Answer("rejected", detail))
+        run(check(row(), alert_row("rejected", f"sent as manager: {detail}"), route=route), at())
         (event, text), = run.sent
         assert event == "key_problem_opened" and "The fleet's Telegram alert chat" in text
         with ro(run.root) as conn:
@@ -272,18 +277,14 @@ class TestTheAlertChat:
         assert "alert_pair_unreachable" in types and "key_problem_opened" in types
 
     def test_a_chat_declared_without_a_sender_is_recorded_as_refused(self, run):
-        route = AlertRoute("-1001234567890", None, {}, Answer(
-            "rejected", "the escalation chat is declared without its sender "
-                        "(fleet_pulse.escalation_state_dir)"), "escalation", refused=True)
-        run(check(row(), route=route), at())
+        detail = ("the escalation chat is declared without its sender "
+                  "(fleet_pulse.escalation_state_dir)")
+        route = AlertRoute("-1001234567890", None, {}, Answer("rejected", detail), "escalation",
+                           refused=True)
+        run(check(row(), alert_row("rejected", detail), route=route), at())
         with ro(run.root) as conn:
             types = [r[0] for r in conn.execute("SELECT event FROM events WHERE kind='system'")]
         assert "alert_target_refused" in types
-
-    def test_the_alert_chat_row_is_the_managers(self):
-        route = AlertRoute("-1", "manager", {}, Answer("works", "the sender can see the alert chat"))
-        rows = kp._alert_chat_row(check(route=route), "manager")
-        assert [(r.bot, r.key, r.level) for r in rows] == [("manager", ALERT_CHAT, "computer")]
 
 
 def test_open_problems_returns_only_open_ones_oldest_first(run):

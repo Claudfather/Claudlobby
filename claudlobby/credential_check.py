@@ -19,21 +19,16 @@ from .runtime_admission import mutation_admission, runtime_release_id, runtime_p
 
 
 class CredentialCheckError(RuntimeError):
-    def __init__(self, reason: str, *, effect_attempted: bool = False):
-        self.effect_attempted = effect_attempted
-        super().__init__(reason)
+    """The check could not run: nothing was asked and nothing was sent."""
 
 
 @dataclass(frozen=True)
 class CredentialCheckResult:
     fleet: str
     release_id: str | None
-    #: One ``key_checks.KeyResult`` per bot and key: names and answers, never values.
-    results: tuple
-    #: The alert chat and sender, and whether the sender can see the chat.
-    route: object
-    requests: int
-    seconds: float
+    #: ``key_checks.FleetCheck``: one ``KeyResult`` per bot and key (names and
+    #: answers, never values), the alert route, and the run's requests and time.
+    found: object
     #: ``key_problems.Report``: the problems, the messages sent, and whether
     #: the Plane's record could be used.
     report: object
@@ -102,6 +97,5 @@ def check_credentials(*, root: Path, fleet: str | None, check=None, record=None)
             raise CredentialCheckError(f"credential levels cannot be read: {exc}") from exc
         recorded = record(destination, found)
         _forget_old_state(root, destination.fleet.name)
-        return CredentialCheckResult(destination.fleet.name, runtime_release_id(release), found.results,
-                                     found.route, found.requests, found.seconds, recorded,
+        return CredentialCheckResult(destination.fleet.name, runtime_release_id(release), found, recorded,
                                      fleet_source_changed=source_changed, **runtime_provenance(release))

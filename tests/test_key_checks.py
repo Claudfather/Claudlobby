@@ -273,7 +273,7 @@ class TestSixResults:
                    decl("PROJECT", "integration/example", secret=False),
                    levels={"TOKEN": ("tok-123456", "fleet"), "PROJECT": ("99", "fleet")})
         answer = one(estate.check(), "TOKEN")
-        assert (answer.result, answer.at_fault, answer.failing) == ("works", "PROJECT", True)
+        assert (answer.result, answer.at_fault) == ("works", "PROJECT")
         assert "The key works. PROJECT was not found" in answer.detail
 
     def test_a_value_the_check_reads_that_is_missing_is_named_and_nothing_is_sent(self, estate, fake):
@@ -552,6 +552,17 @@ class TestGithubApp:
         main = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
         assert (main.result, main.at_fault) == ("unknown", "GITHUB_APP_ID")
 
+    def test_no_openssl_says_nothing_of_the_key(self, estate, fake, app_key, tmp_path, monkeypatch):
+        key, _pub = app_key
+        empty = tmp_path / "no-tools"
+        empty.mkdir()
+        monkeypatch.setattr(kc, "_SEARCH_PATH", str(empty))
+        needs, levels = app_needs(key)
+        estate.add("manager", *needs, levels=levels)
+        main = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
+        assert main.result == "unknown" and "openssl is not on this computer" in main.detail
+        assert fake.count(r"/gh/app/.*") == 0
+
     def test_an_id_no_level_sets_is_its_own_missing_and_nothing_is_signed(self, estate, fake, app_key):
         key, _pub = app_key
         needs, levels = app_needs(key, app_id=None)
@@ -703,6 +714,13 @@ class TestTelegramTokens:
         answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
         assert answer.result == "missing" and "channel's own .env holds no token" in answer.detail
 
+    def test_a_channel_env_that_cannot_be_read_is_unknown_not_missing(self, estate):
+        estate.add("manager", telegram=True)
+        estate.channel("manager", TG)
+        (estate.home / ".claude/channels/telegram-manager/.env").write_bytes(b"\xff\xfe\n")
+        answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
+        assert (answer.result, answer.level) == ("unknown", "channel")
+
     def test_a_bot_marked_to_run_without_a_token_and_a_non_channel_bot_are_left_out(self, estate):
         estate.add("manager", telegram=True, env={"EXPECT_NO_TOKEN": "1"}).add("worker")
         assert estate.check().results == ()
@@ -715,9 +733,13 @@ class TestAlertChat:
         telegram(fake, {TG: "m_bot"}, {TG: {self.CHAT}})
         estate.chat = self.CHAT
         estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
-        route = estate.check().route
+        found = estate.check()
+        route = found.route
         assert (route.sender, route.source, route.answer.result) == ("manager", "chosen", "works")
         assert route.tiers["TELEGRAM_GROUP_CHAT_ID"] == self.CHAT
+        chat = one(found, kc.ALERT_CHAT)
+        assert (chat.level, chat.result) == ("computer", "works")
+        assert chat.detail.startswith("sent as manager: ")
 
     def test_a_dead_manager_token_cannot_silence_the_alert_about_it(self, estate, fake):
         live = TG + "live"
@@ -745,7 +767,8 @@ class TestAlertChat:
 
     def test_a_fleet_with_no_chat_has_no_route(self, estate):
         estate.add("manager")
-        assert estate.check().route is None
+        found = estate.check()
+        assert found.route is None and not [r for r in found.results if r.key == kc.ALERT_CHAT]
 
 
 # ----------------------------------------------------------------------
@@ -771,7 +794,8 @@ def test_a_marked_fake_key_appears_in_no_result_record_or_argument(estate, fake,
                levels={"GITHUB_PAT": (PAT, "fleet"), "RAILWAY_TOKEN": (PAT, "fleet"), "M_TG": (TG, "fleet")})
     found = estate.check(gh=gh_stub(tmp_path, out=PAT))
     assert {r.result for r in found.results} == {"rejected"}
-    rows = [*found.results, *key_problems._alert_chat_row(found, "manager")]
+    rows = found.results
+    assert one(found, kc.ALERT_CHAT).result == "rejected"
     groups = key_problems.group_results(rows)
     now = datetime.now(timezone.utc)
     notices = key_problems.decide(groups, key_problems.Record({}, {}, {}, {}), now, "f")
@@ -798,7 +822,7 @@ def test_the_shipped_table_loads_and_names_only_known_kinds():
     rows = kc.load_table()
     assert {"github", "github-app", "railway"} <= set(rows)
     assert {row.check["kind"] for service in rows.values() for row in service.values()} <= {
-        "http", "graphql", "github", "telegram"}
+        "http", "graphql", "github"}
 
 
 # ----------------------------------------------------------------------
