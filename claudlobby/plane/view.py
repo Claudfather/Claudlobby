@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..context import resolve_paths
+from ..planned_restart import held_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module
 from ..resources import PackageResources
@@ -493,6 +494,8 @@ _DELIVERY_PHRASE = {
     "unconfirmed": "sent, not yet confirmed",
     "altered": "ARRIVED ALTERED",
 }
+# A message held while its recipient restarts for an update (planned_restart).
+HELD_PHRASE = "Waiting — teammate restarting"
 
 
 def _delivery_phrase(row: dict) -> str | None:
@@ -660,7 +663,8 @@ def _recent_checkins(conn, fleet):
 
 
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
-                   fleet: str | None = None, *, report_task: str | None = None) -> dict:
+                   fleet: str | None = None, *, report_task: str | None = None,
+                   held: frozenset[str] = frozenset()) -> dict:
     cols = ("ingest_seq, msg_id, occurred_at, sender_alias,"
             " recipient_alias, recipient_raw, message_class, command_type,"
             " privacy, body, body_bytes, truncated, work_item_id,"
@@ -788,6 +792,9 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         _dv = delivery_by_msg.get(c["msg_id"], {})
         c["delivery"] = _dv.get("delivery")
         c["delivery_state"] = _delivery_phrase(_dv)
+        if c["msg_id"] in held and c["delivery"] != "delivered":
+            # Its recipient is restarting for an update, which delivers it once when it is back.
+            c["delivery"], c["delivery_state"] = "unconfirmed", HELD_PHRASE
         t["messages"].append(c)
 
     wi_ids = [t["work_item_id"] for t in threads.values() if t["work_item_id"]]
@@ -2156,8 +2163,9 @@ def create_app(
     def channel(limit: int = 120, fleet: str | None = None):
         limit = max(1, min(int(limit), _CHANNEL_LIMIT_MAX))
         names = _channel_names(root)
+        held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _fetch_channel(c, names, limit, fleet), snapshot=True))
+            envelope(lambda c: _fetch_channel(c, names, limit, fleet, held=held), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):

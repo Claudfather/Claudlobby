@@ -11,6 +11,7 @@ import sys
 
 from .application_result import ApplicationOutcome
 from .command_result import CommandFailure
+from .planned_restart import HELD_CODE, bot_of, describe
 
 _RECEIPT_WAIT_S = 10
 # Allow the box read (5s), compaction (60s), native send (30s), receipt,
@@ -132,6 +133,11 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         raise _effect_failure("recording_degraded",
                              "message recording is degraded; inspect the request before retrying",
                              data=data, request_id=request_id, release_id=release_id)
+    if outcome.code == HELD_CODE:
+        # The recipient is restarting for an update: the restore delivers this once. Not a failure,
+        # nothing to resend, and nothing for anyone to decide.
+        data["delivery_note"] = describe(bot_of(route.peer.alias)) + "; this message reaches it then"
+        return ApplicationOutcome(data, release_id=release_id)
     # rc 3 (#1236): the box never showed the payload, so the transport
     # withheld its Enter. The text can still land; the receipt wait and
     # the held-box repair below decide (#2105).

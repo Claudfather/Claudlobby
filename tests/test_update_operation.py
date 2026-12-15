@@ -1843,3 +1843,80 @@ def test_a_prepared_computer_that_is_not_started_refuses(tmp_path, monkeypatch, 
     assert (case.installation.directory / "preparation.json").read_bytes() == receipt
     assert not (case.installation.source / ".git/FETCH_HEAD").exists()
     assert _script().update_refusal(None, case.before, case.before, later, False) == "needs_reset"
+
+
+def _two_bots(tmp_path):
+    """A lead and a worker, both running; the worker's key sorts first."""
+    data = record()
+    for key, bot in (("a-worker", "worker"), ("bot", "lead")):
+        (tmp_path / bot).mkdir()
+        data["consumers"][key] = {"intent": {
+            "manager": "Linux", "target": key, "scheduled": False, "phase": "bots",
+            "bot_binding": [str(tmp_path / bot), bot, "/tmp/private"], "disposition": "running",
+            "declaration": {"scope": "bot", "fleet": "example", "bot": bot}}}
+    data["scope"] = _scope(data["consumers"])
+    data["mission_edit"] = {"kind": "projects", "fleet": "example"}
+    return data
+
+
+def test_quiesce_tells_every_running_bot_first_and_stops_the_lead_before_its_team(tmp_path, monkeypatch):
+    from claudlobby import planned_restart
+    store = Store(_two_bots(tmp_path))
+    events = []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "previous"})
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+    monkeypatch.setattr(operation, "_checkpoint", lambda *_args: None)
+    monkeypatch.setattr(operation, "mark_session_gone", lambda *_args: True)
+    monkeypatch.setattr(operation, "_fleets", lambda *_args: {
+        "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
+    def quiet(store, key, adapter):
+        # Both bots already carry the marker when the first one stops.
+        markers = {bot: planned_restart.read_line(planned_restart.marker_path(tmp_path / bot))
+                   for bot in ("lead", "worker")}
+        events.append((key, sorted(bot for bot, marker in markers.items() if marker)))
+        current = store.load()
+        current["consumers"][key]["stop"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "quiesce_consumer", quiet)
+    operation.quiesce_operation(store, SessionAdapter())
+    order = [key for key, _ in events]
+    assert order.index("bot") < order.index("a-worker"), "the lead stops before its team"
+    assert all(marked == ["lead", "worker"] for _, marked in events)
+    marker = planned_restart.read_line(planned_restart.marker_path(tmp_path / "worker"))
+    assert (marker["by"], marker["reason"], marker["request_id"]) == ("update", "projects change", "original")
+
+
+def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, capfd):
+    from claudlobby import planned_restart
+    data = _two_bots(tmp_path)
+    data.update(phase="restore", config_committed=True)
+    for bot in ("lead", "worker"):
+        planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
+    store = Store(data)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    def restore(store, key, *_):
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    monkeypatch.setattr(operation, "_fleets", lambda *_args: {
+        "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
+    seen, notices = [], []
+    def deliver(root, package):
+        seen.append([planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker")])
+        return {"example": {"delivered": ["worker", "worker"], "undelivered": []}}
+    monkeypatch.setattr(planned_restart, "deliver_held", deliver)
+    monkeypatch.setattr(operation, "_notify_lead",
+                        lambda context, package, notice, request_id: notices.append(
+                            (context.fleet.name, context.fleet.manager, notice)))
+    result = operation.restore_operation(store, None)
+    assert result["phase"] == "done" and result["restarted_notified"]
+    assert seen == [[False, False]], "markers are cleared before anything held is sent again"
+    assert notices == [("example", "lead", "Your team restarted for the projects change and is back. "
+                        "2 messages sent during the restart reached their teammates. Carry on with your work.")]
+    # A later pass (a health error read again) neither redelivers nor notifies again.
+    result["phase"] = "restore"
+    result["health_errors"] = {"bot": "pending"}
+    store.save(result)
+    operation.restore_operation(store, None)
+    assert len(seen) == 1 and len(notices) == 1

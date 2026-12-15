@@ -28,7 +28,7 @@ import time
 from typing import NamedTuple
 from uuid import uuid4
 
-from . import handoff_file
+from . import handoff_file, planned_restart
 from .supervision_inventory import _target
 from .supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
@@ -1400,6 +1400,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 raise BotLifecycleError("self restart lost its exact generated origin")
             if bot not in destination.fleet.bots:
                 raise BotLifecycleError("bot is not declared in the selected active fleet")
+            if running and planned_restart.active(destination.paths.bot_runtime(bot), destination.paths.root):
+                # The update holds this bot and starts it itself; a second start would race it.
+                raise BotLifecycleError(f"{planned_restart.describe(bot)}; there is nothing to start. "
+                                        "Messages sent to it meanwhile reach it when it is back.")
             binding = _current_bot_binding(root, release, destination, bot, adapter)
             adapter, manager = binding.adapter, binding.manager
             declaration, entry, declarations, spec = (binding.declaration, binding.entry,

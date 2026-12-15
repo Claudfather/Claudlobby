@@ -318,6 +318,15 @@ so the page and the board follow it, and the worker keeps its assignment ID.
 The manager records a request for human guidance, including before assignment,
 with `task escalate TASK_ID --question "The decision needed" --request-id UUID`.
 Escalation leaves the task open; recording it does not prove a human was notified.
+
+**A teammate restarting for an update is never an owner decision.** An update or
+a projects change restarts the team and brings every bot back on its own. While a
+teammate is down for it, `message send` to that teammate answers `delivery=held`:
+the update delivers the message once, in order, when the teammate is back, then
+tells the manager the team is back. Fleet status reads "restarting for an update"
+meanwhile and `bot start` refuses until it is back. Wait for that notice; do not
+resend, start the bot, escalate, or ask the owner about it.
+
 The manager records a nudge on an open task, such as one an operator asks for,
 with `claudlobby --json task nudge TASK_ID --reason "Why this needs attention"
 --request-id UUID`; `--by ACTOR` records whose request it was. The task fact and

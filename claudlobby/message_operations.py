@@ -24,7 +24,9 @@ from .message_payload import (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER, Messag
                               native_message_envelope, native_unlinked_report_envelope)
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
-from .message_transport import TransportOutcome, send as native_send
+from .message_transport import SESSION_ABSENT, TransportOutcome, send as native_send
+from . import planned_restart
+from .planned_restart import HELD_CODE
 from .plane.db import connect_ro, db_file
 from .plane.emit_api import _load_capture_config, emit_batch, validate_item
 from .plane.fleet_events import fleet_event_request
@@ -51,7 +53,7 @@ class MessageIdentityUnavailable(RuntimeError):
 class MessageSendResult:
     request_id: str
     message_id: str
-    delivery: str                 # submitted, failed, unknown; never receiver-verified
+    delivery: str                 # submitted, held, failed, unknown; never receiver-verified
     recording: str                # committed, unrecorded, unknown
     request_persisted: bool
     replayed: bool
@@ -405,6 +407,32 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
                                    transport=transport, strict=True)
 
 
+def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, request_id: str,
+                      message_id: str, kind: str, parent_message_id: str | None,
+                      body: MessageBody) -> bool:
+    """Hold a send whose recipient's session was gone because an update is restarting it.
+
+    Only the transport's own "session not found" counts, and only while the
+    recipient's planned-restart marker names the update still running. The
+    restore delivers the held copy once; anything that cannot be kept is the
+    ordinary failure it was.
+    """
+    if (result.delivery != "failed" or result.observation is None
+            or result.observation.reason != SESSION_ABSENT):
+        return False
+    root = route.selected.paths.root
+    marker = planned_restart.active(route.peer_context.paths.bot_runtime(planned_restart.bot_of(route.peer.alias)), root)
+    if marker is None:
+        return False
+    record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
+                                         parent_message_id=parent_message_id, body=body.text, marker=marker)
+    try:
+        planned_restart.hold(root, record)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def send_message(route: MessageRoute, package: PackageResources, body: MessageBody, *,
                  request_id: str, kind: str = "chat", retry_uncertain: bool = False,
                  parent_message_id: str | None = None,
@@ -634,10 +662,15 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                 pass
         code = ("recording_degraded" if degraded else
                 "submitted" if delivery == "submitted" else "transport_" + delivery)
+        # Only a fresh, clean, retained message send is held; a report or a replay never is.
+        if (not degraded and _report is None and reservation.new and store is not None
+                and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
+                                      kind=kind, parent_message_id=parent_message_id, body=body)):
+            delivery, code = "held", HELD_CODE
+        accepted = not degraded and delivery in ("submitted", "held")
         return MessageSendResult(request_id, message_id, delivery, recording,
-                                 persistence[0], native_result.replayed,
-                                 not degraded and delivery == "submitted",
-                                 code, 11 if degraded else (0 if delivery == "submitted" else 5),
+                                 persistence[0], native_result.replayed, accepted,
+                                 code, 11 if degraded else (0 if accepted else 5),
                                  alert=alert,
                                  native_returncode=(native_result.observation.native_returncode
                                                     if native_result.observation else None),
