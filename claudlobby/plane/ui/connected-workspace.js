@@ -962,7 +962,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // The working form: in the browser carrier the bound computer, started with a team and showing its parts, is
       // the connected view a direct connection gets, with its parts as a strip above its teams. The same facts as the
       // 'shared' layout below, so a renewal of its session (which keeps the parts shown) does not change the form.
-      // With no team the parts stay the whole view, in the setup form.
+      // With no team the parts stay the setup form in the setup frame, and are the tabs' pages elsewhere (render, below).
       // A computer that showed it in this page keeps it through a lapse of its session, when no parts answer is held:
       // its session ran out (a page left idle is not renewed, and a check of it then ends unavailable), a renewal is
       // under way or its answer was lost (automatic or Keep connected), a Connect or check from its card is under way or

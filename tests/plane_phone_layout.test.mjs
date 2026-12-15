@@ -631,8 +631,8 @@ const pageGo = d => tree(where(d, 'tab-page')).find(n => n.id === 'tab-page-go')
 
 test('before a team the tabs show and open on Connectors while Claude is not linked, even over a saved tab', () => {
   const d = dom(); beforeTeam(d);
-  const tabs = tabsOf(d, {storage:memory({[TAB_KEY]:'bots'})});
-  assert.equal(tabs.tab, 'connectors'); assert.equal(d.html.dataset.workspaceTab, 'connectors'); assert.deepEqual(current(d), ['connectors']);
+  const storage = memory({[TAB_KEY]:'bots'}), tabs = tabsOf(d, {storage});
+  assert.equal(tabs.tab, 'connectors'); assert.equal(storage.getItem(TAB_KEY), 'bots', 'an automatic choice is not kept for the visit'); assert.equal(d.html.dataset.workspaceTab, 'connectors'); assert.deepEqual(current(d), ['connectors']);
   assert.equal(where(d, 'tab-page-title').textContent, PAGE_TEXT.connectors.title);
   assert.equal(where(d, 'tab-page-empty').hidden, true, 'Claude\'s row is the page');
   // Linked already: the visit's own tab, as with a team.
@@ -649,6 +649,7 @@ test('before a team Rooms is one plain line with one button to the next step, an
   assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.rooms); assert.equal(START_TEXT.rooms, 'Your team’s chat starts here once Claude is linked.');
   assert.equal(pageGo(d).hidden, false); assert.equal(pageGo(d).textContent, START_TEXT.toConnectors);
   pageGo(d).click(); assert.equal(tabs.tab, 'connectors');
+  assert.equal(d.document.activeElement, where(d, 'tab-page-title'), 'focus goes to the page it opened, not the hidden button');
   // Claude linked: the next step is the team's start, on Bots.
   provider.dataset.state = 'linked'; tabButton(d, 'rooms').click();
   assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsLinked); assert.equal(pageGo(d).textContent, START_TEXT.toBots);
@@ -677,6 +678,10 @@ test('the tabs come as the computer\'s parts say no team yet, open Connectors on
   beforeTeam(d); tabs.sync();
   assert.equal(d.html.dataset.workspaceTab, 'connectors');
   tabButton(d, 'bots').click(); tabs.sync(); assert.equal(tabs.tab, 'bots', 'no second jump');
+  // A tab the person chose before the parts read answered is kept.
+  const early = dom({setupFocus:'only'}), mine = tabsOf(early);
+  early.rail.dataset.setupFocus = 'shared'; tabButton(early, 'hosts').click();
+  beforeTeam(early); mine.sync(); assert.equal(mine.tab, 'hosts');
   // The team started: Rooms is the chat again.
   d.rail.dataset.setupFocus = 'shared'; tabButton(d, 'rooms').click();
   assert.equal(d.html.dataset.workspacePage, undefined); assert.equal(where(d, 'tab-page').hidden, true); assert.equal(pageGo(d).hidden, true);

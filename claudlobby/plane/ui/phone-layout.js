@@ -422,10 +422,13 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   const go = document.createElement('button');
   go.type = 'button'; go.id = 'tab-page-go'; go.className = 'pill setup-primary tab-page-go'; go.hidden = true;
   page?.append(go);
-  go.addEventListener('click', () => select(go.dataset.target));
+  // The button hides once its page goes, so focus moves to the page it opened, never to the document.
+  if (title) title.tabIndex = -1;
+  go.addEventListener('click', () => { chosen = true; select(go.dataset.target); title?.focus?.(); });
 
   let tab = 'rooms', back = 'rooms', lastView = appView(), released = false, disposed = false, heard;
   let startSeen = false; // the tabs opened on Connectors once for a computer with no team yet and Claude not linked
+  let chosen = false;    // the person pressed a tab in this visit (the restored tab is not their press)
   const read = () => { try { const value = storage?.getItem(TAB_KEY); return TABS.includes(value) ? value : null; } catch { return null; } };
   const save = () => { try { storage?.setItem(TAB_KEY, tab); } catch { /* kept for this page only */ } };
 
@@ -475,10 +478,11 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   }
   // A page whose content sits in a disclosure opens it: Bots is its drawer's list, and Hosts opens Computers & status.
   const unfold = el => { if (el && el.tagName === 'DETAILS' && !el.open) el.open = true; };
-  function select(next) {
+  // persist: kept for the visit; an automatic choice (opening, below) is not, so a reload keeps the person's own.
+  function select(next, persist = true) {
     if (released || disposed || !TABS.includes(next)) return;
     if (next === 'fleets' && tab !== 'fleets') back = tab;
-    tab = next; save();
+    tab = next; if (persist) save();
     if (next === 'hosts') unfold($('computers-details'));
     if (next === 'bots') unfold(document.querySelector('.sidebar-bots'));
     paint();
@@ -486,7 +490,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   // A tab press. Rooms and Tasks also carry app.js's own view press, which runs first.
   function navPress(event) {
     const button = event.target?.closest?.('button[data-tab]');
-    if (button && !button.disabled) select(button.dataset.tab);
+    if (button && !button.disabled) { chosen = true; select(button.dataset.tab); }
   }
   // Presses on a page that lead elsewhere, seen before app.js handles them (it may draw the pressed control again), so
   // this stays a capture listener that only reads the press and changes the tab, never the page's DOM:
@@ -533,13 +537,14 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     if (released) return;
     released = true; setMenu(false); paint();
   }
-  // A computer with no team yet opens on Connectors, once, while Claude is not linked: the next step is there. True when
-  // it did, so the caller leaves the tab alone. The first sight of the state is marked either way.
+  // A computer with no team yet opens on Connectors, once, while Claude is not linked and the person has not chosen a
+  // tab: the next step is there. True when it did, so the caller leaves the tab alone. The first sight of the state is
+  // marked either way.
   function opening() {
     if (startSeen || setupOnly() || !beforeTeam()) return false;
     startSeen = true;
-    if (linked()) return false;
-    select('connectors'); return true;
+    if (chosen || linked()) return false;
+    select('connectors', false); return true;
   }
   function sync() {
     if (disposed || released) return;
@@ -573,6 +578,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   const saved = read();
   const restore = tabButtons.find(button => button.dataset.tab === saved);
   if (!opening() && restore && !restore.hidden && !restore.disabled) restore.click();
+  chosen = false;
   paint();
 
   function dispose() {
