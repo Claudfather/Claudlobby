@@ -84,6 +84,7 @@ from .mcp_resolve import (
 )
 from .mcp_grammar import grammar
 from .paths import Paths, _iter_fleet_dirs
+from .publication_review import review_required
 from .supervision import build_supervision_spec, render_launchd_plist, render_systemd_unit
 from .runtime_admission import (
     RESIDENT_UNIT_PHASES, unit_systemd_command, unit_systemd_environment, wrap_unit_argv,
@@ -717,6 +718,16 @@ def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -
     ):
         raise ValueError(f"selected account enabledPlugins at {source} must map names to booleans")
     return set(enabled)
+
+
+def reviewed_plugin_masks(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> set[str]:
+    """Hide other plugins, including channels a sibling can install after composition."""
+    account = account_settings_path(bot, fleet, paths)
+    inherited = _account_enabled_plugins(bot, fleet, paths)
+    for sibling in fleet.bots.values():
+        if account_settings_path(sibling, fleet, paths) == account:
+            inherited.update(required_plugins(sibling, fleet))
+    return inherited.difference(required_plugins(bot, fleet))
 
 
 GITCONFIG_FILENAME = ".gitconfig"
@@ -3530,12 +3541,17 @@ def compose_settings_local(
     # A local settings file inherits account-level plugin enablement. Bind every
     # inherited key to this bot's selected equipment instead of allowing a
     # channel-less bot to load a host-enabled channel plugin.
-    selected_plugins = set(required_plugins(bot, fleet))
-    inherited_plugins = _account_enabled_plugins(bot, fleet, paths)
-    settings["enabledPlugins"] = {
-        plugin: plugin in selected_plugins
-        for plugin in sorted(inherited_plugins | selected_plugins)
-    }
+    if review_required(paths.root):
+        # Repeating a user enablement here creates a second local installation
+        # at startup. A later user-scope update leaves that copy behind.
+        settings["enabledPlugins"] = dict.fromkeys(sorted(reviewed_plugin_masks(bot, fleet, paths)), False)
+    else:
+        selected_plugins = set(required_plugins(bot, fleet))
+        inherited_plugins = _account_enabled_plugins(bot, fleet, paths)
+        settings["enabledPlugins"] = {
+            plugin: plugin in selected_plugins
+            for plugin in sorted(inherited_plugins | selected_plugins)
+        }
     if fleet.plugins.marketplaces and fleet.plugins.startup_policy == "manage":
         settings["extraKnownMarketplaces"] = dict(fleet.plugins.marketplaces)
 

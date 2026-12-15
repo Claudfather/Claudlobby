@@ -17,7 +17,7 @@ import sys
 import time
 
 from .active_config import read_current_snapshot
-from .composer import account_settings_path, required_plugins
+from .composer import account_settings_path, required_plugins, reviewed_plugin_masks
 from .resources import get_resources
 from .publication_review import read_decision, record_enrollment
 from .stdio_json import unique_object
@@ -152,11 +152,17 @@ class Stage:
             plugins = {}
         if self.ref not in plugins:
             return "install" if registered == self.directory else "register"
-        item, = plugins[self.ref]
+        entries = plugins[self.ref]
+        _require(isinstance(entries, list) and len(entries) == 1,
+                 "expected a single user installation, check for a duplicate local scope")
+        item = entries[0]
         version = _component(item["version"])
         cache = base / version
         _require(registered and item["scope"] == "user" and item["installPath"] == str(cache)
                  and _physical(cache).is_dir(), "different plugin scope or cache")
+        settings = profile / "settings.json"
+        _require(settings.is_file() and _read(settings).get("enabledPlugins", {}).get(self.ref) is True,
+                 "required plugin is not enabled in the user profile")
         if registered != self.directory:
             return "register"
         return "ready" if version == self.version else "update"
@@ -257,7 +263,14 @@ def _run(command, policy, fleet, bot_dir, *refs):
         account = account_settings_path(bot, ctx.fleet, ctx.paths).parent
         required = required_plugins(bot, ctx.fleet)
         accounts.setdefault(account, set()).update(required)
-        if policy != "reload" and ctx.paths.bot_runtime(bot.bot_id) == Path(bot_dir):
+        project = ctx.paths.bot_runtime(bot.bot_id)
+        if policy != "reload" and project != Path(bot_dir):
+            continue
+        overrides = _read(project / ".claude/settings.local.json")["enabledPlugins"]
+        _require(isinstance(overrides, dict) and all(value is False for value in overrides.values())
+                 and set(overrides) == reviewed_plugin_masks(bot, ctx.fleet, ctx.paths),
+                 "recompose reviewed plugin settings before startup or reload")
+        if policy != "reload":
             _require(policy == ctx.fleet.plugins.startup_policy and tuple(required) == refs
                      and Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") == account,
                      "different bot, startup policy, plugins or account")

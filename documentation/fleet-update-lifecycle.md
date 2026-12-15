@@ -671,6 +671,16 @@ payload. No remote sources, automatic updates, implicit dependencies, linked
 files, extra cache entries inside the selected version, or duplicate scopes
 are supported. Keep the account idle during publication.
 
+Recompose through the managed updater when enrolling an existing installation.
+An enrolled bot inherits selected plugins from the user account. Its local
+settings disable other plugins, including channels a sibling can install in
+that account. Repeating a selected plugin locally can create a second install
+that a user update leaves behind. Startup and reload hold on stale overrides,
+disabled user plugins or duplicate installations. With the account idle,
+check the provider's scope and project path before removing a duplicate. Keep
+the user installation and verify the published settings are unchanged before
+retrying. Never edit a generated bot file or the native registry by hand.
+
 1. Retain the approved local marketplace under
    `state/canary-promotion/plugin-stages/<sha256>`. Use the canary's staged
    input digest for the whole directory. The outer directory has mode 0555,

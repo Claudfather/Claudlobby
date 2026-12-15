@@ -79,6 +79,8 @@ def host(tmp_path, monkeypatch):
             version = json.loads((folder / ".claude-plugin/plugin.json").read_text())["version"]
             cache = registry / "cache/fixtures/sample" / version
             shutil.copytree(folder, cache)
+            if cmd[2] == "install":
+                write(profile / "settings.json", {"enabledPlugins": {REF: True}})
             write(index, {"version": 2, "plugins": {REF: [
                 {"version": version, "scope": "user", "installPath": str(cache)}]}})
 
@@ -92,6 +94,29 @@ def host(tmp_path, monkeypatch):
                           binary=binary, decision=decision, calls=calls)
     for d in root.glob("*/**/plugin-stages/*"):
         d.chmod(0o700)
+
+
+@pytest.mark.parametrize("marker", ["canary-promotion", REVIEW_MARKER])
+def test_enrolled_projects_inherit_only_selected_user_plugins(host, marker):
+    from claudlobby.composer import compose_settings_local
+    from claudlobby.config import BotConfig, FleetConfig, PluginsConfig
+    from claudlobby.paths import Paths
+    from tests.package_fixtures import git_package
+
+    root = host.root / "data"
+    (root / "runtime/bots").mkdir(parents=True)
+    paths = Paths(root=root, fleet_dir=root, package=git_package(root))
+    worker = BotConfig(bot_id="worker", name="worker", expertise=["eng"], channels=[])
+    manager = BotConfig(bot_id="manager", name="manager", expertise=["eng"], channels=["plugin:channel@source"])
+    fleet = FleetConfig(manager="manager", name="team", service_prefix="demo",
+                        bots={"worker": worker, "manager": manager}, accounts={"default": str(host.profile)},
+                        plugins=PluginsConfig(required=[REF], include_defaults=False))
+    write(host.profile / "settings.json", {"enabledPlugins": {REF: True, "extra@market": True}})
+    assert compose_settings_local(worker, fleet, paths)["enabledPlugins"] == {REF: True, "extra@market": False}
+    (paths.root / "state" / marker).mkdir(parents=True)
+    assert compose_settings_local(worker, fleet, paths)["enabledPlugins"] == {
+        "channel@source": False, "extra@market": False}
+    assert compose_settings_local(manager, fleet, paths)["enabledPlugins"] == {"extra@market": False}
 
 
 def test_registration_user_cache_verify_and_versioned_upgrade(host):
@@ -164,6 +189,29 @@ def test_mismatch_holds_before_new_calls(host, fault):
     assert not host.calls
 
 
+@pytest.mark.parametrize("enabled", [{}, {REF: False}, {REF: 1}])
+def test_installed_plugin_must_be_enabled_by_its_user(host, enabled):
+    host.publish()
+    write(host.profile / "settings.json", {"enabledPlugins": enabled})
+    with pytest.raises(review.PluginHold, match="not enabled"):
+        host.publish(verify=True)
+    assert host.calls == ["marketplace", "install"]
+
+
+def test_same_cache_local_registration_cannot_authorize_a_user_upgrade(host):
+    host.publish()
+    index = json.loads(host.index.read_text())
+    entries = index["plugins"][REF]
+    entries.append(dict(entries[0], scope="local", projectPath=str(host.root / "worker")))
+    write(host.index, index)
+    second = stage(host.first.parent, "1.0.1", "new")
+    host.data["plugins"][str(host.profile)][REF] = second.name
+    write(host.decision, host.data)
+    with pytest.raises(review.PluginHold, match="single user"):
+        host.publish()
+    assert host.calls == ["marketplace", "install"]
+
+
 @pytest.mark.parametrize("change", ["approval", "resource", "provider"])
 def test_recheck_between_registration_and_install(host, monkeypatch, change):
     def interrupt(*args, **kwargs):
@@ -220,6 +268,14 @@ def test_selection_uses_the_snapshot_not_the_callers_account(host, monkeypatch, 
     else:
         args = (str(host.root / "worker"), REF, "channel@source")
         selected = {host.profile: (REF, "channel@source")}
+    for bot in (worker, manager):
+        write(ctx.paths.bot_runtime(bot.bot_id) / ".claude/settings.local.json", {"enabledPlugins": {}})
+    local = ctx.paths.bot_runtime("worker") / ".claude/settings.local.json"
+    write(local, {"enabledPlugins": {REF: True}})
+    with pytest.raises(review.PluginHold, match="recompose"):
+        review._run(str(host.binary), policy, "team", *args)
+    assert not seen
+    write(local, {"enabledPlugins": {}})
     review._run(str(host.binary), policy, "team", *args)
     accounts = {host.profile: {REF, "channel@source"}, other: {REF}}
     assert seen == [((host.root, host.binary, accounts, selected),
