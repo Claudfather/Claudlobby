@@ -17,7 +17,7 @@ import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
-import { mountPhoneLayout } from "./phone-layout.js";
+import { mountPhoneLayout, mountWorkspaceTabs } from "./phone-layout.js";
 
 const $ = (id) => document.getElementById(id);
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
@@ -2249,10 +2249,15 @@ function channelUrl() {
 // cleared (onConnectionAttentionCleared below), or, if the fold is not showing yet then, as soon as it is. It stays
 // open once the person has used it: a pointer press, a wheel or trackpad scroll or keyboard focus in it, or a close of
 // their own. A drawer the person opened is never closed for them, and outside the fold nothing closes it.
+// The Hosts page holds that drawer (phone-layout.js mountWorkspaceTabs); its tab says in words, " · Check", while the
+// computer asks for attention.
 let computersAttention = null;   // null, or "raised"/"cleared" for a drawer the page opened for attention
+function markHostsAttention(raised) {
+  const mark = $("view-nav")?.querySelector?.('[data-tab="hosts"] .tab-attention');
+  if (mark) mark.hidden = !raised;
+}
 function openComputersForAttention() {
-  const options = $("room-options");
-  if (options) options.textContent = "Connection & filters";
+  markHostsAttention(true);
   const details = $("computers-details");
   if (details && !details.open) { details.open = true; computersAttention = "raised"; }
   else if (computersAttention === "cleared") computersAttention = "raised";
@@ -2291,8 +2296,7 @@ function closeComputersAfterAttention() {
   if (!details.contains(document.activeElement)) details.open = false;
 }
 function attentionCleared() {
-  const options = $("room-options");
-  if (options) options.textContent = "Filters & teams";
+  markHostsAttention(false);
   if (computersAttention === "raised") computersAttention = "cleared";
   closeComputersAfterAttention();
 }
@@ -2639,7 +2643,8 @@ function setView(view) {
   $("trust").hidden = view !== "trust";
   $("fleet-room").hidden = view !== "fleet";
   if (view === "fleet") pollFleet();
-  document.querySelectorAll("#view-nav button").forEach((b) =>
+  // The tabs (Rooms, Tasks and the pages) are marked by phone-layout.js mountWorkspaceTabs; here only More's views.
+  document.querySelectorAll("#view-nav button[data-view]:not([data-tab])").forEach((b) =>
     b.classList.toggle("on", b.dataset.view === view));
   clearInterval(gridTimer);
   if (agentDirectoryVisible()) {
@@ -2678,10 +2683,10 @@ async function pollTrust() {
   if (gen !== trustGen || currentView !== "trust" || document.hidden) return;
   renderTrust(env);
 }
-$("room-options")?.setAttribute("aria-controls", "room-focus rail-fleet search");
+$("room-options")?.setAttribute("aria-controls", "room-focus search");
 setRoomOptions(false);
 $("room-options")?.addEventListener("click", event => setRoomOptions(event.currentTarget.getAttribute("aria-expanded") !== "true"));
-document.querySelectorAll("#view-nav button").forEach((b) =>
+document.querySelectorAll("#view-nav button[data-view]").forEach((b) =>
   b.addEventListener("click", () => setView(b.dataset.view)));
 
 function openFocus(bot, fleet) {
@@ -2982,8 +2987,10 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onActionSourceChange(source) { workLoop.refreshActions(source); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
-// On a phone the chat is the view and the rest sits behind Menu; wider, the chat can float over the page. It is
-// presentation only: if it fails, the page keeps its plain layout and everything else still runs.
+// Rooms is the chat alone at every width, and each of the workspace's other parts is a page of its own behind a tab;
+// on a phone the tabs sit behind Menu. Both are presentation only: if either fails, the page keeps its plain layout
+// and everything else still runs.
+try { mountWorkspaceTabs({ document }); } catch (error) { console.error("workspace tabs", error); }
 try { mountPhoneLayout({ document }); } catch (error) { console.error("phone layout", error); }
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });
