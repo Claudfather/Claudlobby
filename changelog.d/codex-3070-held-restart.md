@@ -1,3 +1,3 @@
-### Added — Check that a held input alert ends with its pane (#3070, #997)
+### Added — Canary tests for alerts that should end with their pane (#3070, #997)
 
-An offline worker presents the same synthetic draft after a restart. The canary checks that the old hold stays quiet until the watchdog sees a new hold with its own start time.
+The offline tests check that a restarted manager leaves its unreadable pane alert behind and that a new worker draft gets its own start time.

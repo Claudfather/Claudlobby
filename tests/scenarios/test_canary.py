@@ -296,6 +296,23 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
         assert not bot_events(fleet, "manager", "activity_stuck")
     assert rows[0]["data"]["unknown_since_epoch"] == rows[1]["data"]["unknown_since_epoch"]
     assert fleet.exercise("servers")["servers"] == before
+    calls = bot_events(fleet, "manager", "tool_call")
+    assert len(calls) == 1 and calls[0]["data"]["tool"] == "Read"
+    restart_before_tick(fleet, before, "manager", "worker", rows[0]["data"]["unknown_since_epoch"])
+    assert bot_events(fleet, "manager", "pane_unknown") == rows
+    assert bot_events(fleet, "manager", "tool_call") == calls
+
+
+def restart_before_tick(fleet, before, bot, peer, since):
+    assert fleet("bot", "restart", bot)["handoff"] == "native_session"
+    after = fleet.exercise("servers")["servers"]
+    assert after[bot]["pane"] != before[bot]["pane"]
+    assert after[peer] == before[peer]
+    # Pulse before a new watchdog observation. The old one must still
+    # be within its five-minute freshness window, ruling out expiry.
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert 0 <= time.time() - since < 300
+    return after
 
 
 @pytest.mark.parametrize("fleet", [("--worker-activity", "held")], indirect=True)
@@ -311,17 +328,10 @@ def test_restarted_worker_does_not_inherit_the_previous_panes_hold(fleet):
         return alerts
 
     before = fleet.exercise("servers")["servers"]
-    started = time.monotonic()
     first, = observe_hold(1)
     # Only this disposable provider recreates the same synthetic text.
     # Restarting a real bot with held input would discard that input.
-    assert fleet("bot", "restart", "worker")["handoff"] == "native_session"
-    after = fleet.exercise("servers")["servers"]
-    assert after["worker"]["pane"] != before["worker"]["pane"]
-    assert after["manager"] == before["manager"]
-    # Pulse before another watchdog tick can replace the old observation.
-    assert fleet("fleet", "pulse")["tick"] == "completed"
-    assert time.monotonic() - started < 300  # expiry cannot explain the silence
+    after = restart_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
     assert bot_events(fleet, "worker", "input_held") == [first]
     both = observe_hold(2)
     assert first in both

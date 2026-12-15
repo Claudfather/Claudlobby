@@ -158,7 +158,8 @@ def main():
     if receipts:
         print("listening", file=receipts)
     aged_read = activity in AGED_READ_CASES
-    if dialog or aged_read or (directory.name == "worker" and activity == "tool"):
+    # A new Read on dialog resume would mask an old UNKNOWN observation.
+    if (dialog and flag != "--resume") or aged_read or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
