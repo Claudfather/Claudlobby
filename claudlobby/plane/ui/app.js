@@ -3078,6 +3078,9 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onResume: resumeOwnerReads,
       onActionPause(scope, kind, recipient) { workLoop.invalidate(undefined, scope, kind, recipient); },
       onActionSourceChange(source) { workLoop.refreshActions(source); },
+      // A team start finished (its goal is recorded, its team has rooms): the summary that names the rooms and the chat
+      // read now, not at their next minute.
+      onTeamStarted() { overviewDueAt = 0; scheduleRefresh(); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
 if (ownerSession && typeof interactionApi.subscribe === "function") interactionApi.subscribe(connectionRideChanged);
