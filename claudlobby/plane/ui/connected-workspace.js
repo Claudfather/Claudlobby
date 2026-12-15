@@ -1299,7 +1299,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     taskReturnScope,checkTaskReturnScope,
     ...(!entryRequested && {interactionContext:room => actionContext(room,'interactionContext'),
     nudgeContext:room => actionContext(room,'nudgeContext'),feedbackContext:room => actionContext(room,'feedbackContext'),
-    missionOperation:(room,request) => actionContext(room,'missionOperation',request),
+    // No missionOperation: the website's road carries no instruction edit, so Team settings (mission-form.js) stays hidden.
     permissionContext:(room,task) => actionContext(room,'permissionContext',task),
     prepareAction:value => actionOperation('prepareAction',value),sendAction:value => actionOperation('sendAction',value),actionReceipt:value => actionOperation('actionReceipt',value)}),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }});

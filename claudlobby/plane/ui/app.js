@@ -18,8 +18,16 @@ import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
 import { mountPhoneLayout, mountWorkspaceTabs } from "./phone-layout.js";
+import { createTeamBots } from "./team-bots.js";
 
 const $ = (id) => document.getElementById(id);
+// The Bots tab's cards (team-bots.js), under the team's bots: read only, from the inventory read, while the tab shows.
+// Mounted just before the workspace tabs, near the end of this module; until then a refresh draws nothing.
+let teamBots = null;
+function syncTeamBots() {
+  if (!teamBots || sessionPaused) return;
+  teamBots.refresh({ fleet: activeRoom(), shown: document.documentElement.dataset.workspaceTab === "bots" });
+}
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
 const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
@@ -2062,6 +2070,7 @@ async function refreshBoards() {
     panel("/api/identities" + q, value => {
       renderFleet(value); renderFleetTabs();
       if (typeof syncRoomProof === "function") syncRoomProof();
+      if (typeof syncTeamBots === "function") syncTeamBots();
     }),
     panel("/api/summary", renderSummary),
   ]);
@@ -2990,7 +2999,13 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
 // Rooms is the chat alone at every width, and each of the workspace's other parts is a page of its own behind a tab;
 // on a phone the tabs sit behind Menu. Both are presentation only: if either fails, the page keeps its plain layout
 // and everything else still runs.
-try { mountWorkspaceTabs({ document }); } catch (error) { console.error("workspace tabs", error); }
+try {
+  teamBots = createTeamBots({ document, read: fleet => jget("/api/inventory?fleet=" + encodeURIComponent(fleet)) });
+  const roster = $("fleet");
+  if (roster?.parentNode) roster.parentNode.insertBefore(teamBots.element, roster.nextSibling);
+} catch (error) { teamBots = null; console.error("team bots", error); }
+// The Bots tab reads as it opens; each board refresh (identities) checks it again for the team chosen.
+try { mountWorkspaceTabs({ document, onTab: syncTeamBots }); } catch (error) { console.error("workspace tabs", error); }
 try { mountPhoneLayout({ document }); } catch (error) { console.error("phone layout", error); }
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });

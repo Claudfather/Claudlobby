@@ -626,7 +626,7 @@ test('enrollment resources join admission rollback, including partial streams, a
 });
 
 
-test('connected mission results carry the receipt scope for the selected computer and team', async () => {
+test('a connected workspace offers no Team settings: instruction edits are not on the website\'s road', async () => {
   const h = harness();
   try {
     await h.api.checkAccount();
@@ -634,21 +634,8 @@ test('connected mission results carry the receipt scope for the selected compute
     await h.api.act(0, 'connect');
     await h.api.act(1, 'connect');
     await h.api.jget('/api/overview');
-    for (const [index, key] of [sourceA, sourceB].entries()) {
-      const result = {room:'team', authority:'a'.repeat(64), receipt_scope:(index ? 'c' : 'b').repeat(64),
-        mission:'x'.repeat(32769), target:'team', targets:['team']};
-      const path = refs[index].endpoint_origin + '/api/owner/connected/actions/mission-read';
-      h.overrides.set(path, init => {
-        assert.deepEqual(JSON.parse(init.body), {room:'team', target:'team'});
-        return reply(200, result);
-      });
-      assert.deepEqual(await h.api.missionOperation(key + ' / team', {action:'read', target:'team'}),
-        {...result, room:key + ' / team'});
-      h.overrides.set(path.replace('mission-read', 'mission-status'), () =>
-        reply(404, {state:'unknown', code:'mission_operation_unknown'}));
-      await assert.rejects(h.api.missionOperation(key + ' / team', {action:'status', request_id:id(42)}),
-        {code:'mission_operation_unknown'});
-    }
+    assert.equal(typeof h.api.interactionContext, 'function', 'messages stay');
+    assert.equal(h.api.missionOperation, undefined, 'no instruction edit, so app.js keeps Team settings hidden');
   } finally {
     h.api.dispose();
   }
