@@ -16,9 +16,14 @@ worker has no relationship to that fleet.
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
+import pytest
+
 from claudlobby.composer import compose_host_bot_handles
+from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -97,3 +102,58 @@ def test_no_fleets_yields_an_empty_but_present_manifest(tmp_path):
     (tmp_path / "local").mkdir()
     out = compose_host_bot_handles(Paths(root=tmp_path, package=source_package()), output_dir=tmp_path / "out")
     assert out.is_file() and out.read_text() == ""
+
+
+# --- the hook itself, for every GitHub server (#3399, 1a) --------------------
+# The guard matched only `mcp__github__`, so the App's `mcp__github-app__*`
+# tools posted mentions untouched. Payloads go in through files, never through
+# a command line: the guard can rewrite its own test input (#1036).
+
+GUARD = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/gh-mention-guard.sh"
+GITHUB_SERVERS = ["github", "github-app", "plugin_github_github"]
+REWRITTEN_FIELDS = ["body", "title", "commit_message", "message", "comment"]
+
+
+def _guard(tmp_path: Path, payload: dict) -> str:
+    handles = tmp_path / "bot-handles"
+    handles.write_text("worker-2\n", encoding="utf-8")
+    request = tmp_path / "payload.json"
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    env = constructed_env(
+        GH_MENTION_HANDLES_FILE=str(handles),
+        GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "no-allowlist"),
+        CLAUDLOBBY_ROOT=str(tmp_path),
+    )
+    with request.open(encoding="utf-8") as stdin:
+        r = subprocess.run(["bash", str(GUARD)], stdin=stdin, capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("field", REWRITTEN_FIELDS)
+@pytest.mark.parametrize("server", GITHUB_SERVERS)
+def test_every_github_server_has_its_mentions_rewritten(tmp_path, server, field):
+    out = _guard(
+        tmp_path,
+        {"tool_name": f"mcp__{server}__add_issue_comment", "tool_input": {field: "thanks @worker-2"}},
+    )
+    updated = json.loads(out)["hookSpecificOutput"]["updatedInput"]
+    assert updated[field] == "thanks `worker-2`"
+
+
+def test_a_bash_command_naming_a_github_server_is_still_checked_as_bash(tmp_path):
+    # Its text contains `"mcp__github-app__x"`, which once sent it down the MCP
+    # branch, where its tool_name (Bash) was allowed unchecked.
+    command = 'echo "mcp__github-app__x"; gh issue comment 1 --body "thanks @worker-2"'
+    out = _guard(tmp_path, {"tool_name": "Bash", "tool_input": {"command": command}})
+    new = json.loads(out)["hookSpecificOutput"]["updatedInput"]["command"]
+    assert "@worker-2" not in new
+    assert "thanks worker-2" in new and "`" not in new
+
+
+def test_a_server_that_is_not_github_is_left_alone(tmp_path):
+    out = _guard(
+        tmp_path,
+        {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": {"text": "@worker-2 see github"}},
+    )
+    assert out == ""

@@ -231,6 +231,10 @@ class TestHelperGet:
         events = read_fleet_events(app_env["root"])
         assert '"type":"auth_mint_failed"' in events
         assert "ghs_" not in events, "event must never carry a token"
+        # #3399, 1a: the alert names the second step for a bot whose GitHub
+        # tools gave up waiting; plain git asks again on its own.
+        assert "restart any bot whose GitHub tools did not start" in events
+        assert "restart any bot" not in r.stderr
 
     def test_missing_config_is_loud(self, app_env):
         env = _without_app_vars(app_env["env"])
