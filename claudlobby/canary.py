@@ -432,14 +432,15 @@ def _teardown(canary, adapter):
 
 
 def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
-       with_legacy_pulse=False, with_projects=False, with_env_tiers=False):
+       with_legacy_pulse=False, with_projects=False, with_env_tiers=False, slow_manager=False):
     from .active_config import publish_current_config
 
     # Original pulse keeps episode and pane clocks per bot name, even
-    # across fleets in one installation. Keep the legacy check standalone.
+    # across fleets in one installation. Only the prompt delay can be
+    # combined with the otherwise standalone legacy check.
     if with_legacy_pulse and any((with_undeclared_dir, worker_activity, manager_dialog,
                                   with_projects, with_env_tiers)):
-        raise CanaryError("legacy pulse needs a separate canary with no other fixture options")
+        raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
     canary.base.mkdir(mode=0o700)
@@ -463,7 +464,7 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
                 raise CanaryError("unit directory belongs to another user")
             snapshot = prepare(canary.base, canary.prefix, resources, native.placement(),
                                with_undeclared_dir=with_undeclared_dir, worker_activity=worker_activity,
-                               manager_dialog=manager_dialog,
+                               manager_dialog=manager_dialog, slow_manager=slow_manager,
                                with_legacy_pulse=with_legacy_pulse, with_projects=with_projects,
                                with_env_tiers=with_env_tiers)
             native.absent(canary, adapter, before=True)

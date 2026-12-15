@@ -179,8 +179,15 @@ per bot across both sweeps and two IDLE bots on the second sweep.
 Only these two profiles support this operation. Disarm recurring exits
 separately with `canary clear ID`.
 
+Repeat the missing-session and legacy missing-unit checks (#831) with
+`--slow-manager` added to `canary up`. The offline manager waits three
+seconds before entering raw mode on each launch. Before the first pulse
+and after each restart, use `bot logs manager` to confirm a new
+`delayed prompt drawn` line in
+`canary-input.log`. The same alert counts must hold in both variants.
+
 For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
-It refuses other fixture options.
+The only additional fixture option allowed here is `--slow-manager`.
 This adds a second roster called `legacy` inside the disposable installation.
 Only `canary` owns the sessions. The second roster observes those same private
 sockets with no manager service name and a different, absent worker service.
