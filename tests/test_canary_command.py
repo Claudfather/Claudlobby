@@ -13,6 +13,7 @@ from tests.conftest import constructed_env
 @pytest.mark.parametrize("action", [
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
     ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
+    ("manager", "a" * 20, "ignore-input"), ("manager", "a" * 20, "accept-input"),
     ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),

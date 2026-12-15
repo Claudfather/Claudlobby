@@ -11,7 +11,7 @@ import pytest
 
 from claudlobby import canary
 from claudlobby.canary_agent import (
-    MANAGER_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _change_draft,
+    MANAGER_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _manager_control,
 )
 from claudlobby.plane import daemon
 from tests.conftest import constructed_env
@@ -153,14 +153,23 @@ def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
         canary.exercise(fixture.id, "manager", control="hold-draft")
 
 
-@pytest.mark.parametrize("owned, stdin_ready", [(False, False), (True, True)])
-def test_discard_spares_matching_typed_text_and_queued_input(owned, stdin_ready, capsys):
+@pytest.mark.parametrize("mode, stdin_ready", [(None, False), ("draft", True)])
+def test_discard_spares_matching_typed_text_and_queued_input(mode, stdin_ready, capsys):
     pending = bytearray(DRAFT_TEXT.encode())
     receipts = io.StringIO()
-    _change_draft(MANAGER_CONTROLS["discard-draft"], pending, owned, stdin_ready, receipts)
-    assert receipts.getvalue() == "draft refused\n"
+    assert _manager_control(MANAGER_CONTROLS["discard-draft"], pending, mode, stdin_ready, receipts) == mode
+    assert receipts.getvalue() == "manager control refused\n"
     assert pending == DRAFT_TEXT.encode()
     assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text, queued", [(b"typed", False), (b"", True)])
+def test_ignoring_input_requires_an_empty_manager_prompt(text, queued):
+    pending = bytearray(text)
+    receipts = io.StringIO()
+    assert _manager_control(MANAGER_CONTROLS["ignore-input"], pending, None, queued, receipts) is None
+    assert receipts.getvalue() == "manager control refused\n"
+    assert pending == text
 
 
 def _fifo_reader(path):
@@ -181,7 +190,9 @@ def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixtur
 @pytest.mark.parametrize("control, name, token", [
     (WORKER_EXIT, "worker-exit", b"x"), (WORKER_IDLE, "worker-idle", b"i"),
     (MANAGER_CONTROLS["hold-draft"], "manager-control", b"h"),
-    (MANAGER_CONTROLS["discard-draft"], "manager-control", b"d")])
+    (MANAGER_CONTROLS["discard-draft"], "manager-control", b"d"),
+    (MANAGER_CONTROLS["ignore-input"], "manager-control", b"i"),
+    (MANAGER_CONTROLS["accept-input"], "manager-control", b"a")])
 def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
     path = fixture.base / name
     path.write_text("untouched")

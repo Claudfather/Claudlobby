@@ -181,6 +181,18 @@ for `draft discarded`. Only the untouched synthetic draft can be cleared.
 The next pulse must deliver both alerts to the original manager. A third
 pulse must record both events again without another submission.
 
+To check an unresponsive manager (#2120), start another fresh legacy
+fixture. Run `canary manager ID ignore-input` and wait for `ignoring input`
+in the manager log. Pulse `legacy` twice. The first pulse should record
+one `send_unsubmitted` with reason `payload-not-shown` for the two alerts.
+Look for `ignored input` and no `ignored Enter`. The second pulse must add
+no input. Run `canary manager ID accept-input`, wait for `accepting input`,
+then pulse a third time. The same manager must still receive nothing.
+Within the 30-minute retry interval, run `bot restart manager` on the owning
+roster. Verify the manager pane changed. The fourth legacy pulse must
+submit both alerts to the replacement. Require four events per missing
+resource and only the original `send_unsubmitted` across all four pulses.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated

@@ -44,6 +44,8 @@ MANAGER_PIPE = "manager-control"
 MANAGER_CONTROLS = {
     "hold-draft": OfflineControl(MANAGER_PIPE, b"h"),
     "discard-draft": OfflineControl(MANAGER_PIPE, b"d"),
+    "ignore-input": OfflineControl(MANAGER_PIPE, b"i"),
+    "accept-input": OfflineControl(MANAGER_PIPE, b"a"),
 }
 
 
@@ -53,20 +55,29 @@ def agent_pipes(bot, worker_activity, unit_alerts):
     return (MANAGER_PIPE,) if bot == "manager" and unit_alerts else ()
 
 
-def _change_draft(control, pending, owned, stdin_ready, receipts):
-    """Only the untouched fixture draft can be discarded. Never flush stdin."""
-    if control == MANAGER_CONTROLS["hold-draft"] and not pending and not stdin_ready:
-        pending.extend(DRAFT_TEXT.encode())
-        print(REDRAW + HELD_PROMPT, end="", flush=True)
-        print("draft held", file=receipts)
-        return True
-    if control == MANAGER_CONTROLS["discard-draft"] and owned and not stdin_ready:
+def _manager_control(control, pending, mode, stdin_ready, receipts):
+    """Switch only at an idle prompt, or discard our own untouched draft."""
+    if stdin_ready:
+        pass  # Never flush queued input, even if it looks like the fixture draft.
+    elif mode == "draft" and control == MANAGER_CONTROLS["discard-draft"]:
         pending.clear()
         print(EMPTY_PROMPT, end="", flush=True)
         print("draft discarded", file=receipts)
-        return False
-    print("draft refused", file=receipts)
-    return owned
+        return None
+    elif not pending:
+        if mode is None and control == MANAGER_CONTROLS["hold-draft"]:
+            pending.extend(DRAFT_TEXT.encode())
+            print(REDRAW + HELD_PROMPT, end="", flush=True)
+            print("draft held", file=receipts)
+            return "draft"
+        if mode is None and control == MANAGER_CONTROLS["ignore-input"]:
+            print("ignoring input", file=receipts)
+            return "ignoring"
+        if mode == "ignoring" and control == MANAGER_CONTROLS["accept-input"]:
+            print("accepting input", file=receipts)
+            return None
+    print("manager control refused", file=receipts)
+    return mode
 
 
 def open_fault(path):
@@ -234,7 +245,7 @@ def main():
         else:
             print("Canary worker waiting", flush=True)
     pending = bytearray()
-    owns_draft = False
+    manager_mode = None
     while True:
         remaining = None if crash_at is None else max(0, crash_at - time.monotonic())
         ready, _, _ = select.select(inputs, [], [], remaining)
@@ -254,8 +265,8 @@ def main():
                 continue
             if control == WORKER_EXIT:
                 os._exit(42)
-            if pipe == MANAGER_PIPE:
-                owns_draft = _change_draft(control, pending, owns_draft, 0 in ready, receipts)
+            if control in MANAGER_CONTROLS.values():
+                manager_mode = _manager_control(control, pending, manager_mode, 0 in ready, receipts)
                 continue
             if control != WORKER_IDLE:
                 continue
@@ -271,7 +282,11 @@ def main():
         chunk = os.read(0, 4096)
         if not chunk:
             return
-        owns_draft = False  # even typed text identical to the fixture's is private
+        if manager_mode == "ignoring":
+            # Keep the empty prompt visible. Never echo or buffer the dropped bytes.
+            print("ignored Enter" if b"\r" in chunk else "ignored input", file=receipts)
+            continue
+        manager_mode = None  # even typed text identical to the fixture's is private
         if receipts:
             print("input", file=receipts)
         os.write(1, chunk.replace(b"\r", b"\r\n" + prompt_bytes))
