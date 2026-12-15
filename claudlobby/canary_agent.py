@@ -111,6 +111,8 @@ def _receipt_log(directory):
 def _receipt(prompt):
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
+    if prompt.startswith("[FLEET-PULSE] worker session_missing "):
+        return "[FLEET-PULSE] worker session_missing"
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
         # The menu warning also mentions Enter. Preserve the actual remedy.

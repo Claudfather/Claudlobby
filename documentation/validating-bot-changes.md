@@ -60,6 +60,15 @@ one worker `session_missing` in `event list --source pulse` and no
 `retired` row in the summary or the events. Use a normal fixture without
 this option for cost and uptime measurements.
 
+To check delivery across a manager restart (#831), add `--worker-activity turn`
+when creating the roster fixture. After the first pulse, keep the worker down
+and run two more pulses. In `bot logs manager`, the offline agent's
+`canary-input.log` should show one `[FLEET-PULSE] worker session_missing`
+submission across the three pulses. Run `bot restart manager`, verify a new
+manager pane with `canary servers ID`, then pulse again. Expect one more
+submission after the new `listening` line and four worker events in total.
+Recover the worker with `canary tick ID` before teardown.
+
 For the unreadable manager check (#997), use `canary up --manager-dialog`.
 Request `fleet reload`, wait two seconds and run `canary tick ID`.
 The idle manager displays an error after receiving the reload. Wait for

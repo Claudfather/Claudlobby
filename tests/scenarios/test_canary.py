@@ -430,7 +430,7 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
             assert age == 0 if sweep == 1 else age >= 1
 
 
-@pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
+@pytest.mark.parametrize("fleet", [("--with-undeclared-dir", "--worker-activity", "turn")], indirect=True)
 def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     # Uptime sees directories with bot.conf, reconcile sees declarations.
     # An empty event list alone would also pass if the fixture were missing.
@@ -448,8 +448,35 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     assert events["next_cursor"] is None
     assert not any(row["bot"] == "retired" for row in events["items"])
     assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
-    recover_worker(fleet, before)
+    manager = check_session_alert_recipient(fleet, before["manager"])
+    recover_worker(fleet, {"manager": manager, "worker": before["worker"]})
     assert_watchdog_samples(fleet, 1, 1)
+
+
+def check_session_alert_recipient(fleet, original):
+    """Three pulses to one manager, then the same unresolved loss after restart (#831)."""
+    delivered = ["listening", "[FLEET-PULSE] worker session_missing"]
+
+    def receipts():
+        return [line for line in bot_log(fleet, "manager", "canary-input.log").splitlines()
+                if line in delivered]
+
+    assert receipts() == delivered
+    for count in (2, 3):
+        assert fleet("fleet", "pulse")["tick"] == "completed"
+        assert len(bot_events(fleet, "worker", "session_missing")) == count
+        assert receipts() == delivered
+    assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
+
+    restarted = fleet("bot", "restart", "manager")
+    assert restarted["handoff"] == "native_session"
+    current = fleet.exercise("servers")["servers"]
+    assert current["manager"]["pane"] != original["pane"] and current["worker"] is None
+    assert receipts() == delivered + ["listening"]
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert len(bot_events(fleet, "worker", "session_missing")) == 4
+    assert receipts() == delivered * 2
+    return current["manager"]
 
 
 def test_killed_session_returns_on_watchdog_tick(fleet):
