@@ -248,6 +248,14 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert sample["state"] == "BUSY"
     if activity == "tool":
         assert 0 <= sample["marker_age_s"] < 180
+        # A BUSY tick must not leave an idle exemption on the empty
+        # prompt. Age only the tool activity for one pulse (#7, #611).
+        assert fleet.pulse()["tick"] == "completed"
+        assert not bot_events(fleet, "worker", "pane_stuck")
+        assert fleet.pulse(shorten="KEEPALIVE_ACTIVE_WINDOW_S")["tick"] == "completed"
+        stuck, = bot_events(fleet, "worker", "pane_stuck")
+        assert stuck["source"] == "pulse"
+        assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     else:
         assert "marker_age_s" not in sample
         # Same watched turn and threshold as the stalled control, but
@@ -679,6 +687,10 @@ def test_retry_interval_expiry_delivers_both_to_same_manager(fleet):
     verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
     pulse_two_alerts(fleet, 5)
     verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+    # A successful push clears the retry floor (#2120). Make only the
+    # reminders due. A stale floor would still block both on this manager.
+    pulse_two_alerts(fleet, 6, shorten=REMINDER_INTERVAL)
+    verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT, UNIT_ALERT])
     assert failed_pushes(fleet) == [failed]
 
 
