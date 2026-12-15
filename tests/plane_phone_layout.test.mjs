@@ -337,7 +337,7 @@ test('the stylesheet keys the phone layout to the mark, keeps 44px targets and s
   assert.match(css, /html\[data-phone-layout="messenger"\] \.plane-workspace \.phone-menu-button \{[^}]*width:44px; height:44px;/);
   assert.match(css, /#rail-channel\[data-at-latest="true"\] \.room-latest/);
   assert.match(css, /height:var\(--phone-viewport-height,100dvh\)/);
-  assert.match(css, /env\(safe-area-inset-bottom\)/);
+  assert.doesNotMatch(css, /env\(/); // the connected release does not admit env(); without viewport-fit=cover the insets are zero
   assert.match(css, /body\.plane-workspace\.chat-expanded #rail-channel \{ position:fixed;/);
   const parts = await readFile(new URL('../claudlobby/plane/ui/workspace-parts.js', import.meta.url), 'utf8');
   assert.match(parts, /root\.append\(projects\.build\(document\)\)/);
