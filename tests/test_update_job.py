@@ -528,7 +528,7 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
 def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypatch, test_cli):
     """A real job, held by a real reader, in an installation without fleets or channels.
 
-    The synthetic request has no render. After the reader leaves it must
+    The request lacks candidate_config. After the reader leaves it must
     refuse quiescence on the same request, before any consumer effect.
     """
     import fcntl
@@ -564,12 +564,29 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
                     "commit", "--quiet", "-m", "Private updater fixture"], cwd=install.source, check=True)
     interpreter = Path(sys.executable).resolve()
     install_updater(install, interpreter=interpreter)
-    # The manager supplies its own HOME. A fixture-only exec preserves native
-    # membership and runs the installed program in the same private environment.
+    # The fixture owns a private HOME. Run the installed updater in the same
+    # PID, keeping native membership. Incomplete intent must exit 6. Record
+    # that exit separately so systemd does not retain a deliberately failed
+    # test service after the definition is removed.
     entry = install.bin / "claudlobby-update"
     program = entry.rename(entry.with_suffix(".py"))
-    entry.write_text(f"#!{interpreter}\nimport os, sys\n"
-                     f"os.execve({str(program)!r}, [{str(program)!r}, *sys.argv[1:]], {env!r})\n")
+    refusal = base / "expected-refusal"
+    entry.write_text(f"""#!{interpreter}
+import os, runpy, sys
+from pathlib import Path
+program = {str(program)!r}
+env = {env!r}
+if sys.argv[1:] != ["_run"]:
+    os.execve(program, [program, *sys.argv[1:]], env)
+os.environ.clear()
+os.environ.update(env)
+try:
+    runpy.run_path(program, run_name="__main__")
+except SystemExit as result:
+    if result.code != 6:
+        raise
+    Path({str(refusal)!r}).write_text(str(result.code))
+""")
     entry.chmod(0o700)
     head = install.preflight()
     adapter = Adapter(resources)
@@ -631,6 +648,7 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
         assert wait_for(lambda: store.load().get("job_outcome"))["result"] == "unfinished"
         final = store.load()
         assert final["stage_error"]["stage"] == "quiesce"
+        assert "update application intent is incomplete" in final["stage_error"]["detail"]
         assert final["runtime_waits"][-1]["gate"] == "drain"
         assert final["runtime_waits"][-1]["outcome"] == "taken"
         assert final["request_id"] == request and install.preflight() == head
@@ -652,3 +670,4 @@ def test_installed_progress_observes_one_real_blocked_updater(tmp_path, monkeypa
             if native.manager == "Linux":
                 assert adapter.read("svc_job_reload") == "reloaded\n"
         absent()
+    assert refusal.read_text() == "6"
