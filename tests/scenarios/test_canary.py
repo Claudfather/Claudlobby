@@ -304,10 +304,11 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
 
 
 def stop_start_before_tick(fleet, before, bot, peer, since):
-    # A planned restart requires an idle pane. Exercise startup cleanup
-    # on these disposable sessions with an explicit stop and start.
+    # A planned restart requires an idle pane. Use an explicit stop here.
     assert fleet("bot", "stop", bot)["state"] == "stopped"
-    assert fleet.exercise("servers")["servers"] == {bot: None, peer: before[peer]}
+    stopped = roster(fleet)
+    assert not stopped[bot]["enrolled"] and stopped[bot]["session"] == "absent"
+    assert stopped[peer]["session"] == "ready"
     assert fleet("bot", "start", bot)["state"] == "running"
     after = fleet.exercise("servers")["servers"]
     assert after[bot]["pane"] != before[bot]["pane"]
@@ -334,7 +335,6 @@ def test_worker_hold_starts_over_after_stop_and_start(fleet):
     before = fleet.exercise("servers")["servers"]
     first, = observe_hold(1)
     # Only this disposable provider recreates the same synthetic text.
-    # Restarting a real bot with held input would discard that input.
     after = stop_start_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
     assert bot_events(fleet, "worker", "input_held") == [first]
     both = observe_hold(2)
