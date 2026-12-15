@@ -324,8 +324,10 @@ a projects change restarts the team and brings every bot back on its own. While 
 teammate is down for it, `message send` to that teammate answers `delivery=held`:
 the update delivers the message once, in order, when the teammate is back, then
 tells the manager the team is back. Fleet status reads "restarting for an update"
-meanwhile and `bot start` refuses until it is back. Wait for that notice; do not
-resend, start the bot, escalate, or ask the owner about it.
+meanwhile and `bot start` refuses until the bot is back. The manager stops first,
+so a report to it in that window fails as usual: submit it again once the manager
+no longer reads restarting. Otherwise wait; do not resend, start the bot,
+escalate, or ask the owner about it.
 
 The manager records a nudge on an open task, such as one an operator asks for,
 with `claudlobby --json task nudge TASK_ID --reason "Why this needs attention"

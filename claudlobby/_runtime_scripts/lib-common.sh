@@ -5941,7 +5941,9 @@ bot_planned_restart() {
     epoch=$(printf '%s' "$line" | sed -n 's|.*"started_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
     request=$(printf '%s' "$line" | sed -n 's|.*"request_id": *"\([0-9a-f-]\{36\}\)".*|\1|p')
     [ -n "$epoch" ] && [ -n "$request" ] || return 1
-    [ $(( $(date +%s) - 10#$epoch )) -lt 3600 ] || return 1
+    local age=$(( $(date +%s) - 10#$epoch ))
+    [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] || return 1
+    # update.json is compact, sorted JSON (git_update.UpdateStore.save); a mismatch reads as no restart.
     update=$(cat "$root/state/update.json" 2>/dev/null) || return 1
     case "$update" in *'"request_id":"'"$request"'"'*) ;; *) return 1 ;; esac
     case "$update" in *'"phase":"done"'*) return 1 ;; esac

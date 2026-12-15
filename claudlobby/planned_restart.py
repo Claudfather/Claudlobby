@@ -92,8 +92,9 @@ def _held_dir(root: Path, *, create: bool) -> Path:
     if create:
         path.mkdir(mode=0o700, parents=False, exist_ok=True)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-        raise OSError("held messages directory is not a directory this user owns")
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise OSError("held messages directory is not a private directory this user owns")
     return path
 
 
@@ -130,17 +131,25 @@ def held(root: Path) -> list[tuple[Path, dict]]:
 
 
 def held_message_ids(root: Path) -> set[str]:
-    """From the names alone: cheap enough for every conversation read."""
+    """From the names alone: cheap enough for every conversation read. A copy older than any
+    restart (one stranded by a failed update) no longer says its message is waiting."""
     try:
         names = [path.name for path in _held_dir(root, create=False).glob("*.json")]
     except OSError:
         return set()
-    return {name[:-5].split("-", 6)[-1] for name in names if name.count("-") >= 6}
+    oldest = time.time_ns() - MAX_AGE_S * 10**9
+    ids = set()
+    for name in names:
+        parts = name[:-5].split("-", 6)
+        if len(parts) == 7 and parts[0].isdigit() and int(parts[0]) >= oldest:
+            ids.add(parts[-1])
+    return ids
 
 
 def held_record(route, *, request_id: str, message_id: str, kind: str,
                 parent_message_id: str | None, body: str, marker: dict) -> dict:
-    """What redelivery needs: the frozen parties come back from the request itself."""
+    """What redelivery needs. The frozen parties come back from the request itself; the
+    text is kept only where the fleet keeps message bodies (the caller checks)."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
             "fleet_uid": route.selected_fleet_uid, "selected_fleet": route.selected.fleet.name,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
@@ -211,5 +220,5 @@ def lead_notice(delivered: int, undelivered: int, *, reason: str) -> str:
         text += "reached their teammates." if delivered != 1 else "reached its teammate."
     if undelivered:
         text += (f" {undelivered} message{'s' if undelivered != 1 else ''} sent during the restart "
-                 "could not be delivered; send them again.")
+                 "could not be confirmed; ask the teammate before sending again.")
     return text + " Carry on with your work."

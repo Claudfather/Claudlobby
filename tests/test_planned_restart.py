@@ -74,7 +74,7 @@ def test_the_lead_reads_one_plain_line():
         "reached their teammates. Carry on with your work.")
     one = planned_restart.lead_notice(1, 1, reason="projects change")
     assert "1 message sent during the restart reached its teammate." in one
-    assert "1 message sent during the restart could not be delivered; send them again." in one
+    assert "1 message sent during the restart could not be confirmed; ask the teammate before sending again." in one
 
 
 def _gone(*args, **kwargs):
@@ -203,3 +203,44 @@ def test_the_sender_is_told_plainly_to_wait(monkeypatch):
     assert output.lines == ("msg_x\trecording=committed\tdelivery=held",
                             "worker is restarting for an update and will be back on its own; this message "
                             "reaches it then. Do not resend it or escalate.")
+
+
+def test_a_fleet_that_keeps_metadata_only_keeps_no_held_text(estate):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    (root / "state/plane").mkdir(parents=True, exist_ok=True)
+    (root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+    failed = _call(route, package, str(uuid4()), transport=_gone)
+    assert (failed.delivery, failed.code) == ("failed", "transport_failed")
+    assert planned_restart.held(root) == []
+
+
+def test_a_hold_written_as_the_restore_finishes_is_withdrawn(estate, monkeypatch):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    real = planned_restart.hold
+    def hold_then_restore_finishes(*args):
+        path = real(*args)
+        _update(root, update, phase="done")
+        return path
+    monkeypatch.setattr(planned_restart, "hold", hold_then_restore_finishes)
+    failed = _call(route, package, str(uuid4()), transport=_gone)
+    assert failed.code == "transport_failed" and planned_restart.held(root) == []
+
+
+def test_a_stranded_copy_stops_saying_its_message_waits(tmp_path):
+    (tmp_path / "state").mkdir()
+    message_id = mint_msg_id()
+    path = planned_restart.hold(tmp_path, {"request_id": str(uuid4()), "message_id": message_id})
+    assert planned_restart.held_message_ids(tmp_path) == {message_id}
+    old = f"{time.time_ns() - (planned_restart.MAX_AGE_S + 60) * 10**9:020d}" + path.name[20:]
+    path.rename(path.with_name(old))
+    assert planned_restart.held_message_ids(tmp_path) == set()
+    os.chmod(tmp_path / planned_restart.HELD, 0o755)
+    assert planned_restart.held(tmp_path) == [], "a loose directory is not trusted"

@@ -27,6 +27,7 @@ from . import message_transport as _native_transport
 from .message_transport import SESSION_ABSENT, TransportOutcome, send as native_send
 from . import planned_restart
 from .planned_restart import HELD_CODE
+from .plane.capture_policy import capture_mode
 from .plane.db import connect_ro, db_file
 from .plane.emit_api import _load_capture_config, emit_batch, validate_item
 from .plane.fleet_events import fleet_event_request
@@ -409,26 +410,34 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
 
 def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, request_id: str,
                       message_id: str, kind: str, parent_message_id: str | None,
-                      body: MessageBody) -> bool:
+                      body: MessageBody, modes: dict) -> bool:
     """Hold a send whose recipient's session was gone because an update is restarting it.
 
     Only the transport's own "session not found" counts, and only while the
     recipient's planned-restart marker names the update still running. The
     restore delivers the held copy once; anything that cannot be kept is the
-    ordinary failure it was.
+    ordinary failure it was. A fleet that keeps message metadata only keeps no
+    held text either: its sends fail as before.
     """
     if (result.delivery != "failed" or result.observation is None
-            or result.observation.reason != SESSION_ABSENT):
+            or result.observation.reason != SESSION_ABSENT
+            or capture_mode(modes, route.selected.fleet.name) != "full"):
         return False
     root = route.selected.paths.root
-    marker = planned_restart.active(route.peer_context.paths.bot_runtime(planned_restart.bot_of(route.peer.alias)), root)
+    bot_dir = route.peer_context.paths.bot_runtime(planned_restart.bot_of(route.peer.alias))
+    marker = planned_restart.active(bot_dir, root)
     if marker is None:
         return False
     record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
                                          parent_message_id=parent_message_id, body=body.text, marker=marker)
     try:
-        planned_restart.hold(root, record)
+        path = planned_restart.hold(root, record)
     except (OSError, ValueError):
+        return False
+    # The restore may have cleared the marker and listed the held messages meanwhile:
+    # then nothing would deliver this copy, so it stays the failure it was.
+    if planned_restart.active(bot_dir, root) is None:
+        path.unlink(missing_ok=True)
         return False
     return True
 
@@ -665,7 +674,8 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         # Only a fresh, clean, retained message send is held; a report or a replay never is.
         if (not degraded and _report is None and reservation.new and store is not None
                 and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
-                                      kind=kind, parent_message_id=parent_message_id, body=body)):
+                                      kind=kind, parent_message_id=parent_message_id, body=body,
+                                      modes=modes)):
             delivery, code = "held", HELD_CODE
         accepted = not degraded and delivery in ("submitted", "held")
         return MessageSendResult(request_id, message_id, delivery, recording,
