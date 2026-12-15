@@ -145,16 +145,25 @@ It refuses other fixture options.
 This adds a second roster called `legacy` inside the disposable installation.
 Only `canary` owns the sessions. The second roster observes those same private
 sockets with no manager service name and a different, absent worker service.
-For both pulses, use the clean environment above. Run
+For all four pulses, use the clean environment above. Run
 `--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
 and `worker up unit-missing`. Save `canary servers ID` for comparison.
-After `canary crash ID`, expect the worker
-session to change to `DOWN` while the manager stays up. The extra roster
-has no units, channels or timers. **Pulse only the legacy roster in this
-installation.** The original pulse stores pane clocks and alert history by
+After `canary crash ID`, wait for `canary servers ID` to show a null
+worker and the original manager. Run the second `--fleet legacy fleet pulse`
+before recovery. Expect `worker DOWN unit-missing` while the manager stays up.
+The extra roster has no units, channels or timers.
+**Pulse only the legacy roster in this installation.**
+The original pulse stores pane clocks and alert history by
 bot name across fleets. Run `canary tick ID` to recover the real worker
-before teardown. Verify a new worker pane and the original manager with
-`canary servers ID`. Remove the fixture and start fresh for other checks.
+before the third pulse. Verify a new worker pane and the original manager with
+`canary servers ID`. Pulse the legacy roster a third time. The worker is up,
+but its legacy unit is still absent. Expect three `unit_missing` events
+on that roster and one submitted `[FLEET-PULSE] worker unit_missing`
+in the canary manager's `canary-input.log`. Run `bot restart manager`
+on the owning `canary` roster. Check that only the manager pane changed.
+Pulse `legacy` a fourth time. Require four `unit_missing` events there,
+none on `canary` and a second submission after the new manager's
+`listening` line. Remove the fixture and start fresh for other checks.
 
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's

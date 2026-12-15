@@ -432,11 +432,7 @@ def recover_worker(fleet, before):
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_pulse_resolves_socket_independently_of_service(fleet):
-    before = fleet.exercise("servers")["servers"]
-    for column, sessions in (("up", ["up"]), ("DOWN", ["missing", "up"])):
-        if column == "DOWN":
-            fleet.exercise("crash")
-            assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+    def check_pulse(column, sessions):
         pulse = fleet("fleet", "pulse", scope="legacy")
         assert pulse["tick"] == "completed"
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
@@ -448,10 +444,27 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
         missing = [row for row in events["items"] if row["type"] == "unit_missing"]
         assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
         assert sorted(row["data"]["session"] for row in missing) == sessions
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
-    assert not fleet("event", "list", "--type", "unit_missing")["items"]
-    recover_worker(fleet, before)
+
+    # Only the session recovers. The legacy service stays missing through
+    # three pulses to one manager and the first pulse to its replacement.
+    delivered = ["listening", UNIT_ALERT]
+    initial = fleet.exercise("servers")["servers"]
+    check_pulse("up", ["up"])
+    check_alert_receipts(fleet, delivered)
+    with lost_worker(fleet) as original:
+        assert original == initial["manager"]
+        check_pulse("DOWN", ["missing", "up"])
+        assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
     assert_watchdog_samples(fleet, 1, 1)
+    check_pulse("up", ["missing", "up", "up"])
+    before = fleet.exercise("servers")["servers"]
+    assert before["manager"] == original
+    manager = restart_alert_recipient(fleet, before, delivered)
+    check_pulse("up", ["missing", "up", "up", "up"])
+    fleet.prime_manager()
+    check_alert_receipts(fleet, delivered * 2)
+    assert fleet.exercise("servers")["servers"] == {"manager": manager, "worker": before["worker"]}
+    assert not fleet("event", "list", "--type", "unit_missing")["items"]
 
 
 @pytest.mark.parametrize("fleet", [("--with-projects",)], indirect=True)
@@ -486,6 +499,7 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
             assert age == 0 if sweep == 1 else age >= 1
 
 
+UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
 SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
 
@@ -536,43 +550,50 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     check_session_pulse(fleet, "up", 4)
     fleet.prime_manager()
     both = MANAGER_START_AND_ALERT * 2
-    check_session_receipts(fleet, both)
+    check_alert_receipts(fleet, both)
     with lost_worker(fleet) as current:
         assert current == manager
         check_session_pulse(fleet, "DOWN", 5)
         fleet.prime_manager()
-        check_session_receipts(fleet, both + [SESSION_ALERT])
+        check_alert_receipts(fleet, both + [SESSION_ALERT])
         assert fleet.exercise("servers")["servers"]["manager"] == manager
     assert_watchdog_samples(fleet, 2, 2)
 
 
-def check_session_receipts(fleet, expected):
+def check_alert_receipts(fleet, expected):
     # Only the read can repeat. A receipt from the previous manager
     # cannot satisfy the wait for its replacement.
     last = expected[-1]
     lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
-    assert [line for line in lines if line in MANAGER_START_AND_ALERT] == expected
+    assert [line for line in lines if line in {"listening", SESSION_ALERT, UNIT_ALERT}] == expected
 
 
 def check_session_alert_recipient(fleet, original):
     """Three pulses to one manager, then the same unresolved loss after restart (#831)."""
-    check_session_receipts(fleet, MANAGER_START_AND_ALERT)
+    check_alert_receipts(fleet, MANAGER_START_AND_ALERT)
     for count in (2, 3):
         check_session_pulse(fleet, "DOWN", count)
+    before = {"manager": original, "worker": None}
+    manager = restart_alert_recipient(fleet, before, MANAGER_START_AND_ALERT)
+    check_session_pulse(fleet, "DOWN", 4)
+    fleet.prime_manager()
+    check_alert_receipts(fleet, MANAGER_START_AND_ALERT * 2)
+    return manager
+
+
+def restart_alert_recipient(fleet, before, delivered):
     # Drain both receivers with a verified control so a queued duplicate
     # cannot hide behind a previously recorded submission.
     fleet.prime_manager()
-    check_session_receipts(fleet, MANAGER_START_AND_ALERT)
-    assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
+    check_alert_receipts(fleet, delivered)
+    assert fleet.exercise("servers")["servers"] == before
 
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
-    check_session_receipts(fleet, MANAGER_START_AND_ALERT + ["listening"])
+    check_alert_receipts(fleet, delivered + ["listening"])
     current = fleet.exercise("servers")["servers"]
-    assert current["manager"]["pane"] != original["pane"] and current["worker"] is None
-    check_session_pulse(fleet, "DOWN", 4)
-    fleet.prime_manager()
-    check_session_receipts(fleet, MANAGER_START_AND_ALERT * 2)
+    assert current["manager"]["pane"] != before["manager"]["pane"]
+    assert current["worker"] == before["worker"]
     return current["manager"]
 
 

@@ -134,10 +134,11 @@ def _legacy_pulse(paths, prefix, base):
     for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker")):
         directory = legacy.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
-        # No manager push destination. This roster only samples the real panes.
+        # Only the worker sends to the existing private manager pane.
+        target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot == "worker" else ""
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
-            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n")
+            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n{target}")
     return legacy
 
 
@@ -160,6 +161,7 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
         config["fleet"]["bots"]["manager"]["env"].update(
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
             OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
+    config["fleet"]["bots"]["manager"]["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     if (worker_activity or manager_dialog) and fleet.plugins.required:
