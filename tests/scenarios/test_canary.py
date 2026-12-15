@@ -439,16 +439,16 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     fleet.exercise("crash")
     assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
-    assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
-    pulse = fleet("fleet", "pulse")
-    assert pulse["tick"] == "completed"
-    assert "retired" not in pulse["summary"]
-    assert any(line.split()[:2] == ["worker", "DOWN"] for line in pulse["summary"].splitlines())
-    events = fleet("event", "list", "--source", "pulse")
-    assert events["next_cursor"] is None
-    assert not any(row["bot"] == "retired" for row in events["items"])
-    assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
     try:
+        assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
+        pulse = fleet("fleet", "pulse")
+        assert pulse["tick"] == "completed"
+        assert "retired" not in pulse["summary"]
+        assert any(line.split()[:2] == ["worker", "DOWN"] for line in pulse["summary"].splitlines())
+        events = fleet("event", "list", "--source", "pulse")
+        assert events["next_cursor"] is None
+        assert not any(row["bot"] == "retired" for row in events["items"])
+        assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
         manager = check_session_alert_recipient(fleet, before["manager"])
     finally:
         # The manager may have changed. Rebind to a live canary manager
