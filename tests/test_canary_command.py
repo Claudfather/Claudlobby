@@ -12,7 +12,7 @@ from tests.conftest import constructed_env
 
 @pytest.mark.parametrize("action", [
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
-    ("up", "--with-legacy-pulse"), ("down", "a" * 20),
+    ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),
     ("up", "--with-projects"),
@@ -28,7 +28,7 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
 
 
 @pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True},
-                                    {"with_projects": True}])
+                                    {"with_projects": True}, {"manager_dialog": True}])
 def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
     monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
     with pytest.raises(canary.CanaryError, match="separate canary"):
@@ -294,6 +294,8 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 assert Path(env["HOME"]) == base / "home"
                 # Replay the provider's real submit hooks with manager defaults.
                 cwd = Path(unit["working_directory"])
+                # A native manager's environment must not opt a default fixture into the dialog.
+                assert "export CANARY_MANAGER_DIALOG=0" in (cwd / "bot.conf").read_text().splitlines()
                 settings = json.loads((cwd / ".claude/settings.local.json").read_text())
                 env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
                 payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",

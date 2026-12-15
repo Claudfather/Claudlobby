@@ -138,13 +138,27 @@ def check_static_panes(fleet):
     return manager, worker
 
 
-def request_reload(fleet):
-    worker_input = bot_log(fleet, "worker", "canary-input.log")
-    assert "listening" in worker_input
+def mark_for_reload(fleet):
     reload = fleet("fleet", "reload")
     assert not reload["plugins_refreshed"]
     assert sorted(reload["bots_marked"]) == ["manager", "worker"]
+
+
+def request_reload(fleet):
+    worker_input = bot_log(fleet, "worker", "canary-input.log")
+    assert "listening" in worker_input
+    mark_for_reload(fleet)
     return worker_input
+
+
+def wait_for_input_receipt(fleet, bot, receipt):
+    deadline = time.monotonic() + 15
+    while True:
+        lines = bot_log(fleet, bot, "canary-input.log").splitlines()
+        if receipt in lines:
+            return lines
+        assert time.monotonic() < deadline, (bot, receipt, lines)
+        time.sleep(0.2)
 
 
 def check_commands(bot, lines):
@@ -222,10 +236,7 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     # No second reload request. The first one must still be pending for
     # the worker, and already consumed for the manager.
     fleet.exercise("clear", "--activity")
-    deadline = time.monotonic() + 15
-    while "prompt reset" not in bot_log(fleet, "worker", "canary-input.log").splitlines():
-        assert time.monotonic() < deadline, "worker did not acknowledge the reset"
-        time.sleep(0.2)
+    wait_for_input_receipt(fleet, "worker", "prompt reset")
     fleet.exercise("tick")
     rows = fleet("event", "list", "--type", "keepalive_reload")["items"]
     assert sorted(row["bot"] for row in rows) == ["manager", "worker"]
@@ -235,6 +246,31 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert [sample["state"] for sample in heartbeats(fleet, "worker")] == [worker_state, "IDLE"]
     assert [sample["state"] for sample in heartbeats(fleet, "manager")] == ["IDLE", "IDLE"]
     assert not fleet("event", "list", "--type", "keepalive_restart")["items"]
+    assert fleet.exercise("servers")["servers"] == before
+
+
+@pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
+def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
+    before = fleet.exercise("servers")["servers"]
+    mark_for_reload(fleet)
+    time.sleep(2.1)  # the manager's Read must no longer imply a busy turn
+    fleet.exercise("tick")
+    idle, = heartbeats(fleet, "manager")
+    assert idle["state"] == "IDLE" and idle["marker_age_s"] > 1
+    check_commands("manager", wait_for_input_receipt(fleet, "manager", "dialog shown"))
+    fleet.exercise("tick")
+    history = heartbeats(fleet, "manager")
+    assert [sample["state"] for sample in history] == ["IDLE", "UNKNOWN"]
+    for count in (1, 2):
+        time.sleep(1.1)  # cross both thresholds and keep the sweeps in distinct seconds
+        assert fleet("fleet", "pulse")["tick"] == "completed"
+        rows = bot_events(fleet, "manager", "pane_unknown")
+        assert len(rows) == count
+        for row in rows:
+            assert row["fleet"] == "canary" and row["bot"] == "manager" and row["source"] == "pulse"
+            assert row["data"]["unknown_seconds"] >= 1
+        assert not bot_events(fleet, "manager", "activity_stuck")
+    assert rows[0]["data"]["unknown_since_epoch"] == rows[1]["data"]["unknown_since_epoch"]
     assert fleet.exercise("servers")["servers"] == before
 
 

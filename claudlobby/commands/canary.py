@@ -22,6 +22,7 @@ def dispatch(args):
                                  or ("No disposable canaries.",))
         if args.canary_action == "up":
             data = canary.up(with_undeclared_dir=args.with_undeclared_dir, worker_activity=args.worker_activity,
+                             manager_dialog=args.manager_dialog,
                              with_legacy_pulse=args.with_legacy_pulse, with_projects=args.with_projects)
             return CommandOutput(data, lines=(f"Canary {data['id']} running at {data['root']}",
                                               f"Private CLI {data['cli']}",

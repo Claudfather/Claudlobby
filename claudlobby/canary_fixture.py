@@ -92,7 +92,7 @@ def _projects(directory):
 
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
-           "CANARY_WORKER_ACTIVITY": worker_activity or ""}
+           "CANARY_WORKER_ACTIVITY": worker_activity or "", "CANARY_MANAGER_DIALOG": "0"}
     if worker_activity == "turn" or worker_activity in AGED_READ_CASES:
         env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
     if worker_activity in AGED_READ_CASES:
@@ -141,7 +141,7 @@ def _legacy_pulse(paths, prefix, base):
     return legacy
 
 
-def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=False):
+def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False):
     import yaml
 
     from . import composer
@@ -155,9 +155,13 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
+    if manager_dialog:
+        config["fleet"]["bots"]["manager"]["env"].update(
+            CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
+            OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
-    if worker_activity and fleet.plugins.required:
+    if (worker_activity or manager_dialog) and fleet.plugins.required:
         raise ValueError("activity fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
@@ -217,7 +221,7 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
 
 
 def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
-            with_legacy_pulse=False, with_projects=False):
+            manager_dialog=False, with_legacy_pulse=False, with_projects=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -228,7 +232,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     installation = Installation(base / "install", base / "data")
     package = Path(__file__).resolve().parent
     install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
-                    empty_mcp=bool(worker_activity))
+                    empty_mcp=bool(worker_activity or manager_dialog))
     _commit(installation.source)
     selected = get_resources(installation=installation)
     agent = base / "claude"
@@ -244,7 +248,8 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
         (base / "home" / bot).mkdir()
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
-    rendered = _render(paths, prefix, base, worker_activity=worker_activity, with_legacy_pulse=with_legacy_pulse)
+    rendered = _render(paths, prefix, base, worker_activity=worker_activity,
+                       manager_dialog=manager_dialog, with_legacy_pulse=with_legacy_pulse)
     if with_projects:
         _projects(paths.bot_runtime("worker") / "projects")
     if with_undeclared_dir:

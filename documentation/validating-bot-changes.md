@@ -60,6 +60,16 @@ one worker `session_missing` in `event list --source pulse` and no
 `retired` row in the summary or the events. Use a normal fixture without
 this option for cost and uptime measurements.
 
+For the unreadable manager check (#997), use `canary up --manager-dialog`.
+Request `fleet reload`, wait two seconds and run `canary tick ID`.
+The idle manager displays an error after receiving the reload. Wait for
+`dialog shown` in `bot logs manager` before running the second tick.
+Its two `bot.heartbeat` samples should show IDLE then UNKNOWN. Run
+`fleet pulse` twice, waiting one second before each sweep. Expect two
+manager `pane_unknown` events with the same `unknown_since_epoch`
+and no manager `activity_stuck`. Keep the existing channel
+check for one page per episode. This offline canary has no channels.
+
 For the uncommitted work check (#1728), use `canary up --with-projects`.
 It creates four local Git repositories in the private worker's projects
 directory. Run `fleet pulse` twice at least one second apart. Read
