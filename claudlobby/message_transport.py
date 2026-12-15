@@ -367,13 +367,13 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
 class EnterRepairOutcome:
     """One look at the recipient's box, and whether one Enter followed it.
 
-    verdict is held_delivery_match's (text, chip, busy, not-held, not-shown, glued,
-    chips, chip-lines, chip-unproven), ``compacting`` while a compaction lease names the
-    bot (nothing is read or pressed), ``changed`` when the box no longer holds what an earlier
-    look matched, or ``unknown`` when the pane could not be read or the native call
-    failed. match names what was matched (``text``, or ``chip#N`` with the chip's
-    number) so a later look can require the same; pressed is true only when the
-    Enter keystroke itself was sent."""
+    verdict is held_delivery_match's (text, chip, tail, busy, not-held, not-shown, glued,
+    chips, chip-lines, chip-unproven, tail-unproven), ``compacting`` while a compaction
+    lease names the bot (nothing is read or pressed), ``changed`` when the box no longer
+    holds what an earlier look matched, or ``unknown`` when the pane could not be read or
+    the native call failed. match names what was matched (``text``, ``tail``, or
+    ``chip#N`` with the chip's number) so a later look can require the same; pressed is
+    true only when the Enter keystroke itself was sent."""
     verdict: str
     pressed: bool
     match: str | None = None
@@ -381,7 +381,7 @@ class EnterRepairOutcome:
 
 
 # Read the exact pane, ask the shipped predicate, and press one Enter on its
-# text/chip verdict only, and, when an earlier look is named ($5), only if this
+# text/chip/tail verdict only, and, when an earlier look is named ($5), only if this
 # look matches the same thing: the same message's text, or the same chip number
 # (a chip's "+N lines" can drop by one once a first Enter strips a kept CR).
 _REPAIR_SCRIPT = r'''
@@ -434,8 +434,9 @@ _lc_cleanup >/dev/null 2>&1
 exit 0
 '''
 
-_VERDICTS = frozenset({"text", "chip", "busy", "not-held", "not-shown", "glued", "chips", "chip-lines",
-                       "chip-unproven", "compacting", "changed", "unknown", "copy-mode", "mode-not-left"})
+_VERDICTS = frozenset({"text", "chip", "tail", "busy", "not-held", "not-shown", "glued", "chips",
+                       "chip-lines", "chip-unproven", "tail-unproven", "compacting", "changed",
+                       "unknown", "copy-mode", "mode-not-left"})
 
 # Why an Enter was not pressed after a look matched, for the verdicts that
 # name a pane left in a tmux mode (#3301).
@@ -455,7 +456,8 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
     compaction lease names the bot (verdict ``compacting``, #1053 build PR 6).
     ``expect`` is an earlier look's match: this look presses only if it matches
     the same. ``before`` is read_box's answer from just before the send: a lone
-    paste chip carries no message id, so it is pressed only when the box was
+    paste chip carries no message id, and a box whose first rows are out of view
+    (a tail) cannot be read whole, so either is pressed only when the box was
     ``empty`` then. The operation owner
     decides whether a second look is due. The same fixed native environment as
     send(): no inherited shell state, the Plane unreachable from the native side
@@ -464,8 +466,8 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
         raise ValueError("a frozen TransportDestination is required")
     if not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
         raise ValueError("canonical message ID required")
-    if expect is not None and not re.fullmatch(r"text|chip#[0-9]+", expect):
-        raise ValueError("expect names an earlier match: text or chip#N")
+    if expect is not None and not re.fullmatch(r"text|tail|chip#[0-9]+", expect):
+        raise ValueError("expect names an earlier match: text, tail or chip#N")
     if before is not None and before not in _BOX_STATES:
         raise ValueError("before is read_box's answer: empty, held or unknown")
     if isinstance(timeout, bool) or not 0 < timeout <= 60:
@@ -500,7 +502,8 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
 
 # One read of the recipient's box just before a send (#2105, chip identity): does
 # it already hold text, a person's or an earlier delivery's? The same exact pane
-# and the shared pane_is_held as the repair's look. Nothing is sent. Asked with
+# and the send's own held test (pane_is_held, or pane_box_end_held for a box whose
+# prompt line is out of view) as the repair's look. Nothing is sent. Asked with
 # busy ($4), it answers busy first while the shared pane_is_busy sees a running
 # turn; asked without, its answer is the same whether a turn runs or not.
 _BOX_SCRIPT = r'''
@@ -508,7 +511,7 @@ set -uo pipefail
 . "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
 pane=$(bot_tmux "$2" capture-pane -p -t "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
 if [ "${4:-}" = busy ] && pane_is_busy "$pane"; then printf 'box-v1\tbusy\n'
-elif pane_is_held "$pane"; then printf 'box-v1\theld\n'; else printf 'box-v1\tempty\n'; fi
+elif pane_is_held "$pane" || pane_box_end_held "$pane"; then printf 'box-v1\theld\n'; else printf 'box-v1\tempty\n'; fi
 _lc_cleanup >/dev/null 2>&1
 exit 0
 '''
@@ -547,7 +550,7 @@ def read_box(package: PackageResources, destination: TransportDestination, *,
 
 
 def _repair_line(output: bytes | None) -> tuple[str, bool, str | None] | None:
-    found = re.fullmatch(rb"repair-v1\t([a-z-]+)\t([01])\t(-|text|chip#[0-9]+)\n", output or b"")
+    found = re.fullmatch(rb"repair-v1\t([a-z-]+)\t([01])\t(-|text|tail|chip#[0-9]+)\n", output or b"")
     if not found or found.group(1).decode() not in _VERDICTS:
         return None
     match = found.group(3).decode()

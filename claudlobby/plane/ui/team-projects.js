@@ -5,6 +5,9 @@
 // view, and the computer decides. While a change runs, the view says so in place and reads again until it ends.
 // Every sentence is the owner's approved wording (2026-12-14). Every string is set with textContent, so nothing read
 // from the computer can become markup. It imports nothing: the parts view passes the press-wait words in.
+// It is the workspace's Projects page (phone-layout.js mountWorkspaceTabs), under the bar that names the team. A later
+// phase makes that page a full editor of the computer's projects.yml: assigning a project to teams and taking one from
+// a linked GitHub account.
 export const PROJECT_TEXT = Object.freeze({
   title:'Projects',
   local:name => `${name} · on this computer`,

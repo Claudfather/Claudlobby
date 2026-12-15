@@ -74,6 +74,14 @@ writes to stderr or exits nonzero, look for `canary-hooks.log` in
 `bot logs`. It records the event, exit code and whether stderr had output.
 It omits the output itself because hooks can echo prompt text.
 
+For fresh startup, run `canary up --manager-dialog`. In `bot logs manager`,
+wait for `listening` and `authored startup` in `canary-input.log`. Verify a
+control message adds `other`. Ignore `input` lines. Run `bot restart manager`
+and check for a native handoff and a changed manager pane in `canary servers ID`.
+Wait for a new `NATIVE RESUME` in `startup.log` before verifying another control.
+Only `listening`, `resumed` and `other` should follow in the input log. The
+offline manager accepts a resume only for an existing fixture transcript.
+
 For the unreadable manager check (#997), use `canary up --manager-dialog`.
 Request `fleet reload`, wait two seconds and run `canary tick ID`.
 The idle manager displays an error after receiving the reload. Wait for

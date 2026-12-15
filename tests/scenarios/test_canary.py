@@ -1,9 +1,11 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 from threading import Barrier
@@ -96,6 +98,20 @@ def bot_log(fleet, bot, filename):
     return tail.partition("\n")[2].partition("\n=== [")[0]
 
 
+def subreaper_pair(bot, log):
+    # The launcher reports adoption only after checking the server's parent.
+    reports = re.findall(r" SUBREAPER (.*)", log)
+    assert len(reports) == 1, (bot, "expected one SUBREAPER report", reports)
+    report = reports[0]
+    if sys.platform == "linux":
+        pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
+        assert pair, (bot, report)
+        return pair.groups()
+    if sys.platform == "darwin":
+        assert report == "not used: Darwin has no child subreaper"
+    return ()
+
+
 def test_full_fleet_boots_cold_ready(fleet):
     bots = roster(fleet)
     assert bots.keys() == {"worker", "manager"}
@@ -106,16 +122,7 @@ def test_full_fleet_boots_cold_ready(fleet):
         assert row["enrolled"] and row["state"] == "healthy" and row["session"] == "ready"
         log = bot_log(fleet, row["bot"], "startup.log")
         assert " READY — non-channel bot" in log
-        # The launcher reports adoption only after checking the server's parent.
-        reports = re.findall(r" SUBREAPER (.*)", log)
-        assert len(reports) == 1, (row["bot"], "expected one SUBREAPER report", reports)
-        report = reports[0]
-        if linux:
-            pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
-            assert pair, (row["bot"], report)
-            processes.update(pair.groups())
-        elif sys.platform == "darwin":
-            assert report == "not used: Darwin has no child subreaper"
+        processes.update(subreaper_pair(row["bot"], log))
     if linux:
         assert len(processes) == 2 * len(bots)
     assert not fleet("event", "list", "--type", "bot_subreaper_unavailable")["items"]
@@ -168,14 +175,19 @@ def request_reload(fleet):
     return worker_input
 
 
-def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
+def wait_for_log(fleet, bot, filename, ready, expected):
     deadline = time.monotonic() + 15
     while True:
-        lines = bot_log(fleet, bot, "canary-input.log").splitlines()
-        if lines.count(receipt) >= count:
+        lines = bot_log(fleet, bot, filename).splitlines()
+        if ready(lines):
             return lines
-        assert time.monotonic() < deadline, (bot, receipt, count, lines)
+        assert time.monotonic() < deadline, (bot, filename, expected, lines)
         time.sleep(0.2)
+
+
+def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
+    return wait_for_log(fleet, bot, "canary-input.log", lambda lines: lines.count(receipt) >= count,
+                        (receipt, count))
 
 
 def check_commands(bot, lines):
@@ -271,6 +283,32 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert [sample["state"] for sample in heartbeats(fleet, "manager")] == ["IDLE", "IDLE"]
     assert not fleet("event", "list", "--type", "keepalive_restart")["items"]
     assert fleet.exercise("servers")["servers"] == before
+
+
+def manager_receipts_after_control(fleet):
+    # A verified message drains earlier input, including any extra Enter.
+    # One submission can span many input chunks.
+    fleet.prime_manager()
+    lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
+    assert lines and lines[0] == "listening", "incomplete receiver log"
+    return [line for line in lines if line != "input"]
+
+
+@pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
+def test_authored_prompt_is_submitted_only_on_fresh_start(fleet):
+    before = fleet.exercise("servers")["servers"]
+    # READY precedes the launcher's decision to submit or skip the prompt.
+    wait_for_input_receipt(fleet, "manager", "authored startup")
+    fresh = ["listening", "authored startup", "other"]
+    assert manager_receipts_after_control(fleet) == fresh
+    resumed = " NATIVE RESUME "
+    assert resumed not in bot_log(fleet, "manager", "startup.log")
+    assert fleet("bot", "restart", "manager")["handoff"] == "native_session"
+    wait_for_log(fleet, "manager", "startup.log", lambda lines: any(resumed in line for line in lines), resumed)
+    after = fleet.exercise("servers")["servers"]
+    assert after["manager"]["pane"] != before["manager"]["pane"]
+    assert after["worker"] == before["worker"]
+    assert manager_receipts_after_control(fleet) == fresh + ["listening", "resumed", "other"]
 
 
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
@@ -523,19 +561,47 @@ def test_killed_session_returns_on_watchdog_tick(fleet):
     assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
 
 
+def observe_worker_subreaper(fleet, cleanup):
+    """Watch the original Linux unit's process across private server loss."""
+    unit = roster(fleet)["worker"]["target"]
+    reaper, server = subreaper_pair("worker", bot_log(fleet, "worker", "startup.log"))
+    # Bind the startup report to both live members of this worker's service.
+    # A pidfd follows the original process even if its number is reused.
+    fd = os.pidfd_open(int(reaper))
+    cleanup.callback(os.close, fd)
+    for pid in (reaper, server):
+        groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+        assert any(line.endswith("/" + unit) for line in groups), (pid, unit)
+    assert Path(f"/proc/{reaper}/comm").read_text().strip() == "bot-subreaper"
+    assert Path(f"/proc/{server}/stat").read_text().rsplit(")", 1)[1].split()[1] == reaper
+    exits = select.poll()
+    exits.register(fd, select.POLLIN)
+    assert not exits.poll(0), "worker subreaper exited before server loss"
+    return exits
+
+
 def test_losing_one_private_server_spares_its_peer(fleet):
     before = fleet.exercise("servers")["servers"]
     assert before["manager"]["socket"] != before["worker"]["socket"]
-    fleet.exercise("crash", "--server")
-    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
-    # The shipped operator command persists a failed delivery. This does
-    # not test the separate caller-side send_miss event in the old harness.
-    send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
-    missed = fleet(*send, delivery_failure=True)
-    assert missed["delivery"] == "failed" and missed["recording"] == "committed"
-    assert missed["request_persisted"] and not missed["replayed"]
-    recover_worker(fleet, before)
+    with ExitStack() as cleanup:
+        exits = observe_worker_subreaper(fleet, cleanup) if sys.platform == "linux" else None
+        fleet.exercise("crash", "--server")
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        lost = fleet.exercise("servers")["servers"]
+        assert lost["worker"] is None, lost
+        # Only a confirmed loss permits recovery. Run it even on assertion
+        # failure, after observing the original process without a watchdog tick.
+        cleanup.callback(recover_worker, fleet, before)
+        assert lost == {"manager": before["manager"], "worker": None}
+        if exits is not None:
+            events = exits.poll(10_000)
+            assert events and events[0][1] & select.POLLIN, ("worker subreaper still alive", events)
+        # The shipped operator command persists a failed delivery. This does
+        # not test the separate caller-side send_miss event in the old harness.
+        send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
+        missed = fleet(*send, delivery_failure=True)
+        assert missed["delivery"] == "failed" and missed["recording"] == "committed"
+        assert missed["request_persisted"] and not missed["replayed"]
     replay = fleet(*send, delivery_failure=True)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
@@ -600,15 +666,8 @@ def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
 @pytest.mark.parametrize("fleet", [("--worker-activity", "turn")], indirect=True)
 def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     """Two overlapping public sends of the numbered payloads from #2036."""
-    def submissions():
-        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
-        assert lines and lines[0] == "listening", "incomplete receiver log"
-        # One submission can span many input chunks.
-        return [line for line in lines[1:] if line != "input"]
-
-    fleet.prime_manager()
-    before = submissions()
-    assert before and before[-1] == "other"  # control reached the receiver
+    before = manager_receipts_after_control(fleet)
+    assert before[-1] == "other"  # control reached the receiver
     ready = Barrier(2, timeout=30)
 
     def send(letter):
@@ -632,5 +691,4 @@ def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     assert max(a_start, b_start) < min(a_end, b_end)
     assert a_id != b_id
     # A fresh receipt must follow any extra Enter queued while submit hooks ran.
-    fleet.prime_manager()
-    assert submissions() == [*before, "other", "other", "other"]
+    assert manager_receipts_after_control(fleet) == [*before, "other", "other", "other"]

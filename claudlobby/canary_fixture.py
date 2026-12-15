@@ -156,6 +156,7 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
     if manager_dialog:
+        config["fleet"]["bots"]["manager"]["startup_prompt"] = "Canary startup for {{ bot_id }}"
         config["fleet"]["bots"]["manager"]["env"].update(
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
             OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")

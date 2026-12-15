@@ -4304,7 +4304,8 @@ async function workingPage(t,{teams=1,answer,...options}={}) {
 const hidingRules=async()=>{
   const css=(await read('workspace.css')).replace(/\/\*[\s\S]*?\*\//g,'').replace(/\s+/g,' ');
   return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([,,body])=>/display:none/.test(body))
-    .flatMap(([,selectors])=>selectors.split(',').map(s=>s.trim()))
+    // Split on the commas between selectors, not those inside :is() or :not().
+    .flatMap(([,selectors])=>selectors.split(/,(?![^()]*\))/).map(s=>s.trim()))
     // The All agents view (.agent-directory-view) is a view the person chooses, the same in a direct connected view.
     .filter(s=>/(?:^|[\s>])(?:header|#rail-fleet|#rail-channel|#channel|#work-loop|#tasks|#view-nav|main|:not\(#setup-focus\))$/.test(s)
       &&!/\.agent-directory-view/.test(s));
@@ -4328,9 +4329,10 @@ test('on a bridged page a started computer with a team and a ready session shows
   for(const path of ['/api/channel?limit=120','/api/tasks'])assert.equal((await l.workspace.jget(path)).state,'ok',path);
   assert.equal(l.h.calls.filter(c=>/[bc]\.example\.test/.test(c.url)).length,0,'no request is sent toward a hidden computer');
   // Setup never eats the working room. On a phone the Rooms options button owns the sidebar, and in the phone layout
-  // (phone-layout.js) the header's views and the sidebar sit in the Menu drawer, which the options button opens there.
+  // (phone-layout.js) the header's views sit in the Menu drawer. Everything else hidden is hidden only under a tab
+  // the person chose (mountWorkspaceTabs: <html data-workspace-tab>), each of which shows its own part.
   for(const selector of await hidingRules())
-    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$|^html\[data-phone-layout="messenger"\] \.plane-workspace > header$|^\.plane-workspace\.rooms-view:not\(\.room-options-open\) \.phone-menu #rail-fleet$/,selector);
+    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$|^html\[data-phone-layout="messenger"\] \.plane-workspace > header$|^:root(?::is\(\[data-workspace-tab="[a-z]+"\](?:,\[data-workspace-tab="[a-z]+"\])*\)|\[data-workspace-tab="[a-z]+"\]|\[data-workspace-page\]) /,selector);
 });
 // The card's disclosure: only connection options in the working form; first-time setup with its paragraph otherwise.
 const disclosure=l=>{const help=descendants(l.cards()[0]).find(n=>n.className==='connection-approval');

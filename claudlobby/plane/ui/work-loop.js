@@ -55,7 +55,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   const permissions = createPermissionPanel({api, storage, onSummaryChange: paintPermissionSummary});
   const contextsByKind = new Map(), checkingReceipts = new Set();
   const actionRefreshEpochs = new Map(), deniedContexts = new Set(), checkingTaskContexts = new Set();
-  const deniedNote = 'Action access is not authorized for this team. Reading remains available. The host owner must approve action access.';
+  const deniedNote = 'Action access is not authorized for this team. Reading remains available. The computer’s owner must approve action access.';
   const taskContextReader = action => action === "nudge" ? api.nudgeContext : action === "feedback" ? api.feedbackContext : null;
   const retainContext = value => Object.freeze({ ...value, scope: Object.freeze({ ...value.scope }),
     recipients: Object.freeze(value.recipients.map(recipient => Object.freeze({ ...recipient }))), actions: Object.freeze([...value.actions]) });
@@ -267,7 +267,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   function paintComposer() {
     $("work-composer-label").textContent = target?.task_id ? kind === "feedback" ? "Task feedback" : "Ask team lead" : "Message";
     const inTasks = view === "tasks";
-    root.hidden = readOnlyWorkspaceEntry || (view !== "channel" && !inTasks);
+    // Rooms always keeps the message box's place at the bottom; where nothing can be sent it holds one line saying why.
+    root.hidden = readOnlyWorkspaceEntry ? view !== "channel" : view !== "channel" && !inTasks;
     const toggle = $("work-composer-toggle");
     toggle.hidden = !inTasks;
     toggle.textContent = showTaskComposer ? "Hide messages and receipts" : "Show messages and receipts";
@@ -336,15 +337,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       && document.activeElement !== $("work-check-access");
     $("work-check-access").disabled = !canCheckAccess();
     $("work-check-access").textContent = checkingTaskContexts.size && !answeredPlainly() ? "Checking…" : "Check again";
-    $("work-access-help").hidden = !room || room === "all" || view === "channel" && messageAvailable;
+    $("work-access-help").hidden = readOnlyWorkspaceEntry || !room || room === "all" || view === "channel" && messageAvailable;
     $("work-access-room").textContent = `Current team: ${roomLabel(room || "All teams")}`;
     $("work-access-status").textContent = view === "channel"
       ? !messageSupported ? "Messaging isn’t supported in this view."
         : readsPaused || readsUnavailable() ? "Check your team connection before checking message access."
         : messageStatus()
       : !room || room === "all" ? "Choose one team to check its action access."
-      : readsPaused ? "Session access is paused. Check your session in Computers & status first."
-      : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Computers & status first."
+      : readsPaused ? "Session access is paused. Check your session in Hosts first."
+      : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Hosts first."
       : !readers.length ? "This view does not support browser actions. Reading does not grant action access."
       : [["message", "Messages"], ["nudge", "Nudges"], ["feedback", "Task feedback"]].map(([action, label]) =>
         `${label}: ${contextsByKind.has(action) ? "available" : checkingTaskContexts.has(action) ? "checking" : deniedContexts.has(action) ? "not authorized" : readers.some(([key]) => key === action) ? "unavailable" : "not supported in this view"}.`).join(" ");
@@ -360,7 +361,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     $("work-mode").textContent = context?.simulation ? "EXAMPLE · NO REAL BOT DELIVERY"
       : messageExplained && !deniedContexts.has("message") ? ""
       : !contextsByKind.size && checkingTaskContexts.size ? "CHECKING ACTION ACCESS" : !contextsByKind.size && deniedContexts.size ? "ACTION NOT AUTHORIZED" : "";
-    $("work-unavailable").textContent = usable ? "" : contextsByKind.has("feedback")
+    $("work-unavailable").textContent = usable ? "" : readOnlyWorkspaceEntry ? "This view is read-only. Messages can’t be sent from here."
+      : contextsByKind.has("feedback")
       ? "Open a task to give feedback to the lead. This does not approve or change the task."
       : contextsByKind.has("nudge") ? "Open a task to ask its team lead about it. This does not approve or complete work."
       : messageExplained ? ""

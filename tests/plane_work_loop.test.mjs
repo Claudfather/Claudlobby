@@ -2177,7 +2177,7 @@ test(`explicit team action denials describe each action independently: feedback=
     assert.equal(h.get('work-unavailable').textContent,'');
     assert.match(h.get('work-access-status').textContent,/aren’t allowed for this team\. Approve messages on the team’s computer, then choose Check again\./);
     h.loop.setView('tasks');
-    assert.match(h.get('work-unavailable').textContent,/not authorized.*Reading remains available.*host owner/);
+    assert.match(h.get('work-unavailable').textContent,/not authorized.*Reading remains available.*computer’s owner/);
     assert.equal(h.get('work-mode').textContent,'ACTION NOT AUTHORIZED');
     h.loop.setView('channel');
     assert.match(h.get('task-action-note').textContent,/Task feedback is not authorized/);
@@ -2948,8 +2948,14 @@ test('task return reopens admitted older work with a fresh exact read and no aut
 
 test('read-only workspace entry shows recorded tasks without their action controls', async () => {
   const h = harness({transport:{readOnlyWorkspaceEntry:true,interactionContext:undefined,sendAction:undefined,actionReceipt:undefined}});
-  h.loop.setRoom('web'); await settle(); h.update(); h.open(); await settle();
-  assert.equal(h.get('work-loop').hidden,true);
+  h.loop.setRoom('web'); await settle(); h.update();
+  // Rooms keeps the message box's place with one plain line; nothing to type into and nothing to send.
+  assert.equal(h.get('work-loop').hidden,false);
+  assert.equal(h.get('work-form').hidden,true);
+  assert.equal(h.get('work-unavailable').textContent,'This view is read-only. Messages can’t be sent from here.');
+  assert.equal(h.get('work-access-help').hidden,true);
+  h.loop.setView('tasks'); assert.equal(h.get('work-loop').hidden,true); h.loop.setView('channel');
+  h.open(); await settle();
   assert.match(h.get('task-detail-content').innerHTML,/task-a/);
   assert.doesNotMatch(h.get('task-detail-content').innerHTML,/Give feedback|Nudge task/);
   assert.equal(h.get('task-action-note').textContent,'Read-only workspace.');
