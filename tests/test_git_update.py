@@ -3762,6 +3762,7 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     first = _frame(record)["coverage"]
     assert first["fenced_at"] == updater._utc(94) and first["committed_at"] is None
     assert first["schedules"]["quieted"] == 1 and first["schedules"]["longest_quiet_s"] is None
+    assert first["schedules"]["release_unconfirmed"] == 0
     assert "coverage" not in updater.status_view(record)["update"]
     assert "sample.timer" not in json.dumps(first)
 
@@ -3801,6 +3802,14 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
         "quieted": 1, "restored": 1, "uncertain": 0, "longest_quiet_s": 19, "release_unconfirmed": 0}
     assert frame["schedules"]["success_after_restore"] is None
 
+    missing = deepcopy(record)
+    del missing["coverage"]["units"][key]["installing_hold"]
+    incomplete = _frame(missing)
+    assert incomplete["coverage"]["schedules"]["release_unconfirmed"] == 1
+    assert incomplete["coverage"]["schedules"]["restored"] == 0
+    assert "unconfirmed" in updater._progress_text(incomplete)
+    assert incomplete["next"] == frame["next"]
+
     timer["restore_error"] = "PRIVATE"
     assert _frame(record)["coverage"]["schedules"]["restored"] == 0
     del timer["restore_error"]
@@ -3812,6 +3821,20 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     assert partial["committed_at"] is None and partial["schedules"]["longest_quiet_s"] is None
     assert partial["schedules"]["uncertain"] == 1 and partial["schedules"]["restored"] == 0
     assert partial["schedules"]["release_unconfirmed"] == 0
+    # UTC alone cannot order a prior hold and a boundary in the same second.
+    for edge, at, monotonic in (("installing_hold", 94, 3.75), ("released", 135, 45.25)):
+        skewed = deepcopy(record)
+        skewed["coverage"]["units"][key][edge].update(at=at, monotonic=monotonic)
+        assert _frame(skewed)["coverage"]["schedules"]["release_unconfirmed"] == 1
+    rebooted = deepcopy(record)
+    rebooted["coverage"]["fenced"]["monotonic"] += 5000
+    for event in rebooted["coverage"]["units"][key].values():
+        event["monotonic"] += 5000
+    assert _frame(rebooted)["coverage"]["schedules"]["release_unconfirmed"] == 0
+    for edge, at in (("installing_hold", 94), ("released", 135)):
+        ambiguous = deepcopy(rebooted)
+        ambiguous["coverage"]["units"][key][edge].update(at=at, monotonic=5000 + at - 90)
+        assert _frame(ambiguous)["coverage"]["schedules"]["release_unconfirmed"] == 1
     record["coverage"]["units"][key]["hold_marked"]["entry_seq"] += 1
     assert _frame(record)["coverage"]["schedules"]["release_unconfirmed"] == 1
 
@@ -3881,7 +3904,8 @@ def test_historical_pause_requires_one_closed_attempt_and_checks_both_clocks(mon
     frame = updater.progress_view(record, None, now)
     assert frame["worker"] == "unknown" and frame["next"] == "inspect"
     assert frame["coverage"]["schedules"] is None
-    for edge in ("pausing", "quiet", "resuming", "hold_marked", "released", "restored"):
+    for edge in ("pausing", "quiet", "installing_hold", "hold_loaded", "resuming", "hold_marked",
+                 "releasing", "released", "restored"):
         changed = deepcopy(record)
         del changed["coverage"]["units"]["sample.timer"][edge]
         assert updater.closed_update_pauses(changed, now) == {}

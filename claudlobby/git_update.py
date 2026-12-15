@@ -3040,9 +3040,11 @@ def _coverage_view(record, frame, now, *, entered, closed=None):
         _elapsed(value, end, after)
         return value
 
+    hold_steps = ("installing_hold", "hold_loaded", "resuming", "hold_marked", "releasing", "released")
+
     def hold(events, after, owner=frame, end=now):
         resume = None
-        for name in ("installing_hold", "hold_loaded", "resuming", "hold_marked", "releasing", "released"):
+        for name in hold_steps:
             after = point(events, name, after, owner, end)
             if not after:
                 break
@@ -3054,8 +3056,14 @@ def _coverage_view(record, frame, now, *, entered, closed=None):
         # The previous entry can resolve its own hold, never a new one.
         prior = events.get("released")
         try:
-            return (prior and 0 < prior["entry_seq"] < frame["entry_seq"]
-                    and 0 < prior["attempt"] <= frame["attempt"] and prior["at"] <= entered["at"]
+            if not (prior and 0 < prior["entry_seq"] < frame["entry_seq"]
+                    and 0 < prior["attempt"] <= frame["attempt"]):
+                return False
+            if view["fenced_at"]:
+                _elapsed(prior, entered)
+                return hold(events, fence, prior, prior)[1]
+            # UTC alone cannot order events within the same second after a reboot.
+            return (fence["at"] < events["installing_hold"]["at"] and prior["at"] < entered["at"]
                     and hold(events, None, prior, prior)[1])
         except _READ_ERRORS:
             return False
@@ -3080,7 +3088,8 @@ def _coverage_view(record, frame, now, *, entered, closed=None):
         boundary = committed or entered
         if group == "schedules" and intent["manager"] == "Linux":
             resume, verified = hold(events, boundary)
-            if "installing_hold" in events and not verified and not earlier_release(events):
+            # Later hold observations still matter if the first one is missing.
+            if not verified and any(step in events for step in hold_steps) and not earlier_release(events):
                 counts["release_unconfirmed"] += 1
         else:
             resume = verified = point(events, "resuming", boundary)
