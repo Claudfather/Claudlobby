@@ -1857,6 +1857,10 @@ def test_forecast_ignores_foreign_launchd_pid_and_exit_columns_only(tmp_path):
     assert not _same_native(before, replace(after, catalog=header + "501\t0\tdifferent\n"))
     assert not _same_native(before, replace(after, catalog=after.catalog.replace("gui/501", "user/501")))
     assert not _same_native(before, replace(after, foreign=("new-file",)))
+    managed = (SimpleNamespace(target="gui/501/other"),)
+    for row in ("502\t0\tother", "501\t1\tother"):
+        assert not _same_native(replace(before, units=managed),
+                                replace(after, units=managed, catalog=header + row + "\n"))
 
 
 def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_path):

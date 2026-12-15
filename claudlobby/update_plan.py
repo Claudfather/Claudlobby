@@ -19,7 +19,7 @@ from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
 from .paths import _iter_fleet_dirs
 from .resources import get_resources
 from .stop_record import stop_evidence
-from .supervision_inventory import Adapter, _catalog, read_bounded_regular, read_settled
+from .supervision_inventory import Adapter, _catalog, launchd_list_rows, read_bounded_regular, read_settled
 
 
 def inspect_target(installation, head, requested, deadline):
@@ -145,10 +145,16 @@ def _same_native(first, second):
         return first == second
     before = _catalog(first.catalog)
     after = _catalog(second.catalog)
-    # launchctl list includes unrelated PIDs, exit codes and row order.
-    # Both reads independently verified ownership and declared activity.
-    return (before[0] == "Darwin" and before[:4] == after[:4] and before[4].keys() == after[4].keys()
-            and first == replace(second, catalog=first.catalog))
+    if (before[0] != "Darwin" or before[:4] != after[:4] or before[4].keys() != after[4].keys()
+            or first != replace(second, catalog=first.catalog)):
+        return False
+    # Ignore unrelated PID and exit churn, never a declared job restarting.
+    declared = {unit.target.rsplit("/", 1)[-1] for unit in first.units}
+
+    def jobs(catalog):
+        return {label: (pid, status) for pid, status, label in launchd_list_rows(catalog) if label in declared}
+
+    return jobs(first.catalog) == jobs(second.catalog)
 
 
 def _stamps(installation):

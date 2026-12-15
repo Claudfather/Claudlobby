@@ -49,6 +49,13 @@ class Manager(Observations):
     def runner(self, command, **kwargs):
         function, args = command[5], command[6:]
         self.spawns.append(function)
+        if function == "svc_inventory_launchd_batch":
+            domain, *labels = args
+            replies = [self.runner([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
+                       for label in labels]
+            return subprocess.CompletedProcess(command, 0,
+                "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
+                "".join(item.stderr + "\0" for item in replies))
         if function == "svc_inventory_properties" and self.arrive:
             self.rows.append(f"loaded\t{self.arrive}")
             self.extra[self.arrive] = {"Id": self.arrive, **GHOST}
@@ -119,9 +126,9 @@ def _fixture(tmp_path, case, manager="Linux", bots=1):
     return obs
 
 
-def _inventory(obs, one_pass):
+def _inventory(obs, one_pass, *, batch_launchd=False):
     """The gate's native reads up to its ancestry questions: its catalog read, then the inventory."""
-    adapter = Adapter(obs.package, runner=obs.runner)
+    adapter = Adapter(obs.package, runner=obs.runner, batch_launchd=batch_launchd)
     catalog = adapter.read("svc_inventory_catalog")
     if one_pass:
         adapter = adapter.one_pass(catalog)
@@ -176,7 +183,11 @@ def test_one_pass_inventory_reads_exactly_what_the_unit_by_unit_inventory_reads(
 
 @pytest.mark.parametrize("case", ["complete", "foreign-owner"])
 def test_one_pass_inventory_on_launchd_reads_what_the_unit_by_unit_inventory_reads(tmp_path, case):
-    before, after, _ = _both(tmp_path, case, "Darwin")
+    obs = _fixture(tmp_path, case, "Darwin")
+    before = _inventory(obs, one_pass=False)
+    after = _inventory(obs, one_pass=True)
+    forecast = _inventory(obs, one_pass=True, batch_launchd=True)
+    assert "svc_inventory_launchd_batch" in obs.spawns and forecast == before
     assert after == before and repr(after) == repr(before)
     assert (after[-1] is None) is (case == "complete")
 
@@ -389,6 +400,20 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
         assert len(shows) == len(pairs) - 1  # no batch; the refused name is never asked about
     alone_shows = [call for call in alone_calls if call.startswith("systemctl ")]
     assert len(alone_shows) == len(pairs) - (variant == "a-target-the-read-refuses")
+
+
+def test_incomplete_later_launchd_batch_refuses_the_entire_enrollment(tmp_path):
+    obs = _fixture(tmp_path, "complete", "Darwin")
+    original = obs.runner
+
+    def runner(command, **kwargs):
+        if command[5] == "svc_inventory_launchd_batch" and "owner" in command[7:]:
+            return subprocess.CompletedProcess(command, 0, "truncated", "")
+        return original(command, **kwargs)
+
+    obs.runner = runner
+    with pytest.raises(inventory.InventoryError, match="incomplete launchd"):
+        _inventory(obs, one_pass=True, batch_launchd=True)
 
 
 def test_forecast_consumes_launchd_batches_before_the_next_window():
