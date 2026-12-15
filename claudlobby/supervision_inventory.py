@@ -356,6 +356,11 @@ class Adapter:
         return OnePassAdapter(self, catalog)
 
 
+# svc_inventory_launchd_batch accepts at most 96 labels per invocation.
+_LAUNCHD_BATCH_SIZE = 96
+_LAUNCHD_WORKERS = 8
+
+
 class OnePassAdapter:
     """The same native answers as ``adapter``, in a few processes, for one whole read.
 
@@ -504,7 +509,7 @@ class OnePassAdapter:
 
         labels = [name.removesuffix(".plist") for name in loaded]
         # Stripe the sorted window so related labels do not all fall to one worker.
-        count = min(8, len(labels))
+        count = min(_LAUNCHD_WORKERS, len(labels))
         with ThreadPoolExecutor(max_workers=count) as pool:
             batches = list(pool.map(read, (labels[i::count] for i in range(count))))
         for batch in batches:
@@ -1274,7 +1279,7 @@ def _launchd_jobs(adapter, domain, loaded, expected):
     if prefetch is None:
         yield from names
         return
-    window = 8 * 96  # at most one full batch per worker
+    window = _LAUNCHD_WORKERS * _LAUNCHD_BATCH_SIZE
     for start in range(0, len(names), window):
         group = names[start:start + window]
         prefetch(domain, group, expected)
@@ -1346,6 +1351,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if (data_root / "state/config.json").exists() or (data_root / "state/config.json").is_symlink():
             raise InventoryError("bootstrap requires no committed configuration")
     adapter = adapter if adapter is not None else Adapter(package, runner=runner)
+    remaining = getattr(adapter, "remaining", None)
     installation = getattr(getattr(adapter, "package", package), "installation", None)
     if installation is not None and (installation.data_root != data_root or legacy_source):
         raise InventoryError("Git inventory requires its recorded data root and current declarations")
@@ -1603,7 +1609,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     issues.append(f"{name}: installed/effective ownership is unknown")
             if manager == "Darwin":
                 try:
-                    source = _darwin_source(saved.content, strict=False, remaining=getattr(adapter, "remaining", None))
+                    source = _darwin_source(saved.content, strict=False, remaining=remaining)
                     if source["has_directory"]:
                         # The shared ownership reader validates the raw plist
                         # directory once before local comparisons to every
@@ -1749,7 +1755,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 reviewed_content = sources[0].content if legacy_source and sources else generated.content
                 props = _darwin_binding(name, reviewed_content, sources[0].path if sources else None,
                                         str(declaration.working_directory), dict(declaration.environment),
-                                        props, name in loaded, disabled, remaining=getattr(adapter, "remaining", None))
+                                        props, name in loaded, disabled, remaining=remaining)
         except (OSError, RuntimeError, InventoryError) as exc:
             issues.append(_ExitingIssue(f"{name}: {exc}", unit=name, processes=exc.processes)
                           if isinstance(exc, _StillExiting) else f"{name}: {exc}")
