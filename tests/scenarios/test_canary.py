@@ -1,4 +1,5 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -485,66 +486,93 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
             assert age == 0 if sweep == 1 else age >= 1
 
 
-@pytest.mark.parametrize("fleet", [("--with-undeclared-dir", "--worker-activity", "turn")], indirect=True)
-def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
-    # Uptime sees directories with bot.conf, reconcile sees declarations.
-    # An empty event list alone would also pass if the fixture were missing.
-    assert roster(fleet).keys() == {"manager", "worker"}
+SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
+MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
+
+
+def check_session_pulse(fleet, state, count=None):
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
+    if count is not None:
+        assert len(bot_events(fleet, "worker", "session_missing")) == count
+    return pulse
+
+
+@contextmanager
+def lost_worker(fleet):
     before = fleet.exercise("servers")["servers"]
     fleet.exercise("crash")
-    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     try:
-        assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
-        pulse = fleet("fleet", "pulse")
-        assert pulse["tick"] == "completed"
-        assert "retired" not in pulse["summary"]
-        assert any(line.split()[:2] == ["worker", "DOWN"] for line in pulse["summary"].splitlines())
-        events = fleet("event", "list", "--source", "pulse")
-        assert events["next_cursor"] is None
-        assert not any(row["bot"] == "retired" for row in events["items"])
-        assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
-        manager = check_session_alert_recipient(fleet, before["manager"])
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+        yield before["manager"]
     finally:
         # The manager may have changed. Rebind to a live canary manager
         # before recovering the worker, even on a missed alert (#831).
         down = fleet.exercise("servers")["servers"]
         assert down["worker"] is None
         recover_worker(fleet, {"manager": down["manager"], "worker": before["worker"]})
-    assert down["manager"] == manager
+
+
+@pytest.mark.parametrize("fleet", [("--with-undeclared-dir", "--worker-activity", "turn")], indirect=True)
+def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
+    # Uptime sees directories with bot.conf, reconcile sees declarations.
+    # An empty event list alone would also pass if the fixture were missing.
+    assert roster(fleet).keys() == {"manager", "worker"}
+    with lost_worker(fleet) as original:
+        assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
+        pulse = check_session_pulse(fleet, "DOWN")
+        assert "retired" not in pulse["summary"]
+        events = fleet("event", "list", "--source", "pulse")
+        assert events["next_cursor"] is None
+        assert not any(row["bot"] == "retired" for row in events["items"])
+        assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
+        manager = check_session_alert_recipient(fleet, original)
     assert_watchdog_samples(fleet, 1, 1)
+
+    # A healthy pulse closes the episode. The same manager must then
+    # receive a new submission on a second loss inside the quiet window.
+    check_session_pulse(fleet, "up", 4)
+    fleet.prime_manager()
+    both = MANAGER_START_AND_ALERT * 2
+    check_session_receipts(fleet, both)
+    with lost_worker(fleet) as current:
+        assert current == manager
+        check_session_pulse(fleet, "DOWN", 5)
+        fleet.prime_manager()
+        check_session_receipts(fleet, both + [SESSION_ALERT])
+        assert fleet.exercise("servers")["servers"]["manager"] == manager
+    assert_watchdog_samples(fleet, 2, 2)
+
+
+def check_session_receipts(fleet, expected):
+    # Only the read can repeat. A receipt from the previous manager
+    # cannot satisfy the wait for its replacement.
+    last = expected[-1]
+    lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
+    assert [line for line in lines if line in MANAGER_START_AND_ALERT] == expected
 
 
 def check_session_alert_recipient(fleet, original):
     """Three pulses to one manager, then the same unresolved loss after restart (#831)."""
-    delivered = ["listening", "[FLEET-PULSE] worker session_missing"]
-
-    def check_receipts(expected):
-        # Only the read can repeat. A receipt from the previous manager
-        # cannot satisfy the wait for its replacement.
-        last = expected[-1]
-        lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
-        assert [line for line in lines if line in delivered] == expected
-
-    check_receipts(delivered)
+    check_session_receipts(fleet, MANAGER_START_AND_ALERT)
     for count in (2, 3):
-        assert fleet("fleet", "pulse")["tick"] == "completed"
-        assert len(bot_events(fleet, "worker", "session_missing")) == count
+        check_session_pulse(fleet, "DOWN", count)
     # Drain both receivers with a verified control so a queued duplicate
     # cannot hide behind a previously recorded submission.
     fleet.prime_manager()
-    check_receipts(delivered)
+    check_session_receipts(fleet, MANAGER_START_AND_ALERT)
     assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
 
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
-    check_receipts(delivered + ["listening"])
+    check_session_receipts(fleet, MANAGER_START_AND_ALERT + ["listening"])
     current = fleet.exercise("servers")["servers"]
     assert current["manager"]["pane"] != original["pane"] and current["worker"] is None
-    assert fleet("fleet", "pulse")["tick"] == "completed"
-    assert len(bot_events(fleet, "worker", "session_missing")) == 4
+    check_session_pulse(fleet, "DOWN", 4)
     fleet.prime_manager()
-    check_receipts(delivered * 2)
+    check_session_receipts(fleet, MANAGER_START_AND_ALERT * 2)
     return current["manager"]
 
 
