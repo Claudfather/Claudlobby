@@ -10,7 +10,7 @@ import pytest
 
 from claudlobby.directory_observations import observe_bots
 from claudlobby.active_config import publish_current_config, snapshot_from_plan
-from claudlobby.canary_fixture import commit_fixture, install_fixture
+from claudlobby.canary_fixture import install_fixture
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.installation import Installation
 from claudlobby.plane.ids import ensure_host_uid
@@ -19,6 +19,7 @@ from harness import cost_inventory as bench
 from harness.cost_inventory_trace import Timings, _read_only
 from tests.conftest import constructed_env
 from tests.fixtures.current_runtime import current_runtime  # noqa: F401
+from tests.no_team_start import _commit as commit_source
 from tests.test_directory_read import published  # noqa: F401
 
 
@@ -49,8 +50,7 @@ def installed(tmp_path):
     install.data_root.mkdir()
     repo = Path(__file__).resolve().parents[1]
     install_fixture(install, get_resources(), repo / "claudlobby", repo / "requirements-runtime.lock")
-    commit_fixture(install)
-    rev = install.preflight()
+    rev = commit_source(install, "Private harness source")
     spec = scenario(case="fleet")
     builder = ConfigPlanBuilder(install.data_root, fleets=tuple(spec["fleets"]),
                                 effects={"fleet_sources": {}, "fleet_manifests": {}, "units": []})
