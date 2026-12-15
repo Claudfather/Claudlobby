@@ -273,23 +273,25 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert fleet.exercise("servers")["servers"] == before
 
 
+def manager_receipts_after_control(fleet):
+    # A verified message drains earlier input, including any extra Enter.
+    # One submission can span many input chunks.
+    fleet.prime_manager()
+    lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
+    assert lines and lines[0] == "listening", "incomplete receiver log"
+    return [line for line in lines if line != "input"]
+
+
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
 def test_authored_prompt_is_submitted_only_on_fresh_start(fleet):
-    # The manager fixture records each Enter. A verified message after
-    # each launch drains earlier input, including any extra submission.
-    def submissions():
-        fleet.prime_manager()
-        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
-        return [line for line in lines if line != "input"]
-
     before = fleet.exercise("servers")["servers"]
     fresh = ["listening", "authored startup", "other"]
-    assert submissions() == fresh
+    assert manager_receipts_after_control(fleet) == fresh
     assert fleet("bot", "restart", "manager")["handoff"] == "native_session"
     after = fleet.exercise("servers")["servers"]
     assert after["manager"]["pane"] != before["manager"]["pane"]
     assert after["worker"] == before["worker"]
-    assert submissions() == fresh + ["listening", "other"]
+    assert manager_receipts_after_control(fleet) == fresh + ["listening", "other"]
 
 
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
@@ -619,15 +621,8 @@ def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
 @pytest.mark.parametrize("fleet", [("--worker-activity", "turn")], indirect=True)
 def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     """Two overlapping public sends of the numbered payloads from #2036."""
-    def submissions():
-        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
-        assert lines and lines[0] == "listening", "incomplete receiver log"
-        # One submission can span many input chunks.
-        return [line for line in lines[1:] if line != "input"]
-
-    fleet.prime_manager()
-    before = submissions()
-    assert before and before[-1] == "other"  # control reached the receiver
+    before = manager_receipts_after_control(fleet)
+    assert before[-1] == "other"  # control reached the receiver
     ready = Barrier(2, timeout=30)
 
     def send(letter):
@@ -651,5 +646,4 @@ def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     assert max(a_start, b_start) < min(a_end, b_end)
     assert a_id != b_id
     # A fresh receipt must follow any extra Enter queued while submit hooks ran.
-    fleet.prime_manager()
-    assert submissions() == [*before, "other", "other", "other"]
+    assert manager_receipts_after_control(fleet) == [*before, "other", "other", "other"]

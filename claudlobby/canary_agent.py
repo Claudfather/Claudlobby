@@ -114,6 +114,7 @@ def _canary_log(directory, name):
 
 
 def _receipt(prompt):
+    # Match only the rendered fixture text, with or without the shell guard.
     if prompt.removeprefix("set +H; ") == "Canary startup for manager":
         return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:

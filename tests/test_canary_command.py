@@ -40,6 +40,7 @@ def test_offline_receipts_retain_only_fixed_phrases():
 
     assert _receipt("private draft") == "other"
     assert _receipt("set +H; Canary startup for manager") == "authored startup"
+    assert _receipt("Canary startup for manager") == "authored startup"
     assert _receipt("Canary startup for manager with extra text") == "other"
     assert _receipt("Canary startup for worker") == "other"
     assert _receipt("/reload-skills extra") == "other"
