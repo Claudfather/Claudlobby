@@ -3114,7 +3114,14 @@ def _browser_status_v2(record, frame):
         display["kind"] = "first_team" if scope.get("manifests") else "start"
     else:
         display["kind"] = "update"
-    display["unhealthy_units"] = frame["omitted"].get("health_errors")
+    # A repair saves individual results before replacing the aggregate.
+    # A stale count must never overrule the shared verdict in that window.
+    display["unhealthy_units"] = None
+    if frame["state"] in {"healthy", "health_issues"}:
+        failures = {key: item["restore_error"] for key, item in record["consumers"].items()
+                    if "restore_error" in item}
+        if failures == record.get("health_errors"):
+            display["unhealthy_units"] = len(failures)
     for section, keys in (
             ("wait", ("reason", "seconds", "limit_s")),
             ("units", ("done", "total", "bots_done", "bots_total", "other_done", "other_total")),

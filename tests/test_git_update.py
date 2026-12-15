@@ -3784,7 +3784,9 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     assert _frame(record, "inactive")["schedules"]["restored"] == 1
     assert _frame(record, "failed")["state"] == "unknown"
     record["consumers"]["sample.timer"]["restore_error"] = "PRIVATE"
-    assert _frame(record, "inactive")["state"] == "unknown"
+    stale = _frame(record, "inactive")
+    assert stale["state"] == "unknown"
+    assert updater._browser_status_v2(record, stale)["progress"]["unhealthy_units"] is None
     record["health_errors"] = {"sample.timer": "PRIVATE"}
     frame = _frame(record, "inactive")
     assert frame["state"] == "health_issues" and frame["units"]["done"] == 2
@@ -3814,6 +3816,7 @@ def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_
     frame = _frame(record)
     assert frame["phase"] == "done" and frame["state"] == "running"
     assert frame["units"]["done"] == 3 and frame["since_unit_s"] == 15
+    assert updater._browser_status_v2(record, frame)["progress"]["unhealthy_units"] is None
 
 
 def test_progress_undispatched_preparations_have_no_continue_action():
