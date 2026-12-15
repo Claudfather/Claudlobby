@@ -7216,6 +7216,12 @@ test('the banner is hidden at 0 requests, and says 1 request or N requests',asyn
     assert.equal(requestCalls(l).length,0,'the list is read only once the banner is opened');
   }
 });
+test('a computer no longer shown hides its request bar itself, wherever the bar sits',async t=>{
+  const {l}=await requestsPage(t,2);
+  const asks=bannerOf(l).parentNode;assert.equal(asks.hidden,false);
+  await l.workspace.act(0,'logout');await flush();
+  assert.equal(asks.hidden,true,'the bar is hidden, not only the parts around it (a phone pins it above the chat)');
+});
 test('the banner shows only on the workspace page and reads team.requests_waiting (capped, malformed is none)',async t=>{
   const {l}=await requestsPage(t,3,[reqRow(1)],{mode:'setup'});
   assert.equal(bannerOf(l)&&visible(bannerOf(l)),false,'not on the setup frame');

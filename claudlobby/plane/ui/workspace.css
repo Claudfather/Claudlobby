@@ -1223,11 +1223,14 @@ body.plane-workspace.chat-expanded #work-loop { margin-top:10px; }
 .room-pins .part-request { background:var(--panel); }
 
 /* Phones (phone-layout.js sets data-phone-layout below its breakpoint, never over the setup form): the chat is the
-   view. A slim bar, the messages taking the rest of the height as the one scroll, and the composer at the bottom. */
+   view. A slim bar, the messages taking the rest of the height as the one scroll, and the composer at the bottom.
+   The page is pinned to the visible area (its height and, when a phone scrolls the page under the keyboard, its
+   offset), so the bar stays on screen while typing. */
 html[data-phone-layout="messenger"] body.plane-workspace,
 html[data-phone-layout="messenger"] body.plane-workspace.rooms-view,
 html[data-phone-layout="messenger"] body.plane-workspace.rooms-view.room-options-open {
-  display:flex; flex-direction:column; box-sizing:border-box; height:var(--phone-viewport-height,100dvh); min-height:0; overflow:hidden; padding:0; }
+  display:flex; flex-direction:column; box-sizing:border-box; height:var(--phone-viewport-height,100dvh); min-height:0; overflow:hidden; padding:0;
+  position:fixed; top:var(--phone-viewport-top,0px); left:0; right:0; margin:0; }
 html[data-phone-layout="messenger"] .plane-workspace > header { display:none; }
 html[data-phone-layout="messenger"] .plane-workspace main,
 html[data-phone-layout="messenger"] .plane-workspace.rooms-view main,

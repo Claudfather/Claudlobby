@@ -4,38 +4,70 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { mountPhoneLayout, PHONE_QUERY, MENU_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
+import { mountPhoneLayout, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT } from '../claudlobby/plane/ui/phone-layout.js';
+
+// The selectors the layout asks for: tag, #id, .class, [attr] and [attr="value"], :checked, :not([...]), in lists.
+const camel = name => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+// A string property stands for its reflected attribute (type, href); a dialog's open flag for [open].
+const attrOf = (n, name) => name.startsWith('data-') ? n.dataset[camel(name.slice(5))]
+  : n.attributes[name] ?? (name === 'open' ? (n.open ? '' : undefined) : typeof n[name] === 'string' && n[name] ? n[name] : undefined);
+function selects(n, selector) {
+  if (!n?.tagName || n.tagName === '#COMMENT') return false;
+  return selector.split(/,(?![^(]*\))/).some(part => {
+    const token = /([a-z]+)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(checked)|:not\(([^)]*)\)/gy;
+    const text = part.trim(); let ok = true, at = 0;
+    for (let m; ok && at < text.length && (m = token.exec(text)); at = token.lastIndex) {
+      const [, tag, id, cls, attr, value, checked, not] = m;
+      if (tag) ok = n.tagName === tag.toUpperCase();
+      else if (id) ok = n.id === id;
+      else if (cls) ok = n.className.split(/\s+/).includes(cls);
+      else if (attr) { const v = attrOf(n, attr); ok = v !== undefined && (value === undefined || String(v) === value); }
+      else if (checked) ok = !!n.checked;
+      else if (not) ok = !selects(n, not);
+    }
+    return ok && at === text.length;
+  });
+}
 
 // A small DOM: tree moves, attributes, focus, listeners and a switchable media query.
 function dom({setupFocus = 'shared', reconnect = false} = {}) {
   const ids = new Map(), docListeners = [];
+  const inTree = (node, root) => { for (let n = node; n; n = n.parentNode) if (n === root) return true; return false; };
   let documentRef;
   class Node {
     constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.parentNode = null; this.dataset = {}; this.attributes = {};
       this.listeners = []; this.hidden = false; this.disabled = false; this.textContent = ''; this.className = ''; this.value = ''; this.checked = false;
-      this.inert = false; this.style = {height:'', setProperty(k, v) { this[k] = v; }}; this._id = ''; }
+      this.inert = false; this.style = {height:'', setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; }}; this._id = ''; }
     set id(value) { this._id = value; ids.set(value, this); } get id() { return this._id; }
     get isConnected() { for (let n = this; n; n = n.parentNode) if (n === documentRef.documentElement) return true; return false; }
     get nextSibling() { const s = this.parentNode?.children; return s ? s[s.indexOf(this) + 1] ?? null : null; }
     get classList() { const names = () => this.className.split(/\s+/).filter(Boolean);
       return {contains:n => names().includes(n), add:n => { if (!names().includes(n)) this.className = [...names(), n].join(' '); },
         toggle:(n, force = !names().includes(n)) => { this.className = [...names().filter(x => x !== n), ...(force ? [n] : [])].join(' '); return force; }}; }
-    detach(node) { if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(c => c !== node); node.parentNode = this; return node; }
+    detach(node) { if (documentRef && documentRef.activeElement !== documentRef.body && inTree(documentRef.activeElement, node)) documentRef.activeElement = documentRef.body;
+      if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(c => c !== node); node.parentNode = this; return node; }
     append(...nodes) { for (const n of nodes) this.children.push(this.detach(n)); }
     prepend(...nodes) { this.children.unshift(...nodes.map(n => this.detach(n))); }
     insertBefore(node, ref) { this.detach(node); const at = ref ? this.children.indexOf(ref) : -1; if (at < 0) this.children.push(node); else this.children.splice(at, 0, node); }
     remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
     setAttribute(k, v) { this.attributes[k] = String(v); } getAttribute(k) { return this.attributes[k] ?? null; }
-    addEventListener(type, fn) { this.listeners.push({type, fn}); }
+    removeAttribute(k) { delete this.attributes[k]; }
+    replaceChildren(...nodes) { for (const c of this.children) c.parentNode = null; this.children = []; this.append(...nodes); }
+    querySelectorAll(q) { return this.children.flatMap(c => [c, ...c.querySelectorAll('*any*')]).filter(n => q === '*any*' || selects(n, q)); }
+    querySelector(q) { return this.querySelectorAll(q)[0] ?? null; }
+    closest(q) { for (let n = this; n && n.tagName !== '#DOCUMENT'; n = n.parentNode) if (selects(n, q)) return n; return null; }
+    addEventListener(type, fn, options) { this.listeners.push({type, fn, capture:options === true || !!options?.capture}); }
     removeEventListener(type, fn) { this.listeners = this.listeners.filter(l => l.type !== type || l.fn !== fn); }
     focus() { documentRef.activeElement = this; }
     click() { if (!this.disabled) dispatch(this, 'click', {detail:1}); }
   }
-  // Bubbles from the target to the document; document listeners registered for capture run first.
+  // Capture runs from the document down to the target, then the press bubbles back up to the document.
   function dispatch(target, type, extra = {}) {
     const event = {type, target, defaultPrevented:false, preventDefault() { this.defaultPrevented = true; }, ...extra};
+    const path = []; for (let n = target; n; n = n.parentNode) path.push(n);
     for (const l of docListeners.filter(l => l.type === type && l.capture)) l.fn(event);
-    for (let n = target; n; n = n.parentNode) for (const l of n.listeners.filter(l => l.type === type)) l.fn(event);
+    for (const n of [...path].reverse()) for (const l of n.listeners.filter(l => l.type === type && l.capture)) l.fn(event);
+    for (const n of path) for (const l of n.listeners.filter(l => l.type === type && !l.capture)) l.fn(event);
     for (const l of docListeners.filter(l => l.type === type && !l.capture)) l.fn(event);
     return event;
   }
@@ -45,7 +77,8 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
   documentRef = {documentElement:html, body, activeElement:body, defaultView:null,
     getElementById:id => { const n = ids.get(id); return n?.isConnected ? n : null; },
     createElement:tag => new Node(tag), createComment:() => new Node('#comment'),
-    querySelector:q => q === 'dialog[open]' ? null : null,
+    querySelectorAll:q => [html, ...html.querySelectorAll('*any*')].filter(n => selects(n, q)),
+    querySelector(q) { return this.querySelectorAll(q)[0] ?? null; },
     addEventListener(type, fn, capture) { docListeners.push({type, fn, capture:!!capture}); },
     removeEventListener(type, fn) { const i = docListeners.findIndex(l => l.type === type && l.fn === fn); if (i >= 0) docListeners.splice(i, 1); }};
   // The page, as index.html lays it out, with a computer's parts and the composer mounted.
@@ -311,4 +344,132 @@ test('the stylesheet keys the phone layout to the mark, keeps 44px targets and s
   assert.doesNotMatch(parts, /rows\.bots\.row\.append\(projects/);
   const layout = await readFile(new URL('../claudlobby/plane/ui/phone-layout.js', import.meta.url), 'utf8');
   assert.doesNotMatch(layout, /innerHTML/, 'built with createElement and textContent only');
+});
+
+// Review fixes: nothing of a cleared view survives in the drawer, hidden parts hide the bar, the floated chat is a
+// dialog, leaving presses close before they run, focus is kept, the phone's visible area, and one sync a frame.
+const mainControls = ['search','room-focus','room-options','team-settings','room-history-view','rail-fleet','setup-focus'];
+function wipe(d) { const notice = d.el('p', {text:'Open your workspace again.'}); d.main.replaceChildren(notice); return notice; }
+const leftovers = layout => tree(layout.drawer).filter(n => n.parentNode?.dataset?.section);
+
+test('an account change empties the drawer and the pinned bar with the main area (with the clear event)', () => {
+  const d = dom(), layout = mount(d), controls = mainControls.map(id => where(d, id));
+  layout.open();
+  assert.ok(leftovers(layout).length > 0); assert.equal(d.asks.parentNode, layout.pins);
+  d.dispatch(d.html, RELEASE_EVENT); wipe(d);
+  assert.equal(layout.released, true); assert.equal(layout.isOpen, false); assert.equal(d.html.dataset.phoneLayout, undefined);
+  assert.deepEqual(leftovers(layout).map(n => n.id || n.textContent), [], 'the drawer holds nothing');
+  assert.equal(layout.pins.children.length, 0, 'the pinned place holds nothing');
+  for (const [i, node] of controls.entries()) assert.equal(node.isConnected, false, `${mainControls[i]} left with the old view`);
+  assert.equal(where(d, 'view-nav').parentNode, d.header, 'the view buttons are back in the header');
+  layout.sync(); d.setPhone(false); d.setPhone(true);
+  assert.deepEqual(leftovers(layout), [], 'and the layout never moves anything again');
+});
+
+test('an emptied main area is noticed without the event, on the next sync', () => {
+  const d = dom(), layout = mount(d), controls = mainControls.map(id => where(d, id));
+  layout.open(); wipe(d); layout.sync();
+  assert.equal(layout.released, true); assert.equal(layout.isOpen, false);
+  assert.deepEqual(leftovers(layout), []); assert.equal(layout.pins.children.length, 0);
+  for (const [i, node] of controls.entries()) assert.equal(node.isConnected, false, `${mainControls[i]} is gone`);
+  assert.equal(tree(d.html).filter(n => n.tagName === '#comment').length, 0);
+});
+
+test('a control whose home was drawn again leaves with the old home, and the new one is moved instead', () => {
+  const d = dom(), layout = mount(d), old = where(d, 'room-options');
+  // The heading is drawn again: the place-holders go, and a new Filters & teams button comes.
+  for (const marker of d.heading.children.filter(n => n.tagName === '#COMMENT')) marker.remove();
+  const fresh = d.el('button', {cls:'pill ghost', text:'Filters & teams', parent:d.heading}); fresh.id = 'room-options';
+  layout.sync();
+  assert.equal(old.isConnected, false); assert.equal(fresh.parentNode.dataset.section, 'room');
+});
+
+test('a computer no longer shown takes its pinned bar with it, even if the bar itself is not hidden', () => {
+  const d = dom(), layout = mount(d);
+  assert.equal(layout.pins.hidden, false);
+  tree(d.host).find(n => n.className === 'workspace-parts').hidden = true; layout.sync();
+  assert.equal(layout.pins.hidden, true);
+});
+
+test('Tab counts links and anything with a tab stop, and skips disabled, hidden and tabindex=-1', () => {
+  const d = dom(), fleet = where(d, 'rail-fleet');
+  const link = d.el('a', {text:'Help', parent:fleet}); link.setAttribute('href', '#help');
+  const editable = d.el('div', {parent:fleet}); editable.setAttribute('tabindex', '0');
+  d.el('button', {text:'Off', disabled:true, parent:fleet}); d.el('a', {text:'No href', parent:fleet});
+  const skipped = d.el('span', {parent:fleet}); skipped.setAttribute('tabindex', '-1');
+  d.el('input', {type:'hidden', parent:fleet}); d.el('button', {text:'Hidden', hidden:true, parent:fleet});
+  const layout = mount(d); layout.open();
+  editable.focus();
+  assert.equal(d.dispatch(editable, 'keydown', {key:'Tab'}).defaultPrevented, true, 'the last stop wraps');
+  link.focus(); assert.equal(d.dispatch(link, 'keydown', {key:'Tab'}).defaultPrevented, false, 'a link is a stop before the end');
+});
+
+test('a press that goes elsewhere closes the drawer before its own handler runs, so a dialog it opens keeps focus', () => {
+  const d = dom(), layout = mount(d), dialog = d.el('dialog', {parent:d.body});
+  let openWhenRun = null;
+  where(d, 'team-settings').hidden = false;
+  where(d, 'team-settings').addEventListener('click', () => { openWhenRun = layout.isOpen; dialog.open = true; dialog.focus(); });
+  layout.menuButton.focus(); layout.open(); where(d, 'team-settings').click();
+  assert.equal(openWhenRun, false, 'closed before the handler'); assert.equal(d.document.activeElement, dialog, 'the dialog keeps focus');
+  dialog.open = false;
+  layout.menuButton.focus(); layout.open(); tree(layout.drawer).find(n => n.textContent === 'Tasks').click();
+  assert.equal(layout.isOpen, false); assert.equal(d.document.activeElement, layout.menuButton, 'with no dialog, focus is back on Menu');
+});
+
+test('the floated chat is a dialog: the rest of the page is inert and Tab stays in the chat', () => {
+  const d = dom(); d.setPhone(false);
+  const layout = mount(d); layout.expand();
+  assert.equal(d.rail.getAttribute('role'), 'dialog'); assert.equal(d.rail.getAttribute('aria-modal'), 'true');
+  assert.equal(d.rail.getAttribute('aria-label'), MENU_TEXT.chat);
+  assert.equal(where(d, 'rail-fleet').inert, true); assert.equal(d.header.inert, true); assert.equal(d.rail.inert, false);
+  const send = where(d, 'work-send'); send.focus();
+  assert.equal(d.dispatch(send, 'keydown', {key:'Tab'}).defaultPrevented, true);
+  assert.ok(tree(d.rail).includes(d.document.activeElement), 'focus wraps inside the chat');
+  layout.putAway();
+  assert.equal(d.rail.getAttribute('role'), null); assert.equal(d.rail.getAttribute('aria-modal'), null);
+  assert.equal(where(d, 'rail-fleet').inert, false); assert.equal(d.header.inert, false);
+});
+
+test('moving the request bar keeps focus on the control that had it', () => {
+  const d = dom(), layout = mount(d), banner = where(d, 'part-requests-banner');
+  banner.focus(); d.setPhone(false);
+  assert.equal(d.asks.parentNode.className, 'workspace-parts'); assert.equal(d.document.activeElement, banner);
+  d.setPhone(true);
+  assert.equal(d.asks.parentNode, layout.pins); assert.equal(d.document.activeElement, banner);
+});
+
+test('the page follows the phone\'s visible area (height and offset) and dispose clears both', () => {
+  const d = dom(), listeners = {};
+  d.window.visualViewport = {height:500.4, offsetTop:0, addEventListener:(t, fn) => { listeners[t] = fn; },
+    removeEventListener:t => { delete listeners[t]; }};
+  const layout = mount(d);
+  assert.equal(d.html.style['--phone-viewport-height'], '500px'); assert.equal(d.html.style['--phone-viewport-top'], '0px');
+  Object.assign(d.window.visualViewport, {height:320, offsetTop:180}); listeners.scroll();
+  assert.equal(d.html.style['--phone-viewport-top'], '180px', 'a scroll under the keyboard moves the page with it');
+  d.window.visualViewport.height = 300; listeners.resize(); assert.equal(d.html.style['--phone-viewport-height'], '300px');
+  layout.dispose();
+  assert.equal(d.html.style['--phone-viewport-height'], undefined); assert.equal(d.html.style['--phone-viewport-top'], undefined);
+  assert.deepEqual(Object.keys(listeners), []);
+});
+
+test('a burst of page changes is one sync in the next frame', () => {
+  const d = dom(), frames = [], observers = [];
+  class Observer { constructor(fn) { this.fn = fn; observers.push(this); } observe() {} disconnect() { this.off = true; } }
+  const layout = mount(d, {MutationObserver:Observer, requestFrame:fn => frames.push(fn), cancelFrame() {}});
+  d.rail.dataset.setupFocus = 'only';
+  for (let i = 0; i < 5; i++) observers[i % observers.length].fn([]);
+  assert.equal(frames.length, 1, 'one frame asked for');
+  assert.equal(layout.messenger, true, 'nothing ran yet'); frames.shift()();
+  assert.equal(layout.messenger, false, 'the frame ran the sync');
+  observers[0].fn([]); assert.equal(frames.length, 1, 'the next change asks again');
+});
+
+test('connected-workspace sends the clear event before it empties the main area', async () => {
+  const source = await readFile(new URL('../claudlobby/plane/ui/connected-workspace.js', import.meta.url), 'utf8');
+  const send = source.indexOf(`new view.Event('${RELEASE_EVENT}')`), wipe = source.indexOf(`querySelector('main')?.replaceChildren(mount.element)`);
+  assert.ok(send > 0 && wipe > send, 'the event goes first');
+  const app = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
+  assert.match(app, /try \{ mountPhoneLayout\(\{ document \}\); \} catch/);
+  const css = await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8');
+  assert.match(css, /top:var\(--phone-viewport-top,0px\)/);
 });

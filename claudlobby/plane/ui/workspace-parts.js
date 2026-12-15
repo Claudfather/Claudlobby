@@ -582,7 +582,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (!mount) return;
     const {root,rows} = mount, shown = visible && started();
     root.hidden = !shown;
-    if (!shown) return;
+    // The request bar may sit above the chat (phone-layout.js), out from under root: it hides with the view.
+    if (!shown) { mount.asks.hidden = true; return; }
     const set = (part, label, state, text) => {
       const {row,label:node,status} = rows[part];
       if (node.textContent !== label) node.textContent = label;

@@ -2982,8 +2982,9 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onActionSourceChange(source) { workLoop.refreshActions(source); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
-// On a phone the chat is the view and the rest sits behind Menu; wider, the chat can float over the page.
-mountPhoneLayout({ document });
+// On a phone the chat is the view and the rest sits behind Menu; wider, the chat can float over the page. It is
+// presentation only: if it fails, the page keeps its plain layout and everything else still runs.
+try { mountPhoneLayout({ document }); } catch (error) { console.error("phone layout", error); }
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });
 for (const type of ["pointerdown", "wheel"]) $("rail-fleet")?.addEventListener(type, keepComputersOpenOnLine, { passive: true });

@@ -262,7 +262,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const stream of streams) stream.detach();
     paused = true; invoke(mount?.onPause);
     if (mount) {
-      // A changed account cannot leave private records in a paused old document.
+      // A changed account cannot leave private records in a paused old document. First the phone layout
+      // (phone-layout.js RELEASE_EVENT) puts every control it moved out of the main area back, so the wipe takes them.
+      const view = mount.document.defaultView;
+      if (view?.Event) mount.document.dispatchEvent?.(new view.Event('plane-workspace-cleared'));
       mount.element.replaceChildren(); mount.controls = null; mount.entryControls = null;
       // render below hides the emptied host and leaves the main area as it was; a setup-only view keeps its status line
       mount.setupHost?.replaceChildren(...(mount.setupStatus ? [mount.setupStatus] : []));
