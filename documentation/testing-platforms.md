@@ -8,7 +8,7 @@ nightly on main, and on a push to main whose PR has no passing macOS result,
 as `supported (macos-latest, py3.11)`
 ([PR rules](test-suite.md)); and Ubuntu with
 Python 3.11 as `pytest`, on push to main only (#1945). Each supported
-platform's suite runs in four shards,
+platform's suite runs in shards (four on Linux, two on macOS, which runs three tests at a time),
 behind a gate job that carries its check name ([test-suite.md](test-suite.md)).
 These platforms do not expand our support promise.
 The only default-suite deselection remains the existing hook-command case

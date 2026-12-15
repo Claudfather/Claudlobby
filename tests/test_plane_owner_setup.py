@@ -2634,6 +2634,7 @@ def test_provider_signin_success_and_timeout_record_no_refusal_detail(synthetic_
     finally:engine.signin.shutdown()
 
 
+@pytest.mark.quarantine(issue=3425)  # macOS: a child exiting before teardown reads as child_quiet_unproven
 def test_provider_signin_table_from_before_the_refusal_detail_gains_the_column_and_still_works(synthetic_signin):
     from claudlobby.plane.provider_signin import ProviderSignin
     engine,grant,reader,program,_token,_env=synthetic_signin
