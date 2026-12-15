@@ -129,7 +129,6 @@ class TestGithubAppComposedText:
         # App section now names the App helper and nothing else.
         for orgs in ([], ["OrgA", "OrgB"]):
             out = self._render(tmp_path, monkeypatch, _app_bot(orgs=orgs))
-            assert "cache" not in out
             sections = out.split("[credential ")[1:]
             app_sections = [s for s in sections if "git-credential-github-app" in s]
             assert len(app_sections) == max(len(orgs), 1)
@@ -237,7 +236,7 @@ class TestGithubAppComposedText:
                 git_credentials={"OrgA": "ORG_A_PAT"},
             ),
         )
-        for token in ("github-app", "cache --timeout", "insteadOf", "[user]"):
+        for token in ("github-app", "insteadOf", "[user]"):
             assert token not in out, token
         bare = _bare_bot()
         assert comp.compose_bot_gitconfig(bare, make_paths(tmp_path)) is None

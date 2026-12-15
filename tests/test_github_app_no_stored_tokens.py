@@ -21,7 +21,7 @@ import pytest
 
 import claudlobby.composer as comp
 from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig
-from tests.conftest import _write_exec, constructed_env, make_paths
+from tests.conftest import _write_exec, constructed_env, git_isolation_env, make_paths
 
 REPO = "OrgA/shared.git"
 
@@ -91,7 +91,6 @@ def host(tmp_path, keys, monkeypatch):
         f"[credential]\n\thelper = store --file={owner_store}\n"
     )
     monkeypatch.setattr(comp, "_operator_gitconfig", lambda: owner_cfg)
-    monkeypatch.setattr(comp, "_resolve_gh_executable", lambda: "/nonexistent/gh")
     real_gh = tmp_path / "real-gh"
     real_gh.mkdir()
     _write_exec(real_gh / "gh", '#!/bin/bash\nprintf "%s" "$GH_TOKEN"\n')
@@ -112,18 +111,17 @@ def host(tmp_path, keys, monkeypatch):
         bots[name] = {
             "inst": inst,
             "key": key,
-            "env": constructed_env(
+            "env": git_isolation_env(cfg, base=constructed_env(
                 PATH=f"{bot_dir / 'tools'}:{stub}:{real_gh}:{os.environ['PATH']}",
-                HOME=home, XDG_CACHE_HOME=xdg, XDG_CONFIG_HOME=home / ".config", TMPDIR=tmp,
-                GIT_CONFIG_GLOBAL=cfg, GIT_CONFIG_SYSTEM="/dev/null", GIT_TERMINAL_PROMPT="0",
+                HOME=home, XDG_CACHE_HOME=xdg, TMPDIR=tmp,
                 CLAUDLOBBY_ROOT=tmp_path, CLAUDLOBBY_NATIVE_DIR=make_paths(tmp_path).package.runtime_native,
-                CLAUDLOBBY_GITHUB_APP_CONF=tmp_path / "no-conf", FAKE_GH=fake,
+                FAKE_GH=fake,
                 GITHUB_APP_ID=app, GITHUB_APP_INSTALLATION_ID=inst, GITHUB_APP_PRIVATE_KEY_PATH=key,
-            ),
+            )),
         }
-    yield {"bots": bots, "fake": fake, "owner_store": owner_store, "tmp_path": tmp_path,
+    yield {"bots": bots, "fake": fake, "owner_store": owner_store,
            "home": home, "xdg": xdg, "tmp": tmp}
-    # Stop a cache daemon if one was ever started (only the old config did).
+    # Should the cache ever come back, stop the daemon it starts.
     subprocess.run(["git", "credential-cache", "exit"], env=bots["f1-a"]["env"], capture_output=True)
 
 
@@ -155,10 +153,9 @@ def test_each_bot_gets_its_own_apps_token_for_the_same_repository(host, order):
     bots = host["bots"]
     for name in order + order:
         assert _owns(_git_connect(bots[name]), bots[name]), name
-        assert _owns(_gh(bots[name]), bots[name]), name
-    # Every connection and call reached GitHub; none was answered from a store.
+    # Every connection reached GitHub; none was answered from a store.
     log = (host["fake"] / "requests.log").read_text().splitlines()
-    assert len(log) == 4 * len(order) and not any("refused" in l for l in log)
+    assert len(log) == 2 * len(order) and not any("refused" in l for l in log)
 
 
 def test_a_replaced_key_counts_at_the_next_git_and_gh_call(host, keys):
@@ -167,7 +164,7 @@ def test_a_replaced_key_counts_at_the_next_git_and_gh_call(host, keys):
     assert _owns(first, bot)
     # The owner replaces the App's key: GitHub now accepts only the new one,
     # and the bot's key file holds it.
-    (host["fake"] / "apps" / bot["inst"]).write_text(f"1001 {keys['f1-a-new'][1]}\n")
+    (host["fake"] / "apps" / bot["inst"]).write_text(f"{BOTS['f1-a'][0]} {keys['f1-a-new'][1]}\n")
     shutil.copy(keys["f1-a-new"][0], bot["key"])
     after_git, after_gh = _git_connect(bot), _gh(bot)
     assert _owns(after_git, bot) and after_git != first

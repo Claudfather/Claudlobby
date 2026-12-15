@@ -66,11 +66,6 @@ no human-account churn), short-lived tokens in transit, and branch protection th
 actually binds the bot. Freshbox FAILs a private key that is group/other-readable; keep it
 `0600`. Rotation: [`../../documentation/runbooks/github-app-setup.md`](../../documentation/runbooks/github-app-setup.md).
 
-#### No stored tokens
-
-Nothing keeps an App token. `git` asks the helper for a new one at each connection, as `gh`
-does at each call, so a replaced key counts at once and no bot is handed another App's token.
-
 #### MCP respawn caveat
 
 `claudlobby/_runtime_scripts/github-app-mcp-wrapper.py` respawns the MCP server every ~50 minutes to rotate the

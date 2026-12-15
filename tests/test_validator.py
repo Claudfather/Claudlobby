@@ -2374,7 +2374,7 @@ class TestGithubAppWarnings:
         return [
             w
             for w in report.warnings
-            if "github_app" in w or "shim exists to stop" in w or "cross-serve" in w
+            if "github_app" in w or "shim exists to stop" in w
         ]
 
     def test_unset_app_vars_warn_never_fail(self, fleet_dir, tmp_path, monkeypatch):
@@ -2416,11 +2416,12 @@ class TestGithubAppWarnings:
 
         op = tmp_path / "op.gitconfig"
         op.write_text("[user]\n\temail = o@example.com\n")
-        report = self._report(
+        plain = self._report(fleet_dir, monkeypatch, GithubAppConfig(), operator=op)
+        with_bot_value = self._report(
             fleet_dir, monkeypatch, GithubAppConfig(),
             operator=op, bot_env={"GITHUB_APP_INSTALLATION_ID": "9"},
         )
-        assert not any("overrides GITHUB_APP" in w for w in report.warnings)
+        assert self._app_warns(with_bot_value) == self._app_warns(plain)
 
     def test_ambient_gh_token_shadow_warns(self, fleet_dir, tmp_path, monkeypatch):
         from claudlobby.config import GithubAppConfig

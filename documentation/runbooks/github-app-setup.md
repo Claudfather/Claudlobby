@@ -174,7 +174,10 @@ so a non-canonically-cased clone (`acmebot` for `AcmeBot`) falls back to the ope
 
 The credential **values** (`GITHUB_APP_*`, Step 4) live in the fleet `.env`. They *can* sit at
 the host tier (`~/.env`) so several fleets on one box reuse one App's key. Nothing stores an
-App token, so a fleet or a bot with its own App values gets only its own App's tokens. There is **no single host-level `github_app:`** that flips every fleet on — each
+App token, so a fleet or a bot with all three of its own App values gets only its own App's
+tokens. Set all three: a value missing from a bot's environment is read from the host's config
+file, which holds whichever App setup last wrote. The daily credential check reads the host,
+root and fleet tiers, not a bot's own values. There is **no single host-level `github_app:`** that flips every fleet on — each
 `fleet.yaml` declares its own.
 
 ## Step 5 — verify (the proofs that matter)

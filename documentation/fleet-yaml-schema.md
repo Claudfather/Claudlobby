@@ -529,7 +529,8 @@ The match is on the raw remote URL across all three spellings (https, `git@githu
 `ssh://`) and is **case-sensitive** on the org segment — a remote cloned with non-canonical
 casing (`orga` for a declared `OrgA`) authors as the operator, same as the `insteadOf` rewrite. Credential VALUES ride `GITHUB_APP_ID` /
 `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` in the fleet `.env`. Nothing stores
-an App token, so a bot-tier value applies to that bot alone.
+an App token, so bot-tier values apply to that bot alone; set all three, because a missing one is
+read from the host's config file.
 
 **Precedence is per-DECLARATION, by section order.** An org with an explicit `git_credentials`
 PAT wins over the App for that org — even when the PAT var is EMPTY (the org helper answers with

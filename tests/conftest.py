@@ -465,15 +465,16 @@ def constructed_env(**overrides):
     return env
 
 
-def git_isolation_env(cfg, **extra):
+def git_isolation_env(cfg, base=None, **extra):
     """Subprocess env for driving real git against a COMPOSED gitconfig only.
 
     One owner of the isolation contract (GIT_CONFIG_GLOBAL + system config off
     + no terminal prompts) — it exists in several batteries and a drifted copy
     weakens an assertion silently (dropping GIT_TERMINAL_PROMPT would hang a
-    harness rather than fail a check)."""
+    harness rather than fail a check). ``base`` replaces ``os.environ`` for a
+    caller that builds its env from nothing (``constructed_env``)."""
     return {
-        **os.environ,
+        **(os.environ if base is None else base),
         **extra,
         "GIT_CONFIG_GLOBAL": str(cfg),
         "GIT_CONFIG_SYSTEM": "/dev/null",
