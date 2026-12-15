@@ -5787,7 +5787,10 @@ test('a saved workspace stays neutral through Connect and a pending parts read',
   neutral('Connect to open the workspace on this computer.');
   assert.deepEqual(l.mutations(),[]);
   const connect=buttonOf(l.panel(),'Connect');connect.focus();connect.click();await flush();neutral('Connecting…');
-  assert.equal(l.h.ui.document.activeElement,connect);
+  const status=descendants(l.panel()).find(n=>n.textContent==='Connecting…');
+  assert.equal(connect.hidden,true,'no greyed-out button while the first connect is in flight');
+  assert.equal(l.cards()[0].children[1].children[0].hidden,true,'nor on the computer card');
+  assert.equal(l.h.ui.document.activeElement,status,'keyboard focus moves to the words');
   challenge.resolve(reply(202,{version:1,state:'awaiting_session_assertion',nonce:'A'.repeat(43),
     issuer:l.h.doc.shell_origin,host_uid:'host_'+'a'.repeat(32),operational_origin:l.h.doc.operational_origin,
     binding_revision:1,binding_generation:id(6),expires_at:1800000120}));await flush();
@@ -7139,8 +7142,8 @@ test('ride buttons: Disconnect stays pressable and ends a reconnect ride; Check 
     const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
     restart(l);await lapse(l);
     assert.equal(rideTimers(l).length,1);
-    const check=cardButton(l,'Check connection'),disconnect=cardButton(l,'Disconnect');
-    assert.equal(check.disabled,true,'Check connection waits');
+    const check=cardButtons(l).find(b=>b.textContent==='Check connection'),disconnect=cardButton(l,'Disconnect');
+    assert.equal(check.disabled,true,'Check connection waits');assert.equal(check.hidden,true,'and is not shown greyed out');
     assert.ok(disconnect,'Disconnect is offered: '+cardButtons(l).map(b=>b.textContent+(b.hidden?'(hidden)':'')).join(','));
     assert.equal(disconnect.disabled,false);
     disconnect.click();await flush();

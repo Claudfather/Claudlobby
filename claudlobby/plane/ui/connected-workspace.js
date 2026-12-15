@@ -1065,6 +1065,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         || operation === 'logout' && !['ready','setup_only','unavailable'].includes(status.state)
         || ['connect','check','renew','logout'].includes(operation) && !!continuity?.ended; // nothing left to do here
       primary.disabled = disabled(primaryOperation);
+      // A connect or check in flight leaves nothing to press: the button goes, rather than showing greyed out.
+      const attempting = pending.has(index) || riding || status.state === 'checking';
+      const waiting = operation => attempting && ['connect','check'].includes(operation);
+      const hidePrimary = waiting(primaryOperation);
+      if (hidePrimary && !primary.hidden && document.activeElement === primary) row.focus?.();
+      primary.hidden = hidePrimary;
       for (const {button,operation} of buttons) {
         button.hidden = operation === primaryOperation || readOnly && operation === 'enroll'
           || ['renew','logout'].includes(operation) && !['ready','setup_only','unavailable','renewing','logout'].includes(status.state);
@@ -1091,8 +1097,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         button.dataset.operation = operation;
         button.textContent = {parts:'Check workspace',check:'Check connection',connect:'Connect'}[operation];
         button.setAttribute('aria-disabled', String(operation === 'parts' ? !!busy || reading : disabled(operation)));
-        const hide = operation === 'parts' && (!!busy || reading) || !!riding; // nothing to press while the check or the first connect runs
-        if (hide && !button.hidden && globalThis.document?.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
+        const hide = operation === 'parts' && (!!busy || reading) || waiting(operation); // nothing to press while a check or connect runs
+        if (hide && !button.hidden && document.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
         button.hidden = hide;
       } else if (browserTransport) {
         // The panel's Connect step mirrors this card's own Connect or Check connection; it adds no other operation.
