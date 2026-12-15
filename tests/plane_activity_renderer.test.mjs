@@ -1495,6 +1495,13 @@ test('consecutive check-ins with the same title fold into the newest, with a cou
   assert.match(two, /Same as 1 earlier check-in</);
 });
 
+test('check-ins from another bot or team never fold together', () => {
+  const row = (uid, fleet, hour) => ({action:'nothing', actor_uid:uid, actor_short:uid, fleet, occurred_at:`2026-01-01T0${hour}:00:00Z`, reason:`${uid} ${fleet} ${hour}`});
+  const html = api.checkinArticle({checkins:[row('lead', 'web-app', 1), row('reviewer', 'web-app', 2), row('lead', 'docs', 3)]}).innerHTML;
+  assert.equal(html.match(/Chose not to start more work/g).length, 3);
+  assert.doesNotMatch(html, /Same as/);
+});
+
 test('a request for input is never folded into another', () => {
   const rows = [1, 2].map(n => ({action:'ask', actor_short:'lead', fleet:'web-app', occurred_at:`2026-01-01T0${n}:00:00Z`, reason:`question ${n}`}));
   const html = api.checkinArticle({checkins:rows}).innerHTML;

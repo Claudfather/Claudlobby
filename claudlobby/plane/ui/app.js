@@ -663,7 +663,7 @@ function roomRow(entry, proof) {
         aria-label="Message info from ${esc(roomAddress(m, "sender"))} to ${esc(roomAddress(m, "recipient"))}">ⓘ</button></div>
     ${bodyBlock(m, reason)}
     ${deliveryLine(m, reason !== null)}`;
-  if (typeof renderSafeMarkdownIn === 'function') renderSafeMarkdownIn(document, row);
+  renderSafeMarkdownIn(document, row);
   return row;
 }
 let roomInfo = null, roomMessages = new Map();
@@ -812,14 +812,15 @@ const checkinTitle = row => CHECKIN_TITLES[row.action] || 'Decision unavailable'
 // A connected view keys each computer as 'c-' plus its reference id in base 36 (connected-workspace.js); people see the team.
 const checkinTeam = fleet => String(fleet ?? '').replace(/^c-[0-9a-z]{20,25}\s*\/\s*/, '');
 // Consecutive check-ins with the same title become one entry: the newest, with how many earlier ones it repeats. A
-// request for input is never folded away.
+// request for input is never folded away, and only the same bot on the same team folds.
 function foldCheckins(rows) {
   const sorted = rows.map((row, index) => ({row, index}))
     .sort((a, b) => (Date.parse(b.row.occurred_at) || 0) - (Date.parse(a.row.occurred_at) || 0) || a.index - b.index).map(x => x.row);
   const out = [];
   for (const row of sorted) {
     const last = out.at(-1);
-    if (last && row.action !== 'ask' && last.row.action === row.action && checkinTitle(last.row) === checkinTitle(row)) last.earlier++;
+    if (last && row.action !== 'ask' && last.row.action === row.action && checkinTitle(last.row) === checkinTitle(row)
+        && last.row.actor_uid === row.actor_uid && checkinTeam(last.row.fleet) === checkinTeam(row.fleet)) last.earlier++;
     else out.push({row, earlier:0});
   }
   return out;

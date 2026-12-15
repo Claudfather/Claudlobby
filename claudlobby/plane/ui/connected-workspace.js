@@ -1081,7 +1081,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         button.dataset.operation = operation;
         button.textContent = {parts:'Check workspace',check:'Check connection',connect:'Connect'}[operation];
         button.setAttribute('aria-disabled', String(operation === 'parts' ? !!busy || reading : disabled(operation)));
-        button.hidden = operation === 'parts' && (!!busy || reading); // nothing to press while the check runs
+        const hide = operation === 'parts' && (!!busy || reading); // nothing to press while the check runs
+        if (hide && !button.hidden && globalThis.document?.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
+        button.hidden = hide;
       } else if (browserTransport) {
         // The panel's Connect step mirrors this card's own Connect or Check connection; it adds no other operation.
         const operation = primaryOperation === 'check' ? 'check' : 'connect';
