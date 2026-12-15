@@ -10,7 +10,7 @@ import pytest
 
 from claudlobby import git_update, update_eligibility as checker, update_plan
 from claudlobby.installation import install_updater
-from tests.test_git_update import update, prepare, _prepared_update_remote
+from tests.test_git_update import update, prepare, _prepared_update_remote, _installation_files
 from tests.test_package_resources import _run
 
 
@@ -39,6 +39,9 @@ def predecessor(update, tmp_path, monkeypatch):
 
     def gate(path, *, adapter):
         assert path == root and adapter.package.installation == installation
+        # Exercise the adapter's actual legacy prefetch path. The synthetic
+        # supervisor has no batch verb and must never be asked for one.
+        adapter.one_pass("unused").prefetch_launchd("gui/501", {"example": "1"}, {})
         snapshot = {"data_root": str(root), "identities": {}, "supervision": {
             "directory": str(root.parent / "units"), "manager": "Linux", "domain": ""},
             "fleets": {"studio": {"manifest": str(root / "fleet.yaml"), "fleet": "published", "projects": None}}}
@@ -49,16 +52,11 @@ def predecessor(update, tmp_path, monkeypatch):
     return installation, bridge, writer
 
 
-def _files(installation):
-    return {file: (file.stat().st_mtime_ns, file.read_bytes())
-            for base in (installation.directory, installation.data_root)
-            for file in base.rglob("*") if file.is_file()}
-
-
 @pytest.mark.parametrize("condition,reason", [
     ("changed", "observation_changed"),
     ("unstudied", "unreviewed_predecessor"),
     ("health", "open_request"),
+    ("same_target", "writer_path_unverified"),
     ("clean", "native_intent_unverified"),
     ("edited", "pending_edits"),
     ("mixed", "entry_mismatch"),
@@ -97,13 +95,15 @@ def test_screen_never_invokes_the_predecessor(predecessor, monkeypatch, capsys, 
         (installation.source / "private.txt").touch()
     elif condition == "origin":
         monkeypatch.setattr(checker, "_ORIGIN", "another origin")
+    elif condition == "same_target":
+        writer = bridge
     elif condition == "backward":
         writer = installation.preflight()
     elif condition == "pending":
         with git_update.UpdateStore(installation) as store:
             store.prepare_target(bridge, request_id="00000000-0000-4000-8000-000000000002")
 
-    original = _files(installation)
+    original = _installation_files(installation)
     run = git_update.subprocess.run
 
     def observe(command, **kwargs):
@@ -118,7 +118,7 @@ def test_screen_never_invokes_the_predecessor(predecessor, monkeypatch, capsys, 
     assert json.loads(out) == {"schema": "transition-check/v1", "decision": "hold",
         "next": "inspect_original_request" if condition in {"pending", "health"} else "leave_unchanged",
         "reason": reason, "invoked": False}
-    assert _files(installation) == original
+    assert _installation_files(installation) == original
 
 
 def test_screen_requires_explicit_local_inputs_and_an_operator(tmp_path, monkeypatch, capsys):

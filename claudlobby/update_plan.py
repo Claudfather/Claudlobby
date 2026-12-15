@@ -165,7 +165,7 @@ def _stamps(installation):
         installation.directory / "preparation.json", installation.source / ".git/HEAD"))
 
 
-def summarize(installation, head, requested, inputs, deadline):
+def summarize(installation, head, requested, inputs, deadline, *, batch_launchd=True):
     """Bracket the forecast with installed authorization and fresh observations."""
     root = installation.data_root
     header = {"plan_version": 1, "read_only": True}
@@ -176,7 +176,7 @@ def summarize(installation, head, requested, inputs, deadline):
 
     def gate(until=deadline):
         _remaining(until)
-        adapter = Adapter(package, batch_launchd=True, remaining=lambda: _remaining(until))
+        adapter = Adapter(package, batch_launchd=batch_launchd, remaining=lambda: _remaining(until))
         return _read_operator_context(root, adapter=adapter)
 
     settle_end = min(deadline, time.monotonic() + 2.0)

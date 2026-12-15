@@ -6,8 +6,6 @@ offers a verified check of native intent through the quiesce save. Nothing
 in this module admits a release pair, emits consent or creates host state.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -59,9 +57,9 @@ def _first_blocker(installation, head, bridge, writer, deadline):
     if not _entry_matches(installation, receipt):
         return "entry_mismatch"
 
-    # Use the forecast's complete operator and inventory checks. No installed
-    # legacy application or target Python process is launched by this checker.
-    report = update_plan.summarize(installation, head, bridge, None, deadline)
+    # Neither studied supervisor implements svc_inventory_launchd_batch.
+    # Keep both full operator and inventory reads using their original verbs.
+    report = update_plan.summarize(installation, head, bridge, None, deadline, batch_launchd=False)
     if report.get("current") != head or report.get("target") != bridge:
         if report.get("blockers") == ["open_request"]:
             return "open_request"
@@ -77,11 +75,15 @@ def _first_blocker(installation, head, bridge, writer, deadline):
         return "previous_completion_unverified"
     if head == bridge or report["availability"] != "local" or report["dependency_lock"] != "unchanged":
         return "bridge_incompatible"
+    if writer == bridge:
+        return "writer_path_unverified"
     availability, lock, blockers = update_plan.inspect_target(installation, bridge, writer, deadline)
-    if writer == bridge or availability != "local" or lock != "unchanged" or blockers:
+    if availability != "local" or lock != "unchanged" or blockers:
         return "writer_path_unverified"
     # In both studied versions, the last target callback precedes observation
     # of the actual restart roster. Even a completely clean checkout must stop.
+    if not _entry_matches(installation, receipt):
+        return "observation_changed"
     return "native_intent_unverified"
 
 

@@ -3962,22 +3962,24 @@ def _read_operator_context(root, *, adapter):
     return installation, head
 
 
+def _installation_files(installation):
+    return {path: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
+            for base in (installation.data_root, installation.directory)
+            for path in base.rglob("*") if path.is_file()}
+
+
 def test_installed_plan_read_only_even_on_refusal_or_pending_request(update, tmp_path):
     from tests.test_package_resources import _launch
 
     installation, head = _inspection_fixture(update, tmp_path)
     root = installation.data_root
 
-    def evidence():
-        return {path: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
-                for base in (root, installation.directory) for path in base.rglob("*") if path.is_file()}
-
     def plan(**env):
-        original = evidence()
+        original = _installation_files(installation)
         result = _launch(installation, "--host", "local", "host", "update", "plan", head,
                          "--inputs", "published", "--json", **env)
         assert result.returncode == 6 and not result.stderr
-        assert original == evidence()
+        assert original == _installation_files(installation)
         assert "private" not in result.stdout and str(tmp_path) not in result.stdout
         report = json.loads(result.stdout)
         assert report["plan_version"] == 1 and report["read_only"] and "plan_id" not in report
