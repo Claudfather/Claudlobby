@@ -1219,17 +1219,23 @@ class ProviderSignin:
         finally:
             try:
                 if process is not None and process.poll() is None:
-                    # The unreaped child pins the PID; never signal a replacement. A child that exits
-                    # after the poll is a zombie, and on Darwin getpgid/killpg on one raise ESRCH: it is
-                    # already gone, so fall through to the reap rather than record it unproven.
-                    try:
-                        if os.getpgid(process.pid)==process.pid: os.killpg(process.pid,signal.SIGTERM)
-                    except ProcessLookupError: pass
+                    # The unreaped child pins the PID, and with it its group's id; never signal a
+                    # replacement. A child that exits after the poll is a zombie, and on Darwin getpgid
+                    # on one raises ESRCH. Its descendants may still hold its group (it started its own
+                    # session), so signal the group by the child's id; ESRCH from killpg means it is
+                    # empty, and Darwin reports EPERM for a group whose last members are exiting.
+                    def signal_group(sig):
+                        try: group=os.getpgid(process.pid)
+                        except ProcessLookupError: group=None
+                        if group not in (None,process.pid): return
+                        try: os.killpg(process.pid,sig)
+                        except ProcessLookupError: pass
+                        except PermissionError:
+                            if group is not None: raise
+                    signal_group(signal.SIGTERM)
                     try: process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
-                        try:
-                            if process.poll() is None and os.getpgid(process.pid)==process.pid: os.killpg(process.pid,signal.SIGKILL)
-                        except ProcessLookupError: pass
+                        if process.poll() is None: signal_group(signal.SIGKILL)
                         process.wait(timeout=2)
             except (OSError,subprocess.TimeoutExpired):
                 state,reason,detail="unknown","child_quiet_unproven",None

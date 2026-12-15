@@ -2145,7 +2145,8 @@ def test_provider_signin_admitted_store_serializes_cancel_and_keeps_commit_truth
         if cancel is not None:cancel.join(timeout=8)
 
 
-def test_provider_signin_a_child_that_exits_before_teardown_keeps_its_real_ending(synthetic_signin,monkeypatch):
+@pytest.mark.parametrize('group_error',[None,'eperm'])
+def test_provider_signin_a_child_that_exits_before_teardown_keeps_its_real_ending(synthetic_signin,monkeypatch,group_error):
     """The child exits after teardown's poll: on Darwin getpgid on that zombie is ESRCH. It is gone, not unproven."""
     import os,signal,subprocess,time
     from claudlobby.plane import provider_signin
@@ -2159,12 +2160,20 @@ def test_provider_signin_a_child_that_exits_before_teardown_keeps_its_real_endin
     def getpgid(pid):  # the sign-in child exits, unreaped, just before its group is read
         if any(child.pid==pid for child in children):
             os.kill(pid,signal.SIGKILL)
+            deadline=time.monotonic()+5
             while not subprocess.run(['ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip().startswith('Z'):
+                assert time.monotonic()<deadline, 'the child never showed as a zombie'
                 time.sleep(0.01)  # a zombie: exited and unreaped, as Darwin's getpgid then reports it
             raise ProcessLookupError(3,'No such process')
         return original_getpgid(pid)
     monkeypatch.setattr(provider_signin.subprocess,'Popen',observed_popen)
     monkeypatch.setattr(provider_signin.os,'getpgid',getpgid)
+    signalled=[];original_killpg=os.killpg
+    def killpg(group,sig):  # its group is still signalled: descendants may hold it
+        signalled.append(group)
+        if group_error: raise PermissionError(1,'Operation not permitted')  # as Darwin reports an exiting group
+        return original_killpg(group,sig)
+    monkeypatch.setattr(provider_signin.os,'killpg',killpg)
     attempt=str(uuid4())
     try:
         engine.signin_begin(reader,grant.generation,attempt)
@@ -2173,6 +2182,7 @@ def test_provider_signin_a_child_that_exits_before_teardown_keeps_its_real_endin
         copy=provider_signin.staging(engine.root)/(provider_signin.ATTEMPT_DIRECTORY+attempt)/'claude'
         assert not copy.exists(), 'the child is reaped, so its copy is removed'
         assert engine.signin._kept==[] and len(children)==1 and children[0].returncode is not None
+        assert signalled==[children[0].pid], 'its group is still signalled, by its own id'
     finally:
         engine.signin.shutdown()
         for child in children:
