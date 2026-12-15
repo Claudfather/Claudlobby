@@ -1,6 +1,6 @@
 ### Security — the GitHub guards cover the App's tools (#3399)
 
-The mention guard now rewrites `@handle` in the posts of every GitHub server, the App's `github-app` and plugin servers included, where it matched only `github` before. It decides by the tool's name, so a shell command whose text merely names a server is still checked as a command. A monitor bot is denied the merge tool of both GitHub servers.
+The mention guard now rewrites `@handle` in the posts of every GitHub server, the App's `github-app` and plugin servers included, where it matched only `github` before. It decides by the tool's name, so a shell command whose text merely names a server is still checked as a command. A monitor bot is denied the merge tool of every GitHub server.
 
 ### Security — a failed GitHub App login never posts as the owner (#3399)
 
