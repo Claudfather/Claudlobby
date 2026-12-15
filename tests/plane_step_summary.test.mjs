@@ -123,7 +123,7 @@ function room() {
     append(...n) { this.children.push(...n); }, setAttribute(k, v) { this.attrs[k] = v; } });
   const c = { document: { createElement: make }, permissionDecisionLine, stepSummary, recheckLine, taskEventLine, ago: () => 'now',
     nudgeReason: () => null, humanSender: m => /^(?:[a-z][a-z0-9-]{0,31}::)?human:/.test(m.sender_alias), roomParticipant: (m, side, proof, label) => esc(label),
-    roomAddress: (m, side) => m[side + '_short'], bodyBlock: m => `<div class="body">${esc(m.body_words)}</div>`, deliveryLine: () => '',
+    roomAddress: (m, side) => m[side + '_short'], viewerSide: () => false, bodyBlock: m => `<div class="body">${esc(m.body_words)}</div>`, deliveryLine: () => '',
     esc, threadTitle: t => t.title || '', renderSafeMarkdownIn: () => {}, openSteps: new Set() };
   const start = source.indexOf('function roomRow(entry, proof)'), end = source.indexOf('let roomInfo = null');
   runInNewContext(source.slice(start, end) + '\nthis.roomRow = roomRow;', c);

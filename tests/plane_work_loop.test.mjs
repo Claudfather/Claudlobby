@@ -1577,6 +1577,20 @@ test('unchanged conversation nodes remain and receipt-only evidence updates with
   assert.notEqual(h.get('task-reports').children[0], first); assert.equal(h.reads.length, 1);
   assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
 });
+test('a changed message viewer redraws the task conversation, which names that viewer You', async () => {
+  let viewer = 'actor_'+'a'.repeat(32), drawn = 0;
+  const h = await conversationHarness({interactionContext: () => ({...context, viewer_actor_uid:viewer}),
+    renderThread: (thread, ui) => { drawn++; return conversationRenderer(thread, ui); }});
+  const first = h.get('task-reports').children[0], before = drawn;
+  assert.equal(h.loop.messageHistoryContext().viewerActorUid, viewer);
+  h.update(conversationRead(conversationThread())); assert.equal(h.get('task-reports').children[0], first);
+  viewer = 'actor_'+'b'.repeat(32);
+  h.loop.setRoom('web', {keepDetail:true}); await settle();
+  assert.equal(h.loop.messageHistoryContext().viewerActorUid, viewer);
+  h.update(conversationRead(conversationThread()));
+  assert.notEqual(h.get('task-reports').children[0], first, 'the same records are redrawn for the new viewer');
+  assert.ok(drawn > before);
+});
 test('conversation focus or text selection defers updates until explicit opt-in without replacing the task', async () => {
   // 'spanning' is select-all in the dialog: both endpoints lie outside the region.
   for (const interaction of ['focus', 'selection', 'spanning']) {
