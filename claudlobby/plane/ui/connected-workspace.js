@@ -780,7 +780,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (continuity?.reconnectRequired) {
       return {note:'Your workspace connection expired. Choose Reconnect to continue.', attention:'unavailable', retry:true, expired:true};
     }
-    return {note:'Could not connect to your workspace. Open Computers & status and choose Reconnect to continue.',
+    return {note:'Could not connect to your workspace. Open Hosts and choose Reconnect to continue.',
       attention:'unavailable', retry:true};
   }
   function renderEntry({document, element}) {
@@ -1166,10 +1166,11 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
     mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
-    // Controls this view cannot offer are left out, not shown disabled.
+    // Controls this view cannot offer are left out, not shown disabled. The workspace's pages (a tab with no view of
+    // its own: Fleets, Hosts, Projects, Bots, Connectors) only show what this view draws, so they stay.
     const disable = () => {
       for (const button of document.querySelectorAll('#view-nav button, [data-bot-inspect]')) {
-        if ((['channel','tasks','grid'].includes(button.dataset.view)
+        if ((['channel','tasks','grid'].includes(button.dataset.view) || button.dataset.tab && !button.dataset.view
             || button.dataset.botInspect && button.dataset.botInspection === 'presence')
             && !['denied','disposed'].includes(phase)) {
           button.hidden = false; button.disabled = false; button.title = ''; continue;
