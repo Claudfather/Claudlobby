@@ -33,8 +33,10 @@ after a separate control receipt. Each send carries 300 numbered tokens.
 The private tmux servers use the original check’s 250×60 terminal to keep
 the offline agent’s prompt visible as it echoes long input. Require both
 send calls to overlap and both message IDs to have delivered byte integrity.
-This checks the public outcome. Retain the shell control that deliberately
-splits the lock and counts individual submissions.
+With `--worker-activity turn`, verify a fresh control receipt after both sends.
+In `bot logs manager`, expect exactly three new `other` lines in
+`canary-input.log` after the first control, including the closing control.
+Keep the shell control that deliberately splits the lock.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
