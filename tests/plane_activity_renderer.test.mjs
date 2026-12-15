@@ -536,6 +536,77 @@ test('personal history follows the granted viewer UID and exact peer in both dir
   roomHumans.clear();roomPeers.clear();recipients.clear();viewerProof=null;
 });
 
+test('the signed-in owner reads their own messages as You; other people and bots keep their recorded names', () => {
+  const viewer = 'actor_'+'a'.repeat(32), stranger = 'actor_'+'b'.repeat(32), bot = 'actor_'+'c'.repeat(32);
+  roomHumans.set(viewer,{uid:viewer,alias:'human:operator'});
+  roomHumans.set(stranger,{uid:stranger,alias:'human:other'});
+  const engineer = {uid:bot,alias:'bot:example/engineer',short:'Engineer',fleet:'example'};
+  roomPeers.set(bot,engineer); recipients.set(bot,engineer);
+  const scope={workspace:'test',host:'host_'+'e'.repeat(32),fleet:'example',viewer:'viewer-grant'};
+  const rec = (msg_id, ingest_seq, sender_alias, recipient_alias, sender_short, recipient_short) => ({
+    msg_id,ingest_seq,sender_alias,recipient_alias,sender_short,recipient_short,
+    body_words:msg_id,message_class:'chat',tx:[],occurred_at:'2026-01-01T00:00:00Z',
+  });
+  // The recorded names are what a connected read draws: the computer, then the account.
+  const records = [
+    rec('mine',1,'human:operator',engineer.alias,'Example computer / operator','Example computer / Engineer'),
+    rec('reply',2,engineer.alias,'human:operator','Example computer / Engineer','Example computer / operator'),
+    rec('theirs',3,'human:other',engineer.alias,'Example computer / other','Example computer / Engineer'),
+    rec('elsewhere',4,'north::human:operator','north::bot:example/engineer','North / operator','North / Engineer'),
+  ];
+  const envelope={state:'ok',data:{threads:[{key:'target',messages:records.slice(0,3)},{key:'north::target',messages:[records[3]]}]}};
+  const row = id => channel.children.find(node => node.dataset.msgId === id);
+  const who = id => visible(row(id).innerHTML).split('</div>')[0];
+  renderStateForRoom=()=>false;
+  channel.children = [];
+  api.focus({bot:'',other:''});
+  // No verified viewer yet: every name stays as recorded.
+  api.renderChannel(envelope);
+  assert.match(who('mine'),/Example computer \/ operator/);
+  assert.doesNotMatch(who('mine'),/>You</);
+  // The verified viewer from the host's message grant: their own side reads You, and the row is rebuilt.
+  viewerProof = {viewerActorUid:viewer,scope};
+  api.syncRoomProof();
+  assert.match(who('mine'),/<b>You<\/b>/);
+  assert.doesNotMatch(who('mine'),/Example computer \/ operator|Human/);
+  assert.match(who('reply'),/Example computer \/ Engineer/);
+  assert.match(who('reply'),/→ You/);
+  assert.doesNotMatch(who('reply'),/operator/);
+  // Another person, and the same account name on another computer, are not this viewer.
+  assert.match(who('theirs'),/Example computer \/ other/);
+  assert.match(who('theirs'),/Human/);
+  assert.doesNotMatch(who('theirs'),/>You</);
+  assert.doesNotMatch(who('elsewhere'),/>You</);
+  // The task's conversation, where the owner also writes, says the same.
+  const task = visible(api.threadArticle({key:'target',messages:[records[0],records[1]]},false).innerHTML);
+  assert.match(task,/You → Example computer \/ Engineer/);
+  assert.match(task,/<b>You<\/b>/);
+  assert.match(task,/→ You</);
+  assert.doesNotMatch(task,/Example computer \/ operator/);
+  // Message info says the same.
+  api.openRoomInfo(infoEvent(row('mine')));
+  assert.match(infoBody.innerHTML,/<dt>From<\/dt><dd>You<\/dd>/);
+  assert.match(infoBody.innerHTML,/<dt>To<\/dt><dd>Example computer \/ Engineer<\/dd>/);
+  info.close();
+  // "You" follows the granted viewer: a changed viewer takes its own side, and none leaves every name as recorded.
+  viewerProof = {viewerActorUid:stranger,scope};
+  api.syncRoomProof();
+  assert.match(who('mine'),/Example computer \/ operator/);
+  assert.match(who('theirs'),/<b>You<\/b>/);
+  viewerProof = null;
+  api.syncRoomProof();
+  assert.match(who('mine'),/Example computer \/ operator/);
+  assert.doesNotMatch(who('theirs'),/>You</);
+  // A viewer on another computer owns only that computer's records, even with the same account name.
+  const north = 'north::'+viewer;
+  roomHumans.set(north,{uid:north,alias:'north::human:operator'});
+  viewerProof = {viewerActorUid:north,scope:{...scope,host:'north::'+scope.host}};
+  api.syncRoomProof();
+  assert.match(who('elsewhere'),/<b>You<\/b>/);
+  assert.match(who('mine'),/Example computer \/ operator/);
+  roomHumans.clear();roomPeers.clear();recipients.clear();viewerProof=null;renderStateForRoom=()=>false;
+});
+
 test('genuine paired nudge renders authored reason, accurate purpose and full raw machinery', () => {
   const t = thread('  Please check\nthis task — thanks.  '), rendered = html(t);
   assert.match(visible(rendered), /task update request/);

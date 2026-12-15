@@ -40,7 +40,7 @@ test("the room draws the notice as an event row with text only and message info"
   const make = () => { const node = { children: [], dataset: {}, attrs: {}, set innerHTML(v) { this.html = v; },
     append(...n) { this.children.push(...n); }, setAttribute(k, v) { this.attrs[k] = v; } }; return node; };
   const c = { document: { createElement: make }, permissionDecisionLine, stepSummary, recheckLine, taskEventLine, openSteps: new Set(), ago: () => "now", nudgeReason: () => null,
-    humanSender: () => true, roomParticipant: () => "x", roomAddress: () => "x", bodyBlock: () => "", deliveryLine: () => "",
+    humanSender: () => true, roomParticipant: () => "x", roomAddress: () => "x", viewerSide: () => false, bodyBlock: () => "", deliveryLine: () => "",
     esc: x => x, threadTitle: () => "", renderSafeMarkdownIn: () => {} };
   runInNewContext(source.slice(start, end) + "\nthis.roomRow = roomRow;", c);
   const row = c.roomRow({ id: "message:1", message: notice("decline"), thread: {} }, null);

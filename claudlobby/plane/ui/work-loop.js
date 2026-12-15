@@ -895,7 +895,9 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // identify an affected task, and numeric detail/reasons do not change copy.
     const unresolved = ok && Number.isSafeInteger(channel.data.lineage?.unresolved_threads)
       && channel.data.lineage.unresolved_threads > 0;
-    const signature = JSON.stringify(ok ? [threads, unresolved] : [channel?.state, channel?.provenance, channel?.remediation]);
+    // A thread names the message viewer's own side "You" (app.js speakerName), so a changed viewer redraws it.
+    const viewer = messageHistoryContext()?.viewerActorUid ?? null;
+    const signature = JSON.stringify(ok ? [threads, unresolved, viewer] : [channel?.state, channel?.provenance, channel?.remediation]);
     const active = document.activeElement, held = active === button || reports.contains(active) || lineageNote.contains(active);
     // Hiding the focused button or clearing a focused message would drop focus
     // to the page. Keep it on the region; never take it from elsewhere.
@@ -916,7 +918,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     else if (!threads.length) reports.innerHTML = '<p class="detail-empty">No linked conversation or result is available in the recent channel window.</p>';
     else {
       const articles = threads.map(thread => {
-        const stamp = JSON.stringify(thread), old = previous.get(thread.key);
+        const stamp = JSON.stringify([thread, viewer]), old = previous.get(thread.key);
         const article = old?.stamp === stamp ? old.article : renderThread(thread);
         if (old && article !== old.article) {
           const expanded = new Map([...old.article.querySelectorAll(".msg[data-msg-id]")].map(message =>

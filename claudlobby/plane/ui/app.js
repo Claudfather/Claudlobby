@@ -33,11 +33,15 @@ function syncTeamBots() {
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
 const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
-function roomAddress(message, side) {
-  const name = message[side + "_short"];
+function roomAddress(message, side, proof) {
+  const name = speakerName(message, side, proof);
   return typeof name === "string" && name.trim() && !name.endsWith(" / ")
     ? name : side === "sender" ? "Sender not recorded" : "Recipient not recorded";
 }
+// The signed-in owner's own side reads "You". The viewer is the actor named by the host's message grant
+// (currentRoomViewer), never page text; everyone else keeps the recorded name.
+const viewerSide = (message, side, proof) => !!proof?.alias && message[side + "_alias"] === proof.alias;
+const speakerName = (message, side, proof) => viewerSide(message, side, proof) ? "You" : message[side + "_short"];
 const humanSender = message => /^(?:[a-z][a-z0-9-]{0,31}::)?human:/.test(message.sender_alias);
 let directConversation = null, directNotice = "", directProofStamp = "";
 const actorSource = alias => /^([a-z][a-z0-9-]{0,31})::/.exec(alias)?.[1] || "";
@@ -69,8 +73,8 @@ function directRows(threads, proof, view) {
   const scopedBots = view.uid ? new Set([peer.alias])
     : new Set([...rosterIdentities.values()].filter(bot => !bot.provisional && bot.fleet === proof.scope.fleet
       && actorSource(bot.uid) === proof.source && actorSource(bot.alias) === proof.source && botAlias(bot.alias)).map(bot => bot.alias));
-  const matches = m => m.sender_alias === proof.alias && scopedBots.has(m.recipient_alias)
-    || m.recipient_alias === proof.alias && scopedBots.has(m.sender_alias);
+  const matches = m => viewerSide(m, "sender", proof) && scopedBots.has(m.recipient_alias)
+    || viewerSide(m, "recipient", proof) && scopedBots.has(m.sender_alias);
   return threads.map(thread => ({...thread, messages:thread.messages.filter(matches)}))
     .filter(thread => thread.messages.length);
 }
@@ -171,11 +175,11 @@ function paintConversationFocus() {
   const identities = typeof rosterIdentities === "undefined" ? [] : [...rosterIdentities.values()]
     .filter(a => conversationIdentity(a.uid));
   if (conversationFocus.bot && !identities.some(a => a.alias === conversationFocus.bot)) conversationFocus = {bot:"",other:""};
-  const threads = conversationSnapshot?.data?.threads || [];
+  const threads = conversationSnapshot?.data?.threads || [], proof = currentRoomViewer();
   const participants = new Map();
   for (const thread of threads) for (const m of thread.messages)
     for (const side of ["sender","recipient"]) if (m[side + "_alias"])
-      participants.set(m[side + "_alias"], m[side + "_short"] || m[side + "_alias"]);
+      participants.set(m[side + "_alias"], speakerName(m, side, proof) || m[side + "_alias"]);
   if (conversationSnapshot && !participants.has(conversationFocus.other)) conversationFocus.other = "";
   const options = (rows, selected) => rows.map(([id,label]) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(label)}</option>`).join("");
   const recorded = threads.map(t => {
@@ -183,7 +187,7 @@ function paintConversationFocus() {
     const title = threadTitle(t, first ? nudgeReason(first, t) : null);
     const at = new Date(first?.occurred_at || "");
     const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.toLocaleString()}`;
-    const label = first ? `${title} · ${roomAddress(first, "sender")} → ${roomAddress(first, "recipient")}${when}` : title;
+    const label = first ? `${title} · ${roomAddress(first, "sender", proof)} → ${roomAddress(first, "recipient", proof)}${when}` : title;
     return [THREAD_OPTION + t.key, label];
   });
   const selected = conversationFocus.thread ? THREAD_OPTION + conversationFocus.thread : conversationFocus.bot;
@@ -535,9 +539,9 @@ function renderSafeMarkdownIn(document, root) {
 }
 
 function threadArticle(t, taskOpener = true) {
-  const first = t.messages[0];
+  const first = t.messages[0], proof = currentRoomViewer();
   const attribution = first
-    ? `${first.sender_short} → ${first.recipient_short || "—"}`
+    ? `${speakerName(first, "sender", proof)} → ${speakerName(first, "recipient", proof) || "—"}`
       + ` · ${ago(first.occurred_at)}`
     : "";
   // One recognition per message; the kicker, title, ribbon and rows share it.
@@ -562,8 +566,8 @@ function threadArticle(t, taskOpener = true) {
     const decisionLine = permissionDecisionLine(m);
     return `
     <div class="msg" data-msg-id="${esc(m.msg_id)}">
-      <div class="who"><b>${esc(m.sender_short)}</b>
-        <span class="to">→ ${esc(m.recipient_short || "—")}</span>
+      <div class="who"><b>${esc(speakerName(m, "sender", proof))}</b>
+        <span class="to">→ ${esc(speakerName(m, "recipient", proof) || "—")}</span>
         ${CLASS_TAGS.has(m.message_class)
           ? `<span class="tag ${esc(m.message_class)}">`
             + `${reason !== null ? "task update request" : esc(m.message_class.replace("_", " "))}</span>` : ""}
@@ -639,7 +643,7 @@ function roomEntries(threads, includeTaskEvents = true) {
   }
   return ordered;
 }
-function roomParticipant(message, side, proof, label = roomAddress(message, side)) {
+function roomParticipant(message, side, proof, label = roomAddress(message, side, proof)) {
   const peer = directPeerByAlias(proof, message[side + "_alias"]);
   return peer ? `<button class="room-participant-name" type="button" data-room-peer="${esc(peer.uid)}"
     aria-label="Open your chat with ${esc(label)}">${esc(label)}</button>` : esc(label);
@@ -687,15 +691,15 @@ function roomRow(entry, proof) {
     renderSafeMarkdownIn(document, row);
     return row;
   }
-  const human = humanSender(m);
+  const human = humanSender(m), mine = viewerSide(m, "sender", proof);
   row.className = "msg room-message";
   row.dataset.msgId = m.msg_id;
   if (human) row.dataset.humanSender = "true";
   row.innerHTML = `<div class="who"><span class="message-route"><b>${roomParticipant(m, "sender", proof)}</b>
-      ${human ? '<small class="message-origin">Human</small>' : ""}
+      ${human && !mine ? '<small class="message-origin">Human</small>' : ""}
       <span class="to">→ ${roomParticipant(m, "recipient", proof)}</span></span><time>${esc(ago(m.occurred_at))}</time>
       <button class="room-message-info-button" type="button" data-message-info
-        aria-label="Message info from ${esc(roomAddress(m, "sender"))} to ${esc(roomAddress(m, "recipient"))}">ⓘ</button></div>
+        aria-label="Message info from ${esc(roomAddress(m, "sender", proof))} to ${esc(roomAddress(m, "recipient", proof))}">ⓘ</button></div>
     ${bodyBlock(m, reason)}
     ${deliveryLine(m, reason !== null)}`;
   renderSafeMarkdownIn(document, row);
@@ -737,10 +741,10 @@ function paintRoomInfo() {
   if (!entry) return closeRoomInfo();
   const {message:m,thread} = entry, reason = nudgeReason(m, thread);
   const link = conversationTaskLink(thread), title = link ? threadTitle(thread, null) : "";
-  const at = new Date(m.occurred_at);
+  const at = new Date(m.occurred_at), proof = currentRoomViewer();
   const content = `<dl class="room-info-facts">
-    <dt>From</dt><dd>${esc(roomAddress(m, "sender"))}</dd>
-    <dt>To</dt><dd>${esc(roomAddress(m, "recipient"))}</dd>
+    <dt>From</dt><dd>${esc(roomAddress(m, "sender", proof))}</dd>
+    <dt>To</dt><dd>${esc(roomAddress(m, "recipient", proof))}</dd>
     <dt>Time</dt><dd>${esc(!m.occurred_at || Number.isNaN(at.getTime()) ? "Time not recorded" : at.toLocaleString())}</dd>
     <dt>Delivery</dt><dd>${deliveryLine(m, reason !== null) || "No delivery status recorded"}</dd>
     ${link ? `<dt>Related task</dt><dd>${esc(title)} ${roomTaskButton(thread, title)}</dd>` : ""}
@@ -969,7 +973,7 @@ function renderChannel(env) {
     // The relative label comes from the record's own time. A kept row is rebuilt when that label moves on,
     // so no row keeps the age it had when the page first saw it.
     const recorded = m ? JSON.stringify([roomMessageStamp(entry), directPeerByAlias(proof, m.sender_alias)?.uid,
-      directPeerByAlias(proof, m.recipient_alias)?.uid, ago(m.occurred_at)])
+      directPeerByAlias(proof, m.recipient_alias)?.uid, proof?.alias, ago(m.occurred_at)])
       : JSON.stringify([entry.event.event, entry.thread.title, ago(entry.event.occurred_at)]);
     if (previous && previous.dataset.room === room && previous.dataset.receipts === recorded) return previous;
     // A refresh won't replace selected text or a control being used.
