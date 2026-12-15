@@ -567,7 +567,8 @@ jobs:
     needs: [macos-scope]
     if: *run-macos
     runs-on: macos-latest
-    timeout-minutes: 30
+    # The serial canary scenarios and the original shell harness share this job.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
