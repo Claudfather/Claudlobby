@@ -116,28 +116,6 @@ def test_git_backup_refuses_changes_during_sqlite_copy(git_backup_host, tmp_path
     assert not destination.exists()
 
 
-def test_git_backup_refuses_schema_mismatch_and_tampered_inert_record(git_backup_host, tmp_path):
-    from claudlobby.host_backup import create_backup, inspect_backup, restore_backup
-    from claudlobby.runtime_versions import SQL_SCHEMA_VERSION
-    root, package, _, _ = git_backup_host
-    with sqlite3.connect(db_file(root)) as conn:
-        conn.execute(f"PRAGMA user_version={SQL_SCHEMA_VERSION + 1}")
-    bundle = tmp_path / "git-backup"
-    with pytest.raises(state.ActivationRefusal, match="runtime schema"):
-        create_backup(root, bundle, package=package)
-    assert not bundle.exists()
-    with sqlite3.connect(db_file(root)) as conn:
-        conn.execute(f"PRAGMA user_version={SQL_SCHEMA_VERSION}")
-    manifest = create_backup(root, bundle, package=package)
-    manifest["database_schema"] += 1
-    (bundle / "manifest.json").write_text(json.dumps(manifest))
-    with pytest.raises(state.ActivationRefusal, match="matching the recorded database schema"):
-        restore_backup(bundle, tmp_path / "replacement", replacing_retired_host=True)
-    (bundle / "recovery/update.json").write_bytes(b"{}\n")
-    with pytest.raises(state.ActivationRefusal, match="digest"):
-        inspect_backup(bundle)
-
-
 def test_restored_legacy_snapshot_cannot_satisfy_required_evidence(git_backup_host, tmp_path):
     from claudlobby import config_evidence as evidence, host_backup
     from claudlobby.config_plan import PlanError
@@ -158,3 +136,25 @@ def test_restored_legacy_snapshot_cannot_satisfy_required_evidence(git_backup_ho
     with pytest.raises(PlanError):
         evidence._read_evidence(raw, replacement, expected=old)
     assert not (restored / "state/config.json").exists()
+
+
+def test_git_backup_refuses_schema_mismatch_and_tampered_inert_record(git_backup_host, tmp_path):
+    from claudlobby.host_backup import create_backup, inspect_backup, restore_backup
+    from claudlobby.runtime_versions import SQL_SCHEMA_VERSION
+    root, package, _, _ = git_backup_host
+    with sqlite3.connect(db_file(root)) as conn:
+        conn.execute(f"PRAGMA user_version={SQL_SCHEMA_VERSION + 1}")
+    bundle = tmp_path / "git-backup"
+    with pytest.raises(state.ActivationRefusal, match="runtime schema"):
+        create_backup(root, bundle, package=package)
+    assert not bundle.exists()
+    with sqlite3.connect(db_file(root)) as conn:
+        conn.execute(f"PRAGMA user_version={SQL_SCHEMA_VERSION}")
+    manifest = create_backup(root, bundle, package=package)
+    manifest["database_schema"] += 1
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(state.ActivationRefusal, match="matching the recorded database schema"):
+        restore_backup(bundle, tmp_path / "replacement", replacing_retired_host=True)
+    (bundle / "recovery/update.json").write_bytes(b"{}\n")
+    with pytest.raises(state.ActivationRefusal, match="digest"):
+        inspect_backup(bundle)

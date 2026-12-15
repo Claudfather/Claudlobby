@@ -45,13 +45,14 @@ def _read_evidence(raw: bytes, installation: Installation, *, expected: _Generat
                 or not isinstance(expected.revision, str) or not _is_sha256(expected.fingerprint)):
             raise PlanError
         snapshot = json.loads(raw, object_pairs_hook=unique_object)
-        if (not isinstance(snapshot, dict) or snapshot.get("fingerprint") != expected.fingerprint
-                or expected.fingerprint != _fingerprint(snapshot)):
+        if not isinstance(snapshot, dict) or snapshot.get("fingerprint") != expected.fingerprint:
             raise PlanError
         if expected.kind == "legacy" and expected.render_fingerprint is None:
             _validate_snapshot(snapshot, installation, expected.revision)
             return _Projection(None, None)
 
+        if expected.fingerprint != _fingerprint(snapshot):
+            raise PlanError
         proof = snapshot.pop("settings_evidence", None)
         if (expected.kind != "trial" or not _is_sha256(expected.render_fingerprint)
                 or not isinstance(proof, dict) or set(proof) != {

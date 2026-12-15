@@ -80,12 +80,7 @@ def test_declared_project_source_and_link_target_are_frozen_by_the_shared_parser
     # A new proposal is required when an absent source becomes present.
     with pytest.raises(PlanError, match="input changed"):
         builder.input_content(projects)
-    builder = ConfigPlanBuilder(root, fleets=("example",),
-                               effects={"fleet_manifests": {"example": str(manifest)}})
-    builder.effects["fleet_sources"] = {"example": {
-        "fleet": {"path": str(manifest), "sha256": builder.input_content(manifest)},
-        "projects": {"path": str(projects), "sha256": builder.input_content(projects)},
-    }}
+    builder = _fleet_builder(root, manifest, projects)
     expected = load_fleet(manifest)
     plan = builder.freeze(package.source_revision)
     _commit(plan, package)
@@ -132,12 +127,7 @@ def test_selected_active_fleet_refuses_redirected_directory(frozen):
     manifest = fleet_dir / "fleet.yaml"
     manifest.write_bytes(original_manifest.read_bytes())
     projects = fleet_dir / "projects.yaml"
-    builder = ConfigPlanBuilder(root, fleets=("example",),
-                               effects={"fleet_manifests": {"example": str(manifest)}})
-    builder.effects["fleet_sources"] = {"example": {
-        "fleet": {"path": str(manifest), "sha256": builder.input_content(manifest)},
-        "projects": {"path": str(projects), "sha256": builder.input_content(projects)},
-    }}
+    builder = _fleet_builder(root, manifest, projects)
     plan = builder.freeze(package.source_revision)
     _commit(plan, package)
     assert active_config.resolve_active_context(root=root, package=package).paths.fleet_dir == fleet_dir
@@ -678,33 +668,25 @@ def test_trial_refuses_missing_package_defaults_without_exposing_paths(trial, mo
         assert "system.yaml" not in str(refusal.value)
 
 
-@pytest.mark.parametrize("change, schedules", [
-    ("interval", "changed"), ("referenced", "changed"), ("calendar", "changed"),
-    ("enroll", "changed"), ("unsupported", "unknown"), ("command", "same"),
-    ("boolean_interval", "unknown"), ("numeric_enroll", "unknown"),
+@pytest.mark.parametrize("job, field, value, schedules", [
+    pytest.param("keepalive", "interval", None, "changed", id="interval"),
+    pytest.param(None, "pulse_interval", None, "changed", id="referenced"),
+    pytest.param("reload-fleet", "schedule", "*-*-* 13:00:00", "changed", id="calendar"),
+    pytest.param("manager-checkin", "enroll", True, "changed", id="enroll"),
+    pytest.param("keepalive", "unrecognized_option", True, "unknown", id="unsupported"),
+    pytest.param("keepalive", "script", "private-sentinel", "same", id="command"),
+    pytest.param("keepalive", "interval", True, "unknown", id="boolean_interval"),
+    pytest.param("manager-checkin", "enroll", 0, "unknown", id="numeric_enroll"),
 ])
-def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(trial, monkeypatch, change, schedules):
+def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
+        trial, monkeypatch, job, field, value, schedules):
     package, legacy, extended, expected = trial
     root = package.installation.data_root
     plan = read_rendered(root, expected.render_fingerprint)
     candidate = deepcopy(config._load_system_defaults())
-    jobs = candidate["defaults"]["jobs"]
-    if change == "interval":
-        jobs["keepalive"]["interval"] += 60
-    elif change == "referenced":
-        candidate["defaults"]["observability"]["pulse_interval"] += 60
-    elif change == "calendar":
-        jobs["reload-fleet"]["schedule"] = "*-*-* 13:00:00"
-    elif change == "enroll":
-        jobs["manager-checkin"]["enroll"] = True
-    elif change == "unsupported":
-        jobs["keepalive"]["unrecognized_option"] = True
-    elif change == "boolean_interval":
-        jobs["keepalive"]["interval"] = True
-    elif change == "numeric_enroll":
-        jobs["manager-checkin"]["enroll"] = 0
-    else:
-        jobs["keepalive"]["script"] = "private-sentinel"
+    defaults = candidate["defaults"]
+    section = defaults["observability"] if job is None else defaults["jobs"][job]
+    section[field] = section[field] + 60 if value is None else value
 
     # Simulate a different package. Read the predecessor *after* changing
     # defaults so recomputing both projections here would fail this test.
