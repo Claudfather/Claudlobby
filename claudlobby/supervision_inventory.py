@@ -1455,8 +1455,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     issues.append(f"installed search-path coverage failed: {path}: {exc}")
     owners = {data_root, *(item.working_directory.resolve() for item in declarations)}
     anchors = {str(owner) for owner in owners}
-    anchors.update(anchor for declaration in declarations for key, anchor in declaration.environment
-                   if key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))
+    release_anchors = set()
     # What each anchor is, so a foreign job's refusal can say which one it found (#2945).
     named = {"CLAUDLOBBY_ROOT": "the data root", "CLAUDLOBBY_NATIVE_DIR": "the installation's native directory",
              "CLAUDLOBBY_CLI": "the installation's CLI"}
@@ -1467,7 +1466,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     for declaration in declarations:
         for key, anchor in declaration.environment:
             if key in named:
+                anchors.add(anchor)
                 kinds.setdefault(anchor, named[key])
+            if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"):
+                release_anchors.add(anchor)
     # This deterministic name only routes validation. Exemption requires the
     # independent job owner's exact files, placement and effective native argv.
     independent_name = None
@@ -1660,10 +1662,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             issues.append(f"{name}: owned consumer is absent from generated manifest")
         # related_properties already validated this environment. Only a
         # release ExecStart needs a second lookup of its root binding.
-        elif (any(anchor in props.get("ExecStart", "")
-                  for declaration in declarations
-                  for key, anchor in declaration.environment
-                  if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))
+        elif (any(anchor in props.get("ExecStart", "") for anchor in release_anchors)
               and not _environment(props.get("Environment", "")).get("CLAUDLOBBY_ROOT")):
             issues.append(f"{name}: release consumer has no declared data-root binding")
         elif name in loaded and not installed.get(name) and manager == "Darwin" and not props and name not in missing_foreign:
