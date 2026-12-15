@@ -514,7 +514,7 @@ def native_owner_gateway(cold, monkeypatch, *, with_template=False):
     if with_template:
         fleet_env = {**env, 'FLEET_ROOT': str(root)}
         jobs = family('com.example.fixture-job', fleet_env,
-            [str(installation.native / 'creds-check.sh')], 'fleet', 'example')
+            [str(installation.native / 'data-sweep.sh')], 'fleet', 'example')
         name = 'com.example.job-failed@.service'
         content = (f'[Service]\nWorkingDirectory={root}\n' +
             ''.join(runtime_admission.unit_systemd_environment(k, v) + '\n' for k, v in fleet_env.items()) +

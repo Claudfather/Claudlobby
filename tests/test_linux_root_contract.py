@@ -852,6 +852,7 @@ WITHOUT = {"gh": {
     "claudlobby/_runtime_scripts/public-write-guard.py": "tests/test_linux_root_contract.py::test_the_public_write_guard_without_gh_reads_visibility_unknown",
     "claudlobby/composer.py": "tests/test_linux_root_contract.py::test_composition_without_gh_leaves_out_its_credential_helper",
     "claudlobby/delivery.py": "tests/test_linux_root_contract.py::test_the_delivery_check_without_gh_says_it_could_not_list",
+    "claudlobby/key_checks.py": "tests/test_key_checks.py::test_without_gh_no_sign_in_is_checked_and_the_keys_still_are",
     "claudlobby/review_queries.py": "tests/test_linux_root_contract.py::test_pr_outcomes_without_gh_read_unknown",
 }}
 # Each "operator" tool and the files that run it: the client side of an operator's
@@ -875,9 +876,11 @@ UNRESOLVED = {
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
     "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
-    "claudlobby/conformance.py": 1, "claudlobby/credential_check.py": 1, "claudlobby/doctor.py": 1,
+    "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1, "claudlobby/git_update.py": 3,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2, "claudlobby/installation.py": 7,
+    # openssl, found on a fixed search path, and gh, as check_fleet is handed it
+    "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
     "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
@@ -887,7 +890,6 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
-    "claudlobby/_runtime_scripts/creds-check.sh": ["$CLAUDLOBBY_CLI", "$TG_POST", "$fn"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
     "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],

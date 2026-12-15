@@ -261,7 +261,7 @@ class FleetPulseConfig:
 class SweepConfig:
     """Fleet rolling code-audit sweep — opt-in via the fleet.yaml `sweep:` block.
 
-    A fleet-level nightly job like fleet-pulse/creds-check: the no-LLM selector
+    A fleet-level scheduled job like fleet-pulse or creds-check: the no-LLM selector
     claudlobby/_runtime_scripts/code-audit-sweep.sh picks the stalest repo by GitHub `auto-audit` issue
     timestamps and dispatches the audit into the owner bot's session.  Presence
     of the block is opt-in; absence ⇒ FleetConfig.sweep is None ⇒ nothing
@@ -1328,21 +1328,15 @@ def _own_chat(fleet: FleetConfig, bot: BotConfig) -> str:
 CHANNEL_TOKEN_FILE = ".env"
 
 
-def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
-                       require_token_file: bool = False) -> AlertSender | None:
-    """The bot that sends this fleet's alerts to ``chat``, or None when none can (#3127).
-
-    The rule lib-common's ``_bot_with_own_chat`` applies when it sends, read from
-    the configuration: a bot can be paired with the chat when it is a channel bot
-    whose own chat (``_own_chat``) is ``chat``, since a bot's own chat is one it is
-    in (#1771). Of those, the fleet manager first and then the others by bot id,
-    the sender is the first whose channel state dir holds ``CHANNEL_TOKEN_FILE``
-    (looked for only with ``require_token_file``, never read), else the first.
-    Without it, as at generate time, where no channel dir is there to look at,
-    the manager sends whenever it can be paired.
-    """
+def alert_sender_candidates(fleet: FleetConfig, chat: str) -> tuple[list[tuple[str, str]], str]:
+    """The bots that can send this fleet's alerts to ``chat``, in the order one is
+    chosen, each with its channel state dir, and why the manager is not among
+    them ("" when it is). A bot fits when it is a channel bot whose own chat
+    (``_own_chat``) is ``chat``; the manager comes first, then the others by bot
+    id. ``fleet_alert_sender`` and the key check (``key_checks``, which also
+    skips a bot whose token does not work) both choose from this one list."""
     if not chat:
-        return None
+        return [], ""
     manager = fleet.manager
     fit: list[tuple[str, str]] = []
     manager_why = ""
@@ -1358,8 +1352,26 @@ def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
             continue
         if bot_id == manager:
             manager_why = f"{manager} {why}"
+    return fit, manager_why
+
+
+def fleet_alert_sender(fleet: FleetConfig, chat: str, *,
+                       require_token_file: bool = False) -> AlertSender | None:
+    """The bot that sends this fleet's alerts to ``chat``, or None when none can (#3127).
+
+    The rule lib-common's ``_bot_with_own_chat`` applies when it sends, read from
+    the configuration: a bot can be paired with the chat when it is a channel bot
+    whose own chat (``_own_chat``) is ``chat``, since a bot's own chat is one it is
+    in (#1771). Of those, the fleet manager first and then the others by bot id,
+    the sender is the first whose channel state dir holds ``CHANNEL_TOKEN_FILE``
+    (looked for only with ``require_token_file``, never read), else the first.
+    Without it, as at generate time, where no channel dir is there to look at,
+    the manager sends whenever it can be paired.
+    """
+    fit, manager_why = alert_sender_candidates(fleet, chat)
     if not fit:
         return None
+    manager = fleet.manager
     bot_id, state_dir = next(
         (pair for pair in fit if not require_token_file
          or os.path.isfile(os.path.join(pair[1], CHANNEL_TOKEN_FILE))), fit[0])
@@ -1673,9 +1685,8 @@ def _check_token_env(raw: object, *, where: str) -> None:
     """Check one scope's ``telegram.token_env`` (#2972).
 
     The value is the NAME of the env var holding the bot's Telegram token,
-    never the token. It is written into bot.conf, and the declarations walk
-    hands it to the daily credential check, which refuses the whole fleet on a
-    declaration whose name is not a shell variable name. So it must satisfy the
+    never the token. It is written into bot.conf, and start-bot.sh and the
+    key check look the token up by that name. So it must satisfy the
     same SHELL_IDENT_RE contract as every other composed env-var name, checked
     here at load one tier at a time with a ``where`` label, as
     ``_parse_git_credentials`` checks its names, so a mistake in fleet defaults

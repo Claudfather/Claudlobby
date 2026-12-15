@@ -215,7 +215,7 @@ def register_release_subparsers(sub, *, stdio_only=False):
     reconcile.add_argument("--json", action="store_true", help="One schema-1 result object")
     reconcile.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.reconcile")
     check = credential_actions.add_parser(
-        "check", help="Run the selected fleet's credential probe and transition alerts once")
+        "check", help="Test every key the selected fleet's bots need, record the answers and send what they call for")
     check.add_argument("--json", action="store_true", help="One schema-1 result object")
     check.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.check")
     channels = hosts.add_parser("channels", help="Inspect or explicitly approve managed channel plugins")

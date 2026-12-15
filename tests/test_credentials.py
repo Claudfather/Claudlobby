@@ -14,7 +14,6 @@ from dataclasses import replace
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
-import subprocess
 
 import pytest
 
@@ -327,11 +326,38 @@ class TestRedaction:
             main(["--root", str(root), "--fleet", "t", "creds-reconcile"])
 
 
-def test_selected_credential_check_passes_exact_fleet_and_refuses_foreign_bot(
+def _admit(monkeypatch, check, release, root, tmp_path, package_dir):
+    """Admit ``release`` and give the check a native environment, as the
+    timer's unit has one."""
+    @contextmanager
+    def admitted(root, expected_release=None):
+        yield release
+
+    monkeypatch.delenv("CLAUDLOBBY_RELEASE_ID", raising=False)
+    monkeypatch.delenv("CLAUDLOBBY_ARTIFACT_ID", raising=False)
+    monkeypatch.setattr(check, "mutation_admission", admitted)
+    monkeypatch.setattr(check, "native_environment", lambda paths, current: {
+        "CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(paths.fleet_config_dir),
+        "CLAUDLOBBY_NATIVE_DIR": str(paths.lib),
+        "CLAUDLOBBY_CLI": str(tmp_path / "selected-cli"),
+        "CLAUDLOBBY_INSTALLATION": str(package_dir)})
+
+
+def _found(*results):
+    from claudlobby.key_checks import FleetCheck
+    return FleetCheck(tuple(results), None, len(results), 0.25)
+
+
+def test_selected_credential_check_checks_exact_fleet_and_refuses_foreign_bot(
     tmp_path, monkeypatch
 ):
+    """The check runs in this process on the selected fleet's own bots and
+    paths, records what it found, and forgets the shell probe's state file."""
     from claudlobby import credential_check as check
     from claudlobby.config import BotConfig, FleetConfig
+    from claudlobby.credentials import DeclarationsUnreadable
+    from claudlobby.env_tiers import ResolverUnavailable
+    from claudlobby.key_checks import KeyResult
     from claudlobby.paths import Paths
     from tests.package_fixtures import git_package
     from claudlobby.runtime_admission import GitCurrentRuntime
@@ -360,70 +386,62 @@ def test_selected_credential_check_passes_exact_fleet_and_refuses_foreign_bot(
     release = GitCurrentRuntime(paths.package.installation, paths.package.source_revision,
         "c" * 64, {"fleets": {"f": {"manifest": str(manifest), "fleet": manifest.read_text()},
                               "g": {"manifest": str(other_manifest), "fleet": other_manifest.read_text()}}})
+    _admit(monkeypatch, check, release, root, tmp_path, paths.package.installation.directory)
+    checked, recorded = [], []
+    answer = KeyResult("worker", "ACME_TOKEN", "acme", "fleet", "works", "HTTP 200")
 
-    @contextmanager
-    def admitted(root, expected_release=None):
-        yield release
+    def fake_check(paths, fleet):
+        checked.append((paths, fleet))
+        return _found(answer)
 
-    monkeypatch.delenv("CLAUDLOBBY_RELEASE_ID", raising=False)
-    monkeypatch.delenv("CLAUDLOBBY_ARTIFACT_ID", raising=False)
-    monkeypatch.setattr(check, "mutation_admission", admitted)
-    monkeypatch.setattr(check, "native_environment", lambda paths, current: {
-        "CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(paths.fleet_config_dir),
-        "CLAUDLOBBY_NATIVE_DIR": str(paths.lib),
-        "CLAUDLOBBY_CLI": str(tmp_path / "selected-cli"),
-        "CLAUDLOBBY_INSTALLATION": str(paths.package.installation.directory)})
-    calls = []
+    def fake_record(destination, found):
+        recorded.append((destination, found))
+        return "the report"
 
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0, "tick-complete\n", "")
-
-    monkeypatch.setattr(check.subprocess, "run", run)
     monkeypatch.setattr(check, "resolve_operation_scope", lambda **kwargs: (
         destination, SimpleNamespace(bot_id="worker")))
     with pytest.raises(check.CredentialCheckError, match="only the selected fleet manager"):
-        check.check_credentials(root=root, fleet="f")
-    assert not calls
+        check.check_credentials(root=root, fleet="f", check=fake_check, record=fake_record)
+    assert not checked and not recorded
 
+    old_state = root / "state/creds-check"
+    old_state.mkdir(parents=True)
+    (old_state / "f.json").write_text("{}")
+    (old_state / "g.json").write_text("{}")
     monkeypatch.setattr(check, "resolve_operation_scope", lambda **kwargs: (
         destination, SimpleNamespace(bot_id="manager")))
-    result = check.check_credentials(root=root, fleet="f")
+    result = check.check_credentials(root=root, fleet="f", check=fake_check, record=fake_record)
     assert result.fleet == "f" and result.release_id is None
     assert result.source_revision == release.revision
     assert result.config_fingerprint == release.config_fingerprint
-    argv, kwargs = calls[0]
-    assert argv == [str(paths.lib / "creds-check.sh"), "--admitted-runtime",
-                    "--fleet", "f", "--fleet-root", str(fleet_root),
-                    "--bots-dir", str(paths.runtime_bots),
-                    "--bot", "manager", "--bot", "worker"]
-    assert kwargs["env"]["FLEET_ROOT"] == str(fleet_root)
-    assert result.state_path == root / "state/creds-check/f.json"
-    assert kwargs["env"]["CLAUDLOBBY_CREDS_STATE"] == str(result.state_path)
+    assert checked[-1] == (paths, fleet) and recorded[-1] == (destination, _found(answer))
+    assert result.results == (answer,) and result.report == "the report"
+    assert (result.requests, result.seconds) == (1, 0.25)
+    # The shell probe's state is not carried over; another fleet's stays.
+    assert not (old_state / "f.json").exists() and (old_state / "g.json").exists()
+
     monkeypatch.setattr(check, "resolve_operation_scope", lambda **kwargs: (
         other_destination, SimpleNamespace(bot_id="manager")) if kwargs["fleet"] == "g" else (
         destination, SimpleNamespace(bot_id="manager")))
-    other_result = check.check_credentials(root=root, fleet="g")
-    assert other_result.state_path == root / "state/creds-check/g.json"
-    assert calls[1][1]["env"]["CLAUDLOBBY_CREDS_STATE"] == str(other_result.state_path)
-    assert calls[1][1]["env"]["FLEET_ROOT"] == str(other_root)
-    assert other_result.state_path != result.state_path
+    other_result = check.check_credentials(root=root, fleet="g", check=fake_check, record=fake_record)
+    assert other_result.fleet == "g" and checked[-1] == (other_paths, other_fleet)
+    assert not old_state.exists()
 
-    # A probe that may have run without completing names what to read next (#2515).
-    log = root / "state/logs/creds-check.log"
+    # A bot whose declarations or levels cannot be read stops the run: it is
+    # not a bot that needs nothing, and nothing is recorded for it (#2968).
+    recorded.clear()
+    for failure, message in (
+            (DeclarationsUnreadable("worker", OSError("unreadable")),
+             "the credentials bot worker declares cannot be read: unreadable"),
+            (ResolverUnavailable("bash is missing"),
+             "credential levels cannot be read: bash is missing")):
+        def broken(paths, fleet, failure=failure):
+            raise failure
 
-    def timed_out(argv, **kwargs):
-        raise subprocess.TimeoutExpired(argv, 600)
-
-    for outcome, failed in (
-            ("unverified", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "")),
-            ("unknown", timed_out)):
-        monkeypatch.setattr(check.subprocess, "run", failed)
         with pytest.raises(check.CredentialCheckError) as stopped:
-            check.check_credentials(root=root, fleet="f")
-        assert stopped.value.effect_attempted
-        assert str(stopped.value) == (f"credential probe outcome is {outcome}; "
-                                      f"inspect {result.state_path} and {log}")
+            check.check_credentials(root=root, fleet="f", check=broken, record=fake_record)
+        assert str(stopped.value) == message and not stopped.value.effect_attempted
+    assert not recorded
 
 
 ACTIVATED_FLEET = dedent("""\
@@ -442,15 +460,14 @@ ACTIVATED_FLEET = dedent("""\
 """)
 
 
-def test_selected_credential_check_probes_the_activated_roster_after_a_fleet_yaml_edit(
+def test_selected_credential_check_checks_the_activated_roster_after_a_fleet_yaml_edit(
     tmp_path, monkeypatch
 ):
     """#2515: an edit to fleet.yaml after activation is not live until the next
-    activation, so the daily check probes the roster and alert chat frozen in the
-    activated plan, and says the source has changed. It used to stop before probing on
-    every run until that activation. The destination is read from the plan's frozen
-    bytes by context_from_plan, as resolve_operation_scope reads it, so the edit below
-    changes the file on disk and nothing the probe is given."""
+    activation, so the hourly check tests the roster and alert chat frozen in the
+    activated plan, and says the source has changed. The destination is read from
+    the plan's frozen bytes by context_from_plan, as resolve_operation_scope reads
+    it, so the edit below changes the file on disk and nothing the check is given."""
     from claudlobby import credential_check as check
     from claudlobby.active_config import context_from_plan
     from tests.package_fixtures import git_package
@@ -474,81 +491,139 @@ def test_selected_credential_check_probes_the_activated_roster_after_a_fleet_yam
     package = replace(package, native=package.runtime_native)
     release = GitCurrentRuntime(package.installation, package.source_revision, "c" * 64,
         {"fleets": {"f": {"manifest": str(manifest), "fleet": ACTIVATED_FLEET}}})
-
-    @contextmanager
-    def admitted(root, expected_release=None):
-        yield release
-
-    monkeypatch.delenv("CLAUDLOBBY_RELEASE_ID", raising=False)
-    monkeypatch.delenv("CLAUDLOBBY_ARTIFACT_ID", raising=False)
-    monkeypatch.setattr(check, "mutation_admission", admitted)
+    _admit(monkeypatch, check, release, root, tmp_path, package.installation.directory)
     # The timer's scope: no generated bot origin, and a destination read from the
     # plan's frozen bytes on each call.
     monkeypatch.setattr(check, "resolve_operation_scope", lambda **kwargs: (
         context_from_plan(plan, kwargs["fleet"], package=package), None))
-    monkeypatch.setattr(check, "native_environment", lambda paths, current: {
-        "CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(paths.fleet_config_dir),
-        "CLAUDLOBBY_NATIVE_DIR": str(paths.lib),
-        "CLAUDLOBBY_CLI": str(tmp_path / "selected-cli"),
-        "CLAUDLOBBY_INSTALLATION": str(package.installation.directory)})
-    calls = []
+    checked = []
 
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0, "tick-complete\n", "")
+    def fake_check(paths, fleet):
+        checked.append((sorted(fleet.bots), fleet.telegram_group_chat_id))
+        return _found()
 
-    monkeypatch.setattr(check.subprocess, "run", run)
+    def run():
+        return check.check_credentials(root=root, fleet="f", check=fake_check,
+                                       record=lambda destination, found: None)
 
-    def probed():
-        argv, kwargs = calls[-1]
-        return argv[argv.index("--bot"):], kwargs["env"].get("TELEGRAM_GROUP_CHAT_ID")
-
-    activated = (["--bot", "manager", "--bot", "worker"], "-1001111111111")
-    first = check.check_credentials(root=root, fleet="f")
-    assert probed() == activated
+    activated = (["manager", "worker"], "-1001111111111")
+    first = run()
+    assert checked[-1] == activated
 
     # The edit adds a bot and moves the chat; neither is live before activation.
     manifest.write_text(ACTIVATED_FLEET.replace("-1001111111111", "-1002222222222")
                         + "    intruder:\n      expertise: [x]\n")
-    result = check.check_credentials(root=root, fleet="f")
-    assert len(calls) == 2, "an edit pending activation must not stop the probe"
-    assert probed() == activated
+    result = run()
+    assert len(checked) == 2, "an edit pending activation must not stop the check"
+    assert checked[-1] == activated
     assert not first.fleet_source_changed and result.fleet_source_changed
 
     # A source that is gone, or one that cannot be fingerprinted, has changed too.
     manifest.unlink()
-    assert check.check_credentials(root=root, fleet="f").fleet_source_changed
+    assert run().fleet_source_changed
     os.mkfifo(manifest)
-    assert check.check_credentials(root=root, fleet="f").fleet_source_changed
-    assert len(calls) == 4 and probed() == activated
+    assert run().fleet_source_changed
+    assert len(checked) == 4 and checked[-1] == activated
 
 
-def test_public_credential_check_reports_tick_not_health(estate, monkeypatch, capsys):
+def _checked(*, failing: bool, changed: bool = False):
+    """What ``check_credentials`` returns, built from real records: one key
+    that works or is refused, one with no check, and the alert chat."""
+    from datetime import datetime, timezone
+
+    from claudlobby import key_problems as kp
+    from claudlobby.credential_check import CredentialCheckResult
+    from claudlobby.key_checks import AlertRoute, Answer, KeyResult
+
+    rows = (KeyResult("worker", "ACME_TOKEN", "acme", "fleet", "rejected" if failing else "works",
+                      "api.acme.test: HTTP 401: the provider refused the key" if failing
+                      else "HTTP 200 from api.acme.test"),
+            KeyResult("worker", "SPOTIFY_TOKEN", "spotify", "bot", "unknown",
+                      "Not checked: no check is written for this key", checked=False))
+    groups = kp.group_results(rows)
+    notices = kp.decide(groups, kp.Record({}, {}, {}, {}), datetime(2026, 12, 1, tzinfo=timezone.utc), "t")
+    report = kp.Report(tuple(groups), tuple(notices), None, ("manager",) if notices else ())
+    route = AlertRoute("-1001234567890", "manager", {}, Answer("works", "the sender can see the alert chat"))
+    return CredentialCheckResult("t", "r-selected", rows, route, 2, 0.5, report,
+                                 fleet_source_changed=changed)
+
+
+def test_public_credential_check_reports_each_key_and_fails_on_a_problem(estate, monkeypatch, capsys):
+    """By hand, each key reads as one line with its level and bots, never a
+    value, and a key that fails is the command's answer: it exits 4."""
     from claudlobby import context
     from claudlobby.__main__ import main
     from claudlobby import credential_check
 
     root, _fleet_dir, _fleet, paths = estate
     monkeypatch.setattr(context, "get_resources", lambda: paths.package)
-    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs:
-                        SimpleNamespace(fleet="t", release_id="r-selected",
-                                        checks="tick_completed", health="unobserved",
-                                        state_path=root / "state/creds-check/t.json",
-                                        fleet_source_changed=False))
-    assert main(["--root", str(root), "--fleet", "t", "host", "credentials",
-                 "check", "--json"]) == 0
+    command = ["--root", str(root), "--fleet", "t", "host", "credentials", "check"]
+
+    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: _checked(failing=False))
+    assert main([*command, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["command"] == "host.credentials.check"
-    assert result["data"]["credential_health"] == "unobserved"
-    assert result["data"]["state_path"] == str(root / "state/creds-check/t.json")
-    assert main(["--root", str(root), "--fleet", "t", "host", "credentials",
-                 "check"]) == 0
-    assert str(root / "state/creds-check/t.json") in capsys.readouterr().out
+    data = result["data"]
+    assert (data["failing"], data["requests"], data["notices"], data["record_unusable"]) == (0, 2, [], None)
+    assert [(k["key"], k["level"], k["result"], k["checked"]) for k in data["keys"]] == [
+        ("ACME_TOKEN", "fleet", "works", True), ("SPOTIFY_TOKEN", "bot", "unknown", False)]
+    assert data["alert_chat"] == {"sender": "manager", "source": "chosen", "result": "works",
+                                  "detail": "the sender can see the alert chat"}
+    assert main(command) == 0
+    out = capsys.readouterr().out
+    assert "t: 2 key answer(s) from 2 request(s) in 0.5 s." in out
+    assert "works            ACME_TOKEN (fleet): HTTP 200 from api.acme.test [worker]" in out
+    assert "not checked      SPOTIFY_TOKEN (bot worker): Not checked" in out
+    assert "alert chat, sent as manager" in out
+
+    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: _checked(failing=True))
+    assert main([*command, "--json"]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["error"]["message"] == "1 key problem(s) in t"
+    assert result["data"]["failing"] == 1
+    assert result["data"]["notices"] == [{"event": "key_problem_opened", "problem": "ACME_TOKEN@fleet"}]
+    assert main(command) == 4
+    captured = capsys.readouterr()
+    assert "rejected         ACME_TOKEN (fleet): api.acme.test: HTTP 401" in captured.out
+    assert "t: key_problem_opened: ACME_TOKEN (fleet)" in captured.out
+    assert "1 key problem(s) in t" in captured.err
+
+
+def test_hourly_job_runs_the_same_check_and_fails_only_when_it_cannot_run(estate, monkeypatch, capsys):
+    """``_creds-check-tick FLEET`` is the hourly job: the same check and lines,
+    but a failing key is reported by the messages it sends, so the job itself
+    fails only when the check could not run."""
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    from claudlobby import credential_check
+
+    root, _fleet_dir, _fleet, paths = estate
+    monkeypatch.setattr(context, "get_resources", lambda: paths.package)
+    seen = []
+
+    def checked(**kwargs):
+        seen.append(kwargs["fleet"])
+        return _checked(failing=True)
+
+    monkeypatch.setattr(credential_check, "check_credentials", checked)
+    assert main(["--root", str(root), "_creds-check-tick", "t"]) == 0
+    assert seen == ["t"]
+    assert "rejected         ACME_TOKEN (fleet)" in capsys.readouterr().out
+
+    def unable(**kwargs):
+        raise credential_check.CredentialCheckError("fleet bot runtime is redirected")
+
+    monkeypatch.setattr(credential_check, "check_credentials", unable)
+    assert main(["--root", str(root), "_creds-check-tick", "t"]) == 4
+    assert "fleet bot runtime is redirected" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as usage:
+        main(["--root", str(root), "_creds-check-tick"])
+    assert usage.value.code == 2
 
 
 def test_public_credential_check_says_when_fleet_yaml_changed_since_activation(
         estate, monkeypatch, capsys):
-    """#2515: a run after an edit probes the activated roster and says so, in the JSON
+    """#2515: a run after an edit checks the activated roster and says so, in the JSON
     and in the line its unit writes to the journal; a run with no edit says nothing."""
     from claudlobby import context
     from claudlobby.__main__ import main
@@ -558,10 +633,7 @@ def test_public_credential_check_says_when_fleet_yaml_changed_since_activation(
     monkeypatch.setattr(context, "get_resources", lambda: paths.package)
     for changed in (False, True):
         monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs:
-                            SimpleNamespace(fleet="t", release_id="r-selected",
-                                            checks="tick_completed", health="unobserved",
-                                            state_path=root / "state/creds-check/t.json",
-                                            fleet_source_changed=changed))
+                            _checked(failing=False, changed=changed))
         assert main(["--root", str(root), "--fleet", "t", "host", "credentials",
                      "check", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["data"]["fleet_source_changed"] is changed

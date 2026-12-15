@@ -155,6 +155,10 @@ def register_subparsers(sub, argv=()) -> None:
     tick.add_argument("tick_fleet", metavar="FLEET")
     tick.set_defaults(func=_command("task_recheck", "tick"))
 
+    creds_tick = sub.add_parser("_creds-check-tick")
+    creds_tick.add_argument("tick_fleet", metavar="FLEET")
+    creds_tick.set_defaults(func=_command("host_credentials", "tick"))
+
     summary_tick = sub.add_parser("_session-export-tick")
     summary_tick.add_argument("tick_fleet", metavar="FLEET")
     summary_tick.add_argument("--dry-run", action="store_true")

@@ -1214,19 +1214,6 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     if tg_channel_handle:
         lines.append(f"export TELEGRAM_BOT_HANDLE={_shq(tg_channel_handle)}")
 
-    # The DECLARED BotFather @username — emitted ONLY when the fleet spelled a
-    # handle out, and deliberately a separate variable from TELEGRAM_BOT_HANDLE.
-    # The handle is channel identity (a state-dir slug that now defaults to
-    # bot_id); a slug is not a username. creds-check's cross-wire check compares
-    # getMe's answer against a username, so it must read a value that is absent
-    # when we were never told one — otherwise it compares a slug and declares a
-    # correctly-wired bot cross-wired, edge-alerting once per bot (#1095).
-    # "Was a username declared?" is a fact known here; making bash re-derive it
-    # by comparing the handle against BOT_ID would couple it to this default,
-    # and silently resume false-paging if the default ever moved.
-    if bot.telegram.handle:
-        lines.append(f"export TELEGRAM_BOT_USERNAME={_shq(bot.telegram.handle)}")
-
     # Model strategy — config-driven model escalation / compaction / subagent models.
     if bot.model_strategy:
         ms = bot.model_strategy

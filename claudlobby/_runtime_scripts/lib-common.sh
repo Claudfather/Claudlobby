@@ -768,9 +768,7 @@ github_app_conf_path() {
 # The ONE owner of the tokens-never-ride-argv invariant for authed curl calls:
 # the Authorization header rides --config so no credential ever appears in the
 # process table. Callers keep their own curl flags; only header-file assembly
-# generalizes here. Consumers: git-credential-github-app, setup-github-app.sh;
-# creds-check.sh migrates onto this in App-auth P4 rather than copying a
-# sixth instance of the pattern.
+# generalizes here. Consumers: git-credential-github-app, setup-github-app.sh.
 auth_curl_cfg() {
     local cfg h
     cfg="$(safe_mktemp)"
@@ -1314,9 +1312,9 @@ check_tmux_session() {
 # Print the bot's Telegram token, resolved the way start-bot.sh resolves it:
 # bot.conf names the var (TELEGRAM_TOKEN_ENV_NAME); the value lives in the
 # tiered .env chain. Runs in a subshell so the calling env is untouched.
-# Empty output = no token reaches this bot. The ONE resolution shared by
-# bridge_state and creds-check — if they resolved differently, creds-check
-# would validate a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
+# Empty output = no token reaches this bot. The key check (key_checks.py)
+# resolves the same variable through the same tiers (env_tiers.py), so it never
+# validates a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
 # that is not a variable name reads no token, as an unset one does, with one
 # line on stderr that does not repeat it (start-bot.sh runs the same case).
 # With --cause it prints, in place of the token, `not_a_name` for such a name
@@ -1353,9 +1351,11 @@ resolve_bot_telegram_token() {
 # The Telegram token a channel state dir holds (its .env TELEGRAM_BOT_TOKEN), read
 # through the shared restricted parser, which strips one outer quote pair as
 # start-bot.sh does (the telegram plugin's own loader keeps a value verbatim).
-# THE reader for a channel dir's token -- tg-post's page path and creds-check's
-# pair check both call it, so the path that pages a human and the check that
-# certifies it cannot read the same file differently (#1771, #1608). In a
+# THE shell reader for a channel dir's token -- tg-post's page path calls it.
+# The key check (key_checks.py) reads the same file through the Python .env
+# reader (dotenv.read), which strips one outer quote pair the same way, so the
+# path that pages a human and the check that certifies it cannot read the file
+# differently (#1771, #1608). In a
 # subshell, so none of the file's other keys reach the caller; the parser's
 # skipped-line warnings are dropped, so a parser that ever quotes a malformed
 # token line again cannot print the token; an unreadable file is simply no
@@ -6554,7 +6554,7 @@ _emit_fleet_signal() {
     # not system.yaml, which is package-owned and tracked, so a bot name there
     # would commit a fleet-specific value AND make an accidental choice look
     # deliberate to the next reader.
-    # HOST TIER ONLY. A per-fleet job (fleet-pulse, creds-check) passes its fleet
+    # HOST TIER ONLY. A per-fleet job (fleet-pulse, for one) passes its fleet
     # in ExecStart, so its own bots_dir resolves at step 1 and it must keep
     # resolving there -- a declared HOST recipient hijacking a fleet's own manager
     # would be a behaviour change for jobs that were never broken. So the local
@@ -6592,7 +6592,7 @@ _emit_fleet_signal() {
     fi
 
     # Telegram (loudest channel) — the one shared fleet-alert target resolver, so
-    # this path, fleet-pulse escalation, and creds-check all pick the same chat-id.
+    # this path and fleet-pulse escalation pick the same chat-id.
     local chat_id state_dir
     resolve_alert_target "$bots_dir"
     # shellcheck disable=SC2154  # _alert_* are set by resolve_alert_target above
@@ -6833,7 +6833,7 @@ EOF
 
 # resolve_alert_target <bots_dir> [fleet|any] [roster]
 # THE fleet-alert delivery-target resolver, shared by every env-less alert path
-# (fleet-pulse escalation, _emit_fleet_signal, creds-check). It resolves the chat
+# (fleet-pulse escalation, _emit_fleet_signal). It resolves the chat
 # AND its sender -- the channel state dir tg-post reads the token from -- as ONE
 # pair from ONE source (#1771). A chat taken from the env with a token taken from
 # whichever bot a scan found first is how one fleet's alerts went to a group its
@@ -6990,7 +6990,7 @@ _alert_sender_unfit() {
 # taken in alert_sender_order, the fleet manager first: the first whose channel
 # state dir holds the .env tg-post reads its token from, else the first, whose
 # send then fails naming the missing token, as it did before. The roster filter
-# is creds-check's: move-bot leaves a moved bot's old dir behind by default.
+# matters because move-bot leaves a moved bot's old dir behind by default.
 # config.fleet_alert_sender is the same rule at generate time.
 # Sets _alert_sender (the bot dir; empty, returning 1, when none qualifies) and
 # _alert_manager_why: empty when the sender is the fleet manager, else why the

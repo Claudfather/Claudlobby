@@ -353,7 +353,7 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (keepalive-all), the live bots no keepalive tick has watched past the
     # threshold (fleet-pulse, one alert an episode that names them, #2862), a
     # halted rolling restart, and the alert target checks of fleet-pulse and
-    # creds-check.
+    # the key check (key_problems).
     "keepalive_failed": "critical",
     "keepalive_silent": "critical",
     "rolling_restart_stalled": "critical",
@@ -408,6 +408,16 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # clone_failed, not_a_clone, origin_differs, not_a_shared_repository). The bot
     # starts without that copy; critical so its brief shows the missing copy.
     "project_clone_failed": "critical",
+    # The key check (key_problems, #3400): a key at one level that a provider
+    # refused, or that no level supplies, opens a problem; reminders follow at
+    # 1, 3 and 7 days and then weekly, and a works ends it. The newest of these
+    # says whether it is open. A key that gets no answer is never a problem:
+    # it says "not verified since" on the same days. Kept for good, since a
+    # problem's age is read from them.
+    "key_problem_opened": "critical",
+    "key_problem_reminded": "critical",
+    "key_problem_recovered": "notice",
+    "key_unverified_reminded": "notice",
 }
 
 # ---------------------------------------------------------------------------
@@ -459,7 +469,8 @@ METRIC_NAMES: dict[str, dict] = {
     "bot.heartbeat": {"unit": "run", "description": "keepalive heartbeat"},
     "bot.rss_mb": {"unit": "MB", "description": "resident set size"},
     "env.key_state": {"unit": "state",
-                      "description": "creds-check key state (names never"
-                                     " values; the #1213 present-but-empty"
-                                     " class)"},
+                      "description": "the key check's answer for one bot's key:"
+                                     " its name, level, result, any other value"
+                                     " at fault and its problem; never a value"
+                                     " (key_problems, #3400)"},
 }
