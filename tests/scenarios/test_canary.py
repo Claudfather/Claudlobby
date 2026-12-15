@@ -108,6 +108,12 @@ def bot_events(fleet, bot, event):
     return fleet("event", "list", "--type", event, "--bot", bot)["items"]
 
 
+def heartbeat(fleet, bot):
+    row, = fleet("plane", "samples", "bot.heartbeat", "--kind", "bot_instance",
+                 "--subject", f"bot:canary/{bot}", "--since", "1h")["samples"]
+    return row["value"]
+
+
 def check_static_panes(fleet):
     before = fleet.exercise("servers")["servers"]
     assert all(before.values())
@@ -146,10 +152,56 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert not worker
     # Sample only after pulse so keepalive cannot supply an idle marker.
     fleet.exercise("tick")
-    heartbeat, = fleet("plane", "samples", "bot.heartbeat", "--kind", "bot_instance",
-                       "--subject", "bot:canary/worker", "--since", "1h")["samples"]
-    assert heartbeat["value"]["state"] == "BUSY"
-    assert ("marker_age_s" in heartbeat["value"]) == (activity == "tool")
+    sample = heartbeat(fleet, "worker")
+    assert sample["state"] == "BUSY"
+    if activity == "tool":
+        assert "marker_age_s" in sample
+    else:
+        assert "marker_age_s" not in sample
+        # Same watched turn and threshold as the stalled control, but
+        # this turn has never called a tool (#934).
+        time.sleep(1.1)
+        assert fleet("fleet", "pulse")["tick"] == "completed"
+        for event in ("activity_stuck", "boot_stranded"):
+            assert not bot_events(fleet, "worker", event)
+
+
+@pytest.mark.parametrize("fleet,worker_state,expected,duration", [
+    (("--worker-activity", "held"), "HELD", "input_held", "held_seconds"),
+    (("--worker-activity", "stalled"), "BUSY", "activity_stuck", "elapsed_seconds"),
+], indirect=["fleet"])
+def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, duration):
+    before = fleet.exercise("servers")["servers"]
+    worker_input = bot_log(fleet, "worker", "canary-input.log")
+    assert "listening" in worker_input
+    reload = fleet("fleet", "reload")
+    assert not reload["plugins_refreshed"]
+    assert sorted(reload["bots_marked"]) == ["manager", "worker"]
+    time.sleep(2.1)  # let both real Read calls age past the one-second busy window
+    fleet.exercise("tick")
+    for bot, state in (("manager", "IDLE"), ("worker", worker_state)):
+        sample = heartbeat(fleet, bot)
+        assert sample["state"] == state
+        assert sample["marker_age_s"] > 1
+        assert f" {state} " in bot_log(fleet, bot, "keepalive.log")
+    reloaded, = fleet("event", "list", "--type", "keepalive_reload")["items"]
+    assert reloaded["bot"] == "manager"
+    time.sleep(1.1)  # held and observed intervals start at the tick
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    events = fleet("event", "list", "--source", "pulse")
+    assert events["next_cursor"] is None
+    alert, = [row for row in events["items"] if row["type"] in {"input_held", "activity_stuck"}]
+    assert alert["bot"] == "worker" and alert["type"] == expected
+    assert alert["data"][duration] >= 1
+    assert bot_log(fleet, "worker", "canary-input.log") == worker_input
+    received = bot_log(fleet, "manager", "canary-input.log").splitlines()
+    assert [line for line in received if line.startswith("/reload")] == ["/reload-plugins", "/reload-skills"]
+    push, = [line for line in received if line.startswith("[FLEET-PULSE]")]
+    assert push.startswith(f"[FLEET-PULSE] worker {expected}")
+    if worker_state == "HELD":
+        assert alert["data"]["turn"] == "none"
+        assert "operator presses Enter in its pane" in push and "do not restart" in push
+    assert fleet.exercise("servers")["servers"] == before
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):

@@ -39,8 +39,11 @@ splits the lock and counts individual submissions.
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
 The result names the private CLI, data root, HOME, TMPDIR, fleet and ID.
-Run the returned CLI with that HOME and TMPDIR and `--json --root ROOT --fleet
-canary fleet reconcile` in a clean environment. Both sessions should be
+Start **every** private CLI command, including reload and pulse, from an
+empty environment. Supply only a trusted PATH, a UTF-8 locale, the returned
+HOME and TMPDIR, and on Linux the user manager's XDG_RUNTIME_DIR. Inherited
+escalation settings can route alerts outside the fixture.
+Run `--json --root ROOT --fleet canary fleet reconcile`. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
 
@@ -63,15 +66,22 @@ the 180-second activity window after the Read. Expect one
 `pane_stuck` for the manager and none for the worker. Without either option
 both panes should trigger the alert.
 
+For a reload with an unsent draft or a stalled turn, use a fresh
+`canary up --worker-activity held` or `--worker-activity stalled`.
+These fixtures omit MCP packages and plugins. Run `fleet reload`, wait
+two seconds for the simulated Reads to age past the one-second activity
+window, then run `canary tick ID`. Only the idle manager should reload.
+After another second, `fleet pulse` should report `input_held` or
+`activity_stuck` for the worker respectively. In `bot logs manager`,
+`canary-input.log` records input arrivals and a fixed set of received
+command and alert phrases. The worker should receive no keystrokes.
+
 For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 It refuses other fixture options.
 This adds a second roster called `legacy` inside the disposable installation.
 Only `canary` owns the sessions. The second roster observes those same private
 sockets with no manager service name and a different, absent worker service.
-For both pulses, launch the fixture CLI from an empty environment with
-only a trusted PATH, a UTF-8 locale, the returned HOME and TMPDIR, and on
-Linux the user manager's XDG_RUNTIME_DIR. Inherited escalation settings
-can route an alert outside the fixture. Run
+For both pulses, use the clean environment above. Run
 `--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
 and `worker up unit-missing`. Save `canary servers ID` for comparison.
 After `canary crash ID`, expect the worker

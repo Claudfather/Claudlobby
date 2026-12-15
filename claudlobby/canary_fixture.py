@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import venv
 
+from .canary_agent import RELOAD_CASES
 from .installation import Installation, install_launcher, write_installation
 from .resources import get_resources
 
@@ -18,14 +19,24 @@ FLEET = "canary"
 LEGACY = "legacy"
 
 
-def install_fixture(installation: Installation, resources, package: Path, lock: Path):
+def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
     """Create a history-free fixture commit. Never clone a caller's checkout."""
     source = installation.source
     source.mkdir(parents=True)
+    ignored = shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json")
+
+    def exclude(directory, names):
+        # A reload preflights the entire library even with no MCPs selected.
+        # Provide an empty catalog so the offline checks never warm packages.
+        if empty_mcp and Path(directory) == resources.library / "mcp":
+            return names
+        return ignored(directory, names)
+
     for name, path in (("claudlobby", package), ("library", resources.library),
                        ("templates", resources.templates)):
-        shutil.copytree(path, source / name,
-                        ignore=shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json"))
+        shutil.copytree(path, source / name, ignore=exclude)
+    if empty_mcp and any((source / "library/mcp").iterdir()):
+        raise ValueError("reload fixture needs an empty MCP catalog")
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(resources.seeds / name, source / name)
     if lock.is_file():
@@ -63,6 +74,13 @@ def commit_fixture(installation):
 
 
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
+    env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
+           "CANARY_WORKER_ACTIVITY": worker_activity or ""}
+    if worker_activity == "turn" or worker_activity in RELOAD_CASES:
+        env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
+    if worker_activity in RELOAD_CASES:
+        env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
+
     return {"fleet": {
         "name": fleet_name, "manager": "manager", "service_prefix": prefix,
         # Use the shipped event hooks for baseline measurements. All
@@ -74,10 +92,7 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
         "defaults": {"channels": [], "mcp": [], "model": "sonnet",
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
-                        "env": {"CLAUDE_BIN": str(base / "claude"),
-                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
-                                # An inherited native manager value must not arm the control.
-                                "CANARY_WORKER_ACTIVITY": (worker_activity or "") if name == "worker" else ""},
+                        "env": dict(env),
                         **role}
                  for name, expertise, role in (
                      ("manager", "orchestration", {"manages": ["worker"]}),
@@ -125,6 +140,8 @@ def _render(paths, prefix, base, *, worker_activity=None, with_legacy_pulse=Fals
     config = _manifest(base, prefix, worker_activity=worker_activity)
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
+    if worker_activity in RELOAD_CASES and fleet.plugins.required:
+        raise ValueError("reload fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
         rosters[LEGACY] = _legacy_pulse(paths, prefix, base)
@@ -193,7 +210,8 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
 
     installation = Installation(base / "install", base / "data")
     package = Path(__file__).resolve().parent
-    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock")
+    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
+                    empty_mcp=worker_activity in RELOAD_CASES)
     commit_fixture(installation)
     selected = get_resources(installation=installation)
     agent = base / "claude"
