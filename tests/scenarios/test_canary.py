@@ -57,6 +57,7 @@ def fleet(test_cli, request):
         scratch = ScratchPlaneEnv(root.parent, test_cli)
         recording = scratch(root, socket=Path(fixture["socket"]), cli=Path(fixture["cli"]))
         env = constructed_env(**recording, HOME=fixture["home"], TMPDIR=fixture["tmpdir"],
+                              GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                               XDG_CONFIG_HOME=Path(fixture["home"]) / ".config")
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
@@ -352,6 +353,38 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
     recover_worker(fleet, before)
     assert_watchdog_samples(fleet, 1, 1)
+
+
+@pytest.mark.parametrize("fleet", [("--with-projects",)], indirect=True)
+def test_pulse_reports_dirty_projects_and_age(fleet):
+    expected = {
+        "mixed": (1, [" M tracked.md", "?? .venv/"]),
+        "untracked": (0, ["?? node_modules/"]),
+        "capped": (0, [f"?? draft-{i:02}.md" for i in range(11)]),
+    }
+    seen = set()
+    for sweep in (1, 2):
+        if sweep == 2:
+            time.sleep(1.1)  # pulse records elapsed whole seconds
+        assert fleet("fleet", "pulse")["tick"] == "completed"
+        events = fleet("event", "list", "--type", "wip_uncommitted")
+        assert events["next_cursor"] is None
+        assert len(events["items"]) == sweep * len(expected)
+        fresh = [row for row in events["items"] if row["event_id"] not in seen]
+        assert len(fresh) == len(expected)
+        assert {row["data"]["repo"] for row in fresh} == expected.keys()
+        for row in fresh:
+            seen.add(row["event_id"])
+            assert row["source"] == "pulse" and row["bot"] == "worker"
+            data = row["data"]
+            tracked, paths = expected[data["repo"]]
+            assert data["dirty_tracked"] == tracked
+            assert data["dirty_untracked"] == len(paths) - tracked
+            assert data["dirty_files"] == data["paths_total"] == len(paths)
+            assert data["paths"] == paths[:10]
+            assert data["paths_shown"] == len(paths[:10])
+            age = data["unchanged_for_s"]
+            assert age == 0 if sweep == 1 else age >= 1
 
 
 @pytest.mark.parametrize("fleet", [("--with-undeclared-dir",)], indirect=True)
