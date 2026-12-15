@@ -1,0 +1,1 @@
+- Record the Claude Code session that commits a bot's assignment acceptance, reports, messages and replies. Retrying the same request in a new session reuses its receipt and keeps the first committed session. Task history shows the session when known.

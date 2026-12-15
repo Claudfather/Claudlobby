@@ -697,3 +697,20 @@ def test_complete_help_warns_about_terminal_task_and_review_handoff(capsys):
     assert "Closes the whole task, not only this assignment" in text
     assert "assignment progress" in text and "reassign the same open task" in text
     assert "after the reviewed outcome is verified" in text
+
+
+def test_accept_cli_records_session_and_replays_after_clear(active, monkeypatch, capsys):
+    from claudlobby.plane.ids import derive_session_uid
+    from tests.test_message_write_cli import _generated
+    root, release = active
+    admitted = _call(capsys, root, "task", "admit", "--title", "Session CLI canary", "--request-id", str(uuid4()))
+    assigned = _call(capsys, root, "task", "assign", admitted["data"]["task_id"], "--bot", "worker", "--request-id", str(uuid4()))
+    _generated(monkeypatch, root, release, bot="worker")
+    request_id = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "cli-session-a")
+    args = ("assignment", "accept", assigned["data"]["assignment_id"], "--request-id", request_id)
+    assert not _call(capsys, root, *args)["data"]["replayed"]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "cli-session-b")
+    assert _call(capsys, root, *args)["data"]["replayed"]
+    with sqlite3.connect(db_file(root)) as conn:
+        assert conn.execute("SELECT session_uid FROM events WHERE event='accepted'").fetchone()[0] == derive_session_uid("cli-session-a")
