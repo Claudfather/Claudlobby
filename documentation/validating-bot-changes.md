@@ -69,6 +69,11 @@ manager pane with `canary servers ID`, then pulse again. Expect one more
 submission after the new `listening` line and four worker events in total.
 Recover the worker with `canary tick ID` before teardown.
 
+The offline agent keeps hook diagnostics off the input line. If a hook
+writes to stderr or exits nonzero, look for `canary-hooks.log` in
+`bot logs`. It records the event, exit code and whether stderr had output.
+It omits the output itself because hooks can echo prompt text.
+
 For the unreadable manager check (#997), use `canary up --manager-dialog`.
 Request `fleet reload`, wait two seconds and run `canary tick ID`.
 The idle manager displays an error after receiving the reload. Wait for

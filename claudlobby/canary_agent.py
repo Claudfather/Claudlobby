@@ -91,20 +91,25 @@ def hook_commands(settings, event, tool=""):
 
 def _hooks(directory, sid, event, **fields):
     settings = json.loads((directory / ".claude/settings.local.json").read_text())
-    payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields))
+    payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields)).encode()
     for command in hook_commands(settings, event, fields.get("tool_name", "")):
-        subprocess.run([*HOOK_SHELL, command], input=payload, text=True, stdout=subprocess.DEVNULL, timeout=15)
+        # Inherited stderr draws over the empty prompt. A Plane warning can
+        # then look like an unsent draft to a real native checkpoint.
+        result = subprocess.run([*HOOK_SHELL, command], input=payload, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=15)
+        if result.returncode or result.stderr:
+            with _canary_log(directory, "canary-hooks.log") as log:
+                print(f"{event} exit={result.returncode} stderr={bool(result.stderr)}", file=log)
 
 
-def _receipt_log(directory):
-    # The public log reader can observe the offline provider's side of a
-    # submission. Never retain prompts, arguments or unsubmitted text.
-    path = directory / "logs/canary-input.log"
+def _canary_log(directory, name):
+    # Never retain raw hook output, prompts, arguments or unsubmitted text.
+    path = directory / "logs" / name
     fd = os.open(path, _APPEND | os.O_CREAT, 0o600)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
         os.close(fd)
-        raise ValueError("invalid canary input log")
+        raise ValueError("invalid canary log")
     return os.fdopen(fd, "a", buffering=1)
 
 
@@ -149,7 +154,7 @@ def main():
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
     dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
-    receipts = _receipt_log(directory) if activity or dialog else None
+    receipts = _canary_log(directory, "canary-input.log") if activity or dialog else None
     if receipts:
         print("listening", file=receipts)
     aged_read = activity in AGED_READ_CASES

@@ -40,10 +40,28 @@ def test_offline_receipts_retain_only_fixed_phrases():
 
     assert _receipt("private draft") == "other"
     assert _receipt("/reload-skills extra") == "other"
+    missing = "[FLEET-PULSE] worker session_missing"
+    assert _receipt(missing + " — private details") == missing
     alert = "[FLEET-PULSE] worker input_held"
     assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
     assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
         alert + " operator presses Enter in its pane do not restart")
+
+
+def test_hook_diagnostics_do_not_fill_the_offline_prompt(tmp_path, capfd):
+    from claudlobby.canary_agent import _hooks
+
+    event = "UserPromptSubmit"
+    hooks = [{"type": "command", "command": command}
+             for command in ("cat >&2", "exit 3", "true")]
+    (tmp_path / "logs").mkdir()
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.local.json").write_text(
+        json.dumps({"hooks": {event: [{"hooks": hooks}]}}))
+    _hooks(tmp_path, "session", event, prompt="private prompt")
+    assert capfd.readouterr() == ("", "")
+    assert (tmp_path / "logs/canary-hooks.log").read_text().splitlines() == [
+        "UserPromptSubmit exit=0 stderr=True", "UserPromptSubmit exit=3 stderr=False"]
 
 
 @pytest.mark.parametrize("identifier", ["", ".", "../anything", "a" * 19, "0" * 21, "X" * 20])
