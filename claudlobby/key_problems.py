@@ -171,7 +171,7 @@ def _fix(group: Group, fleet: str) -> str:
         what = f"set {group.key}"
     level = group.where if group.level else "fleet"
     return (f"{what} in the {level} .env, then run "
-            f"`claudlobby host credentials check --fleet {fleet}`")
+            f"`claudlobby --fleet {fleet} host credentials check`")
 
 
 def _names(bots: tuple[str, ...]) -> str:

@@ -525,9 +525,11 @@ def test_selected_credential_check_checks_the_activated_roster_after_a_fleet_yam
     assert len(checked) == 4 and checked[-1] == activated
 
 
-def _checked(*, failing: bool, changed: bool = False):
+def _checked(*, failing: bool, changed: bool = False, unusable: str | None = None):
     """What ``check_credentials`` returns, built from real records: one key
-    that works or is refused, one with no check, and the alert chat."""
+    that works or is refused, one with no check, and the alert chat. With
+    ``unusable``, the Plane's record could not be read and the one message
+    reached no carrier, as a canary with no channel and no database saw it."""
     from datetime import datetime, timezone
 
     from claudlobby import key_problems as kp
@@ -544,6 +546,9 @@ def _checked(*, failing: bool, changed: bool = False):
     groups = kp.group_results(rows)
     notices = kp.decide(groups, kp.Record({}, {}, {}, {}), datetime(2026, 12, 1, tzinfo=timezone.utc), "t")
     report = kp.Report(tuple(groups), tuple(notices), None, ("manager",) if notices else ())
+    if unusable is not None:
+        report = kp.Report(tuple(groups), (), unusable,
+                           ("key_record_unusable: manager failed, telegram unconfigured",))
     route = AlertRoute("-1001234567890", "manager", {}, Answer("works", "the sender can see the alert chat"))
     return CredentialCheckResult("t", "r-selected", FleetCheck(rows, route, 2, 0.5), report,
                                  fleet_source_changed=changed)
@@ -590,6 +595,46 @@ def test_public_credential_check_reports_each_key_and_fails_on_a_problem(estate,
     assert "rejected         ACME_TOKEN (fleet): api.acme.test: HTTP 401" in captured.out
     assert "t: key_problem_opened: ACME_TOKEN (fleet)" in captured.out
     assert "1 key problem(s) in t" in captured.err
+
+
+def test_the_fix_line_a_problem_message_gives_is_a_command_that_runs(estate, monkeypatch, capsys):
+    """A manager told "then run `claudlobby ...`" runs exactly that. On a
+    canary the first form, with ``--fleet`` after the command, was refused as
+    command syntax (exit 2), so the line is run here through the real parser."""
+    import re
+    import shlex
+
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    from claudlobby import credential_check
+
+    root, _fleet_dir, _fleet, paths = estate
+    monkeypatch.setattr(context, "get_resources", lambda: paths.package)
+    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: _checked(failing=True))
+    texts = [n.text for n in _checked(failing=True).report.notices]
+    commands = [c for text in texts for c in re.findall(r"`(claudlobby [^`]+)`", text)]
+    assert commands == ["claudlobby --fleet t host credentials check"]
+    assert main(["--root", str(root), *shlex.split(commands[0])[1:]]) == 4
+    assert "rejected         ACME_TOKEN (fleet)" in capsys.readouterr().out
+
+
+def test_an_unusable_record_says_where_its_message_went(estate, monkeypatch, capsys):
+    """When the Plane's record cannot be read, the line says what became of
+    the one message listing the failing keys, as the carrier answered: a
+    message no carrier took is never reported as sent."""
+    from claudlobby import context
+    from claudlobby.__main__ import main
+    from claudlobby import credential_check
+
+    root, _fleet_dir, _fleet, paths = estate
+    monkeypatch.setattr(context, "get_resources", lambda: paths.package)
+    monkeypatch.setattr(credential_check, "check_credentials",
+                        lambda **kwargs: _checked(failing=True, unusable="plane db unreadable"))
+    assert main(["--root", str(root), "--fleet", "t", "host", "credentials", "check"]) == 4
+    out = capsys.readouterr().out
+    assert ("t: the record of key problems could not be used (plane db unreadable); the message "
+            "listing the failing keys: manager failed, telegram unconfigured.") in out
+    assert "one message listed" not in out
 
 
 def test_hourly_job_runs_the_same_check_and_fails_only_when_it_cannot_run(estate, monkeypatch, capsys):

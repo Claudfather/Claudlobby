@@ -55,8 +55,11 @@ def _key_lines(result) -> list[str]:
     if result.report.unrecorded is not None:
         lines.append(f"{result.fleet}: {result.report.unrecorded}.")
     if result.report.record_unusable is not None:
+        # What became of the message, as the carrier said: never assumed sent.
+        delivery = next((s.split(": ", 1)[1] for s in result.report.sent
+                         if s.startswith("key_record_unusable: ")), "not sent")
         lines.append(f"{result.fleet}: the record of key problems could not be used "
-                     f"({result.report.record_unusable}); one message listed the failing keys.")
+                     f"({result.report.record_unusable}); the message listing the failing keys: {delivery}.")
     for notice in result.report.notices:
         lines.append(f"{result.fleet}: {notice.event}: {notice.group.label} ({notice.group.where})")
     return lines

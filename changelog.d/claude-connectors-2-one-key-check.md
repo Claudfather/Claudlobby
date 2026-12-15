@@ -19,7 +19,7 @@ works again, or that no bot uses any more, closes the problem and tells the same
 bots. The manager's brief lists open key problems, and each bot's brief lists its
 own.
 
-`claudlobby host credentials check --fleet F` runs the same check by hand and
+`claudlobby --fleet F host credentials check` runs the same check by hand and
 exits 4 when a key has a problem. The job itself fails only when it cannot run.
 The old state file `state/creds-check/<fleet>.json` is removed on the first run;
 open problems are opened afresh from the first hourly answer.
