@@ -662,9 +662,17 @@ def _recent_checkins(conn, fleet):
             "checkins_truncated": len(rows) > limit}
 
 
+def _mark_held(channel: dict, held: frozenset[str]) -> dict:
+    """A held message's recipient is restarting for an update, which delivers it once when it is back."""
+    for thread in channel.get("threads", ()) if held else ():
+        for message in thread["messages"]:
+            if message["msg_id"] in held and message["delivery"] != "delivered":
+                message["delivery"], message["delivery_state"] = "unconfirmed", HELD_PHRASE
+    return channel
+
+
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
-                   fleet: str | None = None, *, report_task: str | None = None,
-                   held: frozenset[str] = frozenset()) -> dict:
+                   fleet: str | None = None, *, report_task: str | None = None) -> dict:
     cols = ("ingest_seq, msg_id, occurred_at, sender_alias,"
             " recipient_alias, recipient_raw, message_class, command_type,"
             " privacy, body, body_bytes, truncated, work_item_id,"
@@ -792,9 +800,6 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         _dv = delivery_by_msg.get(c["msg_id"], {})
         c["delivery"] = _dv.get("delivery")
         c["delivery_state"] = _delivery_phrase(_dv)
-        if c["msg_id"] in held and c["delivery"] != "delivered":
-            # Its recipient is restarting for an update, which delivers it once when it is back.
-            c["delivery"], c["delivery_state"] = "unconfirmed", HELD_PHRASE
         t["messages"].append(c)
 
     wi_ids = [t["work_item_id"] for t in threads.values() if t["work_item_id"]]
@@ -2165,7 +2170,7 @@ def create_app(
         names = _channel_names(root)
         held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _fetch_channel(c, names, limit, fleet, held=held), snapshot=True))
+            envelope(lambda c: _mark_held(_fetch_channel(c, names, limit, fleet), held), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):

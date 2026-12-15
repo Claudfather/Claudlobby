@@ -11,7 +11,6 @@ import sys
 
 from .application_result import ApplicationOutcome
 from .command_result import CommandFailure
-from .planned_restart import HELD_CODE, bot_of, describe
 
 _RECEIPT_WAIT_S = 10
 # Allow the box read (5s), compaction (60s), native send (30s), receipt,
@@ -87,6 +86,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                      bind_task_context)
     from .plane.migrations import DowngradeError
     from .plane.schema_state import PendingMigrationError
+    from .planned_restart import HELD_CODE, bot_of, describe
 
     package = route.selected.paths.package
     release_id = route.release_id
