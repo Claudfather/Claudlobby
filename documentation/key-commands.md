@@ -34,6 +34,7 @@ Coverage always counts the whole selected roster.
 # Composition
 claudlobby config validate  # check fleet.yaml against library
 claudlobby config diff [<FINGERPRINT>]  # current rendered drift, or the pending render
+claudlobby host update plan FULL_COMMIT [--inputs published|authored] [--json]  # read-only forecast
 claudlobby host update apply [FULL_COMMIT]  # fetch the trusted source and apply one host update
 claudlobby host update status  # phase, target, the original operation; progress and health errors as counts
 claudlobby host update status --full  # the whole update record, each unit's progress and health error included
@@ -87,6 +88,39 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <memory|lessons|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## Preview a managed update
+
+From an operator shell on the installation, use the full reviewed Git commit.
+
+```bash
+claudlobby host update plan "$REV" --inputs published
+claudlobby host update plan "$REV" --inputs authored --json
+```
+
+The forecast covers this installation. It never fetches, renders, starts or
+stops a service, or records an update. It compares each published fleet and
+project declaration with its authored file. `published` means you want pending
+edits excluded. `authored` means you want them considered. Omitting `--inputs`
+leaves the choice open. These options only describe what you want to preview.
+The existing update commands and their handling of authored inputs are unchanged.
+
+**Expect exit 6 even with a useful forecast.** The current publication cannot
+prove how overlays, environment references and framework defaults affect the
+result. This command grants no consent and supplies no plan ID. Local ancestry
+and a dependency lock comparison cannot establish remote provenance. Unit
+counts estimate the current scope. An active bot service is a possible resume
+candidate. Only a missing enrollment with a valid stop record counts as an
+intentional stop. Session readiness and successful resumption remain unverified.
+
+For scripts, read `plan_version` 1 and `blockers` in the JSON object. Look for
+`scope` equal to `current_only` before using `fleets` or `services`. A changed
+observation or unavailable read gate leaves those fields absent. A slow read
+ends after five seconds, including up to two seconds for a changing catalog to
+settle. Retry once evidence is stable. An open request calls for
+`claudlobby host update status` on the same installation. That command stays
+available independently of the application. An older updater that rejects
+`plan` cannot provide this preview.
 
 ## Known hosts
 

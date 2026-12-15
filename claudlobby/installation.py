@@ -1309,6 +1309,7 @@ def _global_option(argument: str) -> str:
 def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
     """Pin root without allowing another root option to override it later."""
     arguments = []
+    root_positions = []
     iterator = iter(argv)
     for argument in iterator:
         if argument == "--":
@@ -1329,6 +1330,13 @@ def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
             continue
         if not Path(value).is_absolute() or Path(value) != installation.data_root:
             raise InstallationError("CLI data root differs from the recorded installation")
+        root_positions.append(len(arguments))
+    # Normalizing the recorded root would otherwise hide a repeated or
+    # misplaced selector from the stricter forecast parser.
+    if root_positions and any(arguments[i:i + 3] == ["host", "update", "plan"]
+                              and (len(root_positions) != 1 or root_positions[0] > i)
+                              for i in range(len(arguments))):
+        raise InstallationError("an update forecast accepts one global data root")
     inherited = os.environ.get("CLAUDLOBBY_ROOT")
     if inherited is not None and inherited != str(installation.data_root):
         raise InstallationError("environment data root differs from the recorded installation")

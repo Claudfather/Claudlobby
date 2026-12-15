@@ -172,7 +172,14 @@ def _installation_policy():
         str(Path(__file__).absolute().parent / "claudlobby"), run_name="_stable_installation_policy"))
 
 
-def _git(installation, *args, check=True):
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("inspection expired")
+    return left
+
+
+def _git(installation, *args, check=True, deadline=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     policy = _installation_policy()
     try:
@@ -183,9 +190,12 @@ def _git(installation, *args, check=True):
     if profile is not None:
         env = policy._managed_environment(profile)
         command = [str(profile.git), *policy._managed_git_flags()]
+    if deadline is not None:
+        env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+        command.extend(["-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"])
     try:
         result = subprocess.run([*command, "-C", str(installation.source), *args], env=env,
-                                capture_output=True, timeout=30)
+                                capture_output=True, timeout=30 if deadline is None else _remaining(deadline))
     except (OSError, subprocess.SubprocessError) as exc:
         raise UpdateError("Git observation or cutover did not complete; inspect actual HEAD") from exc
     if check and result.returncode:
@@ -200,9 +210,8 @@ def _head(installation):
         raise UpdateError(str(exc)) from exc
 
 
-def _fetch_prepared_target(installation, target):
-    """Resolve only the preparation's trusted source, before freezing a new update."""
-    before = _head(installation)
+def _preparation_receipt(installation, before, *, deadline=None):
+    """Verify the preparation and original history using only local evidence."""
     path = _plain(installation.directory / "preparation.json")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -211,7 +220,7 @@ def _fetch_prepared_target(installation, target):
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 raise ValueError()
             content = stream.read(65537)
-        receipt = json.loads(content) if len(content) <= 65536 else None
+        receipt = json.loads(content, object_pairs_hook=_unique_update_fields) if len(content) <= 65536 else None
         if (not isinstance(receipt, dict) or set(receipt) != {
                 "schema", "purpose", "installation", "data_root", "remote", "ref",
                 "interpreter", "interpreter_sha256", "revision", "lock_sha256",
@@ -253,9 +262,19 @@ def _fetch_prepared_target(installation, target):
             raise
         raise UpdateError("completed preparation receipt is unavailable, redirected or differs from this installation") from exc
     # Bootstrap provenance stays the initial revision after later updates.
-    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
-            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
+    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before,
+             check=False, deadline=deadline).returncode
+            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock",
+                                   deadline=deadline)) != receipt["lock_sha256"]):
         raise UpdateError("prepared source history or original dependency lock differs")
+    return receipt
+
+
+def _fetch_prepared_target(installation, target):
+    """Resolve only the preparation's trusted source, before freezing a new update."""
+    before = _head(installation)
+    receipt = _preparation_receipt(installation, before)
+    remote, ref = receipt["remote"], receipt["ref"]
     _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
@@ -265,8 +284,8 @@ def _fetch_prepared_target(installation, target):
     return resolved
 
 
-def _lock_bytes(installation, revision, path):
-    content = _git(installation, "show", f"{revision}:{path}").stdout
+def _lock_bytes(installation, revision, path, *, deadline=None):
+    content = _git(installation, "show", f"{revision}:{path}", deadline=deadline).stdout
     validate_dependency_lock(content)
     return content
 
@@ -1111,6 +1130,26 @@ def _stage_owns(record, stage):
     return record is not None and (stage != "authorize" or _pending(record))
 
 
+def _application_environment(installation, python):
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise UpdateError("application stage interpreter is unavailable")
+    profile = _installation_policy().managed_browser_runtime(installation)
+    if profile is not None and python.resolve() != profile.python:
+        raise UpdateError("application stage requires the exact managed Darwin Python")
+    clean = {key: value for key, value in os.environ.items()
+             if not key.startswith(("PYTHON", "GIT_", "BASH_FUNC_")) and key not in {"BASH_ENV", "ENV"}}
+    managed = _installation_policy().managed_browser_environment(installation)
+    if managed is not None:
+        clean = {key: value for key, value in clean.items()
+                 if not key.startswith(("DYLD_", "LD_")) and key not in {
+                     "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
+                     "https_proxy", "http_proxy", "all_proxy"}}
+        clean.update(managed)
+    clean.update(CLAUDLOBBY_INSTALLATION=str(installation.directory),
+                 CLAUDLOBBY_ROOT=str(installation.data_root), PYTHONDONTWRITEBYTECODE="1")
+    return clean
+
+
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
                        mission_owner=False):
     """One fixed private stage in a fresh verified application process."""
@@ -1120,11 +1159,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     record = store.load()
     source = _plain(source if source is not None else store.installation.source)
     python = python if python is not None else store.installation.environment / "bin/python"
-    if not python.is_file() or not os.access(python, os.X_OK):
-        raise UpdateError("application stage interpreter is unavailable")
-    profile = _installation_policy().managed_browser_runtime(store.installation)
-    if profile is not None and python.resolve() != profile.python:
-        raise UpdateError("application stage requires the exact managed Darwin Python")
+    clean = _application_environment(store.installation, python)
     inherited = [store._fd]
     args = [str(store.installation.directory), stage, str(store._fd), str(os.getpid()), record["request_id"] if record is not None else "-"]
     if runtime_fd is not None:
@@ -1143,17 +1178,6 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         if stage != 'authorize' or initialization is not None:
             raise UpdateError('sealed conversion is accepted only at local authorization')
         args.append('--convert-sealed')
-    clean = {key: value for key, value in os.environ.items()
-             if not key.startswith(("PYTHON", "GIT_", "BASH_FUNC_")) and key not in {"BASH_ENV", "ENV"}}
-    managed = _installation_policy().managed_browser_environment(store.installation)
-    if managed is not None:
-        clean = {key: value for key, value in clean.items()
-                 if not key.startswith(("DYLD_", "LD_")) and key not in {
-                     "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
-                     "https_proxy", "http_proxy", "all_proxy"}}
-        clean.update(managed)
-    clean.update(CLAUDLOBBY_INSTALLATION=str(store.installation.directory),
-                 CLAUDLOBBY_ROOT=str(store.root), PYTHONDONTWRITEBYTECODE="1")
     try:
         result = _run_stage(store, stage, [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(source), *args],
                             cwd=store.root, env=clean, pass_fds=tuple(inherited))
@@ -2719,6 +2743,115 @@ def _mission_status_cli(installation, argv):
     return error[2] if error else 0
 
 
+_PLAN_SECONDS = 5.0
+
+
+@contextmanager
+def _inspection_lock(path):
+    """Share only a pre-existing, private regular lock with the inspection."""
+    fd = os.open(_plain(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise UpdateError("unsafe inspection lock")
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        _verify_inherited_lock(path, fd)
+        yield fd
+        _verify_inherited_lock(path, fd)
+    finally:
+        os.close(fd)
+
+
+def _inspection_git(installation, deadline):
+    """Run the installation's ordinary checkout checks within the read budget."""
+    def run(command):
+        args = command[command.index("-C") + 2:]
+        return _git(installation, *args, deadline=deadline)
+
+    return run
+
+
+def _inspect_update(installation, target, inputs):
+    deadline = time.monotonic() + _PLAN_SECONDS
+    state = installation.data_root / "state"
+    # Match operation_context.is_generated_caller before importing application code.
+    if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
+                                        "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
+        return {"plan_version": 1, "read_only": True, "blockers": ["operator_required"]}
+    with (_inspection_lock(state / "update.lock") as lock,
+          _inspection_lock(state / "runtime-use.lock") as runtime):
+        # Old Git may ignore GIT_NO_LAZY_FETCH. Refuse a partial checkout
+        # before even the local HEAD check can ask a promisor for objects.
+        if (not _plain(installation.source / ".git").is_dir()
+                or _git(installation, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$",
+                        check=False, deadline=deadline).returncode != 1):
+            raise UpdateError("plan requires a complete checkout")
+        run = _inspection_git(installation, deadline)
+        head = installation.preflight(_run_git=run)
+        python = installation.environment / "bin/python"
+        env = _application_environment(installation, python)
+        command = [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(installation.source),
+                   str(installation.directory), "inspect", str(lock), str(os.getpid()),
+                   str(runtime), head, target, inputs or "default", str(deadline)]
+        result = subprocess.run(command, env=env, cwd=installation.data_root, capture_output=True,
+                                pass_fds=(lock, runtime), timeout=_remaining(deadline), check=True)
+        installation.preflight(expected_revision=head, _run_git=run)
+        report = json.loads(result.stdout, object_pairs_hook=_unique_update_fields)
+        if (not isinstance(report, dict) or report.get("plan_version") != 1
+                or report.get("read_only") is not True or not report.get("blockers")):
+            raise UpdateError("no complete inspection")
+    _remaining(deadline)
+    return report
+
+
+def _plan_text(report):
+    lines = ["Read-only forecast · current installation only"]
+    if "request_id" in report:
+        return f"Open request {report['request_id']}. Inspect it with claudlobby host update status."
+    if "target" in report:
+        lines.append(f"{report['current']} → {report['target']} ({report['availability']}). "
+                     f"Inputs: {report['inputs'] or 'unspecified'}. Dependency lock {report['dependency_lock']}.")
+        for fleet in report["fleets"]:
+            lines.append(f"{fleet['name']} · fleet {fleet['fleet']}, projects {fleet['projects']}, "
+                         "overlays and effective settings unknown")
+        if report["additional_declarations"]:
+            lines.append(f"{report['additional_declarations']} additional local declarations outside published scope")
+        affected = report["services"]
+        lines.append(f"{affected['total']} units · {affected['resume_candidates']} bot resume candidates, "
+                     f"{affected['verified_stops']} recorded stops, {affected['unknown_bots']} unknown bots, "
+                     f"{affected['paused']} paused, {affected['disabled']} disabled, "
+                     f"{affected['timer_holds']} potential timer holds")
+    lines.append("Blocked · " + ", ".join(reason.replace("_", " ") for reason in report["blockers"]))
+    lines.append("Inspect claudlobby host update status. Retry the forecast when evidence is stable.")
+    return "\n".join(lines)
+
+
+def _plan_cli(installation, argv):
+    """Only a local, installation-wide forecast, with no mutation options."""
+    parser = argparse.ArgumentParser(prog="claudlobby host update plan", allow_abbrev=False,
+                                     description="Forecast current effects without fetching or preparing an update.")
+    parser.add_argument("target", metavar="FULL_COMMIT")
+    parser.add_argument("--inputs", choices=("published", "authored"), action="append")
+    parser.add_argument("--json", action="count", default=0)
+    if argv[:5] != ["--root", str(installation.data_root), "host", "update", "plan"]:
+        parser.error("plan requires the local installation and no fleet or global options")
+    args = parser.parse_args(argv[5:])
+    if not _COMMIT.fullmatch(args.target) or args.target != argv[5]:
+        parser.error("place the full Git commit immediately after plan")
+    if len(args.inputs or ()) > 1 or args.json > 1:
+        parser.error("plan options may appear only once")
+    inputs = args.inputs[0] if args.inputs else None
+    try:
+        report = _inspect_update(installation, args.target, inputs)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # Even the installed interpreter can be unavailable. Never relay child
+        # diagnostics, paths, raw input values or a partial response.
+        report = {"plan_version": 1, "read_only": True, "blockers": ["inspection_unavailable"]}
+    print(json.dumps(report, sort_keys=True) if args.json else _plan_text(report))
+    return 6  # A forecast cannot yet prove the effective settings or exact effects.
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -2735,6 +2868,8 @@ def main(argv=None):
         return 0
     if namespace["_update_route"](argv) == "mission":
         return _mission_status_cli(installation, argv)
+    if any(argv[i:i + 3] == ["host", "update", "plan"] for i in range(len(argv))):
+        return _plan_cli(installation, argv)
     parser = argparse.ArgumentParser(description="Current Git installation update")
     parser.add_argument("--root", required=True)
     parser.add_argument("--json", action="store_true")

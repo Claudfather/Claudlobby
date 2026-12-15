@@ -1843,3 +1843,118 @@ def test_a_prepared_computer_that_is_not_started_refuses(tmp_path, monkeypatch, 
     assert (case.installation.directory / "preparation.json").read_bytes() == receipt
     assert not (case.installation.source / ".git/FETCH_HEAD").exists()
     assert _script().update_refusal(None, case.before, case.before, later, False) == "needs_reset"
+
+
+def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_path):
+    import json
+    from claudlobby import update_plan
+    from claudlobby.stop_record import write_stop
+
+    root = tmp_path / "data"
+    manifest = root / "local/studio/fleet.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("private model change")
+    extra = root / "local/group/new/fleet.yaml"
+    extra.parent.mkdir(parents=True)
+    extra.write_text("private additional declaration")
+    current = {"data_root": str(root), "supervision": {"manager": "Linux", "domain": "",
+        "directory": str(tmp_path)}, "fleets": {"studio": {
+            "manifest": str(manifest), "fleet": "old", "projects": "private project"}}}
+    rows, more, _, blockers = update_plan.observe_inputs(current)
+    assert rows == [{"name": "studio", "fleet": "changed", "projects": "missing"}]
+    assert list(more) == [extra] and "additional_declarations" in blockers
+    assert "private" not in json.dumps(rows)
+    manifest.unlink()
+    manifest.with_name("projects.yaml").write_text("an edit")
+    assert "missing_declaration" in update_plan.observe_inputs(current)[3]
+
+    def unit(name, *, state="enabled", scope="bot"):
+        bot = root / name
+        bot.mkdir()
+        declaration = SimpleNamespace(scope=scope, working_directory=bot)
+        properties = {"ActiveState": "active" if state == "enabled" else "inactive",
+                      "LoadState": "not-found" if state == "absent" else "loaded",
+                      "UnitFileState": state}
+        installed = () if state in {"absent", "masked-runtime"} else (SimpleNamespace(path=tmp_path / name),)
+        return SimpleNamespace(target=name, installed=installed, properties=properties, declaration=declaration)
+
+    units = [unit("worker"), unit("missing", state="absent"), unit("stopped", state="absent"),
+             unit("paused", state="masked-runtime"), unit("off", scope="host", state="disabled"),
+             unit("check.timer", scope="fleet")]
+    write_stop(root / "stopped", by="operator", reason="private reason", request_id="example")
+    inventory = SimpleNamespace(units=units, catalog=f"manager\tLinux\ndirectory\t{tmp_path}\n")
+    assert update_plan.forecast(current, inventory) == {
+        "total": 6, "verified_stops": 1, "unknown_bots": 2, "resume_candidates": 1, "paused": 1,
+        "disabled": 1, "timer_holds": 1}
+    (root / "stopped/data/.stopped").write_text("{}")
+    assert update_plan.forecast(current, inventory)["verified_stops"] == 0
+
+
+@pytest.mark.parametrize("case", ["denied", "moved", "edited", "stale", "changed_unit", "expired"])
+def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeypatch, case):
+    from time import monotonic
+    from claudlobby import active_config, config_units, supervision_inventory, update_plan
+    from claudlobby.installation import Installation
+    from tests.settle_clock import settle_clock
+
+    root = tmp_path / "data"
+    root.mkdir()
+    manifest = root / "fleet.yaml"
+    manifest.write_text("private edit")
+    installation = Installation(tmp_path / "install", root)
+    head = "a" * 40
+    current = {"supervision": {"manager": "Linux", "domain": "", "directory": str(tmp_path)},
+               "data_root": str(root), "identities": None, "fleets": {
+                   "studio": {"manifest": str(manifest), "fleet": "published", "projects": None}}}
+    package = SimpleNamespace(installation=installation, source_revision=head)
+    monkeypatch.setattr(update_plan, "get_resources", lambda **_: package)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **k: current)
+    monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: ())
+    monkeypatch.setattr(update_plan, "inspect_target", lambda *_: ("local", "unchanged", []))
+    waits = settle_clock(monkeypatch)
+    reads = []
+    catalog = f"manager\tLinux\ndirectory\t{tmp_path}\n"
+
+    class Native:
+        def __init__(self, package, runner):
+            self.package = package
+
+        def read(self, function):
+            assert function == "svc_inventory_catalog"
+            reads.append(function)
+            return catalog
+
+        def call(self, function, *_args, **_kwargs):
+            assert function == "svc_activation_assert_external_each"
+            return SimpleNamespace(returncode=0, stdout="1\n" if case == "denied" else "0\n")
+
+    def inventory(*_args, **_kwargs):
+        if case == "moved" or case == "denied" and len(reads) == 1:
+            raise supervision_inventory.CatalogChanged("moving")
+        if len(reads) == 2:
+            if case == "edited":
+                manifest.write_text("another private edit")
+            elif case == "stale":
+                (root / "state").mkdir()
+                (root / "state/config.json").touch()
+        props = {"ActiveState": "inactive" if case == "changed_unit" and len(reads) == 2 else "active",
+                 "LoadState": "loaded"}
+        unit = SimpleNamespace(installed=(SimpleNamespace(path=tmp_path / "check.timer"),),
+                               target="check.timer", properties=props, declaration=SimpleNamespace(scope="host"))
+        return SimpleNamespace(require_complete=lambda: SimpleNamespace(units=(unit,), catalog=catalog))
+
+    monkeypatch.setattr(update_plan, "Adapter", Native)
+    monkeypatch.setattr(supervision_inventory, "collect_enrollment", inventory)
+    if case == "expired":
+        with pytest.raises(TimeoutError):
+            update_plan.summarize(installation, head, head, None, monotonic() - 1)
+        assert not reads
+        return
+    result = update_plan.summarize(installation, head, head, None, monotonic() + 5)
+    assert "plan_id" not in result and "fleets" not in result
+    if case == "denied":
+        assert result["blockers"] == ["operator_required"] and waits == [1] and len(reads) == 2
+    elif case == "moved":
+        assert result["blockers"] == ["operator_evidence_unavailable"] and sum(waits) == 2
+    else:
+        assert result["blockers"] == ["observation_changed"] and not waits
