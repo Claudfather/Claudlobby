@@ -3,18 +3,23 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from time import perf_counter_ns
 
 import pytest
 
+from claudlobby.directory_observations import observe_bots
 from claudlobby.active_config import publish_current_config, snapshot_from_plan
 from claudlobby.canary_fixture import commit_fixture, install_fixture
 from claudlobby.config_plan import ConfigPlanBuilder
 from claudlobby.installation import Installation
+from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.resources import get_resources
 from harness import cost_inventory as bench
-from harness.cost_inventory_trace import _read_only
+from harness.cost_inventory_trace import Timings, _read_only
 from tests.conftest import constructed_env
+from tests.fixtures.current_runtime import current_runtime  # noqa: F401
+from tests.test_directory_read import published  # noqa: F401
 
 
 def scenario(**changes):
@@ -29,14 +34,16 @@ def scenario(**changes):
 def frame(spec):
     _, rows, coverage = bench.workload(spec)
     stamp = "2026-10-01T12:00:01+00:00"
-    items = [dict(host="local", fleet=f, bot_id=b, role=r, session=s, observed_at=stamp)
+    items = [dict(host="local", fleet=f, bot_id=b, role=r, session=s, observed_at=stamp,
+                  display_name="Private fixture", activity="idle", last_heartbeat=stamp if s == "ready" else None)
              for f, b, r, s in rows]
     return dict(schema_version=1, command="bot.list", ok=True, error=None, data=dict(
         directory_version=1, source="committed", source_revision=spec["arms"][0]["revision"],
         config_fingerprint="b" * 64, observed_at=stamp, items=items, coverage=coverage, warnings=[]))
 
 
-def test_installed_read_matches_trace_and_outer_clock(tmp_path):
+@pytest.fixture
+def installed(tmp_path):
     # Reuse the real offline install helper. No native placement or bot boot.
     install = Installation(tmp_path / "install", tmp_path / "data")
     install.data_root.mkdir()
@@ -60,6 +67,11 @@ def test_installed_read_matches_trace_and_outer_clock(tmp_path):
     publish_current_config(snapshot, installation=install, expected_previous=None)
     arm = dict(install=str(install.directory), home=str(tmp_path), revision=rev,
                fingerprint=snapshot["fingerprint"])
+    return install, arm, spec
+
+
+def test_installed_read_matches_trace_and_outer_clock(installed):
+    _, arm, spec = installed
     seen = set()
     start = perf_counter_ns()
     plain = bench.sample(arm, bench.workload(spec), "local", seen)
@@ -192,7 +204,13 @@ def test_failed_master_or_fresh_fallback_cannot_count_as_reuse(tmp_path, monkeyp
 
     monkeypatch.setattr(subprocess, "run", fake_ssh)
     assert bench.transport_check("fresh", arm, env)
-    settings += "controlpath /private/socket\n"
+    for directive in ("proxycommand proxy-helper", "proxyjump other-host"):
+        settings = f"controlmaster false\n{directive}\n"
+        assert not bench.transport_check("fresh", arm, env)
+    attempts.clear()
+    settings = "controlmaster false\nproxycommand none\nproxyjump none\n"
+    assert bench.transport_check("fresh", arm, env)
+    settings = "controlmaster false\ncontrolpath /private/socket\n"
     assert not bench.transport_check("fresh", arm, env)
     assert not bench.transport_check("reused", arm, env)
     assert len(attempts) == 3
@@ -224,3 +242,101 @@ def test_gate_control_needs_catalog_and_positive_count(tmp_path, monkeypatch):
         row = bench.sample(arm, None, "local", set(), trace=True, control=True)
         assert row["errors"] == expected
         counters["catalog_initial" if counters else "gate"] = 1
+
+
+def test_trace_stdio_checks_decoded_operation_before_dispatch(installed, tmp_path):
+    install, _, _ = installed
+    ensure_host_uid(install.data_root / "state")
+
+    def invoke(operation, params, expected=None):
+        side = tmp_path / (operation + ".json")
+        frame = dict(version=1, id="a" * 32, operation=operation, params=params, expected=expected)
+        run = subprocess.run([install.environment / "bin/python", "-I", "-B", bench.TRACE,
+                              install.cli, side, "host", "operator-stdio", "--json"],
+                             env=constructed_env(), input=json.dumps(frame), text=True,
+                             capture_output=True, timeout=20)
+        return run.returncode, json.loads(run.stdout), json.loads(side.read_bytes())["calls"]
+
+    rc, result, calls = invoke("identity", {})
+    assert rc == 0 and calls["dispatch"] == 1
+    assert result["data"]["operations"] == ["identity", "fleet.list", "bot.list"]
+    identity = result["data"]["identity"]
+    rc, _, calls = invoke("fleet.list", {"fleet": None}, identity)
+    assert rc == 0 and calls["dispatch"] == 1
+    # Parameter validation and the identity check still belong to the installed server.
+    rc, _, calls = invoke("bot.list", {"fleet": None}, identity)
+    assert rc == 2 and "dispatch" not in calls
+    for operation in ("message.send", "request.show"):
+        rc, reply, calls = invoke(operation, {}, identity)
+        assert rc == 7 and reply["error"]["code"] == "release_mismatch"
+        assert "dispatch" not in calls and "identity" not in calls
+
+
+def test_oversize_output_terminates_and_reaps_writer(tmp_path, monkeypatch):
+    children = []
+    launch = subprocess.Popen
+
+    def tracked(*args, **kwargs):
+        children.append(launch(*args, **kwargs))
+        return children[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", tracked)
+    script = ("import sys, time; "
+              f"sys.stdout.buffer.write(b'x' * {bench.OUTPUT_LIMIT + 1}); "
+              "sys.stdout.flush(); time.sleep(60)")
+    elapsed, rc, raw = bench.measure([sys.executable, "-c", script], constructed_env(), tmp_path, timeout=5)
+    assert elapsed > 0 and rc == "oversize" and raw == b""
+    assert children[0].returncode < 0
+    spec = scenario()
+    failed = bench.assess(raw, rc, spec["arms"][0], bench.workload(spec), set())
+    assert failed["errors"] and failed["exit"] == "oversize" and failed["rows"] == 0
+
+
+def test_exact_output_limit_waits_for_exit_after_eof(tmp_path):
+    script = ("import os, sys, time; "
+              f"sys.stdout.buffer.write(b'x' * {bench.OUTPUT_LIMIT}); "
+              "sys.stdout.flush(); os.close(1); time.sleep(0.05); sys.exit(11)")
+    elapsed, rc, raw = bench.measure([sys.executable, "-c", script], constructed_env(), tmp_path)
+    assert elapsed >= 50_000_000 and rc == 11 and len(raw) == bench.OUTPUT_LIMIT
+
+
+def test_signed_differences_preserve_zero_and_reject_incomplete_pairs():
+    a, b = ({"wall_ms": value, "errors": []} for value in (0, 10))
+    assert bench.difference(a, a) == 0
+    assert bench.difference(a, b) == -10 and bench.difference(b, a) == 10
+    a["errors"] = ["transport"]
+    assert bench.difference(a, b) is None and bench.difference(b, a) is None
+
+
+def test_trace_observes_bounded_ownership_and_quiet_proof(published):  # noqa: F811 — pytest fixture
+    _, selected, native = published
+    native.observations["worker"] = "unknown"
+    timings = Timings()
+    main_trace, worker_trace = sys.gettrace(), threading.gettrace()
+    try:
+        sys.settrace(timings.trace)
+        threading.settrace(timings.trace)
+        result = observe_bots(selected)
+    finally:
+        threading.settrace(worker_trace)
+        sys.settrace(main_trace)
+    assert result["coverage"] == dict(declared=2, ready=1, absent=1, unknown=0)
+    calls = timings.report()["calls"]
+    assert calls["owner_in_process"] == 2 and "owner" not in calls
+    assert calls["quiet"] == sum(fn == "svc_activation_quiet" for fn, _ in native.calls) == 1
+
+
+@pytest.mark.parametrize("field", ["display_name", "activity", "last_heartbeat"])
+def test_missing_or_malformed_bot_details_cannot_score(field):
+    spec = scenario()
+    response = frame(spec)
+    item = response["data"]["items"][0]
+    del item[field]
+    for malformed in (False, True):
+        if malformed:
+            item[field] = "Private fixture\n"
+        failed = bench.assess(json.dumps(response), 0, spec["arms"][0], bench.workload(spec), set())
+        assert failed["errors"] == ["row_details"] and failed["rows"] == 4
+        assert failed["coverage"]["ready"] == 2 and "Private fixture" not in json.dumps(failed)
+        failed["wall_ms"] = 1
+        assert bench.summary([failed], scored=True, warm=True)["target"] == "missed"

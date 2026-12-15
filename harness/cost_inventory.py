@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import selectors
 from statistics import median
 import subprocess
 import sys
@@ -87,6 +88,18 @@ def workload(spec):
     return args, [r for r in rows if not running or r[-1] == "ready"], coverage
 
 
+def _complete_bot_details(item):
+    """Check the remaining directory fields without including them in the report."""
+    try:
+        display, activity, beat = item["display_name"], item["activity"], item["last_heartbeat"]
+        return (isinstance(display, str) and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", display)
+                and isinstance(activity, str) and activity.isprintable()
+                and (beat is None or isinstance(beat, str)
+                     and datetime.fromisoformat(beat.replace("Z", "+00:00")).tzinfo is not None))
+    except (KeyError, ValueError):
+        return False
+
+
 def assess(raw, rc, arm, expected, seen):
     """Compare the complete ordered identity/state vector as well as the counts."""
     args, rows, coverage = expected
@@ -131,6 +144,8 @@ def assess(raw, rc, arm, expected, seen):
                 errors.append("freshness")
             if data["warnings"] != []:
                 errors.append("warnings")
+            if not all(_complete_bot_details(item) for item in items):
+                errors.append("row_details")
         result["rows"] = len(actual)
         present = set(actual)
         result["missing"] = [n for n, row in enumerate(rows, 1) if row not in present]
@@ -166,7 +181,8 @@ def transport_check(transport, arm, env):
         if settings.get("controlmaster") not in ("false", "no"):
             return False
         if transport == "fresh":
-            return socket == "none"
+            return all(settings.get(key, "none") == "none"
+                       for key in ("controlpath", "proxycommand", "proxyjump"))
         # With no way to open a new connection, success needs the dedicated
         # master. Verify the same live socket around each measured process.
         if settings.get("proxycommand") not in ("false", "/usr/bin/false", "/bin/false"):
@@ -181,16 +197,39 @@ def transport_check(transport, arm, env):
     return False
 
 
+def _capture(proc, deadline):
+    """Read at most the directory limit plus one byte under the original deadline."""
+    raw = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while len(raw) <= OUTPUT_LIMIT:
+            remaining = (deadline - perf_counter_ns()) / 1e9
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError
+            chunk = os.read(proc.stdout.fileno(), min(65536, OUTPUT_LIMIT + 1 - len(raw)))
+            if not chunk:
+                rc = proc.wait(timeout=max(0, (deadline - perf_counter_ns()) / 1e9))
+                return rc, bytes(raw)
+            raw.extend(chunk)
+    return "oversize", b""
+
+
 def measure(argv, env, cwd, timeout=20):
     """Time a fresh process through output EOF and exit, before any analysis."""
     start = perf_counter_ns()
     try:
-        proc = subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        elapsed = perf_counter_ns() - start
-        return elapsed, proc.returncode, proc.stdout
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return perf_counter_ns() - start, "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "launch", b""
+        with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                rc, raw = _capture(proc, start + timeout * 1_000_000_000)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()  # the context manager reaps this child before timing ends
+    except (TimeoutError, subprocess.TimeoutExpired):
+        rc, raw = "timeout", b""
+    except OSError:
+        rc, raw = "launch", b""
+    return perf_counter_ns() - start, rc, raw
 
 
 def sample(arm, expected, transport, seen, trace=False, control=False):
@@ -244,6 +283,12 @@ def summary(samples, *, scored, warm):
     return stats
 
 
+def difference(left, right):
+    if left["errors"] or right["errors"]:
+        return None
+    return left["wall_ms"] - right["wall_ms"]
+
+
 def run(spec, expected, private=None):
     mode = spec["mode"]
     scored = mode == "score"
@@ -258,8 +303,10 @@ def run(spec, expected, private=None):
     def emit(**fields):
         print(json.dumps({**tags, **fields}, allow_nan=False, sort_keys=True), flush=True)
 
-    def read(index, *, trace=False, control=False, **metadata):
+    def read(index, **metadata):
         nonlocal failed, gate
+        control = metadata["kind"] == "control"
+        trace = control or metadata["kind"] == "trace"
         try:
             row = sample(spec["arms"][index], expected, spec["transport"], seen[index], trace, control)
         except (KeyError, OSError, ValueError, TypeError, RecursionError):
@@ -277,7 +324,7 @@ def run(spec, expected, private=None):
     for index in range(2):
         read(index, kind="first")
         if mode == "screen":
-            read(index, kind="control", trace=True, control=True)
+            read(index, kind="control")
     savings = []
     for number in range(2 if scored or mode == "profile" else 1):
         deltas = []
@@ -287,20 +334,15 @@ def run(spec, expected, private=None):
             for index in order:
                 row = read(index, **info, kind="ordinary")
                 rows[index].append(row)
-            left, right = (arm[-1] for arm in rows)
-            delta = None
-            if not left["errors"] and not right["errors"]:
-                delta = left["wall_ms"] - right["wall_ms"]
+            delta = difference(rows[0][-1], rows[1][-1])
+            if delta is not None:
                 deltas.append(delta)
             emit(**info, kind="pair", saving_ms=delta)
             if mode in ("screen", "profile"):
                 for index in order:
-                    traced = read(index, **info, kind="trace", trace=True)
-                    reference = rows[index][-1]
-                    delta = None
-                    if not traced["errors"] and not reference["errors"]:
-                        delta = traced["wall_ms"] - reference["wall_ms"]
-                    emit(**info, arm="AB"[index], kind="overhead", difference_ms=delta)
+                    traced = read(index, **info, kind="trace")
+                    emit(**info, arm="AB"[index], kind="overhead",
+                         difference_ms=difference(traced, rows[index][-1]))
         saving = median(deltas) if deltas else None
         emit(kind="round", round=number + 1, valid_pairs=len(deltas), median_saving_ms=saving)
         savings.append(saving)

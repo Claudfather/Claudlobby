@@ -24,17 +24,20 @@ _PHASES = {
     ("claudlobby.remote_operator", "_ssh"): "ssh",
     ("claudlobby.remote_operator", "_validate_directory"): "validation",
     ("claudlobby.commands.operator_stdio", "serve"): "destination",
+    ("claudlobby.commands.operator_stdio", "_invoke"): "dispatch",
     ("claudlobby.commands.operator_stdio", "current_identity"): "identity",
     ("claudlobby.directory", "published_directory"): "publication",
     ("claudlobby.directory", "check"): "stamp",
     ("claudlobby.directory_observations", "probe"): "worker",
     ("claudlobby.directory_observations", "_heartbeats"): "sqlite",
     ("claudlobby.supervision_inventory", "plain_session"): "plain_session",
+    ("claudlobby._runtime_scripts.bot-unit-owner", "owner_status"): "owner_in_process",
     ("claudlobby.commands.directory_read", "render"): "render",
     ("claudlobby.command_result", "emit"): "emit",
     ("claudlobby.stdio_json", "wire"): "encode",
 }
 _NATIVE = {"svc_bot_unit_owned_by": "owner", "svc_bot_session_observe": "session",
+           "svc_activation_quiet": "quiet",
            "svc_activation_assert_external_each": "ancestry_batch",
            "svc_activation_assert_external": "ancestry"}
 
@@ -135,10 +138,17 @@ def trace(cli, side, args):
         sys.settrace(timings.trace)
         threading.settrace(timings.trace)
         try:
-            if args == ["gate"]:
-                # Matched read-only positive control. No mutation command is invoked.
+            if args in (["gate"], ["host", "operator-stdio", "--json"]):
                 os.environ.update(launcher["_launch_environment"](install, os.environ))
                 sys.path.insert(0, str(install.source))
+            if args == ["host", "operator-stdio", "--json"]:
+                # The installed server checks the decoded operation against this tuple
+                # before dispatch. Only narrow its capabilities in this one child.
+                from claudlobby.commands import operator_stdio
+                operator_stdio.OPERATIONS = tuple(op for op in operator_stdio.OPERATIONS
+                                                  if op in ("identity", "fleet.list", "bot.list"))
+            if args == ["gate"]:
+                # Matched read-only positive control. No mutation command is invoked.
                 from claudlobby.commands.operator_context import require_operator_context
                 require_operator_context(install.data_root)
                 return 0
