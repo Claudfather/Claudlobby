@@ -3108,8 +3108,12 @@ def _browser_status_v2(record, frame):
         "observed_at", "record_written_at", "attempt", "entry_seq", "phase", "maintenance",
         "state", "worker", "automatic", "next", "sustained", "prior_error", "entry_elapsed_s",
         "since_unit_s", "stage_inactive_s", "last_progress_at")}
-    display["kind"] = ("addition" if record.get("addition_scope") is not None else "update" if scope is None
-                       else "first_team" if scope.get("manifests") else "start")
+    if record.get("addition_scope") is not None:
+        display["kind"] = "addition"
+    elif scope is not None:
+        display["kind"] = "first_team" if scope.get("manifests") else "start"
+    else:
+        display["kind"] = "update"
     display["unhealthy_units"] = frame["omitted"].get("health_errors")
     for section, keys in (
             ("wait", ("reason", "seconds", "limit_s")),
