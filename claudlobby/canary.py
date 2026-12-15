@@ -496,9 +496,14 @@ def listing():
             continue
 
 
-def _request_control(canary, control, *, repeat=False):
+def _request_control(canary, control, *, repeat=False, missing=None):
     pipe = canary.base / control.name
-    fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        if missing is None:
+            raise
+        raise CanaryError(missing) from exc
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
@@ -686,10 +691,8 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False, 
         if action == "draft":
             if draft not in DRAFT_CONTROLS:
                 raise CanaryError("expected hold or discard")
-            try:
-                _request_control(canary, DRAFT_CONTROLS[draft])
-            except FileNotFoundError as exc:
-                raise CanaryError("manager draft requires --with-legacy-pulse") from exc
+            _request_control(canary, DRAFT_CONTROLS[draft],
+                             missing="manager draft requires --with-legacy-pulse")
             return {"id": identifier, "outcome": f"manager draft {draft} requested"}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
@@ -698,10 +701,8 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False, 
             if activity:
                 if os.path.lexists(fault):
                     raise CanaryError("clear the recurring fault before resetting activity")
-                try:
-                    _request_control(canary, WORKER_IDLE)
-                except FileNotFoundError as exc:
-                    raise CanaryError("activity reset requires a held or stalled worker") from exc
+                _request_control(canary, WORKER_IDLE,
+                                 missing="activity reset requires a held or stalled worker")
                 return {"id": identifier, "outcome": "worker idle requested"}
             from .canary_agent import locked_fault
             with locked_fault(fault) as (_, count):

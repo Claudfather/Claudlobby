@@ -28,6 +28,7 @@ AGED_READ_CASES = ("held", "stalled")
 DRAFT_TEXT = "Canary unsent draft"
 HELD_PROMPT = "❯\u00a0" + DRAFT_TEXT
 REDRAW = "\x1b[2J\x1b[H"
+EMPTY_PROMPT = REDRAW + "> "
 _APPEND = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
@@ -59,7 +60,7 @@ def _change_draft(control, pending, owned, stdin_ready, receipts):
         return True
     if control == DRAFT_CONTROLS["discard"] and owned and not stdin_ready:
         pending.clear()
-        print(REDRAW + "> ", end="", flush=True)
+        print(EMPTY_PROMPT, end="", flush=True)
         print("draft discarded", file=receipts)
         return False
     print("draft refused", file=receipts)
@@ -261,7 +262,7 @@ def main():
             pending.clear()
             termios.tcflush(0, termios.TCIFLUSH)
             ready.clear()  # the old readable-stdin notification is stale
-            print(REDRAW + "> ", end="", flush=True)
+            print(EMPTY_PROMPT, end="", flush=True)
             print("prompt reset", file=receipts)
         if 0 not in ready:
             continue

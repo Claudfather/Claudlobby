@@ -10,6 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import canary
+from claudlobby.canary_agent import (
+    DRAFT_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _change_draft,
+)
 from claudlobby.plane import daemon
 from tests.conftest import constructed_env
 
@@ -152,14 +155,16 @@ def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
 
 @pytest.mark.parametrize("owned, stdin_ready", [(False, False), (True, True)])
 def test_discard_spares_matching_typed_text_and_queued_input(owned, stdin_ready, capsys):
-    from claudlobby.canary_agent import DRAFT_TEXT, _change_draft
-
     pending = bytearray(DRAFT_TEXT.encode())
     receipts = io.StringIO()
-    _change_draft(canary.DRAFT_CONTROLS["discard"], pending, owned, stdin_ready, receipts)
+    _change_draft(DRAFT_CONTROLS["discard"], pending, owned, stdin_ready, receipts)
     assert receipts.getvalue() == "draft refused\n"
     assert pending == DRAFT_TEXT.encode()
     assert not capsys.readouterr().out
+
+
+def _fifo_reader(path):
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0)
 
 
 def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixture, monkeypatch):
@@ -167,19 +172,16 @@ def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixtur
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     pipe = fixture.base / "manager-draft"
     os.mkfifo(pipe)
-    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
-    try:
+    with _fifo_reader(pipe) as reader:
         for command in ("discard", "hold"):
             canary.exercise(fixture.id, "draft", draft=command)
-        assert os.read(reader, 3) == b"dh"
-    finally:
-        os.close(reader)
+        assert reader.read(3) == b"dh"
 
 
 @pytest.mark.parametrize("control, name, token", [
-    (canary.WORKER_EXIT, "worker-exit", b"x"), (canary.WORKER_IDLE, "worker-idle", b"i"),
-    (canary.DRAFT_CONTROLS["hold"], "manager-draft", b"h"),
-    (canary.DRAFT_CONTROLS["discard"], "manager-draft", b"d")])
+    (WORKER_EXIT, "worker-exit", b"x"), (WORKER_IDLE, "worker-idle", b"i"),
+    (DRAFT_CONTROLS["hold"], "manager-draft", b"h"),
+    (DRAFT_CONTROLS["discard"], "manager-draft", b"d")])
 def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
     path = fixture.base / name
     path.write_text("untouched")
@@ -190,12 +192,9 @@ def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, con
     os.mkfifo(path)
     with pytest.raises(OSError):
         canary._request_control(fixture, control)
-    reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    try:
+    with _fifo_reader(path) as reader:
         canary._request_control(fixture, control)
-        assert os.read(reader, 2) == token
-    finally:
-        os.close(reader)
+        assert reader.read(2) == token
 
 
 def test_interrupted_controller_cannot_release_a_live_sweeps_lease(fixture):
