@@ -1405,7 +1405,7 @@ html[data-phone-layout="messenger"] #work-loop :is(#work-notice,#work-unavailabl
    Across the top on wide screens; in Menu on phones. */
 .tab-attention { color:var(--status-warn-ink); font-weight:600; }
 .plane-workspace > header > #view-nav { flex-wrap:wrap; justify-content:flex-end; row-gap:6px; }
-.plane-workspace > header > #view-nav > [data-tab] { min-height:32px; padding:4px 12px; font-size:13px; }
+.plane-workspace > header > #view-nav > button[id^="tab-"] { min-height:32px; padding:4px 12px; font-size:13px; }
 .plane-workspace #view-nav > [aria-current="page"] { font-weight:600; }
 /* A page's heading and its one line. */
 #tab-page { flex:none; margin:6px 0 14px; }
