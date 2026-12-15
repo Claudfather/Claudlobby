@@ -175,15 +175,13 @@ def _by_session(a) -> int:
             " UNION ALL"
             " SELECT ingest_seq, 'message', msg_id, recipient_alias, NULL, occurred_at"
             " FROM communications WHERE sender_session_uid=? ORDER BY ingest_seq",
-            (a.session, a.session))
-        found = False
+            (a.session, a.session)).fetchall()
         for _, family, item, link, event, at in rows:
-            found = True
             if family == "task":
                 print(f"task {item} {link or '-'} {event} {at}")
             else:
                 print(f"message {item} {link or '-'} {at}")
-        if not found:
+        if not rows:
             print("plane-lookup: no task events or communications for this session", file=sys.stderr)
         return 0
     return _with_plane(a.root, fn)
