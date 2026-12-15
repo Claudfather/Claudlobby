@@ -1,0 +1,3 @@
+### Fixed — the #1602 poll-floor test asserts what the door sleeps, not how long it took (#3384)
+
+`test_a_fast_emission_does_not_pay_a_full_second` timed the whole fleet-event door against 0.9s, which also timed starting bash and sourcing `lib-common.sh`. A loaded macOS runner stretched that past the budget with no floor present: 1.008s on the 2026-12-15 nightly, and on a loaded Mac 6 of 90 runs went over 0.9s while every poll slept 50ms. The test now records every `sleep` the door takes, through a `sleep` on its `PATH`, and fails if any is above 0.25s or if the loop never polled. Restoring `sleep 1`, or forcing the `|| sleep 1` fallback, fails it. Tests only: no code outside `tests/` changes.
