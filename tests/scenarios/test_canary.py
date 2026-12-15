@@ -285,13 +285,21 @@ def manager_receipts_after_control(fleet):
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
 def test_authored_prompt_is_submitted_only_on_fresh_start(fleet):
     before = fleet.exercise("servers")["servers"]
+    # READY precedes the launcher's decision to submit or skip the prompt.
+    wait_for_input_receipt(fleet, "manager", "authored startup")
     fresh = ["listening", "authored startup", "other"]
     assert manager_receipts_after_control(fleet) == fresh
+    resumed = " NATIVE RESUME "
+    assert resumed not in bot_log(fleet, "manager", "startup.log")
     assert fleet("bot", "restart", "manager")["handoff"] == "native_session"
+    deadline = time.monotonic() + 15
+    while resumed not in bot_log(fleet, "manager", "startup.log"):
+        assert time.monotonic() < deadline, "missing startup decision for resumed manager"
+        time.sleep(0.2)
     after = fleet.exercise("servers")["servers"]
     assert after["manager"]["pane"] != before["manager"]["pane"]
     assert after["worker"] == before["worker"]
-    assert manager_receipts_after_control(fleet) == fresh + ["listening", "other"]
+    assert manager_receipts_after_control(fleet) == fresh + ["listening", "resumed", "other"]
 
 
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)

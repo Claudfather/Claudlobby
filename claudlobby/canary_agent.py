@@ -145,6 +145,9 @@ def main():
     if str(UUID(sid)) != sid:
         raise SystemExit("invalid fixture session")
     transcript = account / "projects" / re.sub("[^A-Za-z0-9]", "-", str(directory)) / (sid + ".jsonl")
+    dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
+    if dialog and (flag == "--resume") != transcript.is_file():
+        raise SystemExit("manager launch mode disagrees with its fixture transcript")
     transcript.parent.mkdir(parents=True, exist_ok=True)
     with transcript.open("a") as output:
         print(json.dumps({"sessionId": sid, "type": "canary"}), file=output)
@@ -156,10 +159,11 @@ def main():
     controls = {}
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
-    dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
     receipts = _canary_log(directory, "canary-input.log") if activity or dialog else None
     if receipts:
         print("listening", file=receipts)
+        if dialog and flag == "--resume":
+            print("resumed", file=receipts)
     aged_read = activity in AGED_READ_CASES
     if dialog or aged_read or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
