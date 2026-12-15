@@ -136,3 +136,25 @@ def test_git_backup_refuses_schema_mismatch_and_tampered_inert_record(git_backup
     (bundle / "recovery/update.json").write_bytes(b"{}\n")
     with pytest.raises(state.ActivationRefusal, match="digest"):
         inspect_backup(bundle)
+
+
+def test_restored_legacy_snapshot_cannot_satisfy_required_evidence(git_backup_host, tmp_path):
+    from claudlobby import config_evidence as evidence, host_backup
+    from claudlobby.config_plan import PlanError
+    from claudlobby.installation import Installation
+
+    root, package, snapshot, _ = git_backup_host
+    old = evidence._Generation("legacy", package.source_revision, snapshot["fingerprint"])
+    required = evidence._Generation("trial", package.source_revision, snapshot["fingerprint"], "d" * 64)
+    bundle, restored = tmp_path / "bundle", tmp_path / "replacement"
+    host_backup.create_backup(root, bundle, package=package)
+    host_backup.restore_backup(bundle, restored, replacing_retired_host=True)
+    raw = (restored / host_backup.RECOVERY / "config.json").read_bytes()
+    assert raw == (root / "state/config.json").read_bytes()
+    assert evidence._read_evidence(raw, package.installation, expected=old) == evidence._Projection(None, None)
+    with pytest.raises(PlanError):
+        evidence._read_evidence(raw, package.installation, expected=required)
+    replacement = Installation(package.installation.directory, restored)
+    with pytest.raises(PlanError):
+        evidence._read_evidence(raw, replacement, expected=old)
+    assert not (restored / "state/config.json").exists()

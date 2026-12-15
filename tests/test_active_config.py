@@ -1,6 +1,6 @@
 """Pending authoring edits cannot change active routing or project closeability."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from copy import deepcopy
 import json
 import stat
@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import active_config, activation_identity, activation_state, operation_context
+from claudlobby import config, config_evidence as evidence
 from claudlobby.config import load_fleet
 from claudlobby.config_plan import ConfigPlanBuilder, PlanError, RenderedConfiguration, read_rendered
 from claudlobby.installation import Installation
@@ -30,13 +31,17 @@ def frozen(tmp_path):
         },
     }}))
     projects = root / "projects.yaml"
+    return root, manifest, projects, _fleet_builder(root, manifest, projects), package
+
+
+def _fleet_builder(root, manifest, projects):
     builder = ConfigPlanBuilder(root, fleets=("example",),
                                effects={"fleet_manifests": {"example": str(manifest)}})
     builder.effects["fleet_sources"] = {"example": {
         "fleet": {"path": str(manifest), "sha256": builder.input_content(manifest)},
         "projects": {"path": str(projects), "sha256": builder.input_content(projects)},
     }}
-    return root, manifest, projects, builder, package
+    return builder
 
 
 def _commit(plan, package):
@@ -576,3 +581,152 @@ def test_an_empty_roster_binds_no_identities_and_scans_nothing(no_team, monkeypa
                                                             package=package)
     with pytest.raises(activation_state.ActivationError, match="managed Git installation"):
         activation_identity.identity_bindings_from_registry(render, [], package=replace(package, installation=None))
+
+
+@pytest.fixture
+def trial(frozen):
+    """Synthetic evidence only. The ordinary render and publication stay legacy."""
+    root, manifest, projects, _, package = frozen
+    document = json.loads(manifest.read_text())
+    del document["fleet"]["system_defaults"]
+    manifest.write_text(json.dumps(document))
+    plan = _fleet_builder(root, manifest, projects).freeze(package.source_revision)
+    _commit(plan, package)
+    legacy = active_config.read_current_config(root, installation=package.installation)
+    context = active_config.context_from_plan(plan, "example", package=package)
+    projection = evidence._settings_projection({"example": context}, policy_sha256="c" * 64)
+    extended = {**legacy, "settings_evidence": {
+        "schema": "schedule-trial/1", "revision": plan.revision,
+        "render_fingerprint": plan.fingerprint, **asdict(projection)}}
+    extended["fingerprint"] = active_config._fingerprint(extended)
+    expected = evidence._Generation("trial", plan.revision, extended["fingerprint"], plan.fingerprint)
+    return package, legacy, extended, expected
+
+
+def _read_trial(snapshot, package, expected):
+    return evidence._read_evidence(json.dumps(snapshot).encode(), package.installation, expected=expected)
+
+
+def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
+    package, legacy, extended, expected = trial
+    old = evidence._Generation("legacy", expected.revision, legacy["fingerprint"])
+    before = _read_trial(legacy, package, old)
+    after = _read_trial(extended, package, expected)
+    assert evidence._compare_evidence(before, after) == {"schedules": "unknown", "policy": "unknown"}
+    with pytest.raises(PlanError):
+        active_config._validate_snapshot(extended, package.installation)
+    with pytest.raises(PlanError):
+        _read_trial(extended, package, replace(old, fingerprint=expected.fingerprint))
+    stripped = dict(extended)
+    del stripped["settings_evidence"]
+    with pytest.raises(PlanError):
+        _read_trial(stripped, package, expected)
+    stripped["fingerprint"] = active_config._fingerprint(stripped)
+    assert stripped == legacy
+    active_config._validate_snapshot(stripped, package.installation)
+    # Even with a matching checksum, a required proof cannot disappear.
+    with pytest.raises(PlanError):
+        _read_trial(stripped, package, replace(expected, fingerprint=stripped["fingerprint"]))
+
+
+@pytest.mark.parametrize("patch", [
+    {"schema": "schedule-trial/2"}, {"revision": "b" * 40}, {"render_fingerprint": "d" * 64},
+    {"schedules_sha256": None}, {"policy_sha256": "invalid"}, {"other": "private-sentinel"},
+    {"schema": True}, {"schedules_sha256": 1}, {"policy_sha256": False},
+])
+def test_trial_refuses_invalid_evidence_even_when_rehashed(trial, patch):
+    package, _, extended, expected = trial
+    extended["settings_evidence"].update(patch)
+    extended["fingerprint"] = active_config._fingerprint(extended)
+    with pytest.raises(PlanError, match="expected generation") as refusal:
+        _read_trial(extended, package, replace(expected, fingerprint=extended["fingerprint"]))
+    assert "private-sentinel" not in str(refusal.value)
+
+
+def test_trial_checks_base_and_complete_fingerprint(trial):
+    package, _, extended, expected = trial
+    for wrong in (replace(expected, kind="unknown"), replace(expected, revision=None),
+                  replace(expected, fingerprint="f" * 64), replace(expected, render_fingerprint=None)):
+        with pytest.raises(PlanError):
+            _read_trial(extended, package, wrong)
+    duplicate = b'{"schema":1,' + json.dumps(extended).encode()[1:]
+    with pytest.raises(PlanError):
+        evidence._read_evidence(duplicate, package.installation, expected=expected)
+    extended["settings_evidence"]["policy_sha256"] = "f" * 64
+    with pytest.raises(PlanError):
+        _read_trial(extended, package, expected)
+    extended["fingerprint"] = active_config._fingerprint(extended)
+    with pytest.raises(PlanError):
+        _read_trial(extended, package, expected)
+    for patch in ({"unknown": 1}, {"schema": True}, {"revision": "b" * 40},
+                  {"identities": {}}, {"owned_outputs": None}):
+        bad = {**extended, **patch}
+        bad["fingerprint"] = active_config._fingerprint(bad)
+        with pytest.raises(PlanError):
+            _read_trial(bad, package, replace(expected, fingerprint=bad["fingerprint"]))
+
+
+def test_trial_refuses_missing_package_defaults_without_exposing_paths(trial, monkeypatch):
+    package, legacy, extended, expected = trial
+    old = evidence._Generation("legacy", expected.revision, legacy["fingerprint"])
+    load_defaults = config._load_system_defaults
+    monkeypatch.setattr(config, "_resolve_system_yaml", lambda directory: None)
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: load_defaults(_cache={}))
+    for snapshot, generation in ((legacy, old), (extended, expected)):
+        with pytest.raises(PlanError, match="expected generation") as refusal:
+            _read_trial(snapshot, package, generation)
+        assert "system.yaml" not in str(refusal.value)
+
+
+@pytest.mark.parametrize("change, schedules", [
+    ("interval", "changed"), ("referenced", "changed"), ("calendar", "changed"),
+    ("enroll", "changed"), ("unsupported", "unknown"), ("command", "same"),
+    ("boolean_interval", "unknown"), ("numeric_enroll", "unknown"),
+])
+def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(trial, monkeypatch, change, schedules):
+    package, legacy, extended, expected = trial
+    root = package.installation.data_root
+    plan = read_rendered(root, expected.render_fingerprint)
+    candidate = deepcopy(config._load_system_defaults())
+    jobs = candidate["defaults"]["jobs"]
+    if change == "interval":
+        jobs["keepalive"]["interval"] += 60
+    elif change == "referenced":
+        candidate["defaults"]["observability"]["pulse_interval"] += 60
+    elif change == "calendar":
+        jobs["reload-fleet"]["schedule"] = "*-*-* 13:00:00"
+    elif change == "enroll":
+        jobs["manager-checkin"]["enroll"] = True
+    elif change == "unsupported":
+        jobs["keepalive"]["unrecognized_option"] = True
+    elif change == "boolean_interval":
+        jobs["keepalive"]["interval"] = True
+    elif change == "numeric_enroll":
+        jobs["manager-checkin"]["enroll"] = 0
+    else:
+        jobs["keepalive"]["script"] = "private-sentinel"
+
+    # Simulate a different package. Read the predecessor *after* changing
+    # defaults so recomputing both projections here would fail this test.
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: candidate)
+    before = _read_trial(extended, package, expected)
+    context = active_config.context_from_plan(plan, "example", package=package)
+    after = evidence._settings_projection({"example": context}, policy_sha256=before.policy_sha256)
+    assert evidence._compare_evidence(before, after) == {"schedules": schedules, "policy": "same"}
+    assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
+    assert active_config.read_current_config(root, installation=package.installation) == legacy
+
+
+def test_trial_distinguishes_missing_and_changed_policy(trial):
+    package, _, extended, expected = trial
+    before = _read_trial(extended, package, expected)
+    _, contexts = active_config.read_current_snapshot(package.installation.data_root, installation=package.installation)
+    for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
+        after = evidence._settings_projection(contexts, policy_sha256=digest)
+        assert evidence._compare_evidence(before, after) == {"schedules": "same", "policy": result}
+
+
+def test_trial_never_equates_invalid_digest_types():
+    before = evidence._Projection(True, 0)
+    after = evidence._Projection(1, False)
+    assert evidence._compare_evidence(before, after) == {"schedules": "unknown", "policy": "unknown"}
