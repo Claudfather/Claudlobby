@@ -186,7 +186,15 @@ def main():
         prompt_bytes = b"\x1b[J--------\r\n> \x1b7\r\n--------\r\n\r\n  auto mode on\x1b8"
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
-    if directory.name == "manager" or activity == "tool":
+    if directory.name == "worker" and activity == "limited":
+        if flag == "--resume":
+            os.write(1, prompt_bytes)
+        else:
+            # A limit without a reset time cannot trigger a timed resume.
+            line = "You've hit your session limit"
+            _hooks(directory, sid, "StopFailure", error="rate_limit", last_assistant_message=line)
+            print(line, flush=True)
+    elif directory.name == "manager" or activity == "tool":
         # Only the recent Read distinguishes the tool worker from an idle bot.
         os.write(1, prompt_bytes)
     else:

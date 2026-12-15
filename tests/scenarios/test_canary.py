@@ -343,6 +343,37 @@ def test_worker_hold_starts_over_after_stop_and_start(fleet):
     assert fleet.exercise("servers")["servers"] == after
 
 
+@pytest.mark.parametrize("fleet", [("--worker-activity", "limited")], indirect=True)
+def test_account_limit_outlives_its_pane_until_a_new_tick(fleet):
+    before = fleet.exercise("servers")["servers"]
+    hit, = bot_events(fleet, "worker", "usage_limit_hit")
+    assert hit["source"] == "hook" and hit["data"]["limit_line"] == "You've hit your session limit"
+    fleet.exercise("tick")
+    sample, = heartbeats(fleet, "worker")
+    assert sample["state"] == "LIMIT"
+    time.sleep(1.1)  # unknown reset time uses the fixture's one-second stall threshold
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    first, = bot_events(fleet, "worker", "usage_limit_held")
+    data = first["data"]
+    assert data["reset_epoch"] is None and data["resume"] == "off"
+    assert data["limit"] == "session limit"
+
+    # The account observation must survive startup, unlike a pane hold.
+    after = stop_start_before_tick(fleet, before, "worker", "manager", data["since_epoch"])
+    both = bot_events(fleet, "worker", "usage_limit_held")
+    assert len(both) == 2 and first in both
+    assert all(row["data"] == data for row in both)
+    # The resumed worker presents an empty prompt. Only now can the
+    # watchdog retire the old observation.
+    fleet.exercise("tick")
+    assert [row["state"] for row in heartbeats(fleet, "worker")] == ["LIMIT", "IDLE"]
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert bot_events(fleet, "worker", "usage_limit_held") == both
+    assert bot_events(fleet, "worker", "usage_limit_hit") == [hit]
+    assert not bot_events(fleet, "worker", "keepalive_limit_resume")
+    assert fleet.exercise("servers")["servers"] == after
+
+
 def test_pane_stuck_fires_on_static_worker(fleet):
     manager, worker = check_static_panes(fleet)
     assert len(worker) == 1

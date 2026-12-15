@@ -94,6 +94,14 @@ an offline provider that recreates the synthetic text. Pulse before
 another tick within that same five-minute window. Expect no new event
 until the next tick and pulse, then a later `held_since_epoch`.
 
+For the account control, use `--worker-activity limited`. On first
+launch the offline worker reports one synthetic `StopFailure` with no
+reset time. Tick, wait one second and pulse. Expect LIMIT and one
+`usage_limit_held` event. Stop and start the worker and pulse before
+another tick. The same account limit should still be reported with
+the original `since_epoch`. The resumed worker has an empty prompt.
+Tick and pulse again. Expect IDLE, no third alert and no resume action.
+
 For the uncommitted work check (#1728), use `canary up --with-projects`.
 It creates four local Git repositories in the private worker's projects
 directory. Run `fleet pulse` twice at least one second apart. Read

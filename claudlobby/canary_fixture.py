@@ -93,7 +93,7 @@ def _projects(directory):
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
            "CANARY_WORKER_ACTIVITY": worker_activity or "", "CANARY_MANAGER_DIALOG": "0"}
-    if worker_activity == "turn" or worker_activity in AGED_READ_CASES:
+    if worker_activity in ("turn", "limited") or worker_activity in AGED_READ_CASES:
         env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
     if worker_activity in AGED_READ_CASES:
         env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
