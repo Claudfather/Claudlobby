@@ -550,11 +550,12 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     # The shipped operator command persists a failed delivery. This does
     # not test the separate caller-side send_miss event in the old harness.
     send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
-    missed = fleet(*send, expected_error=(5, "delivery_failed"))
+    failure = (5, "delivery_failed")
+    missed = fleet(*send, expected_error=failure)
     assert missed["delivery"] == "failed" and missed["recording"] == "committed"
     assert missed["request_persisted"] and not missed["replayed"]
     recover_worker(fleet, before)
-    replay = fleet(*send, expected_error=(5, "delivery_failed"))
+    replay = fleet(*send, expected_error=failure)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
 
