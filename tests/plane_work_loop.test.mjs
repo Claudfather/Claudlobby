@@ -331,7 +331,9 @@ test('in-flight sends cannot discard their saved ID until recorded or failed tra
     const transport = deferred(), h = harness({sendAction:()=>transport.promise});
     h.loop.setRoom('web'); await settle(); const sending = h.submit(); await settle();
     const discard = () => h.get('work-pending').querySelectorAll('[data-discard]')[0];
-    assert.equal(discard().disabled, true);
+    // While its one request runs, the bubble says Sending and offers nothing to discard.
+    assert.equal(discard(), undefined);
+    assert.match(h.get('work-pending').innerHTML, /Sending · to Lead/);
     await h.pendingClick(h.sends[0].request_id, true);
     assert.equal(h.confirmations.length, 0);
     assert.equal(new ActionState(h.storage).pending.length, 1);
@@ -386,7 +388,7 @@ test('receipt checks wait for their in-flight send; failed sends retain the orig
   const sending = h.submit(); await settle();
   const request = h.sends[0];
   const receiptButton = () => h.get('work-pending').querySelectorAll('[data-request]')[0];
-  assert.equal(receiptButton().disabled, true);
+  assert.equal(receiptButton(), undefined, 'nothing to check while the send itself runs');
   await h.pendingClick(request.request_id);
   assert.equal(h.lookups.length, 0);
   assert.equal(new ActionState(h.storage).pending[0].request_id, request.request_id);
@@ -700,9 +702,19 @@ test('fresh submission refusal removes only owned pending row and keeps draft', 
   await h.submit();
   const rows=JSON.parse(storage.getItem('plane.pending-actions.v1'));
   assert.deepEqual(rows.map(r=>r.request_id),['saved-request']);
-  assert.equal(h.get('work-body').value,'Hello');
+  // The text left the box at once; its bubble says Not sent and offers Try again, which asks first.
+  assert.equal(h.get('work-body').value,'');
+  assert.match(h.get('work-pending').innerHTML,/Hello[\s\S]*Not sent · to Worker/);
   assert.match(h.get('work-notice').textContent,/This submission was refused before delivery/);
   assert.equal(h.sends.length,1);
+  globalThis.confirm=()=>false;
+  await h.get('work-pending').onclick({target:new h.Element('',{retry:h.sends[0].request_id})});
+  assert.equal(h.sends.length,1,'declined: nothing is sent again');
+  globalThis.confirm=()=>true;
+  await h.get('work-pending').onclick({target:new h.Element('',{retry:h.sends[0].request_id})});
+  assert.equal(h.sends.length,2,'agreed: sent once more as a new request');
+  assert.notEqual(h.sends[1].request_id,undefined);assert.equal(h.sends[1].body,'Hello');
+  assert.equal(h.sends[1].target.recipient,'worker');
 });
 
 test('reused local pending UUID cannot start a send or clear its earlier row', async () => {
@@ -746,12 +758,13 @@ test('connection loss keeps the original pending ID visible without granting rec
   assert.ok(h.get('work-pending').innerHTML.includes(original.request_id));
   assert.match(h.get('work-pending').innerHTML,/Outcome remains unknown/);
   assert.equal(h.get('work-pending').querySelectorAll('[data-request]')[0].disabled,true);
-  assert.equal(h.get('work-retained-body').value,'Hello');
+  // The text lives in its bubble, not the box.
+  assert.match(h.get('work-pending').innerHTML,/Hello/);
   await h.pendingClick(original.request_id);
   assert.equal(h.sends.length,1);assert.equal(h.lookups.length,0);
   assert.equal(h.storage.getItem('plane.pending-actions.v1'),savedBytes);
   available=true;h.loop.refreshActions('computer-1');await settle();
-  assert.equal(h.get('work-body').value,'Hello');assert.equal(h.get('work-send').disabled,true);
+  assert.equal(h.get('work-body').value,'');assert.equal(h.get('work-send').disabled,true);
   assert.equal(h.sends.length,1);assert.equal(h.lookups.length,0);
   h.loop.setRoom('other');await settle();
   assert.equal(h.get('work-pending').innerHTML,'');assert.equal(h.get('work-retained').hidden,true);
@@ -2376,7 +2389,7 @@ test('Tasks view keeps one collapsed composer, its draft and receipt IDs across 
   runInNewContext(appSlice('function setRoomOptions(', 'let trustTimer ='),c);
   c.setView('tasks');assert.equal(content.hidden,true);assert.equal(h.document.activeElement,h.get('work-composer-toggle'));
   assert.match(h.get('work-composer-label').textContent,/Message/);
-  assert.match(h.get('work-composer-status').textContent,/Draft kept.*1 awaiting confirmation/);
+  assert.equal(h.get('work-composer-status').textContent,'Draft kept','no awaiting-confirmation count in the composer');
   h.update();assert.equal(content.hidden,true);
   toggle.onclick();h.update();c.setView('tasks');assert.equal(content.hidden,false);
   c.setView('channel');assert.equal(content.hidden,false);c.setView('tasks');assert.equal(content.hidden,true);
@@ -2405,11 +2418,11 @@ test('a saved receipt is discoverable without expanding the room editor',async()
   const storage=store(),original=saved(storage),h=harness({storage});
   h.loop.setRoom('web');await settle();h.update();
   assert.equal(h.get('work-form').hidden,false);
-  assert.equal(h.get('work-receipts').hidden,false);
-  assert.equal(h.get('work-receipts').open,false);
+  // A saved request is a bubble beside the composer, not a row in a folded panel.
+  assert.equal(h.get('work-receipts').hidden,true);
   assert.match(h.get('work-pending').innerHTML,new RegExp(original.request_id));
+  assert.match(h.get('work-pending').innerHTML,/Outcome unknown/);
   assert.equal(h.lookups.length,0);
-  h.get('work-receipts').open=true;
   await h.pendingClick(original.request_id);
   assert.equal(h.lookups.length,1);
   assert.equal(h.sends.length,0);
@@ -2419,13 +2432,20 @@ test('collapsing during a send preserves one request and exposes its unconfirmed
   const sent=deferred(),h=harness({sendAction:()=>sent.promise});h.loop.setRoom('web');await settle();
   const submitting=h.submit();await settle();const request=h.sends[0],pending=h.storage.getItem('plane.pending-actions.v1');
   h.loop.setView('tasks');assert.equal(h.get('work-composer-content').hidden,true);
-  assert.match(h.get('work-composer-status').textContent,/Sending.*1 awaiting confirmation/);
-  h.loop.setView('channel');await h.get('work-form').onsubmit({preventDefault(){}});
+  assert.doesNotMatch(h.get('work-composer-status').textContent,/awaiting confirmation|Sending/);
+  assert.match(h.get('work-pending').innerHTML,/Sending · to Lead/);
+  // The box is empty; a second submit with the same text typed again is held back by the unresolved request.
+  h.loop.setView('channel');h.get('work-body').value='Hello';await h.get('work-form').onsubmit({preventDefault(){}});
   assert.equal(h.sends.length,1);assert.equal(h.storage.getItem('plane.pending-actions.v1'),pending);
   sent.resolve(receipt(request,'recorded'));await submitting;
-  assert.equal(h.get('work-composer-content').hidden,false);assert.match(h.get('work-composer-status').textContent,/1 awaiting confirmation/);
+  assert.equal(h.get('work-composer-content').hidden,false);assert.doesNotMatch(h.get('work-composer-status').textContent,/awaiting confirmation/);
+  assert.match(h.get('work-pending').innerHTML,/Sent · to Lead/);
   assert.equal(new ActionState(h.storage).pending[0].request_id,request.request_id);
-  assert.equal(h.get('work-body').value,'Hello');assert.equal(h.lookups.length,0);
+  assert.equal(h.lookups.length,0);
+  // Recorded but not yet confirmed: its receipt is looked at once more, shortly, with no resend.
+  await h.timers.fire();
+  assert.equal(h.lookups.length,1);assert.equal(h.sends.length,1);
+  assert.match(h.get('work-pending').innerHTML,/Delivered · to Lead/);
 });
 
 for(const response of [null,{...context,version:99},'reject'])
@@ -2529,6 +2549,99 @@ test('a team still pending after the rechecks run out says not yet, and automati
   // A person's Check again reads every missing capability.
   await h.get('work-check-access').onclick();await settle();
   assert.equal(nudgeReads,2);
+});
+
+test('after three empty answers the page stops saying it is checking, offers Check again and keeps reading quietly',async()=>{
+  let reads=0,answer=null;
+  const h=harness({interactionContext:()=>{reads++;return answer;}});
+  h.loop.setRoom('web');await settle();h.update();
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…');
+  assert.equal(h.get('work-check-access').hidden,true);
+  await h.timers.fire();
+  assert.equal(reads,2);assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…');
+  await h.timers.fire();
+  // The third empty answer while the team reads fine: a plain line and the button, and the schedule still runs.
+  assert.equal(reads,3);
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t available for this team right now.');
+  assert.equal(h.get('work-notice').textContent,'Choose Check again to look once more.');
+  assert.equal(h.get('work-check-access').hidden,false);assert.equal(h.get('work-check-access').disabled,false);
+  assert.equal(h.get('work-check-access').textContent,'Check again');
+  assert.equal(h.timers.pending.size,1,'the rechecks keep reading quietly');
+  await h.timers.fire();
+  assert.equal(reads,4);assert.equal(h.get('work-access-status').textContent,'Messages aren’t available for this team right now.');
+  // A person's Check again that finds access opens the composer.
+  answer=context;await h.get('work-check-access').onclick();await settle();
+  assert.equal(reads,5);assert.equal(h.get('work-form').hidden,false);assert.equal(h.timers.pending.size,0);
+  assert.equal(h.sends.length,0);
+});
+
+test('empty answers while the team cannot be read do not count, and a refusal or not yet keeps its own words',async()=>{
+  let answers=[null,null,null,'pending','pending','pending','pending'];
+  const h=harness({interactionContext:()=>{const next=answers.shift();if(next==='pending')throw messagesPending();return next;}});
+  h.loop.setRoom('web');await settle();h.update(undefined,{state:'error'});
+  await h.timers.fire();await h.timers.fire();
+  assert.equal(h.get('work-access-status').textContent,'Check your team connection before checking message access.');
+  h.update();await h.timers.fire();
+  // Two reads ran while the team could not be read; they are not answers about messages.
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…');
+  for(let i=0;i<4;i++) await h.timers.fire();
+  assert.equal(h.get('work-access-status').textContent,'Turning on messages for this team…','409 keeps its words');
+  assert.equal(h.get('work-check-access').hidden,true);
+});
+
+test('an automatic message recheck is not held up by a task read still in flight',async()=>{
+  let reads=0;const never=new Promise(()=>{});
+  const h=harness(nudgeOptions({interactionContext:()=>{reads++;return reads<3?null:{...context,simulation:false,actions:['message']};},
+    nudgeContext:()=>never}));
+  h.loop.setRoom('web');await settle();h.update();
+  assert.equal(reads,1);
+  await h.timers.fire();await h.timers.fire();
+  assert.equal(reads,3,'the nudge read still out does not skip the message rechecks');
+  assert.equal(h.get('work-form').hidden,false);
+});
+
+test('a refreshed team keeps its place in the recheck schedule and its plain words',async()=>{
+  let reads=0;
+  const h=harness({interactionContext:()=>{reads++;return null;}});
+  h.loop.setRoom('web');await settle();h.update();
+  await h.timers.fire();await h.timers.fire();
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t available for this team right now.');
+  // The same team selected again (a connection refresh re-reads it): the schedule continues and the words stay plain.
+  h.loop.setRoom('web',{keepDetail:true});await settle();h.update();
+  assert.equal(h.get('work-access-status').textContent,'Messages aren’t available for this team right now.');
+  while(await h.timers.fire());
+  assert.equal(h.timers.delays.length,12,'one bounded schedule of about ten minutes, not a fresh one');
+  // Another team starts over.
+  h.loop.setRoom('other');await settle();h.update();
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…');
+});
+
+test('a message is the person’s own bubble at once and the box is free while its one request runs',async()=>{
+  const sent=deferred(),h=harness({sendAction:()=>sent.promise});h.loop.setRoom('web');await settle();h.update();
+  const submitting=h.submit();await settle();
+  // Instantly: the bubble with its Sending mark, an empty box and no waiting words in the composer.
+  assert.match(h.get('work-pending').innerHTML,/Hello[\s\S]*Sending · to Lead/);
+  assert.equal(h.get('work-body').value,'');
+  assert.doesNotMatch(h.get('work-composer-status').textContent+h.get('work-notice').textContent,/Sending|awaiting/);
+  h.get('work-body').value='Next thought';h.get('work-body').emit('input');
+  assert.equal(h.sends.length,1);
+  sent.resolve(receipt(h.sends[0],'delivered'));await submitting;
+  assert.match(h.get('work-pending').innerHTML,/Delivered · to Lead/);
+  assert.equal(h.get('work-body').value,'Next thought','the next draft is untouched');
+  // Once the conversation shows the text, its bubble steps aside.
+  h.update({state:'ok',data:{threads:[{key:'t',messages:[{body:'Hello'}]}]}});
+  assert.equal(h.get('work-pending').innerHTML,'');
+  assert.equal(h.sends.length,1);assert.equal(new ActionState(h.storage).pending.length,0);
+});
+
+test('an unknown send outcome says so plainly and offers Check, which never resends',async()=>{
+  const h=harness({sendAction(){throw Error('lost response');}});h.loop.setRoom('web');await settle();
+  await h.submit();
+  assert.match(h.get('work-pending').innerHTML,/Hello[\s\S]*Outcome unknown · to Lead/);
+  const id=h.sends[0].request_id;
+  await h.pendingClick(id);
+  assert.equal(h.lookups.length,1);assert.equal(h.lookups[0].request_id,id);assert.equal(h.sends.length,1);
+  assert.match(h.get('work-pending').innerHTML,/Delivered · to Lead/);
 });
 
 test('messages taken away mid-session are not described as not yet',async()=>{

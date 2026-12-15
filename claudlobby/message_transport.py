@@ -37,6 +37,7 @@ import sys
 import time
 from typing import Literal
 
+from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
 from .resources import PackageResources
 
@@ -331,7 +332,8 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _SCRIPT, "message-transport",
                str(native), destination.socket, destination.session]
     try:
-        result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
+        with phase("pane submit"):
+            result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         _, digest, length = _proof(exc.output)
         return TransportOutcome("unknown", digest, length, reason="native submission timed out")

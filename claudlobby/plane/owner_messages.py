@@ -14,6 +14,7 @@ from uuid import UUID
 from ..active_config import resolve_active_context
 from ..command_result import CommandFailure
 from ..application_result import ApplicationOutcome
+from ..phase_timing import phase
 from ..application_messages import deliver_bound_message
 from ..message_context import resolve_message_route
 from ..message_payload import MessageBody
@@ -111,10 +112,11 @@ class OwnerMessages:
         body = MessageBody.from_input(text)
         identity = action_runtime_identity(self.package)
         with mutation_admission(self.root, identity=identity) as release:
-            grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
-            target = self._target(ctx, recipient_uid)
-            route = resolve_message_route(target, root=self.root, fleet=ctx.context.fleet.name,
-                                          package=self.package, caller_context=ctx)
+            with phase("route"):
+                grant, ctx = self._bind(reader, fleet, fleet_uid, expected_grant)
+                target = self._target(ctx, recipient_uid)
+                route = resolve_message_route(target, root=self.root, fleet=ctx.context.fleet.name,
+                                              package=self.package, caller_context=ctx)
             if (not action_runtime_matches(release, route) or route.host_uid != self.host_uid
                     or route.selected_fleet_uid != fleet_uid or route.peer_fleet_uid != fleet_uid
                     or route.caller != ctx.caller or route.peer.uid != recipient_uid):
