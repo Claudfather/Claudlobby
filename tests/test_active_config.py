@@ -580,9 +580,12 @@ def _project_plan(plan, package, policy_sha256):
 
 
 @pytest.fixture
-def trial(frozen):
+def trial(frozen, monkeypatch):
     """Synthetic evidence only. The ordinary render and publication stay legacy."""
     root, manifest, projects, _, package = frozen
+    # The pure renderer fixture has no installed Git checkout. Real Git
+    # preflight runs in the independent interpreter test below.
+    monkeypatch.setattr(evidence, "checkout_revision", lambda path, *, clean: package.source_revision)
     document = json.loads(manifest.read_text())
     del document["fleet"]["system_defaults"]
     manifest.write_text(json.dumps(document))
@@ -591,7 +594,7 @@ def trial(frozen):
     legacy = active_config.read_current_config(root, installation=package.installation)
     projection = _project_plan(plan, package, "c" * 64)
     extended = {**legacy, "settings_evidence": {
-        "schema": "schedule-trial/1", "revision": plan.revision,
+        "schema": "schedule-trial/2", "revision": plan.revision,
         "render_fingerprint": plan.fingerprint, **asdict(projection)}}
     extended["fingerprint"] = active_config._fingerprint(extended)
     expected = evidence._Generation("trial", plan.revision, extended["fingerprint"], plan.fingerprint)
@@ -625,7 +628,8 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
 
 
 @pytest.mark.parametrize("patch", [
-    {"schema": "schedule-trial/2"}, {"revision": "b" * 40}, {"render_fingerprint": "d" * 64},
+    {"schema": "schedule-trial/1"}, {"schema": "schedule-trial/3"},
+    {"revision": "b" * 40}, {"render_fingerprint": "d" * 64},
     {"schedules_sha256": None}, {"policy_sha256": "invalid"}, {"other": "private-sentinel"},
     {"schema": True}, {"schedules_sha256": 1}, {"policy_sha256": False},
 ])
@@ -800,7 +804,7 @@ def test_trial_compares_overridden_and_inherited_defaults_across_installed_revis
     doc["fleet"]["defaults"] = {"jobs": {"keepalive": {"interval": 120}}}
     item = json.dumps({"fleet": json.dumps(doc), "manifest": str(manifest), "projects": None})
     read = """
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -809,27 +813,33 @@ from claudlobby.config_evidence import _settings_projection
 from claudlobby.installation import read_installation
 from claudlobby.resources import get_resources
 installation = read_installation(Path(sys.argv[2]))
-package = get_resources(installation=installation)
+package = replace(get_resources(installation=installation), source_revision=sys.argv[4])
 context = snapshot_context(installation.data_root, "example", json.loads(sys.argv[3]), bot=None, package=package)
 print(json.dumps(asdict(_settings_projection(
     {"example": context}, fleets=("example",), source_revision=sys.argv[4], policy_sha256=None))))
 """
 
-    def project(message):
-        revision = commit_source(installation, message)
+    def project(revision):
         out = _run([installation.environment / "bin/python", "-I", "-B", "-c", read,
                     installation.source, installation.directory, item, revision], root)
         return evidence._Projection(**json.loads(out))
 
-    first = project("Original defaults")
+    original = commit_source(installation, "Original defaults")
+    first = project(original)
     system = installation.source / "claudlobby/system.yaml"
     candidate = yaml.safe_load(system.read_text())
     candidate["defaults"]["jobs"]["keepalive"]["interval"] += 30
     system.write_text(yaml.safe_dump(candidate))
-    overridden = project("Only the overridden interval changed")
+    overridden = project(commit_source(installation, "Only the overridden interval changed"))
     candidate["defaults"]["observability"]["pulse_interval"] += 60
     system.write_text(yaml.safe_dump(candidate))
-    inherited = project("The inherited interval changed")
+    current = commit_source(installation, "The inherited interval changed")
+    inherited = project(current)
+    # A retained snapshot describes the old revision at the same install path.
+    # Its label must not let the new parser vouch for the old defaults.
+    assert project(original) == evidence._Projection(None, None)
+    system.write_text(system.read_text() + "\n# uncommitted change\n")
+    assert project(current) == evidence._Projection(None, None)
     assert evidence._compare_evidence(first, overridden) == {"schedules": "same", "policy": "unknown"}
     assert evidence._compare_evidence(first, inherited) == {"schedules": "changed", "policy": "unknown"}
     assert not (root / "state/config.json").exists()

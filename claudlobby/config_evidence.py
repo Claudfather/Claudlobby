@@ -17,7 +17,7 @@ from .active_config import _fingerprint, _validate_snapshot
 from .composer import LEAF_MANAGER_GATED_JOBS, _resolve_timer_schedule
 from .config_plan import PlanError, _digest, _json
 from .context import Context
-from .installation import Installation
+from .installation import Installation, InstallationError, checkout_revision
 from .stdio_json import unique_object
 
 
@@ -58,7 +58,7 @@ def _read_evidence(raw: bytes, installation: Installation, *, expected: _Generat
         if (expected.kind != "trial" or not _is_sha256(expected.render_fingerprint)
                 or not isinstance(proof, dict) or set(proof) != {
                     "schema", "revision", "render_fingerprint", "schedules_sha256", "policy_sha256"}
-                or proof["schema"] != "schedule-trial/1"
+                or proof["schema"] != "schedule-trial/2"
                 or proof["revision"] != expected.revision
                 or proof["render_fingerprint"] != expected.render_fingerprint
                 or not _is_sha256(proof["schedules_sha256"]) or not _is_sha256(proof["policy_sha256"])):
@@ -109,17 +109,20 @@ def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...
             or not all(isinstance(name, str) and name for name in fleets) or set(fleets) != contexts.keys()):
         return _Projection(None, None)
 
-    # load_fleet_snapshot loads defaults beside the executing parser. Passing
-    # another checkout's package into context_from_plan does not select its code.
-    if contexts:
-        try:
+    # A restored snapshot supplies its old revision at the same install path.
+    # Check the executing parser's clean checkout independently of that label.
+    try:
+        parser = Path(config.__file__).resolve()
+        if contexts:
             package = contexts[fleets[0]].paths.package
             if (package.source_revision != source_revision or package.installation is None
-                    or package.system_yaml != Path(config.__file__).with_name("system.yaml")
+                    or package.system_yaml != parser.with_name("system.yaml")
                     or any(ctx.fleet.name != name or ctx.paths.package != package for name, ctx in contexts.items())):
                 return _Projection(None, None)
-        except AttributeError:
+        if checkout_revision(parser.parents[1], clean=True) != source_revision:
             return _Projection(None, None)
+    except (AttributeError, InstallationError, OSError, RuntimeError):
+        return _Projection(None, None)
 
     schedules = {}
     try:
