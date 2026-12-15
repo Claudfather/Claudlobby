@@ -1,3 +1,3 @@
-### Changed
+### Changed — Allow 40 minutes for the macOS CI harness (#3070)
 
-- Give the macOS CI harness 40 minutes to run the offline canary scenarios and the original validation harness together (#3070). Individual test deadlines stay unchanged.
+The serial canary scenarios sometimes left too little of the 30-minute job for the original validation harness to finish. Individual test deadlines stay unchanged.
