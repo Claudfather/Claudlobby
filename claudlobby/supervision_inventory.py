@@ -230,7 +230,7 @@ class Adapter:
 
     _FUNCTIONS = frozenset({
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_inventory_state", "svc_bot_unit_owned_by",
-        "svc_inventory_failed",
+        "svc_inventory_failed", "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
@@ -245,12 +245,13 @@ class Adapter:
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
-                 _selected_gui_uid: int | None = None):
+                 _selected_gui_uid: int | None = None, batch_launchd: bool = False):
         self.package = package if package is not None else get_resources()
         self.runner = runner if runner is not None else self._run
         if _selected_gui_uid is not None and _selected_gui_uid != os.getuid():
             raise InventoryError("selected GUI domain belongs to another user")
         self._selected_gui_uid = _selected_gui_uid
+        self.batch_launchd = batch_launchd
 
     def in_selected_gui(self, target: str):
         """Run the same native owner in this UID's reviewed GUI bootstrap."""
@@ -372,6 +373,7 @@ class OnePassAdapter:
         self.package = adapter.package
         self._catalog = catalog
         self._properties: dict[str, str] = {}
+        self._launchd = {}
         self._owner = None
 
     def __getattr__(self, name):
@@ -386,6 +388,8 @@ class OnePassAdapter:
         return self._adapter.read(function, *args)
 
     def call(self, function, *args, **kwargs):
+        if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._launchd:
+            return self._launchd.pop(args[0])
         if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
             main = self._owner_reader()
             if main is not None:
@@ -414,6 +418,38 @@ class OnePassAdapter:
                 except Exception:
                     self._owner = False
         return self._owner or None
+
+    def prefetch_launchd(self, domain, loaded, expected):
+        """Read every listed job once, including same-user jobs visible from Aqua."""
+        if not self._adapter.batch_launchd or not loaded:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        def query(args):
+            selected, group = args
+            response = self._adapter.call("svc_inventory_launchd_batch", selected, *group)
+            fields, errors = response.stdout.split("\0"), response.stderr.split("\0")
+            if (response.returncode or len(fields) != 2 * len(group) + 1 or fields[-1]
+                    or len(errors) != len(group) + 1 or errors[-1]
+                    or any(not re.fullmatch(r"[0-9]{1,3}", code) for code in fields[1::2])):
+                raise InventoryError("incomplete launchd property batch")
+            return {selected + "/" + name: subprocess.CompletedProcess(name, int(code), output, error)
+                    for name, output, code, error in zip(group, fields[::2], fields[1::2], errors)}
+
+        def read(selected, names):
+            size = min(96, (len(names) + 7) // 8)
+            if size:
+                groups = ((selected, names[i:i + size]) for i in range(0, len(names), size))
+                for batch in pool.map(query, groups):
+                    self._launchd.update(batch)
+
+        labels = [name.removesuffix(".plist") for name in sorted(loaded)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            read(domain, labels)
+            if domain.startswith("gui/"):
+                missing = [name for name in labels if name + ".plist" not in expected
+                           and _launchd_missing(self._launchd[domain + "/" + name])]
+                read("user/" + domain.split("/", 1)[1], missing)
 
     def prefetch_properties(self, names) -> None:
         """Read the properties of every unit in ``names`` with one native call (Linux)."""
@@ -1163,6 +1199,10 @@ def validate_darwin_unit(adapter, target: str, *, source: bytes, installed_path:
     return props
 
 
+def _launchd_missing(observed):
+    return observed.returncode == 113 and "Could not find service" in observed.stderr
+
+
 def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...], *,
                        package: PackageResources | None = None, runner=None,
                        bootstrap_empty: bool = False, legacy_source: bool = False,
@@ -1383,18 +1423,21 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     else:
         disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", domain))
         missing_foreign = set()
+        prefetch = getattr(adapter, "prefetch_launchd", None)
+        if prefetch is not None:
+            prefetch(domain, loaded, expected)
 
         def observe_darwin(name):
             target = domain + "/" + name.removesuffix(".plist")
             observed = adapter.call("svc_inventory_properties", target)
-            not_found = observed.returncode == 113 and "Could not find service" in observed.stderr
+            not_found = _launchd_missing(observed)
             if not_found and name not in expected and domain.startswith("gui/"):
                 # Aqua's list includes same-UID user jobs. A missing service
                 # can also vanish between list and print; only a fresh list
                 # may prove that, never the failed print by itself.
                 target = "user/" + domain.split("/", 1)[1] + "/" + name.removesuffix(".plist")
                 observed = adapter.call("svc_inventory_properties", target)
-                not_found = observed.returncode == 113 and "Could not find service" in observed.stderr
+                not_found = _launchd_missing(observed)
             if not_found and name not in expected:
                 return None
             if observed.returncode:

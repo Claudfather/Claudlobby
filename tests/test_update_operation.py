@@ -1845,6 +1845,20 @@ def test_a_prepared_computer_that_is_not_started_refuses(tmp_path, monkeypatch, 
     assert _script().update_refusal(None, case.before, case.before, later, False) == "needs_reset"
 
 
+def test_forecast_ignores_foreign_launchd_pid_and_exit_columns_only(tmp_path):
+    from dataclasses import replace
+    from claudlobby.supervision_inventory import EnrollmentInventory
+    from claudlobby.update_plan import _same_native
+
+    header = f"manager\tDarwin\ndomain\tgui/501\ndirectory\t{tmp_path}\nPID\tStatus\tLabel\n"
+    before = EnrollmentInventory(tmp_path, "Darwin", header + "501\t0\tother\n", (), (), (), ())
+    after = replace(before, catalog=header + "502\t1\tother\n")
+    assert _same_native(before, after)
+    assert not _same_native(before, replace(after, catalog=header + "501\t0\tdifferent\n"))
+    assert not _same_native(before, replace(after, catalog=after.catalog.replace("gui/501", "user/501")))
+    assert not _same_native(before, replace(after, foreign=("new-file",)))
+
+
 def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_path):
     import json
     from claudlobby import update_plan
@@ -1883,28 +1897,32 @@ def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_pa
              unit("check.timer", scope="fleet")]
     write_stop(root / "stopped", by="operator", reason="private reason", request_id="example")
     inventory = SimpleNamespace(units=units, catalog=f"manager\tLinux\ndirectory\t{tmp_path}\n")
-    assert update_plan.forecast(current, inventory) == {
+    effects, evidence = update_plan.forecast(current, inventory)
+    assert effects == {
         "total": 6, "verified_stops": 1, "unknown_bots": 2, "resume_candidates": 1, "paused": 1,
         "disabled": 1, "timer_holds": 1}
     record = root / "stopped/data/.stopped"
+    write_stop(root / "stopped", by="operator", reason="replacement", request_id="other")
+    new_effects, replacement = update_plan.forecast(current, inventory)
+    assert new_effects == effects and replacement != evidence
     original = record.read_text()
     alias = record.with_name("alias")
     alias.hardlink_to(record)
-    assert update_plan.forecast(current, inventory)["verified_stops"] == 0
+    assert update_plan.forecast(current, inventory)[0]["verified_stops"] == 0
     alias.unlink()
     record.chmod(0o622)
-    assert update_plan.forecast(current, inventory)["verified_stops"] == 0
+    assert update_plan.forecast(current, inventory)[0]["verified_stops"] == 0
     record.chmod(0o600)
     for malformed in ('{"request_id":"conflict",' + original[1:], "{}"):
         record.write_text(malformed)
-        assert update_plan.forecast(current, inventory)["verified_stops"] == 0
+        assert update_plan.forecast(current, inventory)[0]["verified_stops"] == 0
 
     current["supervision"].update(manager="Darwin", domain="gui/42")
     inventory.catalog = f"manager\tDarwin\ndomain\tgui/42\ndirectory\t{tmp_path}\nPID\tStatus\tLabel\n"
     inventory.units = [unit("mac"), unit("disabled"), unit("uncertain")]
     for item, state in zip(inventory.units, ("enabled", "disabled", "unknown")):
         item.properties = dict(ActiveState="inactive", LoadState="loaded", EnabledState=state)
-    effects = update_plan.forecast(current, inventory)
+    effects, _ = update_plan.forecast(current, inventory)
     assert effects["resume_candidates"] == 1 and effects["unknown_bots"] == 2
 
 
@@ -1934,7 +1952,8 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
     catalog = f"manager\tLinux\ndirectory\t{tmp_path}\n"
 
     class Native:
-        def __init__(self, package, runner):
+        def __init__(self, package, runner, *, batch_launchd):
+            assert batch_launchd
             self.package = package
 
         def read(self, function):

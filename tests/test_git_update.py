@@ -3843,6 +3843,45 @@ def test_plan_parser_accepts_only_a_single_local_forecast(tmp_path, monkeypatch,
     assert "effective settings unknown" in capsys.readouterr().out
 
 
+def test_prepared_source_reads_receipt_without_git(update, tmp_path, monkeypatch):
+    from claudlobby.git_update import prepared_source
+
+    installation, _, _, receipt = _prepared_update_remote(update, tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("receipt reader ran a command"))
+    assert prepared_source(installation) == receipt
+    assert read_update(installation) is None
+
+
+@pytest.mark.parametrize("defect", ["duplicate_key", "wrong_lock", "not_ancestor"])
+def test_plan_and_apply_refuse_bad_preparation_before_fetch(update, tmp_path, monkeypatch, defect):
+    from claudlobby import git_update, update_plan
+
+    installation, before, target, receipt = _prepared_update_remote(update, tmp_path)
+    if defect == "wrong_lock":
+        receipt["lock_sha256"] = SHA
+    elif defect == "not_ancestor":
+        receipt["revision"] = update[2]  # A local descendant with the same lock.
+    content = json.dumps(receipt)
+    if defect == "duplicate_key":
+        content = content[:-1] + ', "complete": true}'
+    (installation.directory / "preparation.json").write_text(content)
+    actual_run = subprocess.run
+
+    def no_fetch(command, **kwargs):
+        assert "fetch" not in command
+        return actual_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", no_fetch)
+    plan = update_plan.inspect_target(installation, before, update[2], time.monotonic() + 30)
+    assert plan == ("unknown", "unknown", ["preparation_unverified"])
+    assert read_update(installation) is None
+    calls = _stop_after_public_target(monkeypatch)
+    with pytest.raises(UpdateError, match="preparation receipt|prepared source history"):
+        git_update.apply_or_continue(installation, target=target, from_prepared_remote=True)
+    assert calls == ["authorize"] and read_update(installation) is None
+    assert not (installation.source / ".git/FETCH_HEAD").exists()
+
+
 def test_plan_target_reads_only_local_git_and_refuses_invalid_history(update, tmp_path, monkeypatch):
     from claudlobby import git_update, update_plan
 

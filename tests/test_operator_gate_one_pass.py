@@ -391,6 +391,51 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
     assert len(alone_shows) == len(pairs) - (variant == "a-target-the-read-refuses")
 
 
+def test_launchd_forecast_reads_each_label_once_in_the_proved_domain(tmp_path, monkeypatch):
+    adapter, units = _native(tmp_path, monkeypatch, "Darwin")
+    tool = tmp_path / "tools/launchctl"
+    tool.write_text(LAUNCHCTL.replace("    *) exit 99", r"""
+    print)
+        case "$2" in
+            gui/501/owned|gui/501/helper) echo "Could not find service" >&2; exit 113 ;;
+            gui/501/denied) echo "permission denied" >&2; exit 113 ;;
+        esac
+        printf '%s\n' "$2" ;;
+    *) exit 99"""))
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass("")
+    labels = ["owned", "helper", "denied", *(f"other.{i}" for i in range(36))]
+    gate.prefetch_launchd("gui/501", [label + ".plist" for label in labels], {"owned.plist"})
+    before = (units / "calls").read_text().splitlines()
+    assert sorted(row for row in before if row.startswith("launchctl print ")) == sorted(
+        [f"launchctl print gui/501/{label}" for label in labels] + ["launchctl print user/501/helper"])
+    assert before.count("launchctl manageruid") < len(labels)
+    for label in labels:
+        result = gate.call("svc_inventory_properties", "gui/501/" + label)
+        if label in ("owned", "helper", "denied"):
+            assert result.returncode == 113
+            assert inventory._launchd_missing(result) == (label != "denied")
+        else:
+            assert result.returncode == 0 and result.stdout == "gui/501/" + label + "\n"
+    assert gate.call("svc_inventory_properties", "user/501/helper").stdout == "user/501/helper\n"
+    assert (units / "calls").read_text().splitlines() == before
+    gate.call("svc_inventory_properties", "gui/501/owned")
+    assert (units / "calls").read_text().count("launchctl print gui/501/owned\n") == 2
+    assert adapter.call("svc_inventory_launchd_batch", "gui/999", "owned").returncode == 3
+    assert adapter.call("svc_inventory_launchd_batch", "gui/501", "bad/name").returncode == 3
+
+
+@pytest.mark.parametrize("status,output,error", [
+    (3, "", ""), (0, "truncated", "\0"), (0, "job\0x\0", "\0"),
+    (0, "job\0" "0\0", ""), (0, "job\0" "0\0extra", "\0")])
+def test_partial_launchd_batch_does_not_satisfy_a_gate(tmp_path, status, output, error):
+    def runner(command, **options):
+        return subprocess.CompletedProcess(command, status, output, error)
+
+    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    with pytest.raises(inventory.InventoryError, match="incomplete launchd"):
+        gate.prefetch_launchd("gui/501", {"one.plist"}, set())
+
+
 def test_each_launchd_job_gets_the_status_svc_activation_assert_external_gives_it(tmp_path, monkeypatch):
     adapter, units = _native(tmp_path, monkeypatch, "Darwin")
     pairs = []

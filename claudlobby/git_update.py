@@ -218,8 +218,26 @@ def _head(installation):
         raise UpdateError(str(exc)) from exc
 
 
-def _preparation_receipt(installation, before, *, inspect_git=None):
-    """Verify the preparation and original history using only local evidence."""
+def _fetch_prepared_target(installation, target):
+    """Resolve only the preparation's trusted source, before freezing a new update."""
+    before = _head(installation)
+    receipt = prepared_source(installation)
+    remote, ref = receipt["remote"], receipt["ref"]
+    # Bootstrap provenance stays the initial revision after later updates.
+    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
+            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
+        raise UpdateError("prepared source history or original dependency lock differs")
+    _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
+    resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
+    if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
+        raise UpdateError("trusted remote did not resolve the exact full update commit")
+    if _head(installation) != before:
+        raise UpdateError("managed checkout changed while fetching; no update was prepared")
+    return resolved
+
+
+def prepared_source(installation):
+    """Read the completed bootstrap receipt without fetching or assuming an origin."""
     path = _plain(installation.directory / "preparation.json")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -269,30 +287,7 @@ def _preparation_receipt(installation, before, *, inspect_git=None):
         if isinstance(exc, UpdateError):
             raise
         raise UpdateError("completed preparation receipt is unavailable, redirected or differs from this installation") from exc
-    # Bootstrap provenance stays the initial revision after later updates.
-    def git(*args, **options):
-        if inspect_git is not None:
-            return inspect_git(*args, **options)
-        return _git(installation, *args, **options)
-
-    if (git("merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
-            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock",
-                                   inspect_git=inspect_git)) != receipt["lock_sha256"]):
-        raise UpdateError("prepared source history or original dependency lock differs")
-    return remote, ref
-
-
-def _fetch_prepared_target(installation, target):
-    """Resolve only the preparation's trusted source, before freezing a new update."""
-    before = _head(installation)
-    remote, ref = _preparation_receipt(installation, before)
-    _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
-    resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
-    if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
-        raise UpdateError("trusted remote did not resolve the exact full update commit")
-    if _head(installation) != before:
-        raise UpdateError("managed checkout changed while fetching; no update was prepared")
-    return resolved
+    return receipt
 
 
 def _lock_bytes(installation, revision, path, *, inspect_git=None):

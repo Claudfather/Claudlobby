@@ -6,6 +6,7 @@ the prepared remote would return. No result here can authorize an update.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import plistlib
 import re
@@ -14,7 +15,7 @@ import time
 from .command_result import CommandFailure
 from .commands.operator_context import _read_operator_context
 from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
-                         _preparation_receipt, _record_stamp, _remaining, read_update)
+                         _record_stamp, _remaining, prepared_source, read_update)
 from .paths import _iter_fleet_dirs
 from .resources import get_resources
 from .stop_record import stop_evidence
@@ -27,7 +28,12 @@ def inspect_target(installation, head, requested, deadline):
     # coordinator independently revalidates the checkout after the batch.
     git = _git_tool(installation, deadline=deadline)
     try:
-        _preparation_receipt(installation, head, inspect_git=git)
+        receipt = prepared_source(installation)
+        revision = receipt["revision"]
+        if (git("merge-base", "--is-ancestor", revision, head, check=False).returncode
+                or _digest(_lock_bytes(installation, revision, "requirements-runtime.lock",
+                                       inspect_git=git)) != receipt["lock_sha256"]):
+            return "unknown", "unknown", ["preparation_unverified"]
     except UpdateError:
         return "unknown", "unknown", ["preparation_unverified"]
     if len(head) != len(requested):
@@ -95,6 +101,7 @@ def forecast(current, inventory):
     manager, domain, _, _, _ = _catalog(inventory.catalog)
     if not placement or (manager, domain) != (placement["manager"], placement["domain"]):
         raise UpdateError("current native placement unavailable")
+    stops = []
     counts = dict(total=len(inventory.units), resume_candidates=0, verified_stops=0, unknown_bots=0,
                   paused=0, disabled=0, timer_holds=0)
     for unit in inventory.units:
@@ -114,7 +121,8 @@ def forecast(current, inventory):
             if manager == "Darwin":
                 candidate = (props.get("EnabledState") == "enabled"
                              and props.get("ActiveState") in {"active", "inactive"})
-            stop = stop_evidence(unit.declaration.working_directory)
+            stop, stamp = stop_evidence(unit.declaration.working_directory)
+            stops.append((unit.target, stop, stamp))
             if (stop == "recorded" and not unit.installed and props.get("ActiveState") == "inactive"
                     and props.get("LoadState") in {"not-found", "unloaded"}):
                 counts["verified_stops"] += 1
@@ -129,7 +137,18 @@ def forecast(current, inventory):
             else:
                 timer = active and unit.target.endswith(".timer")
             counts["timer_holds"] += timer
-    return counts
+    return counts, stops
+
+
+def _same_native(first, second):
+    if first.catalog == second.catalog:
+        return first == second
+    before = _catalog(first.catalog)
+    after = _catalog(second.catalog)
+    # launchctl list includes unrelated PIDs, exit codes and row order.
+    # Both reads independently verified ownership and declared activity.
+    return (before[0] == "Darwin" and before[:4] == after[:4] and before[4].keys() == after[4].keys()
+            and first == replace(second, catalog=first.catalog))
 
 
 def _stamps(installation):
@@ -153,7 +172,7 @@ def summarize(installation, head, requested, inputs, deadline):
             return Adapter._run(command, timeout=min(timeout, _remaining(until)), **kwargs)
 
         _remaining(until)
-        return _read_operator_context(root, adapter=Adapter(package, runner=run))
+        return _read_operator_context(root, adapter=Adapter(package, runner=run, batch_launchd=True))
 
     settle_end = min(deadline, time.monotonic() + 2.0)
     first = True
@@ -178,7 +197,7 @@ def summarize(installation, head, requested, inputs, deadline):
 
     observed = observe_inputs(current)
     fleets, extra, _, blockers = observed
-    services = forecast(current, inventory)
+    services, stops = forecast(current, inventory)
     availability, dependencies, unresolved = inspect_target(installation, head, requested, deadline)
     # Repeat the whole native read. A change across observations is unknown,
     # even if the later catalog would settle for another invocation.
@@ -186,7 +205,8 @@ def summarize(installation, head, requested, inputs, deadline):
         latest, native = gate()
     except CommandFailure:
         return {**header, "blockers": ["observation_changed"]}
-    if (latest != current or native != inventory or services != forecast(latest, native)
+    if (latest != current or not _same_native(inventory, native)
+            or (services, stops) != forecast(latest, native)
             or observed != observe_inputs(latest) or stamps != _stamps(installation)):
         return {**header, "blockers": ["observation_changed"]}
     _remaining(deadline)

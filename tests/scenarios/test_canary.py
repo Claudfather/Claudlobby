@@ -122,9 +122,11 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
 
     def forecast(*, stopped):
         before = observe()
+        started = time.monotonic()
         read = subprocess.run([install.cli, "--root", root, "host", "update", "plan", revision,
                                "--inputs", "published", "--json"], cwd=fixture.base, env=fixture.environment(),
                               capture_output=True, text=True, timeout=10)
+        print(f"installed forecast stopped={stopped}: {time.monotonic() - started:.3f} s")
         assert read.returncode == 6 and not read.stderr
         frame = json.loads(read.stdout)
         assert frame["read_only"] and "plan_id" not in frame

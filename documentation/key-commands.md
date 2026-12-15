@@ -109,9 +109,11 @@ The existing update commands and their handling of authored inputs are unchanged
 prove how overlays, environment references and framework defaults affect the
 result. This command grants no consent and supplies no plan ID. Local ancestry
 and a dependency lock comparison cannot establish remote provenance. Unit
-counts estimate the current scope. An active bot service is a possible resume
-candidate. Only a missing enrollment with a valid stop record counts as an
-intentional stop. Session readiness and successful resumption remain unverified.
+counts estimate the current scope. On Linux, look for an active, enrolled
+service. On macOS, an enabled, loaded launcher can already have exited while
+its session continues. Both are possible resume candidates. A valid stop
+record with absent enrollment confirms intent. Session shutdown, readiness
+and successful resumption remain unverified.
 
 For scripts, read `plan_version` 1 and `blockers` in the JSON object. Look for
 `scope` equal to `current_only` before using `fleets` or `services`. A changed
