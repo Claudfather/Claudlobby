@@ -3875,12 +3875,23 @@ def test_progress_cli_is_independent_bounded_and_keeps_private_evidence_local(up
     assert path.read_bytes() == original
 
 
+@pytest.fixture
+def progress_clock(monkeypatch):
+    """Replace only the updater's clock. Subprocess polling and pytest use real time."""
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    clock = SimpleNamespace(**vars(time))
+    monkeypatch.setattr(updater, "time", clock)
+    return clock
+
+
 @pytest.mark.parametrize("mode", ["cancel", "lost", "pipe", "broken", "unavailable"])
-def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch, capsys, mode):
+def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch, capsys, progress_clock, mode):
     from types import SimpleNamespace
     from claudlobby import git_update as updater
     args = SimpleNamespace(expected_request=None, watch=True, json=mode not in ("pipe", "broken"))
     ticks, waits = [], []
+    record = _progress_record()
     def read(_, expected, bind):
         ticks.append(expected)
         if mode == "unavailable":
@@ -3889,14 +3900,15 @@ def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch
             bind(REQUEST)
         if len(ticks) == 4:
             raise NotContinuable("replacement") if mode == "lost" else KeyboardInterrupt()
-        frame = _frame(_progress_record(), second=150 + len(ticks))
+        frame = _frame(record, second=150 + len(ticks))
         if mode == "broken":
             raise BrokenPipeError()
         return frame
     from claudlobby.git_update import NotContinuable
     monkeypatch.setattr(updater, "_read_progress", read)
-    monkeypatch.setattr(updater.time, "sleep", waits.append)
-    monkeypatch.setattr(updater.time, "monotonic", lambda: len(ticks) * 15)
+    progress_clock.sleep = waits.append
+    progress_clock.monotonic = lambda: len(ticks) * 15
+    monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: False)
     if mode == "broken":
         monkeypatch.setattr(updater, "print", lambda *a, **kw: (_ for _ in ()).throw(BrokenPipeError()), raising=False)
     result = updater._follow_progress(None, args)
@@ -3918,7 +3930,7 @@ def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch
 
 @pytest.mark.parametrize("another_error", [False, True])
 def test_progress_watch_binds_before_first_timeout_and_never_observes_replacement(
-        tmp_path, monkeypatch, capsys, another_error):
+        tmp_path, monkeypatch, capsys, progress_clock, another_error):
     from types import SimpleNamespace
     from claudlobby import git_update as updater
     first = _progress_record()
@@ -3939,7 +3951,7 @@ def test_progress_watch_binds_before_first_timeout_and_never_observes_replacemen
 
     monkeypatch.setattr(updater.UpdateStore, "load", load)
     monkeypatch.setattr(updater, "_observe_progress", expire)
-    monkeypatch.setattr(updater.time, "sleep", lambda *_: None)
+    progress_clock.sleep = lambda *_: None
     args = SimpleNamespace(expected_request=None, watch=True, json=True)
     assert updater._follow_progress(SimpleNamespace(data_root=tmp_path), args) == 7
     out = capsys.readouterr().out
@@ -3950,7 +3962,7 @@ def test_progress_watch_binds_before_first_timeout_and_never_observes_replacemen
 
 
 @pytest.mark.parametrize("gate", ["drain", "cutover"])
-def test_progress_reader_wait_starts_on_contention_before_notices(monkeypatch, gate):
+def test_progress_reader_wait_starts_on_contention_before_notices(monkeypatch, progress_clock, gate):
     from types import SimpleNamespace
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -3966,7 +3978,7 @@ def test_progress_reader_wait_starts_on_contention_before_notices(monkeypatch, g
     monkeypatch.setattr(updater, "fcntl", SimpleNamespace(flock=lock, LOCK_EX=1, LOCK_NB=2))
     monkeypatch.setattr(updater, "_lock_holders", lambda _: [])
     monkeypatch.setattr(updater, "_point", lambda: {"at": 115, "monotonic": 25})
-    monkeypatch.setattr(updater.time, "sleep", poll)
+    progress_clock.sleep = poll
     store = SimpleNamespace(load=lambda: deepcopy(record), save=lambda value: record.update(value))
     updater._wait_for_readers(store, 3, None, gate)
     assert "wait" not in record["runner_progress"]
@@ -3987,14 +3999,15 @@ def test_progress_read_deadline_returns_unknown_if_the_entry_read_stalls(monkeyp
     assert signal.getsignal(signal.SIGALRM) == previous and not signal.getitimer(signal.ITIMER_REAL)[0]
 
 
-def test_progress_tty_removes_the_entire_previous_frame(monkeypatch, capsys):
+def test_progress_tty_removes_the_entire_previous_frame(monkeypatch, capsys, progress_clock):
     from types import SimpleNamespace
     from claudlobby import git_update as updater
     frames = iter([_frame(_progress_record()), _frame(_progress_record(), "failed", repeated=True)])
     monkeypatch.setattr(updater, "_read_progress", lambda *_: next(frames))
-    monkeypatch.setattr(updater.time, "sleep", lambda *_: None)
+    progress_clock.sleep = lambda *_: None
     monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda: os.terminal_size((80, 25)))
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("LINES", "25")
     args = SimpleNamespace(expected_request=REQUEST, watch=True, json=False)
     assert updater._follow_progress(None, args) == 6
     output = capsys.readouterr().out
