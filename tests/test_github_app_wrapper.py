@@ -95,15 +95,18 @@ def _env(bindir: Path, mint: Path, **overrides):
     )
 
 
-def _spawns(bindir: Path):
-    log = bindir / "spawns.log"
+def _log_lines(bindir: Path, name: str):
+    log = bindir / name
     return log.read_text().splitlines() if log.exists() else []
+
+
+def _spawns(bindir: Path):
+    return _log_lines(bindir, "spawns.log")
 
 
 def _child_pats(bindir: Path):
     """The GITHUB_PAT each spawned child inherited: '' when it had none."""
-    log = bindir / "child-pat.log"
-    return log.read_text().splitlines() if log.exists() else []
+    return _log_lines(bindir, "child-pat.log")
 
 
 def _pids(bindir: Path):
@@ -152,13 +155,14 @@ class TestOneShot:
     def test_execs_child_with_minted_token(self, tmp_path):
         mint = _stub_mint(tmp_path)
         _stub_npx(tmp_path, behavior="exit3")
-        env = _env(tmp_path, mint, GITHUB_MCP_ONE_SHOT="1")
+        env = _env(tmp_path, mint, GITHUB_MCP_ONE_SHOT="1", GITHUB_PAT="ghp_DECOYOWNERTOKEN")
         r = subprocess.run(
             ["python3", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=30
         )
         # execvp replaces the wrapper: the child's exit code IS the result.
         assert r.returncode == 3
         assert _spawns(tmp_path) == ["ghs_MINT1"]
+        assert _child_pats(tmp_path) == [""], "GITHUB_PAT reached the server"
 
 
 class TestRefreshLoop:
@@ -195,11 +199,15 @@ class TestRefreshLoop:
         mint = _stub_mint(tmp_path)
         _stub_npx(tmp_path)
         # Mint 1 succeeds; every later mint fails — several refresh cycles
-        # must all keep the ORIGINAL child serving (D12).
+        # must all keep the ORIGINAL child serving (D12). The decoy pins the
+        # #1283 finding, measured before the fix: with GITHUB_PAT set, a failed
+        # refresh KILLED the healthy App child every cycle and respawned it as
+        # the owner. No path reads GITHUB_PAT any more (#3399, 1a).
         env = _env(
             tmp_path,
             mint,
             FAIL_AFTER="1",
+            GITHUB_PAT="ghp_DECOYOWNERTOKEN",
             GITHUB_MCP_REFRESH_SECONDS="0.3",
             GITHUB_MCP_REFRESH_RETRY_SECONDS="0.2",
         )
@@ -266,33 +274,6 @@ class TestRefreshLoop:
             err = proc.stderr.read()
             assert err.count("restart this bot") == 1, err
             assert "ghp_DECOYOWNERTOKEN" not in err
-        finally:
-            _stop(proc)
-
-    def test_failed_refresh_keeps_the_app_child_with_a_decoy_pat_set(self, tmp_path):
-        # The #1283 three-reviewer consensus finding, measured pre-fix: with
-        # GITHUB_PAT set, a failing refresh returned the PAT truthy and the
-        # healthy App child was KILLED every cycle and respawned as the
-        # operator identity. No path reads GITHUB_PAT any more (#3399, 1a);
-        # this keeps the measured shape pinned.
-        mint = _stub_mint(tmp_path)
-        _stub_npx(tmp_path)
-        env = _env(
-            tmp_path,
-            mint,
-            FAIL_AFTER="1",
-            GITHUB_PAT="ghp_FALLBACKPAT",
-            GITHUB_MCP_REFRESH_SECONDS="0.3",
-            GITHUB_MCP_REFRESH_RETRY_SECONDS="0.2",
-        )
-        proc = _start(env)
-        try:
-            assert _wait_for(lambda: _spawns(tmp_path) != [], timeout=15)
-            assert _wait_for(lambda: _mints(tmp_path) >= 3, timeout=15)
-            assert _spawns(tmp_path) == ["ghs_MINT1"], (
-                "a failed App refresh must never rotate the child onto the PAT"
-            )
-            assert proc.poll() is None
         finally:
             _stop(proc)
 

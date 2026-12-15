@@ -169,13 +169,20 @@ def _preexec():  # pragma: no cover — one line of platform glue
         pass
 
 
-def spawn_child(token: str) -> subprocess.Popen:
-    """Spawn with the same never-give-up posture as minting (fork ENOMEM on a
-    loaded Pi at a refresh boundary must not crash the wrapper)."""
+def _child_env(token: str) -> dict:
+    """The server's environment: the App token, and none of the scrubbed
+    variables (GITHUB_PAT among them), in loop and one-shot mode alike."""
     env = os.environ.copy()
     for k in _SCRUB_FROM_CHILD:
         env.pop(k, None)
     env["GITHUB_PERSONAL_ACCESS_TOKEN"] = token
+    return env
+
+
+def spawn_child(token: str) -> subprocess.Popen:
+    """Spawn with the same never-give-up posture as minting (fork ENOMEM on a
+    loaded Pi at a refresh boundary must not crash the wrapper)."""
+    env = _child_env(token)
     delay = RETRY_BASE_SECONDS
     while True:
         try:
@@ -227,12 +234,9 @@ def _terminate(child: subprocess.Popen) -> None:
 def main() -> int:
     if ONE_SHOT:
         token = acquire_token()
-        os.environ["GITHUB_PERSONAL_ACCESS_TOKEN"] = token
-        for k in _SCRUB_FROM_CHILD:
-            os.environ.pop(k, None)
         _log("one-shot exec identity=app")
         try:
-            os.execvp("npx", _child_argv())
+            os.execvpe("npx", _child_argv(), _child_env(token))
         except OSError as e:
             _log(f"one-shot exec failed: {e}")
             return 1

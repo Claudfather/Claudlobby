@@ -2,7 +2,7 @@
 title: Monitor — read across, write within
 description: A monitoring bot reads every fleet and writes only inside its own; it reports findings and never acts on them elsewhere
 permissions:
-  deny: [mcp__github__merge_pull_request, mcp__github-app__merge_pull_request]
+  deny: [mcp__github__merge_pull_request, mcp__github-app__merge_pull_request, mcp__plugin_github_github__merge_pull_request]
 ---
 
 # Monitor — read across, write within

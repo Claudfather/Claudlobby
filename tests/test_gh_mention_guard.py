@@ -130,15 +130,22 @@ def _guard(tmp_path: Path, payload: dict) -> str:
     return r.stdout
 
 
-@pytest.mark.parametrize("field", REWRITTEN_FIELDS)
-@pytest.mark.parametrize("server", GITHUB_SERVERS)
-def test_every_github_server_has_its_mentions_rewritten(tmp_path, server, field):
+def _rewritten(tmp_path: Path, server: str, field: str) -> str:
     out = _guard(
         tmp_path,
         {"tool_name": f"mcp__{server}__add_issue_comment", "tool_input": {field: "thanks @worker-2"}},
     )
-    updated = json.loads(out)["hookSpecificOutput"]["updatedInput"]
-    assert updated[field] == "thanks `worker-2`"
+    return json.loads(out)["hookSpecificOutput"]["updatedInput"][field]
+
+
+@pytest.mark.parametrize("server", GITHUB_SERVERS)
+def test_every_github_server_has_its_mentions_rewritten(tmp_path, server):
+    assert _rewritten(tmp_path, server, "body") == "thanks `worker-2`"
+
+
+@pytest.mark.parametrize("field", REWRITTEN_FIELDS)
+def test_every_text_field_of_the_apps_server_is_rewritten(tmp_path, field):
+    assert _rewritten(tmp_path, "github-app", field) == "thanks `worker-2`"
 
 
 def test_a_bash_command_naming_a_github_server_is_still_checked_as_bash(tmp_path):

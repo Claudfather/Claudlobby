@@ -144,13 +144,14 @@ class TestResolveGuardrailPermissions:
         assert allow == ["Read"]
         assert deny == ["Bash"]
 
-    def test_the_shipped_monitor_denies_merging_through_both_github_servers(self, tmp_path):
-        # #3399, 1a: the App's server (`github-app`) merges too, and the deny
-        # named only `github`'s tool.
+    def test_the_shipped_monitor_denies_merging_through_every_github_server(self, tmp_path):
+        # #3399, 1a: the App's server (`github-app`) and a plugin's server
+        # merge too, and the deny named only `github`'s tool.
         _, paths = _setup(tmp_path)
         _allow, deny = _resolve_guardrail_permissions(_bot(guardrails=["monitor-read-only"]), paths)
         assert "mcp__github__merge_pull_request" in deny
         assert "mcp__github-app__merge_pull_request" in deny
+        assert "mcp__plugin_github_github__merge_pull_request" in deny
 
     def test_prose_guardrail_contributes_nothing(self, tmp_path):
         # Snowflake SELECT-only stays prose (grammar can't express it).
