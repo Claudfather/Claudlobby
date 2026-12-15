@@ -77,7 +77,9 @@ test('the chart draws "You", the lead under it and the workers under the lead, a
 test('compact by default: titles, lines and "Not started"; equipment, model and promises wait behind their disclosures', async () => {
   const h = harness(); await h.chart.load();
   const seen = leaves(h.root);
-  assert.deepEqual(seen.slice(0, 2), [TEAM_TEXT.banner, TEAM_TEXT.starts]);
+  assert.equal(seen[0], TEAM_TEXT.banner); assert.equal(TEAM_TEXT.banner, 'Your starter team. Nothing is running yet.');
+  assert.equal(seen[1], TEAM_TEXT.canSummary, 'the one line is followed by the disclosure');
+  assert.equal(TEAM_TEXT.starts, undefined, 'one plain line, not a second one saying the same');
   for (const hidden of ['Change files in your project folder.', 'deploying', runsOn('Claude Opus'), 'Knows a folder.',
     routinesLine(5), TEAM_TEXT.read]) assert.equal(seen.includes(hidden), false, hidden);
   assert.ok(seen.includes(TEAM_TEXT.canSummary) && seen.filter(t => t === TEAM_TEXT.equipped).length === 3);
@@ -91,7 +93,7 @@ test('compact by default: titles, lines and "Not started"; equipment, model and 
     [TEAM_TEXT.canSummary, TEAM_TEXT.can, 'Change files in your project folder.', TEAM_TEXT.asks, 'deploying']);
   // The guided step says what comes next.
   const g = harness({variant:'guided'}); await g.chart.load();
-  assert.deepEqual(leaves(g.root).slice(0, 3), [TEAM_TEXT.banner, TEAM_TEXT.guided, TEAM_TEXT.starts]);
+  assert.deepEqual(leaves(g.root).slice(0, 2), [TEAM_TEXT.banner, TEAM_TEXT.guided]);
 });
 
 test('library text is only ever text', async () => {

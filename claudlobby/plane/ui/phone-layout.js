@@ -361,19 +361,18 @@ export const PAGE_TEXT = Object.freeze({
 export const SWITCH_TEXT = 'Switch team';
 // Before a team, Rooms and Tasks are pages too, each with one plain line, and Rooms has one button to the tab that holds
 // the next step: Connectors (Claude's row, with its Link Claude) until Claude is linked, then Bots (the team's start).
-// Bots shows the starter team (the parts' Bots row) under its own line. The tabs open on Connectors while Claude is not
+// Bots shows the starter team (the parts' Bots row) under its title, with no second line of its own. The tabs open on Connectors while Claude is not
 // linked.
 export const START_TEXT = Object.freeze({
   rooms:'Your team’s chat starts here once Claude is linked.', toConnectors:'Go to Connectors',
   roomsLinked:'Your team’s chat starts here once your team starts.', toBots:'Go to Bots',
-  tasks:'Your team’s tasks show here once it starts.',
-  bots:'Meet your team.'});
+  tasks:'Your team’s tasks show here once it starts.'});
 // The pages' words before a team, where they differ from PAGE_TEXT's.
 const START_PAGES = Object.freeze({
   rooms:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.rooms}),
   roomsLinked:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.roomsLinked}),
   tasks:Object.freeze({title:'Tasks', lede:'', empty:START_TEXT.tasks}),
-  bots:Object.freeze({...PAGE_TEXT.bots, lede:START_TEXT.bots})});
+  bots:Object.freeze({...PAGE_TEXT.bots, lede:''})});
 
 // index.html keeps to the attributes the website admits, so the marks the view reads beyond them are added on load:
 // each tab button's name (data-tab) from its id (tab-rooms, tab-tasks, …; #tab-page is a page's heading, not a tab),
@@ -443,7 +442,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   menu.id = 'room-team-menu'; menu.className = 'room-team-menu'; menu.hidden = true;
   menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', SWITCH_TEXT);
   rail.querySelector('.room-title-group')?.append(switcher, menu);
-  const teams = () => [...($('fleet-tabs')?.querySelectorAll('[data-fleet]') ?? [])].filter(b => b.dataset.fleet !== 'all');
+  const teams = () => [...($('fleet-tabs')?.querySelectorAll('[data-fleet]') ?? [])].filter(b => b.dataset.fleet !== 'all' && b.dataset.teamHidden !== 'true');
   let menuOpen = false;
   const tabButtons = [...nav.querySelectorAll('button[data-tab]')];
 

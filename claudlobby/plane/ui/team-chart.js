@@ -8,9 +8,8 @@
 // signed-in account, dropped on sign-out and on dispose, and kept on screen when the connection lapses.
 export const TEAM_TEXT = Object.freeze({
   step:'Meet your team',                                              // S5
-  banner:'This is your team. Nothing is running yet.',                // S1
+  banner:'Your starter team. Nothing is running yet.',                // S1
   guided:'Sign in to Claude below, then give them their first goal.', // S6
-  starts:'This is the team your workspace will start.',               // S12
   status:'Starter team · not started',                                // S2
   notStarted:'Not started',
   canSummary:'What your team can do', can:'What your team can do:',   // S3
@@ -104,8 +103,7 @@ export function createTeamChart({document, client, variant = 'parts', accepts = 
   const lapseNote = make('p', 'team-chart-lapse', TEAM_TEXT.lapsed); lapseNote.setAttribute('role', 'status');
   const banner = make('div', 'team-chart-banner');
   banner.append(make('p', 'team-chart-banner-line', TEAM_TEXT.banner),
-    ...(variant === 'guided' ? [make('p', 'team-chart-banner-line', TEAM_TEXT.guided)] : []),
-    make('p', 'team-chart-banner-line', TEAM_TEXT.starts));
+    ...(variant === 'guided' ? [make('p', 'team-chart-banner-line', TEAM_TEXT.guided)] : []));
   const promises = make('details', 'team-chart-promises'), promisesBody = make('div', 'team-chart-promises-body');
   promises.append(make('summary', '', TEAM_TEXT.canSummary), promisesBody);
   const tree = make('ul', 'team-chart-tree'); tree.setAttribute('role', 'list');
