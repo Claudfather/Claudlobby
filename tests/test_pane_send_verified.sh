@@ -726,6 +726,30 @@ assert_eq "tall box holding text: nothing typed, no Enter (rc 4)" "0 4" "$r"
 r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
 assert_eq "tall box holding text: recorded as recipient-input-held" "1" "$r"
 
+# (f) A box taller than the pane can draw its top border as "--- (up arrow) N more
+# --- label -" in place of its first rows, the prompt line among them (#3041). It
+# reads held from that border down, whatever line that looks like a prompt sits
+# above it (an empty prompt line in the transcript) or in its tail (a quoted "> "
+# row), and a second send types nothing into it.
+MARK="$(printf '\342\224\200%.0s' 1 2 3) $(printf '\342\206\221') 22 more $(printf '\342\224\200%.0s' $(seq 40)) NAME-20261126-1600 $(printf '\342\224\200')"
+marked_frame() {  # <out> <the line above the border> <the rows in view>...
+    local out="$1" above="$2"; shift 2
+    { printf '%s\n' "$above" "" "$MARK"
+      printf '  %s\n' "$@"
+      printf '%s\n' "$RULE" "" "$FOOTER"; } > "$out"
+}
+marked_frame "$TMPD/marked-under-empty-prompt.txt" "$(printf '\342\235\257\302\240')" "xxxx" "end of the message Z3041"
+marked_frame "$TMPD/marked-quoted-row.txt" "$(printf '\342\227\217') Done." "> a quoted row" "end of the message Z3041"
+for f in marked-under-empty-prompt.txt marked-quoted-row.txt; do
+    r=$(pane_box_end_held "$(cat "$TMPD/$f")" && echo yes || echo no)
+    assert_eq "box under its N-more border, $f: reads as held" "yes" "$r"
+    cap_reset
+    r=$(run_send_rc "short payload Z3041" "$TMPD/$f")
+    assert_eq "box under its N-more border, $f: nothing typed, no Enter (rc 4)" "0 4" "$r"
+    r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
+    assert_eq "box under its N-more border, $f: recorded as recipient-input-held" "1" "$r"
+done
+
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 
 # Two ticks: still stuck on the first capture, cleared by the second. The old

@@ -475,6 +475,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 | `waiting` | boolean | `runtime_wait` is present: the updater is waiting now for the runtime lock |
 | `runtime_busy` | boolean | the latest `runtime_waits` row ended `refused` |
 | `unhealthy_units` | count | the number of `health_errors` |
+| `refused_edit` | boolean | `mission_refused`: a reviewed configuration edit (a mission or projects change) that the updater refused before it changed anything, so the computer stays on its last good install. The browser projection does not carry it, so a status read reads a `done`, failed record with no dispatch and no health errors again with `--full`, for at most 4 s and only when 8 s of its budget remain; a read again that is skipped, fails or names another request leaves it false |
 
 Nothing here looks at the native job: a slow look never reads as stopped.
 `failed` is true for a stage error, for `done` with health errors, for a
