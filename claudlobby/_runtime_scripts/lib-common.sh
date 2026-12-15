@@ -5928,6 +5928,28 @@ plugin_ensure() {
     return 0
 }
 
+# bot_planned_restart <bot_dir> [root]
+# True while an update is stopping this bot to bring it back: the update's marker
+# (<bot_dir>/data/.restarting, one JSON line written by claudlobby/planned_restart.py)
+# is under an hour old and state/update.json still names that update, unfinished.
+# Such a bot is coming back on its own: neither a fault nor a stop to report.
+bot_planned_restart() {
+    local marker="$1/data/.restarting" root="${2:-${CLAUDLOBBY_ROOT:-}}" line="" epoch="" request="" update=""
+    [ -f "$marker" ] && [ -n "$root" ] || return 1
+    line=$(head -n 1 "$marker" 2>/dev/null) || return 1
+    case "$line" in *'"by": "update"'*) ;; *) return 1 ;; esac
+    epoch=$(printf '%s' "$line" | sed -n 's|.*"started_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
+    request=$(printf '%s' "$line" | sed -n 's|.*"request_id": *"\([0-9a-f-]\{36\}\)".*|\1|p')
+    [ -n "$epoch" ] && [ -n "$request" ] || return 1
+    local age=$(( $(date +%s) - 10#$epoch ))
+    [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] || return 1
+    # update.json is compact, sorted JSON (git_update.UpdateStore.save); a mismatch reads as no restart.
+    update=$(cat "$root/state/update.json" 2>/dev/null) || return 1
+    case "$update" in *'"request_id":"'"$request"'"'*) ;; *) return 1 ;; esac
+    case "$update" in *'"phase":"done"'*) return 1 ;; esac
+    return 0
+}
+
 # bot_unit_present <bot-name> <bot_dir>
 # True when the bot's host service unit exists (systemd unit file / launchd
 # plist), under BOT_SERVICE from bot.conf or the bare bot name (pre-generate

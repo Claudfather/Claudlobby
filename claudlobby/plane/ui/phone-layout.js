@@ -359,6 +359,18 @@ export const PAGE_TEXT = Object.freeze({
     empty:'Sign-ins show here once your computer is connected.'})});
 export const SWITCH_TEXT = 'Switch team';
 
+// index.html keeps to the attributes the website admits, so the marks the view reads beyond them are added on load:
+// each tab button's name (data-tab) from its id (tab-rooms, tab-tasks, …; #tab-page is a page's heading, not a tab),
+// and Filter's ▾ hidden from screen readers.
+// app.js calls this before anything reads the tabs; mountWorkspaceTabs calls it again, which changes nothing.
+export function markViewControls(document) {
+  for (const name of TABS) {
+    const button = document.getElementById(`tab-${name}`);
+    if (button && button.dataset.tab !== name) button.dataset.tab = name;
+  }
+  document.getElementById('room-options')?.querySelector('.room-options-arrow')?.setAttribute('aria-hidden', 'true');
+}
+
 // onTab(tab): told each time the tab shown changes (null: no tab), so a page can read what it shows as it opens.
 export function mountWorkspaceTabs({document, window = document.defaultView, storage, onTab = () => {},
   MutationObserver = window?.MutationObserver, requestFrame = window?.requestAnimationFrame?.bind(window),
@@ -366,6 +378,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   const $ = id => document.getElementById(id);
   const html = document.documentElement, body = document.body, nav = $('view-nav'), rail = $('rail-channel');
   if (!nav || !rail || !body) return null;
+  markViewControls(document);
   if (storage === undefined) { try { storage = window?.sessionStorage ?? null; } catch { storage = null; } }
   const page = $('tab-page'), title = $('tab-page-title'), lede = $('tab-page-lede'), empty = $('tab-page-empty');
   const setupOnly = () => rail.dataset.setupFocus === 'only' || html.dataset.workspaceView === 'setup';

@@ -37,6 +37,7 @@ import sys
 import time
 from typing import Literal
 
+from .phase_timing import phase
 from .plane.ids import ID_PATTERNS
 from .resources import PackageResources
 
@@ -67,6 +68,11 @@ class TransportDestination:
             value = getattr(self, field)
             if not isinstance(value, str) or not re.fullmatch(pattern, value):
                 raise ValueError(f"transport {field} must be a literal configured name")
+
+
+# The transport's reason when the recipient's session is not there at all. A planned
+# restart holds exactly this failure (planned_restart), so it is named once, here.
+SESSION_ABSENT = "native session precheck dropped the send"
 
 
 @dataclass(frozen=True)
@@ -331,7 +337,8 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _SCRIPT, "message-transport",
                str(native), destination.socket, destination.session]
     try:
-        result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
+        with phase("pane submit"):
+            result = (runner or _run)(command, input=payload, env=env, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         _, digest, length = _proof(exc.output)
         return TransportOutcome("unknown", digest, length, reason="native submission timed out")
@@ -347,8 +354,7 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
             and b"bot_tmux_send: session '" in stderr
             and b" not found on socket '" in stderr
             and b"send dropped (logged)" in stderr):
-        return TransportOutcome("failed",
-                                reason="native session precheck dropped the send")
+        return TransportOutcome("failed", reason=SESSION_ABSENT)
     if rc == result.returncode == 4:
         for line, reason in _REFUSALS.items():
             if line in stderr:

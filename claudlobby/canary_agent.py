@@ -119,14 +119,24 @@ def _receipt(prompt):
         return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
-    if prompt.startswith("[FLEET-PULSE] worker session_missing "):
-        return "[FLEET-PULSE] worker session_missing"
+    for alert in ("[FLEET-PULSE] worker session_missing", "[FLEET-PULSE] worker unit_missing"):
+        if prompt.startswith(alert + " "):
+            return alert
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
         # The menu warning also mentions Enter. Preserve the actual remedy.
         remedies = ("operator presses Enter in its pane", "do not restart")
         return " ".join([alert.group(), *(text for text in remedies if text in prompt)])
     return "other"
+
+
+def _tier_labels():
+    # Only the fixed synthetic labels can reach the public bot log.
+    labels = {}
+    for key in ("HOST", "ROOT", "FLEET", "BOT", "CONTEST", "GUARDED", "BLANK"):
+        value = os.environ.get("CANARY_TIER_" + key)
+        labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
+    return labels
 
 
 def main():
@@ -138,6 +148,9 @@ def main():
     if (Path.home() != base / "home" or directory.name not in {"manager", "worker"}
             or directory.parent != base / "data/local/canary/runtime/bots"):
         raise SystemExit("outside canary")
+    if directory.name == "worker" and os.environ.get("CANARY_RECORD_TIERS") == "1":
+        with _canary_log(directory, "canary-tiers.log") as log:
+            print(json.dumps(_tier_labels()), file=log)
     account = base / "home" / directory.name
     flag = "--resume" if "--resume" in sys.argv else "--session-id"
     sid = sys.argv[sys.argv.index(flag) + 1]
@@ -155,7 +168,8 @@ def main():
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
     dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
-    receipts = _canary_log(directory, "canary-input.log") if activity or dialog else None
+    unit_alerts = directory.name == "manager" and os.environ.get("CANARY_RECORD_UNIT_ALERTS") == "1"
+    receipts = _canary_log(directory, "canary-input.log") if activity or dialog or unit_alerts else None
     if receipts:
         if dialog and (flag == "--resume") != transcript.is_file():
             raise SystemExit("manager launch mode disagrees with its fixture transcript")
@@ -165,7 +179,9 @@ def main():
     with transcript.open("a") as output:
         print(json.dumps({"sessionId": sid, "type": "canary"}), file=output)
     aged_read = activity in AGED_READ_CASES
-    if dialog or aged_read or (directory.name == "worker" and activity == "tool"):
+    fresh = flag != "--resume"
+    # A new Read on dialog resume would mask an old UNKNOWN observation.
+    if (dialog and fresh) or aged_read or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
@@ -192,8 +208,14 @@ def main():
         prompt_bytes = b"\x1b[J--------\r\n> \x1b7\r\n--------\r\n\r\n  auto mode on\x1b8"
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
-    if directory.name == "manager" or activity == "tool":
-        # Only the recent Read distinguishes the tool worker from an idle bot.
+    if directory.name == "worker" and activity == "limited" and fresh:
+        # A limit without a reset time cannot trigger a timed resume.
+        line = "You've hit your session limit"
+        _hooks(directory, sid, "StopFailure", error="rate_limit", last_assistant_message=line)
+        print(line, flush=True)
+        print("limit shown", file=receipts)
+    elif directory.name == "manager" or activity in ("tool", "limited"):
+        # A resumed limited worker returns to an empty prompt.
         os.write(1, prompt_bytes)
     else:
         if activity == "held":

@@ -59,7 +59,7 @@ defined=$(parse_fleet_bots "$FLEET_YAML" | sort -u)
 #    iterate unquoted (for b in $bucket), never a line-oriented read. Names are
 #    word-safe by construction (fleet.yaml keys); single-line is an external
 #    contract for existing reconcile readers.
-healthy=""; orphan=""; missing=""; unsup_down=""; unbound=""
+healthy=""; orphan=""; missing=""; unsup_down=""; restarting=""; unbound=""
 
 while IFS= read -r b; do
     [ -z "$b" ] && continue
@@ -75,7 +75,9 @@ while IFS= read -r b; do
     # Exhaustive by construction: an else, not a fourth condition. A defined bot
     # that matches no arm is reported in no bucket at all — invisible precisely
     # when it most needs seeing.
-    if   [ $has_tmux = 1 ] && [ $has_unit = 1 ]; then healthy="$healthy $b"
+    # Down because an update is bringing it back: its own bucket, never unsupervised-down.
+    if   [ $has_tmux = 0 ] && bot_planned_restart "$bot_dir"; then restarting="$restarting $b"
+    elif [ $has_tmux = 1 ] && [ $has_unit = 1 ]; then healthy="$healthy $b"
     elif [ $has_tmux = 1 ] && [ $has_unit = 0 ]; then orphan="$orphan $b"
     elif [ $has_tmux = 0 ] && [ $has_unit = 1 ]; then missing="$missing $b"
     else                                              unsup_down="$unsup_down $b"
@@ -111,6 +113,7 @@ echo "  ✓ healthy:  ${healthy:-(none)}"
 echo "  ⚠ orphan:   ${orphan:-(none)}"
 echo "  ⚠ missing:  ${missing:-(none)}"
 echo "  ⚠ unsupervised-down: ${unsup_down:-(none)}   ← neither supervised nor running; keepalive cannot revive it (for a declared, deliberately stopped bot: claudlobby --fleet $FLEET bot start <bot>; for source changes: host update apply FULL_COMMIT_SHA)"
+echo "  ↻ restarting: ${restarting:-(none)}   ← restarting for an update; back on its own (nothing to start)"
 echo "  🚨 unbound: ${unbound:-(none)}   ← if non-empty, investigate before killing"
 
 # --- Default-job drift --------------------------------------------------------

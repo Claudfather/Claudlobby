@@ -122,6 +122,11 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                      retry_uncertain=retry_uncertain, caller_context=caller_context,
                      require_durable_request=require_durable_request, replay_only=replay_only)
     data = result.data
+    if data.get("delivery") == "held":
+        # The recipient is restarting for an update; the update delivers this once when it is back.
+        return CommandOutput(data, release_id=result.release_id,
+                             lines=(f"{data['message_id']}\trecording={data['recording']}\tdelivery=held",
+                                    f"{data['delivery_note']}. Do not resend it or escalate."))
     return CommandOutput(data, release_id=result.release_id,
                          lines=(f"{data['message_id']}\trecording={data['recording']}\t"
                                 "delivery=received",))

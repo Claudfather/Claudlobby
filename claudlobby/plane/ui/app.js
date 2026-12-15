@@ -17,10 +17,12 @@ import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
-import { mountPhoneLayout, mountWorkspaceTabs } from "./phone-layout.js";
+import { mountPhoneLayout, mountWorkspaceTabs, markViewControls } from "./phone-layout.js";
 import { createTeamBots } from "./team-bots.js";
 
 const $ = (id) => document.getElementById(id);
+// The tabs' names and Filter's ▾ mark, before anything reads them (phone-layout.js markViewControls).
+try { markViewControls(document); } catch (error) { console.error("view controls", error); }
 // The Bots tab's cards (team-bots.js), under the team's bots: read only, from the inventory read, while the tab shows.
 // Mounted just before the workspace tabs, near the end of this module; until then a refresh draws nothing.
 let teamBots = null;

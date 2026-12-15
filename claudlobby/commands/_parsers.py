@@ -62,12 +62,14 @@ def register_subparsers(sub, argv=()) -> None:
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
         if action == "up":
+            route.add_argument("--with-env-tiers", action="store_true",
+                               help="Seed synthetic worker settings across the four private environment tiers")
             route.add_argument("--with-projects", action="store_true",
                                help="Seed clean and dirty local Git repositories for the worker pulse check")
             route.add_argument("--with-undeclared-dir", action="store_true",
                                help="Include an inert leftover directory for the roster check")
-            route.add_argument("--worker-activity", choices=("turn", "tool", "held", "stalled"),
-                               help="Model an active turn, recent Read, held draft or stalled turn")
+            route.add_argument("--worker-activity", choices=("turn", "tool", "held", "stalled", "limited"),
+                               help="Model an active turn, recent Read, held draft, stall or usage limit")
             route.add_argument("--manager-dialog", action="store_true",
                                help="Show an unrecognized manager pane after a live reload")
             route.add_argument("--with-legacy-pulse", action="store_true",

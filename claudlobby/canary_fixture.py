@@ -93,7 +93,7 @@ def _projects(directory):
 def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
            "CANARY_WORKER_ACTIVITY": worker_activity or "", "CANARY_MANAGER_DIALOG": "0"}
-    if worker_activity == "turn" or worker_activity in AGED_READ_CASES:
+    if worker_activity in ("turn", "limited") or worker_activity in AGED_READ_CASES:
         env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
     if worker_activity in AGED_READ_CASES:
         env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
@@ -134,14 +134,38 @@ def _legacy_pulse(paths, prefix, base):
     for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker")):
         directory = legacy.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
-        # No manager push destination. This roster only samples the real panes.
+        # Only the worker sends to the existing private manager pane.
+        target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot == "worker" else ""
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
-            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n")
+            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n{target}")
     return legacy
 
 
-def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False):
+def _env_tiers(paths, base, fleet):
+    """Distinguish a scaffolded stub from an operator's later empty assignment (#1226)."""
+    from .composer import scaffold_env_files
+
+    home = base / "home"
+    if Path.home() != home:
+        raise ValueError("environment fixture requires its own home")
+    worker = paths.bot_runtime("worker")
+    worker.mkdir(parents=True, exist_ok=True)
+    for tier, directory in (("host", home), ("root", paths.root), ("fleet", paths.fleet_dir), ("bot", worker)):
+        with (directory / ".env").open("x") as output:
+            print(f"export CANARY_TIER_{tier.upper()}={tier}", file=output)
+            print(f"export CANARY_TIER_CONTEST={tier}", file=output)
+            if tier == "host":
+                print("export CANARY_TIER_GUARDED=host\nexport CANARY_TIER_BLANK=host", file=output)
+            if tier == "fleet":
+                print("export CANARY_TIER_GUARDED=", file=output)
+    scaffold_env_files(fleet, paths)
+    with (paths.fleet_dir / ".env").open("a") as output:
+        print("export CANARY_TIER_BLANK=", file=output)
+
+
+def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False,
+            with_env_tiers=False):
     import yaml
 
     from . import composer
@@ -155,13 +179,17 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
+    config["fleet"]["bots"]["worker"]["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
     if manager_dialog:
         config["fleet"]["bots"]["manager"]["startup_prompt"] = "Canary startup for {{ bot_id }}"
         config["fleet"]["bots"]["manager"]["env"].update(
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
             OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
+    config["fleet"]["bots"]["manager"]["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
+    if with_env_tiers:
+        _env_tiers(paths, base, fleet)
     if (worker_activity or manager_dialog) and fleet.plugins.required:
         raise ValueError("activity fixture must be plugin-free")
     rosters = {FLEET: paths}
@@ -222,7 +250,7 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
 
 
 def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
-            manager_dialog=False, with_legacy_pulse=False, with_projects=False):
+            manager_dialog=False, with_legacy_pulse=False, with_projects=False, with_env_tiers=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -250,7 +278,8 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
     rendered = _render(paths, prefix, base, worker_activity=worker_activity,
-                       manager_dialog=manager_dialog, with_legacy_pulse=with_legacy_pulse)
+                       manager_dialog=manager_dialog, with_legacy_pulse=with_legacy_pulse,
+                       with_env_tiers=with_env_tiers)
     if with_projects:
         _projects(paths.bot_runtime("worker") / "projects")
     if with_undeclared_dir:

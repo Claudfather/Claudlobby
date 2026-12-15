@@ -1,4 +1,5 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
@@ -25,7 +26,7 @@ class ChangingInventory(RuntimeError):
     """A reconcile read straddled a launchd activity transition."""
 
 
-def result(cli, env, *args, delivery_failure=False):
+def result(cli, env, *args, expected_error=None):
     run = subprocess.run([cli, "--json", *args], env=env, text=True, capture_output=True)
     if run.returncode and args[-2:] == ("fleet", "reconcile"):
         # Read the actual CLI error. Pytest can truncate its rendering of
@@ -36,10 +37,11 @@ def result(cli, env, *args, delivery_failure=False):
             cause = None  # keep exit status and stderr for a launcher failure
         if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
             raise ChangingInventory(cause)
-    if delivery_failure:
-        assert run.returncode == 5, (run.stdout, run.stderr)
+    if expected_error:
+        status, code = expected_error
+        assert run.returncode == status, (run.stdout, run.stderr)
         response = json.loads(run.stdout)
-        assert response["ok"] is False and response["error"]["code"] == "delivery_failed"
+        assert response["ok"] is False and response["error"]["code"] == code
         return response["data"]
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)
@@ -65,9 +67,9 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
+        def call(*args, expected_error=None, scope=fixture["fleet"]):
             return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
-                          delivery_failure=delivery_failure)
+                          expected_error=expected_error)
 
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
@@ -334,6 +336,86 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
         assert not bot_events(fleet, "manager", "activity_stuck")
     assert rows[0]["data"]["unknown_since_epoch"] == rows[1]["data"]["unknown_since_epoch"]
     assert fleet.exercise("servers")["servers"] == before
+    calls = bot_events(fleet, "manager", "tool_call")
+    assert len(calls) == 1 and calls[0]["data"]["tool"] == "Read"
+    stop_start_before_tick(fleet, before, "manager", "worker", rows[0]["data"]["unknown_since_epoch"])
+    assert bot_events(fleet, "manager", "pane_unknown") == rows
+    assert bot_events(fleet, "manager", "tool_call") == calls
+
+
+def stop_start_before_tick(fleet, before, bot, peer, since):
+    # A planned restart requires an idle pane. Use an explicit stop here.
+    assert fleet("bot", "stop", bot)["state"] == "stopped"
+    stopped = roster(fleet)
+    assert not stopped[bot]["enrolled"] and stopped[bot]["session"] == "absent"
+    assert stopped[peer]["session"] == "ready"
+    assert fleet("bot", "start", bot)["state"] == "running"
+    after = fleet.exercise("servers")["servers"]
+    assert after[bot]["pane"] != before[bot]["pane"]
+    assert after[peer] == before[peer]
+    # Pulse before a new watchdog observation. The old one must still
+    # be within its five-minute freshness window, ruling out expiry.
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert 0 <= time.time() - since < 300
+    return after
+
+
+def observe_worker_alert(fleet, state, event, count=1):
+    fleet.exercise("tick")
+    assert [row["state"] for row in heartbeats(fleet, "worker")] == [state] * count
+    time.sleep(1.1)  # both fixture thresholds run from the first watchdog observation
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    alerts = bot_events(fleet, "worker", event)
+    assert len(alerts) == count
+    return alerts
+
+
+@pytest.mark.parametrize("fleet", [("--worker-activity", "held")], indirect=True)
+def test_worker_hold_starts_over_after_stop_and_start(fleet):
+    before = fleet.exercise("servers")["servers"]
+    time.sleep(2.1)  # age the offline agent's Read beyond its busy window
+    first, = observe_worker_alert(fleet, "HELD", "input_held")
+    # Only this disposable provider recreates the same synthetic text.
+    after = stop_start_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
+    assert bot_events(fleet, "worker", "input_held") == [first]
+    time.sleep(2.1)  # the new worker also starts with a Read
+    both = observe_worker_alert(fleet, "HELD", "input_held", count=2)
+    assert first in both
+    assert max(row["data"]["held_since_epoch"] for row in both) > first["data"]["held_since_epoch"]
+    assert fleet.exercise("servers")["servers"] == after
+
+
+@pytest.mark.parametrize("fleet", [("--worker-activity", "limited")], indirect=True)
+def test_account_limit_outlives_its_pane_until_a_new_tick(fleet):
+    before = fleet.exercise("servers")["servers"]
+    # Process identity can arrive before StopFailure finishes and the
+    # display can precede a staged hook event. Retry only the reads.
+    wait_for_input_receipt(fleet, "worker", "limit shown")
+    deadline = time.monotonic() + 15
+    while not (hits := bot_events(fleet, "worker", "usage_limit_hit")):
+        assert time.monotonic() < deadline, "no recorded StopFailure"
+        time.sleep(0.2)
+    hit, = hits
+    assert hit["source"] == "hook" and hit["data"]["limit_line"] == "You've hit your session limit"
+    first, = observe_worker_alert(fleet, "LIMIT", "usage_limit_held")
+    data = first["data"]
+    assert data["reset_epoch"] is None and data["resume"] == "off"
+    assert data["limit"] == "session limit"
+
+    # The account observation must survive startup, unlike a pane hold.
+    after = stop_start_before_tick(fleet, before, "worker", "manager", data["since_epoch"])
+    both = bot_events(fleet, "worker", "usage_limit_held")
+    assert len(both) == 2 and first in both
+    assert all(row["data"] == data for row in both)
+    # The resumed worker presents an empty prompt. Only now can the
+    # watchdog retire the old observation.
+    fleet.exercise("tick")
+    assert [row["state"] for row in heartbeats(fleet, "worker")] == ["LIMIT", "IDLE"]
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert bot_events(fleet, "worker", "usage_limit_held") == both
+    assert bot_events(fleet, "worker", "usage_limit_hit") == [hit]
+    assert not bot_events(fleet, "worker", "keepalive_limit_resume")
+    assert fleet.exercise("servers")["servers"] == after
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):
@@ -349,6 +431,40 @@ def test_pane_stuck_fires_on_static_worker(fleet):
     assert any(line.split()[:2] == ["manager", "up"] for line in pulse["summary"].splitlines())
     assert bot_events(fleet, "manager", "pane_stuck") == manager
     assert len(bot_events(fleet, "worker", "pane_stuck")) == 2
+
+
+@pytest.mark.parametrize("fleet", [("--with-env-tiers",)], indirect=True)
+def test_environment_tiers_survive_worker_stop_and_start(fleet):
+    # The worker reports only the fixed canary labels it received. The
+    # operator command independently explains the sources without values.
+    expected = {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
+                "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}
+
+    def check_launch(count):
+        records = bot_log(fleet, "worker", "canary-tiers.log").splitlines()
+        assert [json.loads(row) for row in records] == [expected] * count
+        for key, value in expected.items():
+            name = f"CANARY_TIER_{key}"
+            blank = key == "BLANK"
+            report = fleet("config", "explain", name, "--bot", "worker",
+                           expected_error=(4, "conflict") if blank else None)
+            item, = report["items"]
+            assert item["name"] == name
+            assert item["tier"] == ("fleet" if blank else value)
+            assert item["state"] == ("BLANKED" if blank else "SET")
+            assert item["blanked"] == (["host"] if blank else [])
+            if key == "CONTEST":
+                assert item["shadowed"] == ["host", "root", "fleet"]
+
+    before = fleet.exercise("servers")["servers"]
+    check_launch(1)
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    assert fleet("bot", "start", "worker")["state"] == "running"
+    after = fleet.exercise("servers")["servers"]
+    assert after["worker"]["pane"] != before["worker"]["pane"]
+    assert after["manager"] == before["manager"]
+    check_launch(2)
 
 
 def test_stopped_worker_stays_down_through_pulse(fleet):
@@ -431,11 +547,7 @@ def recover_worker(fleet, before):
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_pulse_resolves_socket_independently_of_service(fleet):
-    before = fleet.exercise("servers")["servers"]
-    for column, sessions in (("up", ["up"]), ("DOWN", ["missing", "up"])):
-        if column == "DOWN":
-            fleet.exercise("crash")
-            assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+    def check_pulse(column, sessions):
         pulse = fleet("fleet", "pulse", scope="legacy")
         assert pulse["tick"] == "completed"
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
@@ -447,10 +559,27 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
         missing = [row for row in events["items"] if row["type"] == "unit_missing"]
         assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
         assert sorted(row["data"]["session"] for row in missing) == sessions
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
-    assert not fleet("event", "list", "--type", "unit_missing")["items"]
-    recover_worker(fleet, before)
+
+    # Only the session recovers. The legacy service stays missing through
+    # three pulses to one manager and the first pulse to its replacement.
+    delivered = ["listening", UNIT_ALERT]
+    initial = fleet.exercise("servers")["servers"]
+    check_pulse("up", ["up"])
+    check_alert_receipts(fleet, delivered)
+    with lost_worker(fleet) as original:
+        assert original == initial["manager"]
+        check_pulse("DOWN", ["missing", "up"])
+        assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
     assert_watchdog_samples(fleet, 1, 1)
+    check_pulse("up", ["missing", "up", "up"])
+    before = fleet.exercise("servers")["servers"]
+    assert before["manager"] == original
+    manager = restart_alert_recipient(fleet, before, delivered)
+    check_pulse("up", ["missing", "up", "up", "up"])
+    fleet.prime_manager()
+    check_alert_receipts(fleet, delivered * 2)
+    assert fleet.exercise("servers")["servers"] == {"manager": manager, "worker": before["worker"]}
+    assert not fleet("event", "list", "--type", "unit_missing")["items"]
 
 
 @pytest.mark.parametrize("fleet", [("--with-projects",)], indirect=True)
@@ -485,66 +614,101 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
             assert age == 0 if sweep == 1 else age >= 1
 
 
-@pytest.mark.parametrize("fleet", [("--with-undeclared-dir", "--worker-activity", "turn")], indirect=True)
-def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
-    # Uptime sees directories with bot.conf, reconcile sees declarations.
-    # An empty event list alone would also pass if the fixture were missing.
-    assert roster(fleet).keys() == {"manager", "worker"}
+UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
+SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
+MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
+
+
+def check_session_pulse(fleet, state, count=None):
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
+    if count is not None:
+        assert len(bot_events(fleet, "worker", "session_missing")) == count
+    return pulse
+
+
+@contextmanager
+def lost_worker(fleet):
     before = fleet.exercise("servers")["servers"]
     fleet.exercise("crash")
-    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     try:
-        assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
-        pulse = fleet("fleet", "pulse")
-        assert pulse["tick"] == "completed"
-        assert "retired" not in pulse["summary"]
-        assert any(line.split()[:2] == ["worker", "DOWN"] for line in pulse["summary"].splitlines())
-        events = fleet("event", "list", "--source", "pulse")
-        assert events["next_cursor"] is None
-        assert not any(row["bot"] == "retired" for row in events["items"])
-        assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
-        manager = check_session_alert_recipient(fleet, before["manager"])
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+        yield before["manager"]
     finally:
         # The manager may have changed. Rebind to a live canary manager
         # before recovering the worker, even on a missed alert (#831).
         down = fleet.exercise("servers")["servers"]
         assert down["worker"] is None
         recover_worker(fleet, {"manager": down["manager"], "worker": before["worker"]})
-    assert down["manager"] == manager
+
+
+@pytest.mark.parametrize("fleet", [("--with-undeclared-dir", "--worker-activity", "turn")], indirect=True)
+def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
+    # Uptime sees directories with bot.conf, reconcile sees declarations.
+    # An empty event list alone would also pass if the fixture were missing.
+    assert roster(fleet).keys() == {"manager", "worker"}
+    with lost_worker(fleet) as original:
+        assert fleet("fleet", "uptime", "--window", "24h")["bots"].keys() == {"manager", "worker", "retired"}
+        pulse = check_session_pulse(fleet, "DOWN")
+        assert "retired" not in pulse["summary"]
+        events = fleet("event", "list", "--source", "pulse")
+        assert events["next_cursor"] is None
+        assert not any(row["bot"] == "retired" for row in events["items"])
+        assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
+        manager = check_session_alert_recipient(fleet, original)
     assert_watchdog_samples(fleet, 1, 1)
+
+    # A healthy pulse closes the episode. The same manager must then
+    # receive a new submission on a second loss inside the quiet window.
+    check_session_pulse(fleet, "up", 4)
+    fleet.prime_manager()
+    both = MANAGER_START_AND_ALERT * 2
+    check_alert_receipts(fleet, both)
+    with lost_worker(fleet) as current:
+        assert current == manager
+        check_session_pulse(fleet, "DOWN", 5)
+        fleet.prime_manager()
+        check_alert_receipts(fleet, both + [SESSION_ALERT])
+        assert fleet.exercise("servers")["servers"]["manager"] == manager
+    assert_watchdog_samples(fleet, 2, 2)
+
+
+def check_alert_receipts(fleet, expected):
+    # Only the read can repeat. A receipt from the previous manager
+    # cannot satisfy the wait for its replacement.
+    last = expected[-1]
+    lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
+    assert [line for line in lines if line in {"listening", SESSION_ALERT, UNIT_ALERT}] == expected
 
 
 def check_session_alert_recipient(fleet, original):
     """Three pulses to one manager, then the same unresolved loss after restart (#831)."""
-    delivered = ["listening", "[FLEET-PULSE] worker session_missing"]
-
-    def check_receipts(expected):
-        # Only the read can repeat. A receipt from the previous manager
-        # cannot satisfy the wait for its replacement.
-        last = expected[-1]
-        lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
-        assert [line for line in lines if line in delivered] == expected
-
-    check_receipts(delivered)
+    check_alert_receipts(fleet, MANAGER_START_AND_ALERT)
     for count in (2, 3):
-        assert fleet("fleet", "pulse")["tick"] == "completed"
-        assert len(bot_events(fleet, "worker", "session_missing")) == count
+        check_session_pulse(fleet, "DOWN", count)
+    before = {"manager": original, "worker": None}
+    manager = restart_alert_recipient(fleet, before, MANAGER_START_AND_ALERT)
+    check_session_pulse(fleet, "DOWN", 4)
+    fleet.prime_manager()
+    check_alert_receipts(fleet, MANAGER_START_AND_ALERT * 2)
+    return manager
+
+
+def restart_alert_recipient(fleet, before, delivered):
     # Drain both receivers with a verified control so a queued duplicate
     # cannot hide behind a previously recorded submission.
     fleet.prime_manager()
-    check_receipts(delivered)
-    assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
+    check_alert_receipts(fleet, delivered)
+    assert fleet.exercise("servers")["servers"] == before
 
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
-    check_receipts(delivered + ["listening"])
+    check_alert_receipts(fleet, delivered + ["listening"])
     current = fleet.exercise("servers")["servers"]
-    assert current["manager"]["pane"] != original["pane"] and current["worker"] is None
-    assert fleet("fleet", "pulse")["tick"] == "completed"
-    assert len(bot_events(fleet, "worker", "session_missing")) == 4
-    fleet.prime_manager()
-    check_receipts(delivered * 2)
+    assert current["manager"]["pane"] != before["manager"]["pane"]
+    assert current["worker"] == before["worker"]
     return current["manager"]
 
 
@@ -599,10 +763,11 @@ def test_losing_one_private_server_spares_its_peer(fleet):
         # The shipped operator command persists a failed delivery. This does
         # not test the separate caller-side send_miss event in the old harness.
         send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
-        missed = fleet(*send, delivery_failure=True)
+        failure = (5, "delivery_failed")
+        missed = fleet(*send, expected_error=failure)
         assert missed["delivery"] == "failed" and missed["recording"] == "committed"
         assert missed["request_persisted"] and not missed["replayed"]
-    replay = fleet(*send, delivery_failure=True)
+    replay = fleet(*send, expected_error=failure)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
 

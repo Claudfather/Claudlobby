@@ -12,10 +12,11 @@ from tests.conftest import constructed_env
 
 @pytest.mark.parametrize("action", [
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
+    ("up", "--worker-activity", "limited"),
     ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),
-    ("up", "--with-projects"),
+    ("up", "--with-projects"), ("up", "--with-env-tiers"),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):
     sentinel = tmp_path / "operator"
@@ -28,7 +29,8 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
 
 
 @pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True},
-                                    {"with_projects": True}, {"manager_dialog": True}])
+                                    {"with_projects": True}, {"manager_dialog": True},
+                                    {"with_env_tiers": True}])
 def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
     monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
     with pytest.raises(canary.CanaryError, match="separate canary"):
@@ -44,12 +46,25 @@ def test_offline_receipts_retain_only_fixed_phrases():
     assert _receipt("Canary startup for manager with extra text") == "other"
     assert _receipt("Canary startup for worker") == "other"
     assert _receipt("/reload-skills extra") == "other"
-    missing = "[FLEET-PULSE] worker session_missing"
-    assert _receipt(missing + " — private details") == missing
+    for condition in ("session_missing", "unit_missing"):
+        missing = f"[FLEET-PULSE] worker {condition}"
+        assert _receipt(missing + " — private details") == missing
+        assert _receipt(missing + "_extra — private details") == "other"
     alert = "[FLEET-PULSE] worker input_held"
     assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
     assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
         alert + " operator presses Enter in its pane do not restart")
+
+
+def test_tier_observations_never_include_unknown_values(monkeypatch):
+    from claudlobby.canary_agent import _tier_labels
+
+    monkeypatch.setenv("CANARY_TIER_HOST", "not a synthetic label")
+    monkeypatch.setenv("CANARY_TIER_BLANK", "")
+    monkeypatch.delenv("CANARY_TIER_FLEET", raising=False)
+    observed = _tier_labels()
+    assert observed["HOST"] is None and observed["FLEET"] is None
+    assert observed["BLANK"] == ""
 
 
 def test_hook_diagnostics_do_not_fill_the_offline_prompt(tmp_path, capfd):
@@ -318,6 +333,8 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 cwd = Path(unit["working_directory"])
                 # A native manager's environment must not opt a default fixture into the dialog.
                 assert "export CANARY_MANAGER_DIALOG=0" in (cwd / "bot.conf").read_text().splitlines()
+                if unit["bot"] == "worker":
+                    assert "export CANARY_RECORD_TIERS=0" in (cwd / "bot.conf").read_text().splitlines()
                 settings = json.loads((cwd / ".claude/settings.local.json").read_text())
                 env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
                 payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",

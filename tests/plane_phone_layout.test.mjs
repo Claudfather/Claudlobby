@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { mountPhoneLayout, mountWorkspaceTabs, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT, TABS, TAB_KEY, PAGE_TEXT, SWITCH_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
+import { mountPhoneLayout, mountWorkspaceTabs, markViewControls, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT, TABS, TAB_KEY, PAGE_TEXT, SWITCH_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
 
 // The selectors the layout asks for: tag, #id, .class, [attr] and [attr="value"], :checked, :not([...]), in lists.
 const camel = name => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -84,9 +84,10 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
   // The page, as index.html lays it out, with a computer's parts and the composer mounted.
   const header = el('header', {parent:body}); el('h1', {text:'Claudfather', parent:header});
   const nav = el('nav', {id:'view-nav', parent:header});
-  const rooms = el('button', {cls:'pill ghost on', text:'Rooms', parent:nav}); rooms.dataset.view = 'channel'; rooms.dataset.tab = 'rooms';
-  const tasks = el('button', {cls:'pill ghost', text:'Tasks', parent:nav}); tasks.dataset.view = 'tasks'; tasks.dataset.tab = 'tasks';
-  for (const name of ['Fleets','Hosts','Projects','Bots','Connectors']) el('button', {cls:'pill ghost', text:name, parent:nav}).dataset.tab = name.toLowerCase();
+  // The tabs carry their names in their ids; app.js adds data-tab from them on load (markViewControls, below).
+  el('button', {id:'tab-rooms', cls:'pill ghost on', text:'Rooms', parent:nav}).dataset.view = 'channel';
+  el('button', {id:'tab-tasks', cls:'pill ghost', text:'Tasks', parent:nav}).dataset.view = 'tasks';
+  for (const name of ['Fleets','Hosts','Projects','Bots','Connectors']) el('button', {id:`tab-${name.toLowerCase()}`, cls:'pill ghost', text:name, parent:nav});
   const more = el('details', {cls:'workspace-tools', parent:nav}); el('summary', {text:'More', parent:more});
   const grid = el('button', {cls:'pill ghost', text:'All agents', parent:more}); grid.dataset.view = 'grid';
   const main = el('main', {parent:body});
@@ -113,7 +114,7 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
   const titleGroup = el('div', {cls:'room-title-group', parent:heading}); el('h2', {id:'room-title', text:'web-app', parent:titleGroup});
   el('button', {id:'room-history-view', cls:'pill ghost', text:'My messages', parent:heading});
   el('button', {id:'team-settings', cls:'pill ghost', text:'Team settings', hidden:true, parent:heading});
-  el('button', {id:'room-options', cls:'pill ghost', text:'Filter', parent:heading});
+  el('span', {cls:'room-options-arrow', text:' ▾', parent:el('button', {id:'room-options', cls:'pill ghost', text:'Filter', parent:heading})});
   const latest = el('span', {cls:'room-latest', parent:heading}); el('button', {id:'room-latest', text:'Jump to latest', parent:latest});
   el('input', {id:'search', parent:heading});
   const page = el('section', {id:'tab-page', hidden:true, parent:rail}); el('h2', {id:'tab-page-title', parent:page});
@@ -129,6 +130,7 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
     el('input', {value:name, checked, parent:label}); el('span', {text:name, parent:label});
   }
   el('textarea', {id:'work-body', parent:form, scrollHeight:60}); el('button', {id:'work-send', text:'Send message', parent:form});
+  markViewControls(documentRef);
   let matches = true; const mediaListeners = [];
   const window = {matchMedia:q => ({get matches() { return matches; }, media:q, addEventListener:(t, fn) => mediaListeners.push(fn), removeEventListener() {}})};
   return {document:documentRef, window, html, body, header, nav, main, rail, heading, host, parts, asks, channel, picker, choices, dispatch, el, bots, bot, tab,
@@ -579,8 +581,23 @@ test('the stylesheet shows each tab its own part, keeps the bar and the message 
   assert.match(css, /:root\[data-workspace-tab="connectors"\] #setup-focus \.parts-list > :not\(\[data-part="provider"\]\)/);
   assert.doesNotMatch(css, /\.phone-menu #rail-fleet|\.phone-menu \.setup-focus/, 'the drawer no longer holds the parts or the teams');
   const index = await readFile(new URL('../claudlobby/plane/ui/index.html', import.meta.url), 'utf8');
-  assert.deepEqual([...index.matchAll(/data-tab="([a-z]+)"/g)].map(m => m[1]), TABS);
+  assert.deepEqual([...index.matchAll(/id="tab-(?!page)([a-z]+)"/g)].map(m => m[1]), TABS);
+  assert.match(index, /<span class="room-options-arrow"> ▾<\/span>/);
   assert.match(index, /<section id="tab-page" aria-labelledby="tab-page-title" hidden>/);
+});
+
+test('on load, each tab takes its name from its id, and Filter\'s ▾ is hidden from screen readers', () => {
+  const d = dom();
+  assert.deepEqual(tree(d.nav).filter(n => n.dataset.tab).map(n => [n.id, n.dataset.tab]), TABS.map(name => [`tab-${name}`, name]));
+  assert.equal(tree(where(d, 'room-options')).find(n => n.className === 'room-options-arrow').getAttribute('aria-hidden'), 'true');
+  markViewControls(d.document); assert.equal(tree(d.nav).filter(n => n.dataset.tab).length, TABS.length, 'again changes nothing');
+});
+
+test('app.js marks the view\'s controls before anything reads the tabs', async () => {
+  const app = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
+  const marked = app.indexOf('markViewControls(document)');
+  assert.ok(marked > 0);
+  for (const reader of ['mountSessionControls(', 'mountWorkspaceTabs(', 'function setView(']) assert.ok(marked < app.indexOf(reader), reader);
 });
 
 test('while the computer asks for attention, Menu says Check, since the Hosts tab is behind it on a phone', () => {
