@@ -391,6 +391,25 @@ def test_each_unit_gets_the_status_svc_activation_assert_external_gives_it(tmp_p
     assert len(alone_shows) == len(pairs) - (variant == "a-target-the-read-refuses")
 
 
+def test_forecast_consumes_launchd_batches_before_the_next_window():
+    def runner(command, **kwargs):
+        assert command[5] == "svc_inventory_launchd_batch"
+        labels = command[7:]
+        assert 1 <= len(labels) <= 96
+        return subprocess.CompletedProcess(command, 0, "".join(f"{label}\0" "0\0" for label in labels),
+                                           "\0" * len(labels))
+
+    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    jobs = {f"job{i}.plist" for i in range(800)}
+    seen = set()
+    for name in inventory._launchd_jobs(gate, "gui/501", jobs, set()):
+        assert 1 <= len(gate._launchd) <= 768
+        label = name.removesuffix(".plist")
+        assert gate.call("svc_inventory_properties", "gui/501/" + label).stdout == label
+        seen.add(name)
+    assert seen == jobs and not gate._launchd
+
+
 def test_launchd_forecast_reads_each_label_once_in_the_proved_domain(tmp_path, monkeypatch):
     adapter, units = _native(tmp_path, monkeypatch, "Darwin")
     tool = tmp_path / "tools/launchctl"

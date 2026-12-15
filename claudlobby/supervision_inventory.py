@@ -361,6 +361,8 @@ class OnePassAdapter:
       Each block whose ``Id`` is its unit answers that unit's next property read, once;
       any other unit, or a batch that fails or does not answer one block per unit, is
       read alone, as before.
+    - On the forecast path, ``prefetch_launchd`` supplies each macOS print
+      status and both streams once, under the same deadline as individual reads.
     - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
       this process: the same reader the shell function runs in a child, on the same
       paths, with the same 0/1/2/3 statuses.
@@ -443,13 +445,13 @@ class OnePassAdapter:
                 for batch in pool.map(query, groups):
                     self._launchd.update(batch)
 
-        labels = [name.removesuffix(".plist") for name in sorted(loaded)]
+        labels = [name.removesuffix(".plist") for name in loaded]
         with ThreadPoolExecutor(max_workers=8) as pool:
             read(domain, labels)
-            if domain.startswith("gui/"):
-                missing = [name for name in labels if name + ".plist" not in expected
-                           and _launchd_missing(self._launchd[domain + "/" + name])]
-                read("user/" + domain.split("/", 1)[1], missing)
+            missing = [name for name in labels if _user_job(domain, name + ".plist", expected,
+                                                          self._launchd[domain + "/" + name])]
+            if missing:
+                read(domain.replace("gui/", "user/", 1), missing)
 
     def prefetch_properties(self, names) -> None:
         """Read the properties of every unit in ``names`` with one native call (Linux)."""
@@ -1203,6 +1205,24 @@ def _launchd_missing(observed):
     return observed.returncode == 113 and "Could not find service" in observed.stderr
 
 
+def _user_job(domain, name, expected, observed):
+    return domain.startswith("gui/") and name not in expected and _launchd_missing(observed)
+
+
+def _launchd_jobs(adapter, domain, loaded, expected):
+    """Consume one window before asking for more potentially verbose native output."""
+    names = sorted(loaded)
+    prefetch = getattr(adapter, "prefetch_launchd", None)
+    if prefetch is None:
+        yield from names
+        return
+    window = 8 * 96  # at most one full batch per worker
+    for start in range(0, len(names), window):
+        group = names[start:start + window]
+        prefetch(domain, group, expected)
+        yield from group
+
+
 def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...], *,
                        package: PackageResources | None = None, runner=None,
                        bootstrap_empty: bool = False, legacy_source: bool = False,
@@ -1423,22 +1443,17 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     else:
         disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", domain))
         missing_foreign = set()
-        prefetch = getattr(adapter, "prefetch_launchd", None)
-        if prefetch is not None:
-            prefetch(domain, loaded, expected)
 
         def observe_darwin(name):
             target = domain + "/" + name.removesuffix(".plist")
             observed = adapter.call("svc_inventory_properties", target)
-            not_found = _launchd_missing(observed)
-            if not_found and name not in expected and domain.startswith("gui/"):
+            if _user_job(domain, name, expected, observed):
                 # Aqua's list includes same-UID user jobs. A missing service
                 # can also vanish between list and print; only a fresh list
                 # may prove that, never the failed print by itself.
-                target = "user/" + domain.split("/", 1)[1] + "/" + name.removesuffix(".plist")
+                target = target.replace("gui/", "user/", 1)
                 observed = adapter.call("svc_inventory_properties", target)
-                not_found = _launchd_missing(observed)
-            if not_found and name not in expected:
+            if _launchd_missing(observed) and name not in expected:
                 return None
             if observed.returncode:
                 raise InventoryError(f"svc_inventory_properties failed ({observed.returncode}): {observed.stderr.strip()}")
@@ -1454,7 +1469,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             except InventoryError:
                 return foreign
 
-        for name in sorted(loaded):
+        for name in _launchd_jobs(adapter, domain, loaded, expected):
             try:
                 observed_props = observe_darwin(name)
                 if observed_props is None:
