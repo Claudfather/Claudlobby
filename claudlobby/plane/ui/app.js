@@ -923,6 +923,8 @@ function renderActivityRecovery(env, restoreFocus) {
   if (restoreFocus) activityRecovery.button.focus();
 }
 function renderChannel(env) {
+  env = rideChannel(env);
+  paintRideLine();
   if (env?.state === "ok") conversationSnapshot = env;
   else conversationSnapshot = null;
   const proof = currentRoomViewer();
@@ -1027,6 +1029,40 @@ function renderChannel(env) {
   roomTail = tail;
   roomControls(el);
   renderActivityRecovery(env, retryFocused);
+}
+// An update restarts the computer's services, the chat's server last and briefly. Meanwhile connected-workspace.js
+// checks the connection again by itself (its ride): the chat keeps the conversation it last read for this room, and one
+// plain line says what is happening, until a read answers again. Nothing is sent or approved from the kept copy: the
+// composer still follows the real reads (workLoop.updateChannel). Each copy names its room; a pause drops both (onPause).
+let rideWords = "", keptChannel = null, lastChannelEnv = null, rideLine = null;
+function rideChannel(env) {
+  if (env !== keptChannel?.env) lastChannelEnv = {room:activeRoom(), env}; // a repaint of the kept copy is not a read
+  if (env?.state === "ok") { keptChannel = {room:activeRoom(), env}; return env; }
+  return rideWords && !sessionPaused && keptChannel?.room === activeRoom() ? keptChannel.env : env;
+}
+function paintRideLine() {
+  if (!rideWords && !rideLine) return;
+  const shown = !!rideWords && !sessionPaused, channel = $("channel");
+  if (shown && channel?.parentNode && rideLine?.parentNode !== channel.parentNode) {
+    if (!rideLine) {
+      rideLine = document.createElement("p"); rideLine.className = "note room-ride"; rideLine.setAttribute("role", "status");
+    }
+    channel.parentNode.insertBefore(rideLine, channel);
+  }
+  if (rideLine) { rideLine.hidden = !shown; rideLine.textContent = shown ? rideWords : ""; }
+}
+// The interaction API's snapshot: "Restarting your team…" while a ride follows a change the computer said restarts the
+// team, "Reconnecting…" for any other ride, "" for none. A ride that ends ready leaves the kept conversation until the
+// next read replaces it; one that gives up shows the last read as it was. Only this room's last read is painted again.
+// With several computers, one still ready leaves the kept copy until the next read: reads go on for it.
+function connectionRideChanged(snapshot) {
+  const computers = snapshot?.computers || [];
+  const words = computers.some(c => c.restarting) ? "Restarting your team…" : computers.some(c => c.riding) ? "Reconnecting…" : "";
+  if (words === rideWords) return;
+  rideWords = words;
+  if (typeof workLoop !== "undefined") workLoop?.setRide?.(words);
+  if (lastChannelEnv?.room === activeRoom() && (words || !computers.some(c => c.state === "ready"))) renderChannel(lastChannelEnv.env);
+  else paintRideLine();
 }
 
 // WHY a card needs you, and what clears it — assignment arms plus the
@@ -3020,6 +3056,7 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onConnectionAttentionCleared: attentionCleared,
       onPause() {
         sessionPaused = true;
+        keptChannel = lastChannelEnv = null; // a kept conversation never outlives its session
         if (typeof resetConversationFocus === "function") resetConversationFocus();
         if (typeof resetTaskFilters === "function") resetTaskFilters();
         activityRecovery?.paint();
@@ -3043,6 +3080,7 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onActionSourceChange(source) { workLoop.refreshActions(source); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
+if (ownerSession && typeof interactionApi.subscribe === "function") interactionApi.subscribe(connectionRideChanged);
 // Rooms is the chat alone at every width, and each of the workspace's other parts is a page of its own behind a tab;
 // on a phone the tabs sit behind Menu. Both are presentation only: if either fails, the page keeps its plain layout
 // and everything else still runs.

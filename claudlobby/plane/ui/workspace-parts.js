@@ -742,6 +742,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // and the panel must not say "nothing runs yet" there either. It only hides that line and holds the panel.
     // A team start the computer reports (team.start) is not such a Launch: the parts show it.
     launchUnfinished:() => live() && current.team === 'launch_unfinished' && stateKind(current.start) === 'none',
+    // The answer held says a change that restarts the team is under way: a team start moving on, or its projects
+    // changing. Kept through a ride, so the entry can say the team is restarting rather than that it lost the computer.
+    restarting:() => live() && (MOVING.includes(stateKind(current.start)) || projectsChanging()),
     get root() { return mount?.root ?? null; },
     dispose() { projects?.dispose(); projects = null; dropSignin(); clearTimeout(answerTimer); clearTimeout(stopTimer); clearTimeout(followTimer); stopTimer = followTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
       team?.dispose(); team = null; mount = null; }});

@@ -572,6 +572,66 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     assert result["phase"] == "done"
 
 
+def _with_owner_and_view():
+    """The record with the host's owner and view services, declared as the composer writes them."""
+    data = record()
+    for key, stem in (("owner", "claudlobby-plane-owner"), ("view", "claudlobby-plane-view")):
+        data["consumers"][key] = {"intent": {
+            "target": stem + ".service", "scheduled": False, "phase": "producers", "manager": "Linux",
+            "bot_binding": None, "disposition": "resident",
+            "declaration": {"source": "/data/state/units/" + stem + ".service", "scope": "host",
+                            "fleet": None, "bot": None, "service": None}}}
+    data["scope"] = _scope(data["consumers"])
+    return data
+
+
+def test_the_owner_service_stops_last_before_the_recorder(monkeypatch):
+    # The chat's server is away only while the update needs it away: every other service stops first.
+    store, events = Store(_with_owner_and_view()), []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "previous"})
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", lambda *_a, **_k: {"original": True}, raising=False)
+    def quiet(store, key, adapter):
+        events.append(key)
+        current = store.load()
+        current["consumers"][key]["stop"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "quiesce_consumer", quiet)
+    operation.quiesce_operation(store, SessionAdapter())
+    assert events == ["timer", "job", "bot", "view", "owner", "recorder"]
+
+
+def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
+    data = _with_owner_and_view()
+    data.update(phase="restore", config_committed=True)
+    store, events = Store(data), []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
+    def restore(store, key, *_):
+        events.append(key)
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    operation.restore_operation(store, None)
+    assert events == ["recorder", "owner", "job", "view", "bot", "timer"]
+
+
+@pytest.mark.parametrize("change", [
+    {"phase": "ingest"}, {"bot_binding": ["/data/bot", "bot", "/tmp/private"]}, {"scheduled": True},
+    {"declaration": {"source": "/data/state/units/claudlobby-plane-owner.service", "scope": "fleet",
+                     "fleet": "web", "bot": None, "service": None}},
+    {"declaration": {"source": "/data/state/units/claudlobby-plane-owner.timer", "scope": "host",
+                     "fleet": None, "bot": None, "service": "claudlobby-plane-owner.service"}},
+    {"declaration": {"source": "/data/state/units/claudlobby-plane-view.service", "scope": "host",
+                     "fleet": None, "bot": None, "service": None}},
+    {"declaration": None}])
+def test_only_the_host_owner_service_is_ordered_as_the_owner(change):
+    row = _with_owner_and_view()["consumers"]["owner"]["intent"]
+    assert operation._owner(row)
+    assert not operation._owner({**row, **change})
+
+
 def test_schema_change_refuses_without_opening_or_initializing_db(monkeypatch):
     store = Store(record())
     monkeypatch.setattr(operation, "_git", lambda *_: SimpleNamespace(stdout=b"SQL_SCHEMA_VERSION = 15\n"))

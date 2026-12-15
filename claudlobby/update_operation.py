@@ -327,6 +327,19 @@ def _recorder(row):
     return row["phase"] == "ingest"
 
 
+def _owner(row):
+    """The host's owner service, the server behind the workspace chat: an ordering hint, never an authority.
+
+    It stops last before the recorder and starts first after it, so the chat is away only while the
+    cutover needs it away.
+    """
+    declaration = row.get("declaration") or {}
+    return (row["phase"] == "producers" and not row["bot_binding"] and not row["scheduled"]
+            and declaration.get("scope") == "host" and declaration.get("fleet") is None
+            and declaration.get("service") is None
+            and Path(str(declaration.get("source", ""))).stem.endswith("-plane-owner"))
+
+
 def _checkpoint(store, key, adapter):
     from .bot_operations import save_planned_checkpoint
     record = store.load()
@@ -482,8 +495,8 @@ def quiesce_operation(store, adapter):
         row = record["consumers"][key]["intent"]
         declaration = row.get("declaration") or {}
         lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
-        return (0 if _schedule(row) else 1 if row["scheduled"] else
-                2 if row["bot_binding"] else 4 if _recorder(row) else 3, not lead, key)
+        return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
+                5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         row = progress["intent"]
@@ -742,7 +755,8 @@ def restore_operation(store, adapter):
         return record
     def order(key):
         row = record["consumers"][key]["intent"]
-        return (3 if _schedule(row) else 2 if row["bot_binding"] else 0 if _recorder(row) else 1, key)
+        return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
+                else 1 if _owner(row) else 2, key)
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):
