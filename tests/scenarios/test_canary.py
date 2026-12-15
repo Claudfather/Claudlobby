@@ -168,14 +168,19 @@ def request_reload(fleet):
     return worker_input
 
 
-def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
+def wait_for_log(fleet, bot, filename, ready, expected):
     deadline = time.monotonic() + 15
     while True:
-        lines = bot_log(fleet, bot, "canary-input.log").splitlines()
-        if lines.count(receipt) >= count:
+        lines = bot_log(fleet, bot, filename).splitlines()
+        if ready(lines):
             return lines
-        assert time.monotonic() < deadline, (bot, receipt, count, lines)
+        assert time.monotonic() < deadline, (bot, filename, expected, lines)
         time.sleep(0.2)
+
+
+def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
+    return wait_for_log(fleet, bot, "canary-input.log", lambda lines: lines.count(receipt) >= count,
+                        (receipt, count))
 
 
 def check_commands(bot, lines):
@@ -292,10 +297,7 @@ def test_authored_prompt_is_submitted_only_on_fresh_start(fleet):
     resumed = " NATIVE RESUME "
     assert resumed not in bot_log(fleet, "manager", "startup.log")
     assert fleet("bot", "restart", "manager")["handoff"] == "native_session"
-    deadline = time.monotonic() + 15
-    while resumed not in bot_log(fleet, "manager", "startup.log"):
-        assert time.monotonic() < deadline, "missing startup decision for resumed manager"
-        time.sleep(0.2)
+    wait_for_log(fleet, "manager", "startup.log", lambda lines: any(resumed in line for line in lines), resumed)
     after = fleet.exercise("servers")["servers"]
     assert after["manager"]["pane"] != before["manager"]["pane"]
     assert after["worker"] == before["worker"]
