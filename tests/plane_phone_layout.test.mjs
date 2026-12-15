@@ -581,3 +581,19 @@ test('the stylesheet shows each tab its own part, keeps the bar and the message 
   assert.deepEqual([...index.matchAll(/data-tab="([a-z]+)"/g)].map(m => m[1]), TABS);
   assert.match(index, /<section id="tab-page" aria-labelledby="tab-page-title" hidden>/);
 });
+
+test('while the computer asks for attention, Menu says Check, since the Hosts tab is behind it on a phone', () => {
+  const d = dom(), hosts = tabButton(d, 'hosts'), mark = d.el('span', {cls:'tab-attention', text:' · Check', hidden:true, parent:hosts});
+  const layout = mount(d), check = tree(layout.menuButton).find(n => n.className === 'phone-menu-check');
+  const label = () => tree(layout.menuButton).find(n => n.className === 'phone-menu-label').textContent;
+  assert.equal(check.hidden, true); assert.equal(label(), 'Menu');
+  mark.hidden = false; layout.sync();
+  assert.equal(check.hidden, false); assert.equal(check.textContent, MENU_TEXT.check); assert.equal(label(), 'Menu · Check');
+  mark.hidden = true; layout.sync(); assert.equal(check.hidden, true); assert.equal(label(), 'Menu');
+});
+
+test('a saved tab the view left out is not restored', () => {
+  const d = dom(); tabButton(d, 'tasks').hidden = true; let pressed = 0; tabButton(d, 'tasks').addEventListener('click', () => pressed++);
+  tabsOf(d, {storage:memory({[TAB_KEY]:'tasks'})});
+  assert.equal(pressed, 0); assert.equal(d.html.dataset.workspaceTab, 'rooms');
+});

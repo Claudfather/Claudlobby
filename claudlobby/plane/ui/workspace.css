@@ -1257,6 +1257,9 @@ html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button:is(:hove
 .phone-menu-icon { position:relative; }
 .phone-menu-icon::before, .phone-menu-icon::after { content:""; position:absolute; left:0; }
 .phone-menu-icon::before { top:-6px; } .phone-menu-icon::after { top:6px; }
+.phone-menu-check { display:none; }
+html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button:has(.phone-menu-check:not([hidden])) { width:auto; gap:6px; padding:0 10px; }
+html[data-phone-layout="messenger"] .phone-menu-check:not([hidden]) { display:inline; color:var(--status-warn-ink); font-size:13px; font-weight:600; }
 .phone-menu-label { position:absolute; width:1px; height:1px; margin:-1px; padding:0; border:0; overflow:hidden; white-space:nowrap; }
 html[data-phone-layout="messenger"] .plane-workspace #room-history-status { flex:none; margin:0; padding:6px 14px; border-bottom:1px solid var(--edge); }
 /* The request bar, pinned under it. */

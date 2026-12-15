@@ -14,7 +14,7 @@ export const PHONE_QUERY = '(max-width: 700px)';
 // connected-workspace.js sends this on the document just before it empties the main area.
 export const RELEASE_EVENT = 'plane-workspace-cleared';
 export const MENU_TEXT = Object.freeze({menu:'Menu', close:'Close', title:'Menu', expand:'Expand chat', putAway:'Put away',
-  to:'To:', choose:'choose', claude:'Claude not linked', chat:'Team chat'});
+  to:'To:', choose:'choose', claude:'Claude not linked', chat:'Team chat', check:'Check'});
 // The view's own controls the drawer holds, in its order: [element id, drawer section]: the tabs. The computer's
 // status, its projects and the teams list are pages of their own (the tabs), so they stay in the main area.
 // The chat's own filters (My messages, Filter ▾ and Team settings) stay on the chat, in a row under the bar.
@@ -53,7 +53,11 @@ export function mountPhoneLayout({document, window = document.defaultView, query
   const expand = button('pill ghost chat-expand', MENU_TEXT.expand, 'chat-expand'); expand.setAttribute('aria-expanded', 'false');
   const menuButton = button('pill ghost phone-menu-button', undefined, 'phone-menu-button');
   const bars = make('span', 'phone-menu-icon'); bars.setAttribute('aria-hidden', 'true');
-  menuButton.append(bars, make('span', 'phone-menu-label', MENU_TEXT.menu));
+  // While the computer asks for attention (the Hosts tab's own " · Check"), Menu says Check beside its icon, since the
+  // tabs are behind it on a phone.
+  const menuCheck = make('span', 'phone-menu-check', MENU_TEXT.check); menuCheck.hidden = true; menuCheck.setAttribute('aria-hidden', 'true');
+  const menuLabel = make('span', 'phone-menu-label', MENU_TEXT.menu);
+  menuButton.append(bars, menuCheck, menuLabel);
   menuButton.setAttribute('aria-haspopup', 'dialog'); menuButton.setAttribute('aria-expanded', 'false');
   menuButton.setAttribute('aria-controls', 'phone-menu');
   if (heading) {
@@ -137,6 +141,12 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     }
     const empty = !pinned || pinned.el.hidden || !!pinned.marker.parentNode?.hidden; // the parts view hid itself
     if (pins.hidden !== empty) pins.hidden = empty;
+  }
+  function paintCheck() {
+    const raised = [...($('view-nav')?.querySelectorAll('.tab-attention') ?? [])].some(mark => !mark.hidden);
+    if (menuCheck.hidden !== !raised) menuCheck.hidden = !raised;
+    const label = raised ? `${MENU_TEXT.menu} · ${MENU_TEXT.check}` : MENU_TEXT.menu;
+    if (menuLabel.textContent !== label) menuLabel.textContent = label;
   }
   function paintStatus() {
     const parts = $('setup-focus')?.querySelector('.workspace-parts') ?? null;
@@ -223,7 +233,7 @@ export function mountPhoneLayout({document, window = document.defaultView, query
       if (messenger) html.dataset.phoneLayout = 'messenger'; else delete html.dataset.phoneLayout;
     }
     if (expanded && (!roomsView() || setupOnly() || tabbed())) setExpanded(false);
-    placeControls(); placeRequests(); paintStatus(); paintRecipient(); paintLatest();
+    placeControls(); placeRequests(); paintStatus(); paintCheck(); paintRecipient(); paintLatest();
   }
   // Changes in the page are many and come in bursts: one sync per frame.
   let frame = null;
@@ -399,7 +409,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   // What each page shows, by the hidden flags the view itself sets: none of it shown, and the page says so in a line.
   const filled = {
     fleets:() => !!$('fleet-tabs')?.querySelector('[data-fleet]'),
-    hosts:() => shownTo(parts()) || !!$('computers-details'),
+    hosts:() => shownTo(parts()) || shownTo($('owner-session')),
     projects:() => shownTo(parts()?.querySelector('.part-projects')),
     bots:() => !!$('fleet')?.children.length,
     connectors:() => shownTo(parts()?.querySelector('.part[data-part="provider"]'))};
@@ -452,7 +462,8 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     const button = event.target?.closest?.('button[data-tab]');
     if (button && !button.disabled) select(button.dataset.tab);
   }
-  // Presses on a page that lead elsewhere, seen before app.js handles them (it may draw the pressed control again):
+  // Presses on a page that lead elsewhere, seen before app.js handles them (it may draw the pressed control again), so
+  // this stays a capture listener that only reads the press and changes the tab, never the page's DOM:
   // a team chosen in Fleets goes back to the tab that asked, and a bot chosen or messaged in Bots opens Rooms, where
   // its details, its conversation and the message box are.
   function pagePress(event) {
@@ -498,7 +509,8 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   for (const id of ['fleet-tabs', 'fleet', 'setup-focus']) { const el = $(id); if (el) observer?.observe(el, {childList:true}); }
   // Back where this visit left off, by the tab's own press (Rooms and Tasks are app.js's views, drawn by theirs).
   const saved = read();
-  tabButtons.find(button => button.dataset.tab === saved)?.click();
+  const restore = tabButtons.find(button => button.dataset.tab === saved);
+  if (restore && !restore.hidden && !restore.disabled) restore.click();
   paint();
 
   function dispose() {
