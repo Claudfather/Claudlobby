@@ -93,6 +93,31 @@ def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
     return record
 
 
+def stop_evidence(bot: Path) -> str:
+    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+    from .supervision_inventory import read_bounded_regular
+
+    path = record_path(bot)
+    if path.resolve() != path:
+        return "unknown"
+    try:
+        info, raw = read_bounded_regular(path, 16384)
+        stop = json.loads(raw)
+        if (info.st_uid != os.getuid() or not isinstance(stop, dict)
+                or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
+                or not isinstance(stop["by"], str) or not _BY.fullmatch(stop["by"])
+                or not isinstance(stop["request_id"], str) or not stop["request_id"]
+                or type(stop["stopped_epoch"]) is not int or stop["stopped_epoch"] < 0
+                or stop["stopped_at"] != time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stop["stopped_epoch"]))):
+            return "unknown"
+        check_reason(stop["reason"])
+    except FileNotFoundError:
+        return "absent"
+    except (ValueError, OSError, OverflowError):
+        return "unknown"
+    return "recorded"
+
+
 def read_stop(bot_dir: Path) -> dict | None:
     """None when there is no record; {} when one is there but cannot be read.
 

@@ -6,8 +6,6 @@ the prepared remote would return. No result here can authorize an update.
 """
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 import plistlib
 import re
@@ -15,32 +13,35 @@ import time
 
 from .command_result import CommandFailure
 from .commands.operator_context import _read_operator_context
-from .git_update import (UpdateError, _digest, _git, _inspection_git, _lock_bytes, _pending,
+from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
                          _preparation_receipt, _record_stamp, _remaining, read_update)
 from .paths import _iter_fleet_dirs
 from .resources import get_resources
-from .stop_record import _BY, check_reason, record_path
+from .stop_record import stop_evidence
 from .supervision_inventory import Adapter, _catalog, read_bounded_regular, read_settled
 
 
 def inspect_target(installation, head, requested, deadline):
     """Inspect exact local commits only. Never resolve the prepared remote."""
+    # Admit the managed Git profile once for this local read batch. The
+    # coordinator independently revalidates the checkout after the batch.
+    git = _git_tool(installation, deadline=deadline)
     try:
-        _preparation_receipt(installation, head, deadline=deadline)
+        _preparation_receipt(installation, head, inspect_git=git)
     except UpdateError:
         return "unknown", "unknown", ["preparation_unverified"]
     if len(head) != len(requested):
         return "unknown", "unknown", ["target_format_mismatch"]
-    kind = _git(installation, "cat-file", "-t", requested, check=False, deadline=deadline)
+    kind = git("cat-file", "-t", requested, check=False)
     if kind.returncode:
         return "unknown", "unknown", ["target_unavailable_locally"]
     if kind.stdout.strip() != b"commit":
         return "unknown", "unknown", ["target_not_commit"]
-    ancestry = _git(installation, "merge-base", "--is-ancestor", head, requested, check=False, deadline=deadline)
+    ancestry = git("merge-base", "--is-ancestor", head, requested, check=False)
     if ancestry.returncode:
         return "local", "unknown", ["not_fast_forward" if ancestry.returncode == 1 else "ancestry_unknown"]
     try:
-        current, target = (_lock_bytes(installation, revision, "requirements-runtime.lock", deadline=deadline)
+        current, target = (_lock_bytes(installation, revision, "requirements-runtime.lock", inspect_git=git)
                            for revision in (head, requested))
     except UpdateError:
         return "local", "unknown", ["dependency_lock_unverified"]
@@ -88,28 +89,6 @@ def observe_inputs(current):
     return rows, extra, stamps, blockers
 
 
-def _stop(bot):
-    path = record_path(bot)
-    if path.resolve() != path:
-        return "unknown"
-    try:
-        info, raw = read_bounded_regular(path, 16384)
-        stop = json.loads(raw)
-        if (info.st_uid != os.getuid() or not isinstance(stop, dict)
-                or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
-                or not isinstance(stop["by"], str) or not _BY.fullmatch(stop["by"])
-                or not isinstance(stop["request_id"], str) or not stop["request_id"]
-                or type(stop["stopped_epoch"]) is not int or stop["stopped_epoch"] < 0
-                or stop["stopped_at"] != time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stop["stopped_epoch"]))):
-            return "unknown"
-        check_reason(stop["reason"])
-    except FileNotFoundError:
-        return "absent"
-    except (ValueError, OSError, OverflowError):
-        return "unknown"
-    return "recorded"
-
-
 def forecast(current, inventory):
     """Estimate current unit effects, without a checkpoint or session probe."""
     placement = current.get("supervision")
@@ -129,11 +108,17 @@ def forecast(current, inventory):
         counts["paused"] += paused
         counts["disabled"] += disabled
         if unit.declaration.scope == "bot":
-            stop = _stop(unit.declaration.working_directory)
+            # A launchd launcher can exit with a healthy tmux session.
+            # Enrollment is sufficient here. Readiness remains unverified.
+            candidate = active and not paused and not disabled
+            if manager == "Darwin":
+                candidate = (props.get("EnabledState") == "enabled"
+                             and props.get("ActiveState") in {"active", "inactive"})
+            stop = stop_evidence(unit.declaration.working_directory)
             if (stop == "recorded" and not unit.installed and props.get("ActiveState") == "inactive"
                     and props.get("LoadState") in {"not-found", "unloaded"}):
                 counts["verified_stops"] += 1
-            elif stop == "absent" and unit.installed and loaded and active and not paused and not disabled:
+            elif stop == "absent" and unit.installed and loaded and candidate:
                 counts["resume_candidates"] += 1
             else:
                 counts["unknown_bots"] += 1
@@ -159,18 +144,28 @@ def summarize(installation, head, requested, inputs, deadline):
     root = installation.data_root
     header = {"plan_version": 1, "read_only": True}
     stamps = _stamps(installation)
-    package = get_resources(installation=installation, _run_git=_inspection_git(installation, deadline))
+    package = get_resources(installation=installation, _inspection_deadline=deadline)
     if package.source_revision != head:
         return {**header, "blockers": ["source_changed"]}
 
-    def run(command, *, timeout, **kwargs):
-        return Adapter._run(command, timeout=min(timeout, _remaining(deadline)), **kwargs)
+    def gate(until=deadline):
+        def run(command, *, timeout, **kwargs):
+            return Adapter._run(command, timeout=min(timeout, _remaining(until)), **kwargs)
 
-    def gate():
+        _remaining(until)
         return _read_operator_context(root, adapter=Adapter(package, runner=run))
 
+    settle_end = min(deadline, time.monotonic() + 2.0)
+    first = True
+
+    def initial_gate():
+        nonlocal first
+        until = deadline if first else settle_end
+        first = False
+        return gate(until)
+
     try:
-        current, inventory = read_settled(gate, settle_s=min(2.0, _remaining(deadline)))
+        current, inventory = read_settled(initial_gate, settle_s=min(2.0, _remaining(deadline)))
     except CommandFailure as exc:
         blocker = "operator_required" if exc.error.code == "conflict" else "operator_evidence_unavailable"
         return {**header, "blockers": [blocker]}

@@ -1889,6 +1889,14 @@ def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_pa
     (root / "stopped/data/.stopped").write_text("{}")
     assert update_plan.forecast(current, inventory)["verified_stops"] == 0
 
+    current["supervision"].update(manager="Darwin", domain="gui/42")
+    inventory.catalog = f"manager\tDarwin\ndomain\tgui/42\ndirectory\t{tmp_path}\nPID\tStatus\tLabel\n"
+    inventory.units = [unit("mac"), unit("disabled"), unit("uncertain")]
+    for item, state in zip(inventory.units, ("enabled", "disabled", "unknown")):
+        item.properties = dict(ActiveState="inactive", LoadState="loaded", EnabledState=state)
+    effects = update_plan.forecast(current, inventory)
+    assert effects["resume_candidates"] == 1 and effects["unknown_bots"] == 2
+
 
 @pytest.mark.parametrize("case", ["denied", "moved", "edited", "stale", "changed_unit", "expired"])
 def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeypatch, case):

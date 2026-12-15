@@ -61,7 +61,7 @@ def selected_cli(*, installation: Installation | None = None) -> Path:
 
 
 def get_resources(*, installation: Installation | None = None,
-                  checkout: Path | None = None, _run_git=None) -> PackageResources:
+                  checkout: Path | None = None, _inspection_deadline=None) -> PackageResources:
     """Resolve explicit source or transitional installed resources using stdlib.
 
     Ordinary reads do not scan working files. The update owner calls installation
@@ -70,7 +70,7 @@ def get_resources(*, installation: Installation | None = None,
     installation = _installation(installation)
     if installation is not None:
         source = installation.source if checkout is None else Path(checkout)
-        revision = checkout_revision(source, _run_git=_run_git)
+        revision = checkout_revision(source, _inspection_deadline=_inspection_deadline)
         paths = [source / name for name in ("library", "library/voices", "templates")]
         paths.extend((source, source / "claudlobby/_runtime_scripts", source / "claudlobby/system.yaml"))
         seeds = [source / name for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example")]

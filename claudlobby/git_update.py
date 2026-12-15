@@ -179,7 +179,7 @@ def _remaining(deadline):
     return left
 
 
-def _git(installation, *args, check=True, deadline=None):
+def _git_tool(installation, *, deadline=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     policy = _installation_policy()
     try:
@@ -190,17 +190,25 @@ def _git(installation, *args, check=True, deadline=None):
     if profile is not None:
         env = policy._managed_environment(profile)
         command = [str(profile.git), *policy._managed_git_flags()]
-    if deadline is not None:
-        env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
-        command.extend(["-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"])
-    try:
-        result = subprocess.run([*command, "-C", str(installation.source), *args], env=env,
-                                capture_output=True, timeout=30 if deadline is None else _remaining(deadline))
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise UpdateError("Git observation or cutover did not complete; inspect actual HEAD") from exc
-    if check and result.returncode:
-        raise UpdateError("Git observation or cutover refused; local files were not discarded")
-    return result
+    command.extend(["-C", str(installation.source)])
+
+    def run(*args, check=True):
+        try:
+            if deadline is not None:
+                result = policy._inspect_git([*command, *args], env, deadline)
+            else:
+                result = subprocess.run([*command, *args], env=env, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UpdateError("Git observation or cutover did not complete; inspect actual HEAD") from exc
+        if check and result.returncode:
+            raise UpdateError("Git observation or cutover refused; local files were not discarded")
+        return result
+
+    return run
+
+
+def _git(installation, *args, check=True):
+    return _git_tool(installation)(*args, check=check)
 
 
 def _head(installation):
@@ -210,7 +218,7 @@ def _head(installation):
         raise UpdateError(str(exc)) from exc
 
 
-def _preparation_receipt(installation, before, *, deadline=None):
+def _preparation_receipt(installation, before, *, inspect_git=None):
     """Verify the preparation and original history using only local evidence."""
     path = _plain(installation.directory / "preparation.json")
     try:
@@ -262,19 +270,22 @@ def _preparation_receipt(installation, before, *, deadline=None):
             raise
         raise UpdateError("completed preparation receipt is unavailable, redirected or differs from this installation") from exc
     # Bootstrap provenance stays the initial revision after later updates.
-    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before,
-             check=False, deadline=deadline).returncode
+    def git(*args, **options):
+        if inspect_git is not None:
+            return inspect_git(*args, **options)
+        return _git(installation, *args, **options)
+
+    if (git("merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
             or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock",
-                                   deadline=deadline)) != receipt["lock_sha256"]):
+                                   inspect_git=inspect_git)) != receipt["lock_sha256"]):
         raise UpdateError("prepared source history or original dependency lock differs")
-    return receipt
+    return remote, ref
 
 
 def _fetch_prepared_target(installation, target):
     """Resolve only the preparation's trusted source, before freezing a new update."""
     before = _head(installation)
-    receipt = _preparation_receipt(installation, before)
-    remote, ref = receipt["remote"], receipt["ref"]
+    remote, ref = _preparation_receipt(installation, before)
     _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
@@ -284,8 +295,18 @@ def _fetch_prepared_target(installation, target):
     return resolved
 
 
-def _lock_bytes(installation, revision, path, *, deadline=None):
-    content = _git(installation, "show", f"{revision}:{path}", deadline=deadline).stdout
+def _lock_bytes(installation, revision, path, *, inspect_git=None):
+    source = f"{revision}:{path}"
+    if inspect_git is None:
+        content = _git(installation, "show", source).stdout
+    else:
+        # A local commit can name a tree or a very large lock. Check the
+        # immutable object before reading it. Never pretty-print a tree.
+        kind = inspect_git("cat-file", "-t", source).stdout.strip()
+        size = inspect_git("cat-file", "-s", source).stdout.strip()
+        if kind != b"blob" or not size.isdigit() or int(size) > 4 * 1024 * 1024:
+            raise UpdateError("dependency lock unavailable for inspection")
+        content = inspect_git("cat-file", "blob", source).stdout
     validate_dependency_lock(content)
     return content
 
@@ -2763,17 +2784,27 @@ def _inspection_lock(path):
         os.close(fd)
 
 
-def _inspection_git(installation, deadline):
-    """Run the installation's ordinary checkout checks within the read budget."""
-    def run(command):
-        args = command[command.index("-C") + 2:]
-        return _git(installation, *args, deadline=deadline)
+@contextmanager
+def _plan_deadline():
+    """Bound policy, filesystem and child reads in the standalone forecast."""
+    def expired(*_):
+        raise TimeoutError("forecast expired")
 
-    return run
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        raise TimeoutError("forecast timer unavailable")
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, _PLAN_SECONDS)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def _inspect_update(installation, target, inputs):
-    deadline = time.monotonic() + _PLAN_SECONDS
+    # Reserve the last 250 ms for reaping a timed-out reader and closing
+    # its inherited locks before the outer deadline can interrupt cleanup.
+    deadline = time.monotonic() + _PLAN_SECONDS - 0.25
     state = installation.data_root / "state"
     # Match operation_context.is_generated_caller before importing application code.
     if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
@@ -2781,23 +2812,27 @@ def _inspect_update(installation, target, inputs):
         return {"plan_version": 1, "read_only": True, "blockers": ["operator_required"]}
     with (_inspection_lock(state / "update.lock") as lock,
           _inspection_lock(state / "runtime-use.lock") as runtime):
-        # Old Git may ignore GIT_NO_LAZY_FETCH. Refuse a partial checkout
-        # before even the local HEAD check can ask a promisor for objects.
-        if (not _plain(installation.source / ".git").is_dir()
-                or _git(installation, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$",
-                        check=False, deadline=deadline).returncode != 1):
+        if not _plain(installation.source / ".git").is_dir():
             raise UpdateError("plan requires a complete checkout")
-        run = _inspection_git(installation, deadline)
-        head = installation.preflight(_run_git=run)
+        head = installation.preflight(_inspection_deadline=deadline)
         python = installation.environment / "bin/python"
         env = _application_environment(installation, python)
+        # Native probes have their own process groups. Let the application
+        # reap them before the parent stops an unresponsive application.
         command = [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(installation.source),
                    str(installation.directory), "inspect", str(lock), str(os.getpid()),
-                   str(runtime), head, target, inputs or "default", str(deadline)]
-        result = subprocess.run(command, env=env, cwd=installation.data_root, capture_output=True,
-                                pass_fds=(lock, runtime), timeout=_remaining(deadline), check=True)
-        installation.preflight(expected_revision=head, _run_git=run)
-        report = json.loads(result.stdout, object_pairs_hook=_unique_update_fields)
+                   str(runtime), head, target, inputs or "default", str(deadline - 0.35)]
+        with subprocess.Popen(command, env=env, cwd=installation.data_root, pass_fds=(lock, runtime),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            try:
+                output, _ = child.communicate(timeout=_remaining(deadline))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        if child.returncode:
+            raise UpdateError("installed inspection unavailable")
+        installation.preflight(expected_revision=head, _inspection_deadline=deadline)
+        report = json.loads(output, object_pairs_hook=_unique_update_fields)
         if (not isinstance(report, dict) or report.get("plan_version") != 1
                 or report.get("read_only") is not True or not report.get("blockers")):
             raise UpdateError("no complete inspection")
@@ -2843,7 +2878,8 @@ def _plan_cli(installation, argv):
         parser.error("plan options may appear only once")
     inputs = args.inputs[0] if args.inputs else None
     try:
-        report = _inspect_update(installation, args.target, inputs)
+        with _plan_deadline():
+            report = _inspect_update(installation, args.target, inputs)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         # Even the installed interpreter can be unavailable. Never relay child
         # diagnostics, paths, raw input values or a partial response.

@@ -834,7 +834,22 @@ def _managed_git_flags():
             "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
 
 
-def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None) -> str:
+def _inspect_git(command, env, deadline):
+    """Use the already admitted Git and environment for this read only."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("inspection expired")
+    if "core.fsmonitor=false" not in command:
+        command = [command[0], "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                   "-c", "maintenance.auto=false", "-c", "gc.auto=0", *command[1:]]
+    return subprocess.run(command, capture_output=True, timeout=remaining,
+                          env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
+                                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                   GIT_TERMINAL_PROMPT="0"))
+
+
+def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None,
+                      _inspection_deadline=None) -> str:
     """Read only this explicit Git worktree; dirty scans are update preflight."""
     checkout = _path(checkout)
     # Only the exact account-derived source opts into managed Darwin tools.
@@ -855,24 +870,35 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
             command = ([str(profile.git), *_managed_git_flags()] if profile is not None
                        else ["git", "--no-optional-locks"])
             command.extend(["-C", str(checkout), *args])
-            if _run_git is None:
+            if _run_git is None and _inspection_deadline is None:
                 result = subprocess.run(command, env=env, capture_output=True,
                                         text=True, timeout=15, check=True)
             else:
-                result = _run_git(command)
+                result = (_inspect_git(command, env, _inspection_deadline) if _inspection_deadline is not None
+                          else _run_git(command))
                 if result.returncode:
                     raise subprocess.CalledProcessError(result.returncode, command)
         except (OSError, subprocess.SubprocessError) as exc:
             raise InstallationError("explicit installation Git checkout is unavailable") from exc
         return (result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout).strip()
 
+    if _inspection_deadline is not None:
+        # Old Git can ignore NO_LAZY_FETCH. A nominally read-only status
+        # can also execute clean filters or recurse into another checkout.
+        keys = git("config", "--name-only", "--list", "-z").split("\0")
+        if any(re.fullmatch(r"extensions\.partialclone|remote\..*\.promisor|filter\..*\.(clean|process)",
+                            key, re.IGNORECASE) for key in keys):
+            raise InstallationError("inspection requires a complete checkout without external filters")
+        if clean and any(entry.startswith("160000 ") for entry in git("ls-files", "--stage", "-z").split("\0")):
+            raise InstallationError("inspection cannot verify submodule cleanliness")
     if Path(git("rev-parse", "--show-toplevel")) != checkout:
         raise InstallationError("source must be the exact Git checkout root")
     revision = git("rev-parse", "--verify", "HEAD^{commit}")
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise InstallationError("source Git revision is invalid")
     if clean:
-        dirty = git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+        submodules = "none" if _inspection_deadline is None else "all"
+        dirty = git("status", "--porcelain=v1", "--untracked-files=all", f"--ignore-submodules={submodules}")
         if dirty:
             raise InstallationError(f"managed source is dirty; leave these paths unchanged:\n{dirty}")
         if git("rev-parse", "--verify", "HEAD^{commit}") != revision:
@@ -912,9 +938,11 @@ class Installation:
     def native(self) -> Path:
         return self.source / "claudlobby/_runtime_scripts"
 
-    def preflight(self, *, expected_revision: str | None = None, _run_git=None) -> str:
+    def preflight(self, *, expected_revision: str | None = None, _run_git=None,
+                  _inspection_deadline=None) -> str:
         """Verify the managed checkout before effects; never repair local edits."""
-        revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self)
+        revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self,
+                                     _inspection_deadline=_inspection_deadline)
         if expected_revision is not None and expected_revision != revision:
             raise InstallationError("managed source revision differs from the expected revision")
         return revision
