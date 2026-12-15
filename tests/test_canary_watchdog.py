@@ -160,6 +160,10 @@ def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
     ("ignore-input", None, "", True),
     ("ignore-input", "draft", DRAFT_TEXT, False),
     ("accept-input", "ignoring", "", True),
+    ("hide-prompt", None, "typed", False),
+    ("hide-prompt", None, "", True),
+    ("hide-prompt", "draft", DRAFT_TEXT, False),
+    ("accept-input", "blank", "", True),
 ])
 def test_manager_control_spares_pending_and_queued_input(command, mode, text, queued, capsys):
     pending = bytearray(text.encode())
@@ -168,6 +172,17 @@ def test_manager_control_spares_pending_and_queued_input(command, mode, text, qu
     assert receipts.getvalue() == "manager control refused\n"
     assert pending == text.encode()
     assert not capsys.readouterr().out
+
+
+def test_hidden_prompt_clears_the_screen_until_input_resumes(capsys):
+    pending = bytearray()
+    receipts = io.StringIO()
+    mode = _manager_control(MANAGER_CONTROLS["hide-prompt"], pending, None, False, receipts)
+    assert mode == "blank"
+    assert capsys.readouterr().out == "\x1b[2J\x1b[H"
+    assert _manager_control(MANAGER_CONTROLS["accept-input"], pending, mode, False, receipts) is None
+    assert capsys.readouterr().out == "\x1b[2J\x1b[H> "
+    assert receipts.getvalue().splitlines() == ["prompt hidden", "prompt drawn"]
 
 
 def _fifo_reader(path):
@@ -190,6 +205,7 @@ def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixtur
     (MANAGER_CONTROLS["hold-draft"], "manager-control", b"h"),
     (MANAGER_CONTROLS["discard-draft"], "manager-control", b"d"),
     (MANAGER_CONTROLS["ignore-input"], "manager-control", b"i"),
+    (MANAGER_CONTROLS["hide-prompt"], "manager-control", b"b"),
     (MANAGER_CONTROLS["accept-input"], "manager-control", b"a")])
 def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
     path = fixture.base / name
