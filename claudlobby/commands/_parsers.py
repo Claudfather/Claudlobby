@@ -57,7 +57,7 @@ def register_subparsers(sub, argv=()) -> None:
                               ("list", "List this user's marked disposable fixtures"),
                               ("servers", "Observe both private canary servers"),
                               ("crash", "Make the offline worker exit once"),
-                              ("draft", "Hold or discard a synthetic manager draft in a legacy pulse fixture"),
+                              ("manager", "Hold or discard a synthetic manager draft in a legacy pulse fixture"),
                               ("clear", "Disarm recurring offline worker exits or clear simulated activity"),
                               ("tick", "Run one generated watchdog sweep on this fixture"),
                               ("down", "Stop and remove one marked fixture by ID")):
@@ -73,10 +73,10 @@ def register_subparsers(sub, argv=()) -> None:
                                help="Show an unrecognized manager pane after a live reload")
             route.add_argument("--with-legacy-pulse", action="store_true",
                                help="Standalone socket check. Pulse only --fleet legacy in this fixture")
-        if action in {"down", "servers", "crash", "clear", "draft", "tick"}:
+        if action in {"down", "servers", "crash", "clear", "manager", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
-        if action == "draft":
-            route.add_argument("draft", choices=("hold", "discard"))
+        if action == "manager":
+            route.add_argument("control", choices=("hold-draft", "discard-draft"))
         if action == "clear":
             route.add_argument("--activity", action="store_true",
                                help="Return a held or stalled offline worker to an empty prompt")

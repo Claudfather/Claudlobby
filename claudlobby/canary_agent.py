@@ -40,25 +40,27 @@ class OfflineControl(NamedTuple):
 WORKER_EXIT = OfflineControl("worker-exit", b"x")
 WORKER_IDLE = OfflineControl("worker-idle", b"i")
 # Preserve request order even when the agent is busy running a hook.
-DRAFT_PIPE = "manager-draft"
-DRAFT_CONTROLS = {"hold": OfflineControl(DRAFT_PIPE, b"h"),
-                  "discard": OfflineControl(DRAFT_PIPE, b"d")}
+MANAGER_PIPE = "manager-control"
+MANAGER_CONTROLS = {
+    "hold-draft": OfflineControl(MANAGER_PIPE, b"h"),
+    "discard-draft": OfflineControl(MANAGER_PIPE, b"d"),
+}
 
 
 def agent_pipes(bot, worker_activity, unit_alerts):
     if bot == "worker":
         return (WORKER_EXIT.name, WORKER_IDLE.name) if worker_activity in AGED_READ_CASES else (WORKER_EXIT.name,)
-    return (DRAFT_PIPE,) if bot == "manager" and unit_alerts else ()
+    return (MANAGER_PIPE,) if bot == "manager" and unit_alerts else ()
 
 
 def _change_draft(control, pending, owned, stdin_ready, receipts):
     """Only the untouched fixture draft can be discarded. Never flush stdin."""
-    if control == DRAFT_CONTROLS["hold"] and not pending and not stdin_ready:
+    if control == MANAGER_CONTROLS["hold-draft"] and not pending and not stdin_ready:
         pending.extend(DRAFT_TEXT.encode())
         print(REDRAW + HELD_PROMPT, end="", flush=True)
         print("draft held", file=receipts)
         return True
-    if control == DRAFT_CONTROLS["discard"] and owned and not stdin_ready:
+    if control == MANAGER_CONTROLS["discard-draft"] and owned and not stdin_ready:
         pending.clear()
         print(EMPTY_PROMPT, end="", flush=True)
         print("draft discarded", file=receipts)
@@ -252,7 +254,7 @@ def main():
                 continue
             if control == WORKER_EXIT:
                 os._exit(42)
-            if pipe == DRAFT_PIPE:
+            if pipe == MANAGER_PIPE:
                 owns_draft = _change_draft(control, pending, owns_draft, 0 in ready, receipts)
                 continue
             if control != WORKER_IDLE:

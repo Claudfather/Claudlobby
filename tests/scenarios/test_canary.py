@@ -440,7 +440,7 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
 
     before = fleet.exercise("servers")["servers"]
     fleet.prime_manager()
-    fleet.exercise("draft", "hold")
+    fleet.exercise("manager", "hold-draft")
     held = wait_for_input_receipt(fleet, "manager", "draft held")
     fleet.exercise("tick")
     sample, = heartbeats(fleet, "manager")
@@ -450,7 +450,7 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
 
     # Only the fixture can discard its own untouched input. The next pulse
     # must still deliver both alerts to this manager inside the quiet window.
-    fleet.exercise("draft", "discard")
+    fleet.exercise("manager", "discard-draft")
     assert wait_for_input_receipt(fleet, "manager", "draft discarded") == held + ["draft discarded"]
     for count in (2, 3):
         pulse(count)

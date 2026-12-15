@@ -11,7 +11,7 @@ import pytest
 
 from claudlobby import canary
 from claudlobby.canary_agent import (
-    DRAFT_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _change_draft,
+    MANAGER_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _change_draft,
 )
 from claudlobby.plane import daemon
 from tests.conftest import constructed_env
@@ -27,7 +27,7 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear", "draft"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear", "manager"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
@@ -150,14 +150,14 @@ def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
     fixture.mark("a" * 64)
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     with pytest.raises(canary.CanaryError, match="legacy"):
-        canary.exercise(fixture.id, "draft", draft="hold")
+        canary.exercise(fixture.id, "manager", control="hold-draft")
 
 
 @pytest.mark.parametrize("owned, stdin_ready", [(False, False), (True, True)])
 def test_discard_spares_matching_typed_text_and_queued_input(owned, stdin_ready, capsys):
     pending = bytearray(DRAFT_TEXT.encode())
     receipts = io.StringIO()
-    _change_draft(DRAFT_CONTROLS["discard"], pending, owned, stdin_ready, receipts)
+    _change_draft(MANAGER_CONTROLS["discard-draft"], pending, owned, stdin_ready, receipts)
     assert receipts.getvalue() == "draft refused\n"
     assert pending == DRAFT_TEXT.encode()
     assert not capsys.readouterr().out
@@ -170,18 +170,18 @@ def _fifo_reader(path):
 def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixture, monkeypatch):
     fixture.mark("a" * 64)
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
-    pipe = fixture.base / "manager-draft"
+    pipe = fixture.base / "manager-control"
     os.mkfifo(pipe)
     with _fifo_reader(pipe) as reader:
-        for command in ("discard", "hold"):
-            canary.exercise(fixture.id, "draft", draft=command)
+        for command in ("discard-draft", "hold-draft"):
+            canary.exercise(fixture.id, "manager", control=command)
         assert reader.read(3) == b"dh"
 
 
 @pytest.mark.parametrize("control, name, token", [
     (WORKER_EXIT, "worker-exit", b"x"), (WORKER_IDLE, "worker-idle", b"i"),
-    (DRAFT_CONTROLS["hold"], "manager-draft", b"h"),
-    (DRAFT_CONTROLS["discard"], "manager-draft", b"d")])
+    (MANAGER_CONTROLS["hold-draft"], "manager-control", b"h"),
+    (MANAGER_CONTROLS["discard-draft"], "manager-control", b"d")])
 def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
     path = fixture.base / name
     path.write_text("untouched")

@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import time
 
-from .canary_agent import DRAFT_CONTROLS, WORKER_EXIT, WORKER_IDLE
+from .canary_agent import MANAGER_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
 from .resources import get_resources
@@ -676,7 +676,7 @@ def _stop_worker_server(canary, adapter, files):
             raise CanaryError("private server stop was not confirmed")
 
 
-def exercise(identifier, action, *, repeat=False, server=False, activity=False, draft=None):
+def exercise(identifier, action, *, repeat=False, server=False, activity=False, control=None):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked() as lock, _isolated(canary):
@@ -688,12 +688,12 @@ def exercise(identifier, action, *, repeat=False, server=False, activity=False, 
         if action == "servers":
             servers, _ = _servers(canary, adapter, files)
             return {"id": identifier, "servers": servers}
-        if action == "draft":
-            if draft not in DRAFT_CONTROLS:
-                raise CanaryError("expected hold or discard")
-            _request_control(canary, DRAFT_CONTROLS[draft],
-                             missing="manager draft requires --with-legacy-pulse")
-            return {"id": identifier, "outcome": f"manager draft {draft} requested"}
+        if action == "manager":
+            if control not in MANAGER_CONTROLS:
+                raise CanaryError("unknown offline manager control")
+            _request_control(canary, MANAGER_CONTROLS[control],
+                             missing="manager control requires --with-legacy-pulse")
+            return {"id": identifier, "outcome": f"manager {control} requested"}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"

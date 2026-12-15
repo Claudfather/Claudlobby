@@ -32,10 +32,10 @@ def dispatch(args):
             lines = tuple(f"{name}  socket={row['socket']}  pane={row['pane']}" if row else f"{name}  closed"
                           for name, row in data["servers"].items())
             return CommandOutput(data, lines=lines)
-        if args.canary_action in {"crash", "clear", "draft", "tick"}:
+        if args.canary_action in {"crash", "clear", "manager", "tick"}:
             data = canary.exercise(args.id, args.canary_action, repeat=getattr(args, "repeat", False),
                                    server=getattr(args, "server", False), activity=getattr(args, "activity", False),
-                                   draft=getattr(args, "draft", None))
+                                   control=getattr(args, "control", None))
             return CommandOutput(data, lines=(f"Canary {args.id} {data['outcome']}",))
         return CommandOutput(canary.down(args.id), lines=(f"Removed canary {args.id}",))
     except (FileNotFoundError, NotADirectoryError) as exc:
