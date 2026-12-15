@@ -5848,14 +5848,38 @@ def compose_fleet_timers(
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
-def _host_guard_manifests(paths: Paths, manifests: Iterable[Path | dict] | None):
+@dataclass(frozen=True)
+class HostGuardInputs:
+    """Detach guard values from any YAML aliases a template can mutate."""
+    bots: tuple[str, ...]
+    allowlist: tuple[str, ...]
+
+    @classmethod
+    def capture(cls, document: dict):
+        return cls(tuple(_guard_bots(document)), tuple(_guard_allowlist(document)))
+
+
+def _guard_bots(document):
+    if isinstance(document, HostGuardInputs):
+        return document.bots
+    return (document.get("fleet") or {}).get("bots") or {}
+
+
+def _guard_allowlist(document):
+    if isinstance(document, HostGuardInputs):
+        return document.allowlist
+    github = (document.get("fleet") or {}).get("github")
+    return (github.get("mention_allowlist") or []) if isinstance(github, dict) else []
+
+
+def _host_guard_manifests(paths: Paths, manifests: Iterable[Path | HostGuardInputs] | None):
     """Use staged documents as supplied, including an explicitly empty host."""
     explicit = manifests is not None
     if manifests is None:
         manifests = (directory / "fleet.yaml"
                      for directory in _iter_fleet_dirs(paths.root / "local"))
     for manifest in manifests:
-        if isinstance(manifest, dict):
+        if isinstance(manifest, HostGuardInputs):
             yield manifest
             continue
         try:
@@ -5870,7 +5894,7 @@ def _host_guard_manifests(paths: Paths, manifests: Iterable[Path | dict] | None)
 
 def compose_host_mention_allowlist(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path | dict] | None = None,
+    manifests: Iterable[Path | HostGuardInputs] | None = None,
 ) -> Path:
     """Handles a bot MAY @-mention on GitHub. Everything else is rewritten.
 
@@ -5896,10 +5920,8 @@ def compose_host_mention_allowlist(
     name meaning our bot and silently re-arms the original bug.
     """
     names: set[str] = set()
-    for data in _host_guard_manifests(paths, manifests):
-        gh = (data.get("fleet") or {}).get("github") or {}
-        if isinstance(gh, dict):
-            names.update(gh.get("mention_allowlist") or [])
+    for guard in _host_guard_manifests(paths, manifests):
+        names.update(_guard_allowlist(guard))
 
     base = paths.assert_writable(
         output_dir if output_dir is not None else paths.root / "runtime" / "_host",
@@ -5913,7 +5935,7 @@ def compose_host_mention_allowlist(
 
 def compose_host_bot_handles(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path | dict] | None = None,
+    manifests: Iterable[Path | HostGuardInputs] | None = None,
 ) -> Path:
     """Write every bot name on the HOST, one per line, for the mention guard.
 
@@ -5938,8 +5960,8 @@ def compose_host_bot_handles(
     fleet's generate. The cost is a narrower guard, which the hook reports.
     """
     names: set[str] = set()
-    for data in _host_guard_manifests(paths, manifests):
-        names.update((data.get("fleet") or {}).get("bots") or {})
+    for guard in _host_guard_manifests(paths, manifests):
+        names.update(_guard_bots(guard))
     base = paths.assert_writable(
         output_dir if output_dir is not None else paths.root / "runtime" / "_host",
         output_root=output_dir)

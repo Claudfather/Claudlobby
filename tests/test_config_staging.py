@@ -295,6 +295,23 @@ def test_staged_guards_and_provenance_use_captured_declarations(staging_case, mo
     plan.check_fresh()
 
 
+def test_template_cannot_change_an_aliased_host_allowlist(staging_case):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    captured = (manifest.read_text().replace("mention_allowlist: [primary-human]",
+                                             "mention_allowlist: &shared [stage-skill]")
+                .replace("channels: []", "channels: []\n    skills: *shared"))
+    manifest.write_text(captured)
+    _write(case.paths.overlay_templates / "claude.md.j2",
+           "{% set _ = fleet.defaults.skills.append('temporary') %}{{ fleet.defaults.skills | join(',') }}")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    changes = _changes(plan)
+    assert b"temporary" in plan.content(changes[case.paths.bot_runtime("primary-worker") / "CLAUDE.md"])
+    assert plan.content(changes[case.root / "runtime/_host/mention-allowlist"]) == b"stage-skill\n"
+    assert manifest.read_text() == captured
+    plan.check_fresh()
+
+
 def test_host_guards_include_the_reviewed_replacement(staging_case):
     case = staging_case
     _publish_mission_snapshot(case)

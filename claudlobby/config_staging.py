@@ -12,12 +12,10 @@ import json
 from pathlib import Path
 import tempfile
 
-import yaml
-
 from . import claudron_compat
 from . import composer as compose
 from .active_config import read_current_config
-from .config import host_override_path, host_unit_name, load_fleet_snapshot
+from .config import decode_fleet_snapshot, host_override_path, host_unit_name
 from .config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, RenderedConfiguration
 from .config_units import job_units, unit_family
 from .context import Context
@@ -231,7 +229,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             if edited_path is not None:
                 raise ConfigInputChanged("a published team declaration disappeared during rendering")
             raise PlanError(f"fleet.yaml not found at {paths.fleet_yaml}")
-        fleet, defaults = load_fleet_snapshot(paths.fleet_yaml, fleet_content, projects_content)
+        (fleet, defaults), document = decode_fleet_snapshot(paths.fleet_yaml, fleet_content, projects_content)
+        guard_manifests.append(compose.HostGuardInputs.capture(document))
         if paths.fleet_name is not None and fleet.name != paths.fleet_name:
             raise PlanError(f"requested fleet {paths.fleet_name!r}, but frozen {paths.fleet_yaml} "
                             f"declares {fleet.name!r}")
@@ -253,9 +252,6 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             else:
                 validation_warning(kind)
         contexts.append(context)
-        # FleetConfig does not retain github.mention_allowlist. Decode the
-        # same reviewed bytes once for both host guard files.
-        guard_manifests.append(yaml.safe_load(fleet_content))
         source_digests[fleet.name] = {"fleet.yaml": fleet_digest, "projects.yaml": projects_digest}
     names = [context.fleet.name for context in contexts]
     prefixes = [context.fleet.service_prefix for context in contexts]

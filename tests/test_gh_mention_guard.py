@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from claudlobby.composer import compose_host_bot_handles
+from claudlobby.composer import compose_host_bot_handles, compose_host_mention_allowlist
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
 
@@ -97,3 +97,18 @@ def test_no_fleets_yields_an_empty_but_present_manifest(tmp_path):
     (tmp_path / "local").mkdir()
     out = compose_host_bot_handles(Paths(root=tmp_path, package=source_package()), output_dir=tmp_path / "out")
     assert out.is_file() and out.read_text() == ""
+
+
+def test_standalone_handles_ignore_unrelated_malformed_allowlist(tmp_path):
+    _host(tmp_path, {"alpha": ["helper"]})
+    with (tmp_path / "local/alpha/fleet.yaml").open("a") as manifest:
+        manifest.write("  github:\n    mention_allowlist: true\n")
+    assert _handles(tmp_path) == ["helper"]
+
+
+def test_standalone_allowlist_ignores_unrelated_malformed_bots(tmp_path):
+    _host(tmp_path, {"alpha": []})
+    (tmp_path / "local/alpha/fleet.yaml").write_text(
+        "fleet:\n  name: alpha\n  bots: true\n  github:\n    mention_allowlist: [reviewer]\n")
+    path = compose_host_mention_allowlist(Paths(root=tmp_path, package=source_package()), output_dir=tmp_path / "out")
+    assert path.read_text().split() == ["reviewer"]
