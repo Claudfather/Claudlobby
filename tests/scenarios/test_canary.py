@@ -1,6 +1,6 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -107,7 +107,8 @@ def subreaper_pair(bot, log):
         pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
         assert pair, (bot, report)
         return pair.groups()
-    assert report == "not used: Darwin has no child subreaper"
+    if sys.platform == "darwin":
+        assert report == "not used: Darwin has no child subreaper"
     return ()
 
 
@@ -529,49 +530,45 @@ def test_killed_session_returns_on_watchdog_tick(fleet):
     assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
 
 
-@contextmanager
-def check_worker_subreaper_exit(fleet):
-    """Observe the original Linux unit's process across private server loss."""
-    if sys.platform != "linux":
-        yield
-        return
+def observe_worker_subreaper(fleet, cleanup):
+    """Watch the original Linux unit's process across private server loss."""
     unit = roster(fleet)["worker"]["target"]
     reaper, server = subreaper_pair("worker", bot_log(fleet, "worker", "startup.log"))
     # Bind the startup report to both live members of this worker's service.
     # A pidfd follows the original process even if its number is reused.
     fd = os.pidfd_open(int(reaper))
-    try:
-        for pid in (reaper, server):
-            groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
-            assert any(line.endswith("/" + unit) for line in groups), (pid, unit)
-        assert Path(f"/proc/{reaper}/comm").read_text().strip() == "bot-subreaper"
-        assert Path(f"/proc/{server}/stat").read_text().rsplit(")", 1)[1].split()[1] == reaper
-        exits = select.poll()
-        exits.register(fd, select.POLLIN)
-        assert not exits.poll(0), "worker subreaper exited before server loss"
-        yield
-        # This fixture leaves no surviving children. Check before the next
-        # watchdog sweep can replace the session or clean up the old one.
-        events = exits.poll(10_000)
-        assert events and events[0][1] & select.POLLIN, (unit, "subreaper still alive", events)
-    finally:
-        os.close(fd)
+    cleanup.callback(os.close, fd)
+    for pid in (reaper, server):
+        groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+        assert any(line.endswith("/" + unit) for line in groups), (pid, unit)
+    assert Path(f"/proc/{reaper}/comm").read_text().strip() == "bot-subreaper"
+    assert Path(f"/proc/{server}/stat").read_text().rsplit(")", 1)[1].split()[1] == reaper
+    exits = select.poll()
+    exits.register(fd, select.POLLIN)
+    assert not exits.poll(0), "worker subreaper exited before server loss"
+    return exits
 
 
 def test_losing_one_private_server_spares_its_peer(fleet):
     before = fleet.exercise("servers")["servers"]
     assert before["manager"]["socket"] != before["worker"]["socket"]
-    with check_worker_subreaper_exit(fleet):
+    with ExitStack() as cleanup:
+        exits = observe_worker_subreaper(fleet, cleanup) if sys.platform == "linux" else None
         fleet.exercise("crash", "--server")
         assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
         assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
-    # The shipped operator command persists a failed delivery. This does
-    # not test the separate caller-side send_miss event in the old harness.
-    send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
-    missed = fleet(*send, delivery_failure=True)
-    assert missed["delivery"] == "failed" and missed["recording"] == "committed"
-    assert missed["request_persisted"] and not missed["replayed"]
-    recover_worker(fleet, before)
+        # Only a confirmed loss permits recovery. Run it even on assertion
+        # failure, after observing the original process without a watchdog tick.
+        cleanup.callback(recover_worker, fleet, before)
+        if exits is not None:
+            events = exits.poll(10_000)
+            assert events and events[0][1] & select.POLLIN, ("worker subreaper still alive", events)
+        # The shipped operator command persists a failed delivery. This does
+        # not test the separate caller-side send_miss event in the old harness.
+        send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
+        missed = fleet(*send, delivery_failure=True)
+        assert missed["delivery"] == "failed" and missed["recording"] == "committed"
+        assert missed["request_persisted"] and not missed["replayed"]
     replay = fleet(*send, delivery_failure=True)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
