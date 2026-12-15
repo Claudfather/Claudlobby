@@ -66,8 +66,15 @@ def fleet(test_cli, request):
         if sys.platform == "linux":
             env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
 
-        def call(*args, delivery_failure=False, scope=fixture["fleet"]):
-            return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
+        def call(*args, delivery_failure=False, scope=fixture["fleet"], reminder=False):
+            command_env = env
+            if reminder:
+                assert args == ("fleet", "pulse")
+                # Make the prior submission overdue even on a whole-second clock.
+                # Shorten the interval for this pulse only.
+                time.sleep(2.1)
+                command_env = dict(env, FLEET_PULSE_RENOTIFY_AFTER_S="1")
+            return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, *args,
                           delivery_failure=delivery_failure)
 
         def exercise(action, *options):
@@ -432,8 +439,8 @@ def recover_worker(fleet, before):
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_pulse_resolves_socket_independently_of_service(fleet):
-    def check_pulse(column, sessions):
-        pulse = fleet("fleet", "pulse", scope="legacy")
+    def check_pulse(column, count, *, reminder=False):
+        pulse = fleet("fleet", "pulse", scope="legacy", reminder=reminder)
         assert pulse["tick"] == "completed"
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
         assert ["manager", "up", "ok"] in rows  # no service to check
@@ -443,29 +450,36 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
         assert events["next_cursor"] is None
         assert not any(row["type"] == "service_down" for row in events["items"])
         lost = [row for row in events["items"] if row["type"] == "session_missing"]
-        assert len(lost) == len(sessions)
+        assert len(lost) == count
         assert all(row["fleet"] == "legacy" and row["bot"] == "absent" for row in lost)
         missing = [row for row in events["items"] if row["type"] == "unit_missing"]
         assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
+        # Only the second pulse sees a lost session. The unit never returns.
+        sessions = ["up"] if count == 1 else ["missing"] + ["up"] * (count - 1)
         assert sorted(row["data"]["session"] for row in missing) == sessions
 
     # Only the session recovers. The legacy service stays missing through
-    # three pulses to one manager and the first pulse to its replacement.
+    # the quiet window, its reminder and a change of recipient.
     delivered = ["listening", UNIT_ALERT]
     initial = fleet.exercise("servers")["servers"]
-    check_pulse("up", ["up"])
+    check_pulse("up", 1)
     verify_manager_receipts(fleet, initial, delivered)
     with lost_worker(fleet) as original:
         assert original == initial["manager"]
-        check_pulse("DOWN", ["missing", "up"])
+        check_pulse("DOWN", 2)
         assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
     assert_watchdog_samples(fleet, 1, 1)
-    check_pulse("up", ["missing", "up", "up"])
+    check_pulse("up", 3)
     before = fleet.exercise("servers")["servers"]
     assert before["manager"] == original
-    manager = restart_alert_recipient(fleet, before, delivered)
-    check_pulse("up", ["missing", "up", "up", "up"])
-    verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]}, delivered * 2)
+    verify_manager_receipts(fleet, before, delivered)
+    check_pulse("up", 4, reminder=True)
+    reminded = delivered + [UNIT_ALERT]
+    verify_manager_receipts(fleet, before, reminded)
+    check_pulse("up", 5)
+    manager = restart_alert_recipient(fleet, before, reminded)
+    check_pulse("up", 6)
+    verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]}, reminded + delivered)
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
     assert not fleet("event", "list", "--type", "session_missing")["items"]
 
@@ -506,10 +520,11 @@ UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
 ABSENT_ALERT = "[FLEET-PULSE] absent session_missing"
 SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
+SESSION_RECEIPTS = MANAGER_START_AND_ALERT + [SESSION_ALERT] + MANAGER_START_AND_ALERT
 
 
-def check_session_pulse(fleet, state, count=None):
-    pulse = fleet("fleet", "pulse")
+def check_session_pulse(fleet, state, count=None, *, reminder=False):
+    pulse = fleet("fleet", "pulse", reminder=reminder)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
     if count is not None:
@@ -551,15 +566,14 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
 
     # A healthy pulse closes the episode. The same manager must then
     # receive a new submission on a second loss inside the quiet window.
-    check_session_pulse(fleet, "up", 4)
+    check_session_pulse(fleet, "up", 6)
     fleet.prime_manager()
-    both = MANAGER_START_AND_ALERT * 2
-    check_alert_receipts(fleet, both)
+    check_alert_receipts(fleet, SESSION_RECEIPTS)
     with lost_worker(fleet) as current:
         assert current == manager
-        check_session_pulse(fleet, "DOWN", 5)
+        check_session_pulse(fleet, "DOWN", 7)
         fleet.prime_manager()
-        check_alert_receipts(fleet, both + [SESSION_ALERT])
+        check_alert_receipts(fleet, SESSION_RECEIPTS + [SESSION_ALERT])
         assert fleet.exercise("servers")["servers"]["manager"] == manager
     assert_watchdog_samples(fleet, 2, 2)
 
@@ -580,15 +594,20 @@ def check_alert_receipts(fleet, expected):
 
 
 def check_session_alert_recipient(fleet, original):
-    """Three pulses to one manager, then the same unresolved loss after restart (#831)."""
+    """An overdue reminder must not consume the restarted manager's alert (#831)."""
     check_alert_receipts(fleet, MANAGER_START_AND_ALERT)
     for count in (2, 3):
         check_session_pulse(fleet, "DOWN", count)
     before = {"manager": original, "worker": None}
-    manager = restart_alert_recipient(fleet, before, MANAGER_START_AND_ALERT)
-    check_session_pulse(fleet, "DOWN", 4)
+    verify_manager_receipts(fleet, before, MANAGER_START_AND_ALERT)
+    check_session_pulse(fleet, "DOWN", 4, reminder=True)
+    reminded = MANAGER_START_AND_ALERT + [SESSION_ALERT]
+    verify_manager_receipts(fleet, before, reminded)
+    check_session_pulse(fleet, "DOWN", 5)
+    manager = restart_alert_recipient(fleet, before, reminded)
+    check_session_pulse(fleet, "DOWN", 6)
     fleet.prime_manager()
-    check_alert_receipts(fleet, MANAGER_START_AND_ALERT * 2)
+    check_alert_receipts(fleet, SESSION_RECEIPTS)
     return manager
 
 
@@ -601,6 +620,8 @@ def verify_manager_receipts(fleet, before, delivered):
 
 
 def restart_alert_recipient(fleet, before, delivered):
+    # After the reminder a default pulse must still be quiet. Otherwise
+    # the replacement could get a first alert from a forgotten episode.
     verify_manager_receipts(fleet, before, delivered)
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
