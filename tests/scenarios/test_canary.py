@@ -298,6 +298,37 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
     assert fleet.exercise("servers")["servers"] == before
 
 
+@pytest.mark.parametrize("fleet", [("--worker-activity", "held")], indirect=True)
+def test_restarted_worker_does_not_inherit_the_previous_panes_hold(fleet):
+    def observe_hold(count):
+        time.sleep(2.1)  # age the offline agent's Read beyond its busy window
+        fleet.exercise("tick")
+        assert [row["state"] for row in heartbeats(fleet, "worker")] == ["HELD"] * count
+        time.sleep(1.1)  # cross the fixture's input_held threshold
+        assert fleet("fleet", "pulse")["tick"] == "completed"
+        alerts = bot_events(fleet, "worker", "input_held")
+        assert len(alerts) == count
+        return alerts
+
+    before = fleet.exercise("servers")["servers"]
+    started = time.monotonic()
+    first, = observe_hold(1)
+    # Only this disposable provider recreates the same synthetic text.
+    # Restarting a real bot with held input would discard that input.
+    assert fleet("bot", "restart", "worker")["handoff"] == "native_session"
+    after = fleet.exercise("servers")["servers"]
+    assert after["worker"]["pane"] != before["worker"]["pane"]
+    assert after["manager"] == before["manager"]
+    # Pulse before another watchdog tick can replace the old observation.
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert time.monotonic() - started < 300  # expiry cannot explain the silence
+    assert bot_events(fleet, "worker", "input_held") == [first]
+    both = observe_hold(2)
+    assert first in both
+    assert max(row["data"]["held_since_epoch"] for row in both) > first["data"]["held_since_epoch"]
+    assert fleet.exercise("servers")["servers"] == after
+
+
 def test_pane_stuck_fires_on_static_worker(fleet):
     manager, worker = check_static_panes(fleet)
     assert len(worker) == 1
