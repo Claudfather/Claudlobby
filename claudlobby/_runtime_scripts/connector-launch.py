@@ -42,15 +42,15 @@ disagree with what a bot runs. Stdlib only, Python 3.9.
 
 from __future__ import annotations
 
-import importlib.util
+# Only what every start uses is imported here: each server start pays for
+# these, so `subprocess`, `shutil` and `importlib` load where they are needed.
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
+from collections import namedtuple
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, List, NamedTuple, Optional, Tuple
 
 FILENAME = "connector-launch.py"
 GRAMMAR_FILENAME = "mcp-package-grammar.py"
@@ -72,29 +72,17 @@ class UsageError(ValueError):
     """The arguments are not the shape the composer writes."""
 
 
-class Entry(NamedTuple):
-    """One composed entry, read back from its arguments."""
+#: One composed entry, read back from its arguments.
+Entry = namedtuple("Entry", "server needs required binary command args")
 
-    server: str
-    needs: Tuple[str, ...]
-    required: Tuple[str, ...]
-    binary: str
-    command: str
-    args: Tuple[str, ...]
+#: How a server starts: the argv to exec, and how it was chosen. ``how`` is
+#: ``pinned`` (the installed copy), ``global`` (the fragment's binary on PATH),
+#: ``npx`` (with ``reason`` saying why neither ran) or ``as-composed`` (any
+#: server that is not npx's).
+Launch = namedtuple("Launch", "argv how spec reason")
 
-
-class Launch(NamedTuple):
-    """How a server starts: the argv to exec, and how it was chosen.
-
-    ``how`` is ``pinned`` (the installed copy), ``global`` (the fragment's
-    binary on PATH), ``npx`` (with ``reason`` saying why neither ran) or
-    ``as-composed`` (any server that is not npx's).
-    """
-
-    argv: List[str]
-    how: str
-    spec: str
-    reason: str
+#: Why a server with a command is not read back: its file predates this one.
+COMPOSED_BEFORE = "composed before the connector launcher"
 
 
 # --- the composed entry ---------------------------------------------------------
@@ -115,7 +103,7 @@ def parse(argv) -> Entry:
     if len(rest) < 2:
         raise UsageError("expected -- and then the server's command")
 
-    def names(text: str) -> Tuple[str, ...]:
+    def names(text: str) -> tuple[str, ...]:
         return tuple(n for n in text.split(",") if n)
 
     needs, required = names(found["--needs"]), names(found["--required"])
@@ -137,7 +125,7 @@ def package_dir(root: Path, bare: str, version: str) -> Path:
     return install_dir(root, bare, version) / "node_modules" / bare
 
 
-def pinned(g, spec: Optional[str]) -> Optional[Tuple[str, str]]:
+def pinned(g, spec: str | None) -> tuple[str, str] | None:
     """``(bare, version)`` for an EXACT pin, else None: `is_pinned`'s rule, so
     a range or a dist-tag (whatever the registry serves today) is never
     installed as if it were a version."""
@@ -150,7 +138,7 @@ def pinned(g, spec: Optional[str]) -> Optional[Tuple[str, str]]:
     return bare, version
 
 
-def entry_point(pkg_dir: Path, bare: str) -> Tuple[Optional[Path], str]:
+def entry_point(pkg_dir: Path, bare: str) -> tuple[Path | None, str]:
     """The script npx would run for an installed package, or why there is none.
 
     npx's own rule (libnpmexec ``getBinFromManifest``): a single bin target,
@@ -194,22 +182,24 @@ def entry_point(pkg_dir: Path, bare: str) -> Tuple[Optional[Path], str]:
 def resolve(
     command: str,
     args,
-    root: Optional[Path],
+    root: Path | None,
     g,
     binary: str = "",
-    which: Callable[[str], Optional[str]] = shutil.which,
+    which: Callable[[str], str | None] | None = None,
 ) -> Launch:
     """How a server starts on this computer, and if it keeps npx, why.
 
     Only an `npx` server is changed. Its exact pin runs from the installed
     copy first: a global binary is whatever version someone installed, and the
     copy is the fragment's own pin. The fragment's global binary comes next,
-    and npx last. ``g`` is the package grammar; ``root`` the data root, or None
-    when it is not known.
+    and npx last. ``g`` is the package grammar, or None when it could not be
+    read; ``root`` the data root, or None when it is not known.
     """
     args = list(args)
     if command != "npx":
         return Launch([command, *args], "as-composed", "", "")
+    if g is None:
+        return Launch([command, *args], "npx", "", f"{GRAMMAR_FILENAME} beside this file is unreadable")
     spec, rest = g.split_npx_args(args)
     if not spec:
         # Nothing is known to drop from the args, so no binary can stand in.
@@ -224,6 +214,10 @@ def resolve(
             entry, reason = entry_point(package_dir(root, *pin), pin[0])
             if entry is not None:
                 return Launch(["node", str(entry), *rest], "pinned", spec, "")
+    if which is None:
+        import shutil
+
+        which = shutil.which
     found = which(binary) if binary else None
     if found:
         return Launch(["node", found, *rest], "global", spec, reason)
@@ -247,6 +241,8 @@ def _emit(event: str, data: dict, withheld) -> None:
         return
     if os.environ.get("PLANE_EMIT_DISABLED") == "1":
         return
+    import subprocess
+
     # The lib-common of this file's own release. An explicitly empty bot dir and
     # the session's BOT_ID name the bot without trusting the working directory.
     lib = str(Path(__file__).resolve().parent)
@@ -271,6 +267,17 @@ def _say(text: str) -> None:
     print(f"connector-launch: {text}", file=sys.stderr, flush=True)
 
 
+def _report(event: str, entry, said: str, fix: str, **data) -> None:
+    """Say it on stderr, which Claude Code keeps for a server, and record it."""
+    _say(f"{said} {fix}")
+    _emit(event, {"server": entry.server, **data, "fix": fix}, entry.needs)
+
+
+def _data_root() -> Path | None:
+    raw = os.environ.get("CLAUDLOBBY_ROOT", "")
+    return Path(raw) if os.path.isabs(raw) else None
+
+
 def _validate_line() -> str:
     fleet = os.environ.get("FLEET_NAME", "")
     return f"claudlobby --fleet {fleet} config validate" if fleet else "claudlobby config validate"
@@ -278,6 +285,8 @@ def _validate_line() -> str:
 
 def _load_grammar():
     """The package grammar beside this file, or None when it cannot be read."""
+    import importlib.util
+
     path = Path(__file__).resolve().parent / GRAMMAR_FILENAME
     try:
         spec = importlib.util.spec_from_file_location("mcp_package_grammar", path)
@@ -290,7 +299,24 @@ def _load_grammar():
         return None
 
 
-def missing_copies(files, root: Path, g) -> List[str]:
+def local_servers(servers):
+    """Each server of a composed ``mcpServers`` map that starts on this computer
+    (one with a ``command``), read back: ``(name, entry, "")``, or
+    ``(name, None, why)`` when it was `COMPOSED_BEFORE` this file or its
+    arguments are not the composer's shape. `doctor` walks the same way."""
+    for name, server in (servers or {}).items():
+        if not isinstance(server, dict) or not server.get("command"):
+            continue  # reached by address: nothing starts here
+        if Path(str(server["command"])).name != FILENAME:
+            yield name, None, COMPOSED_BEFORE
+            continue
+        try:
+            yield name, parse(server.get("args") or []), ""
+        except UsageError as exc:
+            yield name, None, str(exc)
+
+
+def missing_copies(files, root: Path, g) -> list[str]:
     """The exact npx pins the bots' composed ``files`` start, with no copy
     under ``state/mcp/npm/``.
 
@@ -304,21 +330,15 @@ def missing_copies(files, root: Path, g) -> List[str]:
     out = set()
     for name in files:
         try:
-            servers = json.loads(Path(name).read_text()).get("mcpServers") or {}
+            servers = json.loads(Path(name).read_text()).get("mcpServers")
         except (OSError, ValueError, AttributeError):
             continue
-        for server in servers.values():
-            if not isinstance(server, dict) or Path(str(server.get("command", ""))).name != FILENAME:
-                continue
-            try:
-                entry = parse(server.get("args") or [])
-            except UsageError:
-                continue
-            if entry.command != "npx":
+        for _name, entry, _why in local_servers(servers):
+            if entry is None or entry.command != "npx":
                 continue
             spec, _rest = g.split_npx_args(list(entry.args))
             pin = pinned(g, spec)
-            if pin and not (package_dir(root, *pin) / "package.json").is_file():
+            if pin and entry_point(package_dir(root, *pin), pin[0])[1] == NOT_INSTALLED:
                 out.add(spec)
     return sorted(out)
 
@@ -326,12 +346,11 @@ def missing_copies(files, root: Path, g) -> List[str]:
 def _missing_copies_main(files) -> int:
     """`--missing-copies <.mcp.json>...`: one missing pin per line out.
     `check-npx-cache.sh` asks this, so its daily run installs a missing copy."""
-    raw_root = os.environ.get("CLAUDLOBBY_ROOT", "")
-    g = _load_grammar()
-    if not os.path.isabs(raw_root) or g is None:
+    root, g = _data_root(), _load_grammar()
+    if root is None or g is None:
         _say("--missing-copies needs an absolute CLAUDLOBBY_ROOT and the package grammar")
         return 2
-    for spec in missing_copies(files, Path(raw_root), g):
+    for spec in missing_copies(files, root, g):
         print(spec)
     return 0
 
@@ -350,35 +369,28 @@ def main(argv=None) -> int:
     empty = [n for n in entry.needs if not os.environ.get(n)]
     missing = [n for n in empty if n in entry.required]
     if missing:
-        fix = (f"Set {', '.join(missing)} in the fleet's .env or this bot's own, then restart "
-               f"the bot. `{_validate_line()}` lists every empty key.")
-        _say(f"{entry.server} not started: {', '.join(missing)} "
-             f"{'is' if len(missing) == 1 else 'are'} empty, and it cannot work without "
-             f"{'it' if len(missing) == 1 else 'them'}. {fix}")
-        _emit("connector_not_started", {"server": entry.server, "empty": missing, "fix": fix},
-              entry.needs)
+        one = len(missing) == 1
+        _report("connector_not_started", entry,
+                f"{entry.server} not started: {', '.join(missing)} {'is' if one else 'are'} "
+                f"empty, and it cannot work without {'it' if one else 'them'}.",
+                f"Set {', '.join(missing)} in the fleet's .env or this bot's own, then restart "
+                f"the bot. `{_validate_line()}` lists every empty key.", empty=missing)
         return 1
     if empty:
-        fix = f"Set {', '.join(empty)} if this server needs it. `{_validate_line()}` lists every empty key."
-        _say(f"{entry.server}: {', '.join(empty)} empty; starting anyway. {fix}")
-        _emit("connector_key_empty", {"server": entry.server, "empty": empty, "fix": fix}, entry.needs)
+        _report("connector_key_empty", entry,
+                f"{entry.server}: {', '.join(empty)} empty; starting anyway.",
+                f"Set {', '.join(empty)} if this server needs it. `{_validate_line()}` lists "
+                "every empty key.", empty=empty)
 
-    raw_root = os.environ.get("CLAUDLOBBY_ROOT", "")
-    root = Path(raw_root) if os.path.isabs(raw_root) else None
     g = _load_grammar() if entry.command == "npx" else None
-    if entry.command == "npx" and g is None:
-        launch = Launch([entry.command, *entry.args], "npx", "",
-                        f"{GRAMMAR_FILENAME} beside this file is unreadable")
-    else:
-        launch = resolve(entry.command, entry.args, root, g, entry.binary)
+    launch = resolve(entry.command, entry.args, _data_root(), g, entry.binary)
     if launch.how == "npx":
-        fix = ("Run `claudlobby host cache warm`; the daily reload also runs it."
-               if launch.reason == NOT_INSTALLED else
-               "It keeps npx, which works but leaves an npm process resident beside it.")
-        _say(f"{entry.server} starts through npx ({launch.spec or 'no package'}: "
-             f"{launch.reason}). {fix}")
-        _emit("connector_npx_fallback", {"server": entry.server, "package": launch.spec,
-                          "reason": launch.reason, "fix": fix}, entry.needs)
+        _report("connector_npx_fallback", entry,
+                f"{entry.server} starts through npx ({launch.spec or 'no package'}: {launch.reason}).",
+                "Run `claudlobby host cache warm`; the daily reload also runs it."
+                if launch.reason == NOT_INSTALLED else
+                "It keeps npx, which works but leaves an npm process resident beside it.",
+                package=launch.spec, reason=launch.reason)
     try:
         os.execvp(launch.argv[0], launch.argv)
     except OSError as exc:

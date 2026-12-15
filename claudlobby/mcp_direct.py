@@ -1,12 +1,10 @@
 """The package-side door onto the connector launcher, and the copies it runs (#3399, 1d).
 
 Every local MCP server a bot runs starts through
-`claudlobby/_runtime_scripts/connector-launch.py`, which decides at each start
-how an `npx` server runs: from the pinned copy under ``state/mcp/npm/``, from
-the fragment's global binary, or through npx, with the reason. `warm-cache`
-and `doctor` ask that same file, loaded here, so neither can disagree with what
-a bot runs (#1604 kept this answer in the package, where a bot could not use it
-at start).
+`claudlobby/_runtime_scripts/connector-launch.py`; its header says how.
+`warm-cache` and `doctor` ask that same file, loaded here, so neither can
+disagree with what a bot runs (#1604 kept this answer in the package, where a
+bot could not use it at start).
 
 This module **owns no start rule**. Like `mcp_grammar`, it refuses rather than
 falling back: a local copy of the rules would be consulted exactly when the two
@@ -25,12 +23,8 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-from .paths import load_lib_module
-
-if TYPE_CHECKING:
-    from .paths import Paths
+from .paths import Paths, load_lib_module
 
 #: The launcher, in the install's native files.
 LAUNCHER_FILENAME = "connector-launch.py"
@@ -45,7 +39,7 @@ class LauncherUnavailable(RuntimeError):
     """The launcher could not be loaded from the package's native files."""
 
 
-def launcher(paths: "Paths"):
+def launcher(paths: Paths):
     """The loaded launcher module, or raise. `load_lib_module` memoizes."""
     mod = load_lib_module(paths.lib, LAUNCHER_FILENAME)
     if mod is None:

@@ -284,12 +284,9 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
     """How each bot's local servers will start (#3399, 1d).
 
     It reads each bot's composed `.mcp.json`, because that is what the bot
-    launches, and asks the launcher itself (`connector-launch.py`, loaded
-    through `mcp_direct`) how each server it wraps would start on this
-    computer now. A server that would fall back to npx is named with the
-    reason, and with `host cache warm` when that fixes it. A server composed
-    before the launcher is named too: it starts as before until the next
-    activation."""
+    launches, and asks the connector launcher itself, through `mcp_direct`, how
+    each server would start on this computer now: one that would keep npx is
+    named with the reason, and one composed before the launcher is named too."""
     from . import mcp_direct
     from .mcp_grammar import GrammarUnavailable, grammar
 
@@ -312,17 +309,12 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
             report.add("mcp-launch", "warn",
                        f"{bot.bot_id}: .mcp.json unreadable ({exc.__class__.__name__})")
             continue
-        for name, server in (composed.get("mcpServers") or {}).items():
-            command = server.get("command")
-            if not command:
-                continue  # reached by address: nothing starts here
-            if Path(str(command)).name != launch.FILENAME:
+        for name, entry, why in launch.local_servers(composed.get("mcpServers")):
+            if why == launch.COMPOSED_BEFORE:
                 before.append(f"{bot.bot_id}/{name}")
                 continue
-            try:
-                entry = launch.parse(server.get("args") or [])
-            except launch.UsageError as exc:
-                report.add("mcp-launch", "warn", f"{bot.bot_id}/{name}: {exc}")
+            if entry is None:
+                report.add("mcp-launch", "warn", f"{bot.bot_id}/{name}: {why}")
                 continue
             local += 1
             how = launch.resolve(entry.command, entry.args, paths.root, g, entry.binary)

@@ -192,12 +192,11 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
         log.error("%s", e)
         return 1
     # Without the launcher no copy can be judged, but the caches still warm.
-    launch_broken = ""
     try:
         launch = mcp_direct.launcher(paths)
     except mcp_direct.LauncherUnavailable as e:
-        launch, launch_broken = None, str(e)
-        log.error("%s No pinned copy is installed; the npx and uvx caches still warm.", e)
+        launch = None
+        log.error("%s So no pinned copy was installed; the npx and uvx caches still warm.", e)
 
     # Keyed on (runtime, argv) so a package reached by two bots is warmed once,
     # and so a pinned spec plus its separate entry point survives the round
@@ -326,11 +325,9 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
 
     if args.dry_run:
         log.info("(dry run — no downloads)")
-    elif failed or install_failed or launch_broken:
+    elif failed or install_failed or launch is None:
         if summary is not None:
             summary["failed"] = sorted(set(failed + install_failed))
-        if launch_broken:
-            log.warning("no pinned copy was installed: %s", launch_broken)
         if failed:
             log.warning(
                 "%d of %d packages failed to warm: %s",

@@ -47,13 +47,14 @@ if [ ! -d "$MCP_DIR" ]; then
 fi
 
 MCP_DIRS=("$MCP_DIR")
+_fleet_dir=""
 if [ -n "${FLEET_ROOT:-}" ]; then
-    FLEET_MCP_DIR="$FLEET_ROOT/library/mcp"
-    [ -d "$FLEET_MCP_DIR" ] && MCP_DIRS+=("$FLEET_MCP_DIR")
+    _fleet_dir="$FLEET_ROOT"
 elif [ -n "$FLEET" ]; then
     _fleet_dir=$(resolve_fleet_dir "$FLEET") || _fleet_dir="$CLAUDLOBBY_ROOT/local/$FLEET"
-    FLEET_MCP_DIR="$_fleet_dir/library/mcp"
-    [ -d "$FLEET_MCP_DIR" ] && MCP_DIRS+=("$FLEET_MCP_DIR")
+fi
+if [ -n "$_fleet_dir" ] && [ -d "$_fleet_dir/library/mcp" ]; then
+    MCP_DIRS+=("$_fleet_dir/library/mcp")
 fi
 
 # Extract every warmable package across base + overlay in ONE call to the
@@ -211,15 +212,25 @@ done <<< "$TARGETS"
 # `host cache warm` installs under state/mcp/npm, so a missing one counts here
 # and the daily reload installs it. npx still works without it; the copy is
 # what removes the npm process npx keeps beside each server. Asked of the
-# bots' composed files, not the library above: warm installs only the pins a
-# bot uses, so a pin no bot uses must not keep this probe failing. The
-# launcher answers, by its own rule, so this probe holds no copy of it.
-if [ -n "${FLEET_ROOT:-}" ]; then
-    BOTS_DIR="$FLEET_ROOT/runtime/bots"
+# declared bots' composed files, not the library above: warm installs only
+# the pins a declared bot uses, so a pin no bot uses, or one only a leftover
+# bot directory holds, must not keep this probe failing. The launcher answers,
+# by its own rule, so this probe holds no copy of it. An empty roster reads
+# every directory, as root mode does (bot_in_fleet); this only reads.
+if [ -n "$_fleet_dir" ]; then
+    BOTS_DIR="$_fleet_dir/runtime/bots"
 else
     BOTS_DIR=$(resolve_bots_dir "$FLEET")
 fi
-if ! COPIES=$(python3 "$LIB_DIR/connector-launch.py" --missing-copies "$BOTS_DIR"/*/.mcp.json 2>&1); then
+_declared=$(parse_fleet_bots "${BOTS_DIR%/runtime/bots}/fleet.yaml")
+COMPOSED=()
+for _f in "$BOTS_DIR"/*/.mcp.json; do
+    [ -f "$_f" ] || continue
+    _b=${_f%/.mcp.json}
+    bot_in_fleet "${_b##*/}" "$_declared" || continue
+    COMPOSED+=("$_f")
+done
+if ! COPIES=$(python3 "$LIB_DIR/connector-launch.py" --missing-copies ${COMPOSED[@]+"${COMPOSED[@]}"} 2>&1); then
     echo "check-npx-cache: cannot ask $LIB_DIR/connector-launch.py which pinned copies are missing" >&2
     printf '%s\n' "$COPIES" >&2
     exit 2

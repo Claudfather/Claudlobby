@@ -40,6 +40,7 @@ from tests.conftest import (
     load_test_fleet,
     make_paths,
     warm_cache_args,
+    write_npm_package,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -72,40 +73,12 @@ def g(launch):
 
 
 def _package_dir(root: Path, bare: str = BARE, version: str = VERSION) -> Path:
-    return root / "state" / "mcp" / "npm" / f"{bare}@{version}" / "node_modules" / bare
+    return connector_launcher().package_dir(root, bare, version)
 
 
-def _write_package(
-    pkg_dir: Path,
-    *,
-    name: str = BARE,
-    bin_field=None,
-    entry: str = "dist/index.js",
-    first_line: str = "#!/usr/bin/env node",
-) -> Path:
-    """Lay out an installed package the way npm leaves one, and return its entry."""
-    pkg_dir.mkdir(parents=True, exist_ok=True)
-    if bin_field is None:
-        bin_field = {"demo-mcp": entry}
-    (pkg_dir / "package.json").write_text(
-        json.dumps({"name": name, "version": VERSION, "bin": bin_field})
-    )
-    path = pkg_dir / entry
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(first_line + "\nconsole.log('server')\n")
-    return path
-
-
-def _equip_by_name(fleet_dir: Path, names: list[str]) -> None:
-    """Equip lead with fragments by name only, so the SHIPPED library's file is used."""
-    fy = fleet_dir / "fleet.yaml"
-    before = fy.read_text()
-    after = before.replace(
-        "    lead:\n      expertise: [orchestration]\n",
-        f"    lead:\n      expertise: [orchestration]\n      mcp: [{', '.join(names)}]\n",
-    )
-    assert after != before, "MINIMAL_FLEET_YAML indentation changed — lead was not equipped"
-    fy.write_text(after)
+def _write_package(pkg_dir: Path, **kw) -> Path:
+    kw.setdefault("name", BARE)
+    return write_npm_package(pkg_dir, version=VERSION, **kw)
 
 
 def _compose(fleet_dir: Path, bot: str = "lead") -> dict:
@@ -129,7 +102,7 @@ def _write_composed(fleet_dir: Path, bot: str = "lead") -> Path:
 
 class TestTheComposerWrapsEveryLocalServer:
     def test_a_shipped_fragment_requires_its_secret_key(self, fleet_dir: Path):
-        _equip_by_name(fleet_dir, ["slack"])
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(["slack"]))
         server = _compose(fleet_dir)["slack"]
         assert server["command"] == str(
             make_paths(fleet_dir).package.runtime_native / "connector-launch.py"
@@ -142,7 +115,7 @@ class TestTheComposerWrapsEveryLocalServer:
 
     def test_only_the_secret_keys_of_a_shipped_fragment_are_required(self, fleet_dir: Path):
         # Home Assistant reads a URL (not secret) and a token (secret).
-        _equip_by_name(fleet_dir, ["homeassistant"])
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(["homeassistant"]))
         args = _compose(fleet_dir)["homeassistant"]["args"]
         assert args[:6] == [
             "homeassistant", "--needs", "HA_TOKEN,HA_URL", "--required", "HA_TOKEN", "--",
@@ -166,7 +139,7 @@ class TestTheComposerWrapsEveryLocalServer:
         # The entry names keys; values stay in the session's environment.
         monkeypatch.setenv("SLACK_TOKEN", "xoxp-MARKED-FAKE-KEY")
         (fleet_dir / ".env").write_text("SLACK_TOKEN=xoxp-MARKED-FAKE-KEY\n")
-        _equip_by_name(fleet_dir, ["slack"])
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(["slack"]))
         composed = json.dumps(_compose(fleet_dir))
         assert "MARKED-FAKE" not in composed
         assert "SLACK_TOKEN" in composed, "positive control: the name is there"
@@ -178,7 +151,7 @@ class TestTheComposerWrapsEveryLocalServer:
         assert _compose(fleet_dir)["remote"] == remote
 
     def test_the_launcher_reads_back_exactly_what_the_composer_wrote(self, fleet_dir: Path, launch):
-        _equip_by_name(fleet_dir, ["homeassistant"])
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(["homeassistant"]))
         server = _compose(fleet_dir)["homeassistant"]
         assert launch.parse(server["args"]) == launch.Entry(
             "homeassistant", ("HA_TOKEN", "HA_URL"), ("HA_TOKEN",), "",
@@ -195,7 +168,7 @@ class TestTheComposerWrapsEveryLocalServer:
                    if not k.startswith("_")):
                 local.append(name)
         assert len(local) >= 10, local  # a negative that asserts nothing is no evidence
-        _equip_by_name(fleet_dir, local)
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(local))
         composed = _compose(fleet_dir)
         assert sorted(composed) == local
         for name, server in composed.items():
@@ -572,6 +545,17 @@ class TestTheCacheProbeCountsAMissingCopy:
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
 
+    def test_a_leftover_bot_directory_does_not_fail_it(self, tmp_path: Path):
+        # Warm installs only for declared bots, so a directory the fleet no
+        # longer declares would otherwise fail the probe, and warm, every day.
+        root = self._root(tmp_path)
+        (root / "fleet.yaml").write_text("fleet:\n  bots:\n    other:\n      expertise: [x]\n")
+        self._bot_starts_it(root)
+        r = self._run(tmp_path, root)
+        assert r.returncode == 0, r.stdout + r.stderr
+        (root / "fleet.yaml").write_text("fleet:\n  bots:\n    lead:\n      expertise: [x]\n")
+        assert self._run(tmp_path, root).returncode == 1, "a declared bot still counts"
+
 
 # --- warm-cache installs the copies -----------------------------------------------
 
@@ -684,6 +668,39 @@ class TestWarmCacheInstallsTheCopies:
         assert npm.argv_for("npx"), "the npx cache still warmed"
         assert self._installs(npm) == []
         assert "no pinned copy was installed" in caplog.text
+
+
+# --- validate says what an empty key does -------------------------------------------
+
+
+class TestValidateSaysWhatAnEmptyKeyDoes:
+    """The launcher refuses a shipped server whose secret key is empty, so
+    validate must not tell the operator that server starts anonymously."""
+
+    def _lines(self, fleet_dir: Path, origin: str) -> list[str]:
+        from claudlobby.validator import validate
+
+        report = validate(load_test_fleet(fleet_dir), make_paths(fleet_dir))
+        return [m for _kind, m in report.categorized() if origin in m]
+
+    def test_a_shipped_servers_empty_secret_key_says_it_will_not_start(
+        self, fleet_dir: Path, monkeypatch
+    ):
+        monkeypatch.delenv("SLACK_TOKEN", raising=False)
+        equip_bot_with_mcp(fleet_dir, {"slack": None})
+        lines = self._lines(fleet_dir, "mcp/slack requires SLACK_TOKEN")
+        assert lines and all("connector launcher will not start" in m for m in lines), lines
+        assert not any("ANONYMOUSLY" in m for m in lines), lines
+
+    def test_a_fleets_own_server_still_says_it_starts(self, fleet_dir: Path, monkeypatch):
+        monkeypatch.delenv("TOKEN", raising=False)
+        (fleet_dir / "library" / "mcp" / "mine.json").write_text(json.dumps({
+            "mine": {"command": "python3", "args": ["x.py"], "env": {"TOKEN": "${TOKEN}"}},
+            "_env_contract": {"TOKEN": {"secret": True}},
+        }))
+        equip_bot_with_mcp(fleet_dir, {"mine": None})
+        lines = self._lines(fleet_dir, "mcp/mine requires TOKEN")
+        assert lines and all("ANONYMOUSLY" in m for m in lines), lines
 
 
 # --- doctor reads what the bots launch ----------------------------------------------

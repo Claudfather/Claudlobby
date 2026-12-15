@@ -33,6 +33,7 @@ from tests.conftest import (
     SubprocessRecorder,
     constructed_env,
     equip_bot_with_mcp,
+    install_pinned_copy,
     warm_cache_args,
 )
 
@@ -85,10 +86,7 @@ class TestWarmCacheReadsTheChildStatus:
         # The exact pin's copy is already installed (#3399, 1d), so this warm
         # is the npx child alone: a stand-in npm that exits 0 and installs
         # nothing is a failed install, which test_connector_launch covers.
-        pkg = fleet_dir / "state/mcp/npm" / PKG / "node_modules/demo-mcp"
-        (pkg / "dist").mkdir(parents=True)
-        (pkg / "package.json").write_text('{"name": "demo-mcp", "bin": "dist/index.js"}')
-        (pkg / "dist/index.js").write_text("#!/usr/bin/env node\n")
+        install_pinned_copy(fleet_dir, PKG)
         monkeypatch.setattr(subprocess, "run", SubprocessRecorder(0))
         with caplog.at_level(logging.INFO):
             assert cmd_warm_cache(warm_cache_args(fleet_dir)) == 0

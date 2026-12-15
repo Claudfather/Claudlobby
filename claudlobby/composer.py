@@ -31,7 +31,7 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import defaults, dotenv, tool_resolve
+from . import defaults, dotenv, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
@@ -79,6 +79,7 @@ from .loader import (
 from .mcp_resolve import (
     ExpandedMcp,
     expand_mcp_entries,
+    is_shipped_fragment,
     iter_operator_contract_vars,
     referenced_vars,
     resolve_placeholders,
@@ -207,11 +208,17 @@ def _load_mcp_fragment(name: str, paths: Paths) -> dict | None:
     (which wires the servers) and the L1 source guard (which classifies the
     fragment's leaves before any output is written). Malformed JSON is a hard
     error: a fragment that will not parse cannot compose."""
+    found = _find_mcp_fragment(name, paths)
+    return None if found is None else found[1]
+
+
+def _find_mcp_fragment(name: str, paths: Paths) -> tuple[Path, dict] | None:
+    """:func:`_load_mcp_fragment`, with the file it came from."""
     frag_path = paths.find_library_file("mcp", name, ".json")
     if frag_path is None:
         return None
     try:
-        return json.loads(frag_path.read_text())
+        return frag_path, json.loads(frag_path.read_text())
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         raise ValueError(f"invalid JSON in MCP fragment {frag_path}: {e}") from e
 
@@ -236,44 +243,39 @@ def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
     }
 
 
-#: Every server a bot runs on the computer starts through this native file
-#: (#3399, 1d). See its header for what it checks and how it starts a server.
-CONNECTOR_LAUNCHER = "connector-launch.py"
+#: The fields of a server entry that may hold ``${VAR}`` placeholders.
+_MCP_VALUE_FIELDS = ("env", "url", "args", "headers")
 
 
 def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     """Compose one bot's .mcp.json from its merged MCP fragments; returns the config dict.
 
     A server that runs on the computer (one with a ``command``) starts through
-    `connector-launch.py` (#3399, 1d), by its absolute path in the install, so
-    starting one needs no variable from the session. The entry's arguments name
-    the server, the variables it reads (names only), the ones it cannot work
-    without, and its fragment's global binary; the launcher checks those at each
-    start, picks the pinned copy, the binary or npx, and replaces itself with the
-    server. A server reached by address (``url``) is written as it is.
+    the connector launcher (#3399, 1d), by its absolute path in the install, so
+    starting one needs no variable from the session. The launcher's header says
+    what the arguments written here carry and what it does with them. A server
+    reached by address (``url``) is written as it is.
     """
-    launcher = str(paths.package.runtime_native / CONNECTOR_LAUNCHER)
-    shipped_dir = paths.base_library / "mcp"
+    launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
     identities = _mcp_identities_by_fragment(bot)
     for entry in bot.mcp:
-        frag = _load_mcp_fragment(entry.name, paths)
-        if frag is None:
+        found = _find_mcp_fragment(entry.name, paths)
+        if found is None:
             continue
+        frag_path, frag = found
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
-        # A shipped fragment needs every key it marks secret. A fleet's own may
-        # not, so its server starts as before and an empty key is only reported.
-        frag_path = paths.find_library_file("mcp", entry.name, ".json")
-        shipped = frag_path is not None and frag_path.parent == shipped_dir
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
-        secret = {
-            var.canonical_name: var.secret
-            for var in iter_operator_contract_vars(contract, entry)
+        required = {
+            var.canonical_name: var.required
+            for var in iter_operator_contract_vars(
+                contract, entry, shipped=is_shipped_fragment(frag_path, paths)
+            )
         }
 
         # Find the server config (the non-underscore key)
@@ -294,7 +296,7 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
             instance_config = copy.deepcopy(server_config)
 
             # Resolve ${VAR} placeholders (instance-scoped vars get prefixed)
-            for field in ["env", "url", "args", "headers"]:
+            for field in _MCP_VALUE_FIELDS:
                 if field in instance_config:
                     instance_config[field] = resolve_placeholders(
                         instance_config[field], contract, entry, identity.instance
@@ -303,17 +305,14 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
             command = instance_config.get("command")
             if command:
                 needs = sorted(
-                    referenced_vars(
-                        [instance_config.get(f) for f in ("env", "url", "args", "headers")]
-                    )
-                    & secret.keys()
+                    referenced_vars([instance_config.get(f) for f in _MCP_VALUE_FIELDS])
+                    & required.keys()
                 )
                 launch = [output_name]
                 if needs:
                     launch += ["--needs", ",".join(needs)]
-                required = [name for name in needs if shipped and secret[name]]
-                if required:
-                    launch += ["--required", ",".join(required)]
+                if must := [name for name in needs if required[name]]:
+                    launch += ["--required", ",".join(must)]
                 if global_binary and command == "npx":
                     launch += ["--binary", global_binary]
                 instance_config["command"] = launcher

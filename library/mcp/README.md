@@ -63,7 +63,7 @@ At each start the launcher:
 
 uvx servers and every other command start as composed, after the same key check. A server reached by address (`url`) is written as it is.
 
-`host cache warm` installs every exactly pinned npx package, for every bot. The cache probe (`check-npx-cache.sh`) counts a copy missing for a pin in a bot's composed `.mcp.json`, so the daily reload installs it. A pin no bot uses is not counted, because warm never installs it. A package that installs but cannot run from a copy is kept, so its reason lasts. `host doctor`'s `mcp-launch` rung reads each bot's composed `.mcp.json` and names every server that would start through npx:
+`host cache warm` installs every exactly pinned npx package, for every bot. The cache probe (`check-npx-cache.sh`) counts a copy missing for a pin in a declared bot's composed `.mcp.json`, so the daily reload installs it. A pin no declared bot uses is not counted, because warm never installs it. A package that installs but cannot run from a copy is kept, so its reason lasts. `host doctor`'s `mcp-launch` rung reads each bot's composed `.mcp.json` and names every server that would start through npx:
 
 | reason | fix |
 |---|---|
