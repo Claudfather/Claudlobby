@@ -809,7 +809,8 @@ function placeRoomRows(el, rows) {
 const CHECKIN_TITLES = {ask:'Asked for your input', dispatch:'Selected work to dispatch', nothing:'Chose not to start more work'};
 const checkinTitle = row => CHECKIN_TITLES[row.action] || 'Decision unavailable';
 // The header names the team only: a computer's internal id before the team name ("c-1a2b3c4d / web-app") is dropped.
-const checkinTeam = fleet => String(fleet ?? '').replace(/^[a-z]-[0-9a-f]{6,}\s*\/\s*/i, '');
+// A connected view keys each computer as 'c-' plus its reference id in base 36 (connected-workspace.js); people see the team.
+const checkinTeam = fleet => String(fleet ?? '').replace(/^c-[0-9a-z]{20,25}\s*\/\s*/, '');
 // Consecutive check-ins with the same title become one entry: the newest, with how many earlier ones it repeats. A
 // request for input is never folded away.
 function foldCheckins(rows) {

@@ -1474,10 +1474,10 @@ test('an empty team chat says what will appear there, and no panel shows the mac
 });
 
 test('check-ins name the team only, never a computer id', () => {
-  const row = {action:'nothing', actor_short:'team/lead', fleet:'c-1a2b3c4d / web-app', occurred_at:'2026-01-01T00:00:00Z', reason:'r'};
+  const row = {action:'nothing', actor_short:'team/lead', fleet:'c-0k3m9q2x7v5b1n8z4w6y2r0t / web-app', occurred_at:'2026-01-01T00:00:00Z', reason:'r'};
   const html = api.checkinArticle({checkins:[row]}).innerHTML;
   assert.match(html, /<span>web-app<\/span>/);
-  assert.doesNotMatch(html, /c-1a2b3c4d/);
+  assert.doesNotMatch(html, /c-0k3m9q2x/);
 });
 
 test('consecutive check-ins with the same title fold into the newest, with a count', () => {
