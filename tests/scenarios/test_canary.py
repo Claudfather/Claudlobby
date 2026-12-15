@@ -348,7 +348,14 @@ def test_worker_hold_starts_over_after_stop_and_start(fleet):
 @pytest.mark.parametrize("fleet", [("--worker-activity", "limited")], indirect=True)
 def test_account_limit_outlives_its_pane_until_a_new_tick(fleet):
     before = fleet.exercise("servers")["servers"]
-    hit, = bot_events(fleet, "worker", "usage_limit_hit")
+    # Process identity can arrive before StopFailure finishes and the
+    # display can precede a staged hook event. Retry only the reads.
+    wait_for_input_receipt(fleet, "worker", "limit shown")
+    deadline = time.monotonic() + 15
+    while not (hits := bot_events(fleet, "worker", "usage_limit_hit")):
+        assert time.monotonic() < deadline, "no recorded StopFailure"
+        time.sleep(0.2)
+    hit, = hits
     assert hit["source"] == "hook" and hit["data"]["limit_line"] == "You've hit your session limit"
     first, = observe_worker_alert(fleet, "LIMIT", "usage_limit_held")
     data = first["data"]

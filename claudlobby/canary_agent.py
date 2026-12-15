@@ -192,6 +192,7 @@ def main():
         line = "You've hit your session limit"
         _hooks(directory, sid, "StopFailure", error="rate_limit", last_assistant_message=line)
         print(line, flush=True)
+        print("limit shown", file=receipts)
     elif directory.name == "manager" or activity in ("tool", "limited"):
         # A resumed limited worker returns to an empty prompt.
         os.write(1, prompt_bytes)
