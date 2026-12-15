@@ -1,5 +1,5 @@
-// The workspace on a phone (plane/ui/phone-layout.js): the breakpoint switch, the Menu drawer (open, close, focus kept
-// inside and returned), the pinned request bar, the one-line recipient, Expand chat on wide screens, and that every
+// The workspace's layout (plane/ui/phone-layout.js): the breakpoint switch, the Menu drawer (open, close, focus kept
+// inside and returned), the pinned request bar, the one-line recipient, the tabs and ▾'s team menu, and that every
 // control the old phone layout showed is still in the view, moved and never copied, and goes back where it was.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -306,33 +306,12 @@ test('the recipient is one line, To: lead ▾, and a tap on a choice closes the 
   d.picker.disabled = true; layout.sync(); assert.equal(toggle.disabled, true);
 });
 
-test('Expand chat floats the chat on a wide screen; Put away, the shade and Escape return it', () => {
-  const d = dom(); d.setPhone(false);
-  const layout = mount(d), button = layout.expandButton;
-  assert.equal(button.textContent, MENU_TEXT.expand);
-  for (const away of [() => button.click(), () => d.dispatch(d.body, 'keydown', {key:'Escape'}),
-    () => tree(d.body).find(n => n.className === 'chat-expand-scrim').click()]) {
-    button.click();
-    assert.equal(layout.expanded, true); assert.ok(d.body.classList.contains('chat-expanded'));
-    assert.equal(button.textContent, MENU_TEXT.putAway); assert.equal(button.getAttribute('aria-expanded'), 'true');
-    assert.equal(d.asks.parentNode, layout.pins, 'the request bar rides with the chat');
-    away();
-    assert.equal(layout.expanded, false); assert.ok(!d.body.classList.contains('chat-expanded'));
-    assert.equal(button.textContent, MENU_TEXT.expand); assert.equal(d.asks.parentNode.className, 'workspace-parts');
-  }
-  button.click(); d.body.classList.toggle('rooms-view', false); layout.sync();
-  assert.equal(layout.expanded, false, 'another view puts the chat away');
-  button.click(); assert.equal(layout.expanded, false, 'only Rooms floats');
-  d.body.classList.toggle('rooms-view', true); button.click(); d.setPhone(true);
-  assert.equal(layout.expanded, false, 'a phone never floats it');
-});
-
 test('dispose puts every control back and removes what it added', () => {
   const d = dom(), nav = where(d, 'view-nav'), [parent, index] = homeOf(nav), layout = mount(d);
   layout.open(); layout.dispose();
   assert.deepEqual(homeOf(nav), [parent, index]);
   assert.equal(d.html.dataset.phoneLayout, undefined);
-  for (const id of ['phone-menu','phone-menu-button','chat-expand','room-pins','work-recipient-toggle']) assert.equal(where(d, id), null);
+  for (const id of ['phone-menu','phone-menu-button','room-pins','work-recipient-toggle']) assert.equal(where(d, id), null);
 });
 
 test('the stylesheet keys the phone layout to the mark, keeps 44px targets and says status in words', async () => {
@@ -342,7 +321,6 @@ test('the stylesheet keys the phone layout to the mark, keeps 44px targets and s
   assert.match(css, /#rail-channel\[data-at-latest="true"\] \.room-latest/);
   assert.match(css, /height:var\(--phone-viewport-height,100dvh\)/);
   assert.doesNotMatch(css, /env\(/); // the connected release does not admit env(); without viewport-fit=cover the insets are zero
-  assert.match(css, /body\.plane-workspace\.chat-expanded #rail-channel \{ position:fixed;/);
   const parts = await readFile(new URL('../claudlobby/plane/ui/workspace-parts.js', import.meta.url), 'utf8');
   assert.match(parts, /root\.append\(projects\.build\(document\)\)/);
   assert.doesNotMatch(parts, /rows\.bots\.row\.append\(projects/);
@@ -419,20 +397,6 @@ test('a press that goes elsewhere closes the drawer before its own handler runs,
   dialog.open = false;
   layout.menuButton.focus(); layout.open(); tree(layout.drawer).find(n => n.textContent === 'Tasks').click();
   assert.equal(layout.isOpen, false); assert.equal(d.document.activeElement, layout.menuButton, 'with no dialog, focus is back on Menu');
-});
-
-test('the floated chat is a dialog: the rest of the page is inert and Tab stays in the chat', () => {
-  const d = dom(); d.setPhone(false);
-  const layout = mount(d); layout.expand();
-  assert.equal(d.rail.getAttribute('role'), 'dialog'); assert.equal(d.rail.getAttribute('aria-modal'), 'true');
-  assert.equal(d.rail.getAttribute('aria-label'), MENU_TEXT.chat);
-  assert.equal(where(d, 'rail-fleet').inert, true); assert.equal(d.header.inert, true); assert.equal(d.rail.inert, false);
-  const send = where(d, 'work-send'); send.focus();
-  assert.equal(d.dispatch(send, 'keydown', {key:'Tab'}).defaultPrevented, true);
-  assert.ok(tree(d.rail).includes(d.document.activeElement), 'focus wraps inside the chat');
-  layout.putAway();
-  assert.equal(d.rail.getAttribute('role'), null); assert.equal(d.rail.getAttribute('aria-modal'), null);
-  assert.equal(where(d, 'rail-fleet').inert, false); assert.equal(d.header.inert, false);
 });
 
 test('moving the request bar keeps focus on the control that had it', () => {
@@ -535,15 +499,42 @@ test('Rooms and Tasks follow the view app.js draws, and a saved tab comes back o
   const junk = dom(); tabsOf(junk, {storage:memory({[TAB_KEY]:'settings'})}); assert.equal(junk.html.dataset.workspaceTab, 'rooms');
 });
 
-test('the team name ▾ opens Fleets, and a team chosen there goes back to the tab that asked', () => {
-  const d = dom(), tabs = tabsOf(d), switcher = where(d, 'room-team-switch');
+test('the team name ▾ opens a menu of the teams in place; a team chosen there is picked and the view stays', () => {
+  const d = dom(), tabs = tabsOf(d), switcher = where(d, 'room-team-switch'), list = where(d, 'fleet-tabs');
+  d.tab.className = 'pill ghost on'; d.tab.textContent = 'web-app 3 recorded'; d.tab.dataset.label = 'web-app';
+  const docs = d.el('button', {text:'Docs 0 recorded', parent:list}); docs.dataset.fleet = 'docs'; docs.dataset.label = 'Docs';
+  d.el('button', {text:'All teams', parent:list}).dataset.fleet = 'all';
+  let picked = 0; docs.addEventListener('click', () => picked++); // app.js's own press picks the team
   assert.equal(switcher.hidden, false); assert.equal(switcher.parentNode.className, 'room-title-group');
   assert.equal(switcher.getAttribute('aria-label'), SWITCH_TEXT); assert.equal(switcher.textContent, '▾');
-  tabButton(d, 'projects').click(); switcher.click();
-  assert.equal(tabs.tab, 'fleets'); assert.equal(d.document.activeElement, d.tab, 'focus on the team');
-  d.tab.click(); assert.equal(tabs.tab, 'projects');
-  tabButton(d, 'rooms').click(); tabButton(d, 'fleets').click(); d.tab.click(); assert.equal(tabs.tab, 'rooms', 'from Rooms, back to Rooms');
-  where(d, 'fleet-tabs').replaceChildren(); tabs.sync(); assert.equal(switcher.hidden, true, 'no team: no ▾');
+  assert.equal(switcher.getAttribute('aria-haspopup'), 'menu'); assert.equal(switcher.getAttribute('aria-expanded'), 'false');
+  switcher.click();
+  const menu = tabs.menu, items = [...menu.children];
+  assert.equal(tabs.menuOpen, true); assert.equal(menu.hidden, false); assert.equal(switcher.getAttribute('aria-expanded'), 'true');
+  assert.equal(menu.parentNode, switcher.parentNode, 'in place, beside the name'); assert.equal(tabs.tab, 'rooms', 'no jump to Fleets');
+  assert.deepEqual(items.map(i => i.textContent), ['web-app', 'Docs'], 'the teams by name, without counts or All teams');
+  assert.deepEqual(items.map(i => i.getAttribute('aria-checked')), ['true', 'false']);
+  assert.equal(d.document.activeElement, items[0], 'focus on the current team');
+  d.dispatch(items[0], 'keydown', {key:'ArrowDown'}); assert.equal(d.document.activeElement, items[1]);
+  d.dispatch(items[1], 'keydown', {key:'ArrowDown'}); assert.equal(d.document.activeElement, items[0], 'and round');
+  d.dispatch(items[0], 'keydown', {key:'End'}); assert.equal(d.document.activeElement, items[1]);
+  items[1].click();
+  assert.equal(picked, 1, 'the teams list\'s own press'); assert.equal(tabs.tab, 'rooms', 'stays in Rooms');
+  assert.equal(tabs.menuOpen, false); assert.equal(menu.hidden, true); assert.equal(menu.children.length, 0);
+  assert.equal(d.document.activeElement, switcher, 'focus back on ▾');
+  switcher.click(); d.dispatch(d.document.activeElement, 'keydown', {key:'Escape'});
+  assert.equal(tabs.menuOpen, false, 'Escape closes it'); assert.equal(d.document.activeElement, switcher);
+  switcher.click(); d.dispatch(d.channel, 'pointerdown'); assert.equal(tabs.menuOpen, false, 'a press elsewhere closes it');
+  switcher.click(); switcher.click(); assert.equal(tabs.menuOpen, false, '▾ again closes it');
+  // On a page, a team from ▾ keeps the page. Fleets lists the teams itself, so ▾ stands down there, and a team chosen
+  // on it goes back to the tab shown before it.
+  tabButton(d, 'projects').click(); switcher.click(); tabs.menu.children[1].click();
+  assert.equal(tabs.tab, 'projects'); assert.equal(picked, 2);
+  switcher.click(); tabButton(d, 'fleets').click();
+  assert.equal(switcher.hidden, true); assert.equal(tabs.menuOpen, false, 'a tab press closes it');
+  d.tab.click(); assert.equal(tabs.tab, 'projects'); assert.equal(switcher.hidden, false);
+  switcher.click(); list.replaceChildren(); tabs.sync();
+  assert.equal(switcher.hidden, true, 'no team: no ▾'); assert.equal(tabs.menuOpen, false);
 });
 
 test('Bots opens its list, and a bot chosen there opens Rooms where its details are', () => {
@@ -562,10 +553,9 @@ test('the setup form, first-team setup and a cleared view have no tabs', () => {
   tabButton(d, 'bots').click(); assert.equal(d.html.dataset.workspaceTab, undefined, 'and never again');
 });
 
-test('with tabs, the request bar is pinned above the messages on a wide screen too, and Expand chat stands down', () => {
+test('with tabs, the request bar is pinned above the messages on a wide screen too', () => {
   const d = dom(); d.setPhone(false); tabsOf(d); const layout = mount(d);
   assert.equal(d.asks.parentNode, layout.pins); assert.equal(layout.pins.hidden, false);
-  layout.expandButton.click(); assert.equal(layout.expanded, false, 'Rooms is already the chat alone');
 });
 
 test('the stylesheet shows each tab its own part, keeps the bar and the message box, and the drawer holds the tabs', async () => {

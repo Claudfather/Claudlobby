@@ -1185,7 +1185,7 @@ textarea.setup-input { min-height:96px; resize:vertical; }
   text-align:left; text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
 @media(max-width:760px) { #room-history-view { min-height:44px; } }
 
-/* The bar's parts (phone-layout.js): a status word with its mark, Expand chat on wide screens, Menu on phones. */
+/* The bar's parts (phone-layout.js): a status word with its mark, and Menu on phones. */
 .room-status, .phone-menu-button, .room-pins { display:none; }
 .room-status { align-items:center; gap:6px; min-width:0; color:var(--ink); font-size:12px; font-weight:600; white-space:nowrap; }
 .room-status-dot { flex:none; width:8px; height:8px; border:1.5px solid var(--status-idle-edge); border-radius:50%; background:var(--status-idle-bg); }
@@ -1196,17 +1196,9 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .room-status[data-tone="attention"] { color:var(--status-warn-ink); }
 .room-status[data-tone="bad"] .room-status-dot { border-color:var(--status-bad-edge); background:var(--status-bad-bg); }
 .room-status[data-tone="bad"] { color:var(--status-bad-ink); }
-.plane-workspace:not(.rooms-view) .chat-expand, :root[data-phone-layout] .chat-expand { display:none; }
-.chat-expand { flex:none; white-space:nowrap; }
 
-/* Expand chat (wide screens): the chat floats over most of the page; Put away, Escape or the shade returns it. */
-.chat-expand-scrim, .phone-menu-scrim { position:fixed; inset:0; background:#14231980; }
-.chat-expand-scrim { z-index:40; }
-body.plane-workspace.chat-expanded #rail-channel { position:fixed; z-index:41; inset:max(20px,4dvh) max(20px,4vw); height:auto;
-  padding:16px 20px; border:1px solid var(--edge); border-radius:14px; background:var(--panel); box-shadow:0 18px 48px #14231940; }
-body.plane-workspace.chat-expanded #rail-channel > .setup-focus { display:none; }
-body.plane-workspace.chat-expanded .room-pins:not([hidden]) { display:block; flex:none; margin-bottom:8px; }
-body.plane-workspace.chat-expanded #work-loop { margin-top:10px; }
+/* Menu's shade, behind the drawer. */
+.phone-menu-scrim { position:fixed; inset:0; background:#14231980; }
 
 /* The request bar, pinned above the messages: the same banner and list, a bar wide. */
 .room-pins .part-requests { margin:0; }
@@ -1418,7 +1410,19 @@ html[data-phone-layout="messenger"] #work-loop :is(#work-notice,#work-unavailabl
   min-width:32px; min-height:28px; padding:0 6px; border:0; border-radius:8px; background:transparent; color:var(--ink); font-size:16px; line-height:1; }
 :root[data-workspace-tab] .plane-workspace .room-team-switch:hover { background:var(--chip); }
 :root[data-workspace-tab] .plane-workspace .room-status:not([hidden]) { display:inline-flex; }
-:root[data-workspace-tab] .plane-workspace .chat-expand { display:none; }
+/* ▾'s menu, in place under the team's name: one row per team, the current one marked with ✓ as well as its fill. */
+.room-team-menu { display:none; }
+:root[data-workspace-tab] .plane-workspace .room-title-group { position:relative; }
+:root[data-workspace-tab] .plane-workspace .room-team-menu:not([hidden]) { position:absolute; z-index:20; top:calc(100% + 4px); left:0;
+  display:flex; flex-direction:column; gap:2px; box-sizing:border-box; min-width:200px; max-width:min(320px, calc(100vw - 32px));
+  max-height:min(320px, 60vh); overflow:auto; padding:6px; border:1px solid var(--edge); border-radius:12px; background:var(--panel);
+  box-shadow:0 12px 32px #14231933; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice { display:flex; align-items:center; gap:8px; min-height:40px; padding:8px 12px;
+  border:0; border-radius:8px; background:transparent; color:var(--ink); font:inherit; font-size:15px; text-align:left; cursor:pointer; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice::before { content:""; flex:none; width:14px; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice[aria-checked="true"] { background:#e5ecdd; font-weight:600; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice[aria-checked="true"]::before { content:"✓"; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice:is(:hover, :focus-visible) { background:var(--chip); }
 
 /* What each tab shows. Rooms and Tasks: the chat or the lists, with the connection's card above them only while it
    asks to be reconnected. */

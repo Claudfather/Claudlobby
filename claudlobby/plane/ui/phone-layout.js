@@ -5,16 +5,15 @@
 // the messages filling the height, and the composer at the bottom. Menu opens a drawer on the right that holds the
 // workspace's tabs (with More); the chat's own filters stay on it, under the bar. A request waiting for the person is
 // one bar pinned above the messages, on a phone and wherever the workspace has its tabs; its own list and buttons
-// answer it. Wider, where the workspace has no tabs, Expand chat floats the chat over most of the page and Put away (or
-// Escape) returns it.
+// answer it. Wider, where the workspace has no tabs (they failed to mount), the page keeps its plain layout.
 // The setup form is never rearranged: while the computer's setup takes the view, everything stays home. When the view
 // is cleared (an account change empties the main area, connected-workspace.js), every moved control goes back into
 // the cleared tree at once, so nothing of the old view survives in the drawer.
 export const PHONE_QUERY = '(max-width: 700px)';
 // connected-workspace.js sends this on the document just before it empties the main area.
 export const RELEASE_EVENT = 'plane-workspace-cleared';
-export const MENU_TEXT = Object.freeze({menu:'Menu', close:'Close', title:'Menu', expand:'Expand chat', putAway:'Put away',
-  to:'To:', choose:'choose', claude:'Claude not linked', chat:'Team chat', check:'Check'});
+export const MENU_TEXT = Object.freeze({menu:'Menu', close:'Close', title:'Menu', to:'To:', choose:'choose',
+  claude:'Claude not linked', check:'Check'});
 // The view's own controls the drawer holds, in its order: [element id, drawer section]: the tabs. The computer's
 // status, its projects and the teams list are pages of their own (the tabs), so they stay in the main area.
 // The chat's own filters (My messages, Filter ▾ and Team settings) stay on the chat, in a row under the bar.
@@ -46,11 +45,10 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     if (text !== undefined) el.textContent = text; return el; };
   const button = (className, text, id) => { const el = make('button', className, text); el.type = 'button'; if (id) el.id = id; return el; };
 
-  // The bar's own parts, in the room heading: the status word, Expand chat (wide screens) and Menu (phones).
+  // The bar's own parts, in the room heading: the status word and Menu (phones).
   const status = make('span', 'room-status'); status.hidden = true;
   const dot = make('span', 'room-status-dot'); dot.setAttribute('aria-hidden', 'true');
   const word = make('span', 'room-status-word'); status.append(dot, word);
-  const expand = button('pill ghost chat-expand', MENU_TEXT.expand, 'chat-expand'); expand.setAttribute('aria-expanded', 'false');
   const menuButton = button('pill ghost phone-menu-button', undefined, 'phone-menu-button');
   const bars = make('span', 'phone-menu-icon'); bars.setAttribute('aria-hidden', 'true');
   // While the computer asks for attention (the Hosts tab's own " · Check"), Menu says Check beside its icon, since the
@@ -63,7 +61,7 @@ export function mountPhoneLayout({document, window = document.defaultView, query
   if (heading) {
     const title = heading.querySelector('.room-title-group');
     if (title?.parentNode === heading) heading.insertBefore(status, title.nextSibling ?? null); else heading.append(status);
-    heading.append(expand, menuButton);
+    heading.append(menuButton);
   }
   // The pinned bar's place: above the messages, under the bar.
   const pins = make('div', 'room-pins'); pins.id = 'room-pins'; pins.hidden = true;
@@ -77,12 +75,11 @@ export function mountPhoneLayout({document, window = document.defaultView, query
   head.append(title, close); drawer.append(head);
   const sections = {};
   for (const name of SECTIONS) { const section = make('div', 'phone-menu-section'); section.dataset.section = name; drawer.append(section); sections[name] = section; }
-  const floatScrim = make('div', 'chat-expand-scrim'); floatScrim.hidden = true;
-  body.append(scrim, drawer, floatScrim);
+  body.append(scrim, drawer);
   // The composer's recipient, as one line: To: <name> ▾ opens the choices and a choice closes them.
   let recipientToggle = null;
 
-  let messenger = false, open = false, expanded = false, opener = null, disposed = false, released = false, picking = false;
+  let messenger = false, open = false, opener = null, disposed = false, released = false, picking = false;
   let restoreAfterLeave = false;
   const homes = new Map(); // element -> marker: where a moved control goes back to
   let pinned = null;       // {el, marker} of the request bar while it is pinned
@@ -99,7 +96,6 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     if (marker.parentNode) keepFocus(el, () => { marker.parentNode.insertBefore(el, marker); marker.remove(); }); else el.remove();
   }
   const setupOnly = () => rail.dataset.setupFocus === 'only' || html.dataset.workspaceView === 'setup';
-  const roomsView = () => body.classList.contains('rooms-view');
   const tabbed = () => html.dataset.workspaceTab !== undefined; // mountWorkspaceTabs: Rooms is the chat alone
   const top = tag => [...body.children].find(el => el.tagName === tag) ?? null; // the page's own header and main
 
@@ -124,13 +120,13 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     move();
     if (held && document.activeElement !== active && active.isConnected !== false) active.focus?.();
   }
-  // The request bar (workspace-parts.js) is pinned above the messages on a phone, wherever the workspace has its tabs
-  // (Rooms is the chat alone there) and in the floated chat. A bar its parts view hides (no request, or a computer no
-  // longer shown) counts as no bar.
+  // The request bar (workspace-parts.js) is pinned above the messages on a phone and wherever the workspace has its
+  // tabs (Rooms is the chat alone there). A bar its parts view hides (no request, or a computer no longer shown) counts
+  // as no bar.
   function placeRequests() {
     if (pinned && !pinned.marker.isConnected) { pinned.el.remove(); pinned = null; } // its parts view was replaced
     const asks = pinned?.el ?? $('setup-focus')?.querySelector('.part-requests') ?? null;
-    const want = (messenger || expanded || tabbed()) && !released;
+    const want = (messenger || tabbed()) && !released;
     if (want && asks && !pinned) {
       const marker = document.createComment('phone-layout');
       keepFocus(asks, () => { asks.parentNode.insertBefore(marker, asks); pins.append(asks); });
@@ -201,22 +197,14 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     const at = String(channel.scrollHeight - channel.clientHeight - channel.scrollTop <= LATEST_SLACK_PX);
     if (rail.dataset.atLatest !== at) rail.dataset.atLatest = at;
   }
-  // While the drawer or the floated chat is open, the rest of the page is inert.
-  const inertFor = () => open ? [top('HEADER'), top('MAIN')]
-    : expanded ? [top('HEADER'), ...[...(top('MAIN')?.children ?? [])].filter(el => el !== rail)] : [];
-  let inerted = [];
-  function setInert() {
-    const next = inertFor();
-    for (const el of inerted) if (!next.includes(el) && 'inert' in el) el.inert = false;
-    for (const el of next) if (el && 'inert' in el) el.inert = true;
-    inerted = next.filter(Boolean);
-  }
+  // While the drawer is open, the rest of the page is inert.
+  function setInert() { for (const el of [top('HEADER'), top('MAIN')]) if (el && 'inert' in el) el.inert = open; }
 
   // The view was cleared: every moved control goes home into the cleared tree, and the layout stops.
   function release() {
     if (released) return;
     released = true; messenger = false;
-    setOpen(false, false); setExpanded(false); setPicking(false);
+    setOpen(false, false); setPicking(false);
     restoreAfterLeave = false; opener = null;
     placeControls(); placeRequests();
     delete html.dataset.phoneLayout;
@@ -228,11 +216,9 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     if (next !== messenger) {
       messenger = next;
       if (!messenger && open) setOpen(false, false);
-      if (messenger && expanded) setExpanded(false);
       if (!messenger && !tabbed() && picking) setPicking(false);
       if (messenger) html.dataset.phoneLayout = 'messenger'; else delete html.dataset.phoneLayout;
     }
-    if (expanded && (!roomsView() || setupOnly() || tabbed())) setExpanded(false);
     placeControls(); placeRequests(); paintStatus(); paintCheck(); paintRecipient(); paintLatest();
   }
   // Changes in the page are many and come in bursts: one sync per frame.
@@ -264,38 +250,23 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     }
     opener = null;
   }
-  function setExpanded(next) {
-    if (next && (messenger || released || !roomsView() || setupOnly() || tabbed())) return;
-    if (expanded === next) return;
-    expanded = next;
-    body.classList.toggle('chat-expanded', expanded);
-    floatScrim.hidden = !expanded;
-    expand.textContent = expanded ? MENU_TEXT.putAway : MENU_TEXT.expand;
-    expand.setAttribute('aria-expanded', String(expanded));
-    // The floated chat is a dialog over the page.
-    if (expanded) { rail.setAttribute('role', 'dialog'); rail.setAttribute('aria-modal', 'true'); rail.setAttribute('aria-label', MENU_TEXT.chat); }
-    else for (const name of ['role', 'aria-modal', 'aria-label']) rail.removeAttribute?.(name);
-    setInert();
-    placeRequests();
-  }
-  // Tab and Shift+Tab stay inside the open drawer or the floated chat.
-  function trap(event, box) {
-    const items = [...box.querySelectorAll(FOCUSABLE)].filter(el => !el.disabled && shown(el));
+  // Tab and Shift+Tab stay inside the open drawer.
+  function trap(event) {
+    const items = [...drawer.querySelectorAll(FOCUSABLE)].filter(el => !el.disabled && shown(el));
     if (!items.length) return;
     const first = items[0], last = items[items.length - 1], active = document.activeElement;
-    if (event.shiftKey && (active === first || !inside(active, box))) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && (active === last || !inside(active, box))) { event.preventDefault(); first.focus(); }
+    if (event.shiftKey && (active === first || !inside(active, drawer))) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && (active === last || !inside(active, drawer))) { event.preventDefault(); first.focus(); }
   }
-  // The topmost layer answers Escape: the recipient choices, then the drawer, then the floated chat. An open dialog
-  // (a task, a message's details, team settings) answers its own.
+  // The topmost layer answers Escape: the recipient choices, then the drawer. An open dialog (a task, a message's
+  // details, team settings) answers its own.
   function keydown(event) {
     if (disposed || released) return;
-    if (event.key === 'Tab' && (open || expanded) && !document.querySelector('dialog[open]')) { trap(event, open ? drawer : rail); return; }
+    if (event.key === 'Tab' && open && !document.querySelector('dialog[open]')) { trap(event); return; }
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
     if (document.querySelector('dialog[open]')) return;
     if (picking) { event.preventDefault(); setPicking(false, true); }
     else if (open) { event.preventDefault(); setOpen(false); }
-    else if (expanded) { event.preventDefault(); setExpanded(false); expand.focus(); }
   }
   // A press that goes elsewhere closes the drawer before its own handler runs; once it has run, focus returns to Menu
   // unless the press moved it (a dialog it opened keeps it).
@@ -312,8 +283,6 @@ export function mountPhoneLayout({document, window = document.defaultView, query
   scrim.addEventListener('click', () => setOpen(false));
   drawer.addEventListener('click', leavingPress, true);
   drawer.addEventListener('click', afterPress);
-  expand.addEventListener('click', () => { setExpanded(!expanded); expand.focus?.(); });
-  floatScrim.addEventListener('click', () => setExpanded(false));
   document.addEventListener('keydown', keydown, true);
   document.addEventListener('pointerdown', outsidePress, true);
   document.addEventListener(RELEASE_EVENT, release);
@@ -358,12 +327,11 @@ export function mountPhoneLayout({document, window = document.defaultView, query
     document.removeEventListener('pointerdown', outsidePress, true);
     document.removeEventListener(RELEASE_EVENT, release);
     channel?.removeEventListener?.('scroll', paintLatest);
-    for (const el of [status, expand, menuButton, pins, scrim, drawer, floatScrim, recipientToggle]) el?.remove();
+    for (const el of [status, menuButton, pins, scrim, drawer, recipientToggle]) el?.remove();
   }
   return Object.freeze({sync, dispose, release, open:() => setOpen(true), close:() => setOpen(false),
-    expand:() => setExpanded(true), putAway:() => setExpanded(false),
-    get messenger() { return messenger; }, get isOpen() { return open; }, get expanded() { return expanded; },
-    get picking() { return picking; }, get released() { return released; }, drawer, menuButton, expandButton:expand, pins, scrim});
+    get messenger() { return messenger; }, get isOpen() { return open; },
+    get picking() { return picking; }, get released() { return released; }, drawer, menuButton, pins, scrim});
 }
 
 // The workspace's tabs: Rooms and Tasks (the views app.js draws), and a page each for the rest of the workspace. Fleets
@@ -418,12 +386,19 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   const read = () => { try { const value = storage?.getItem(TAB_KEY); return TABS.includes(value) ? value : null; } catch { return null; } };
   const save = () => { try { storage?.setItem(TAB_KEY, tab); } catch { /* kept for this page only */ } };
 
-  // The room's bar names its team; beside the name, ▾ opens Fleets, and a team chosen there comes back here.
+  // The room's bar names its team; beside the name, ▾ opens a small menu of the teams in place. A team chosen there is
+  // the teams list's own press (app.js picks it), and the view stays where it is.
   const switcher = document.createElement('button');
   switcher.type = 'button'; switcher.id = 'room-team-switch'; switcher.className = 'pill ghost room-team-switch';
   switcher.textContent = '▾'; switcher.title = SWITCH_TEXT; switcher.setAttribute('aria-label', SWITCH_TEXT); switcher.hidden = true;
-  rail.querySelector('.room-title-group')?.append(switcher);
+  switcher.setAttribute('aria-haspopup', 'menu'); switcher.setAttribute('aria-expanded', 'false');
+  switcher.setAttribute('aria-controls', 'room-team-menu');
+  const menu = document.createElement('div');
+  menu.id = 'room-team-menu'; menu.className = 'room-team-menu'; menu.hidden = true;
+  menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', SWITCH_TEXT);
+  rail.querySelector('.room-title-group')?.append(switcher, menu);
   const teams = () => [...($('fleet-tabs')?.querySelectorAll('[data-fleet]') ?? [])].filter(b => b.dataset.fleet !== 'all');
+  let menuOpen = false;
   const tabButtons = [...nav.querySelectorAll('button[data-tab]')];
 
   // <html data-workspace-tab> names the tab shown, and data-workspace-page marks the five pages; More's views have
@@ -445,7 +420,9 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
       const none = !filled[shown]();
       setText(title, text.title); setText(lede, text.lede); setText(empty, none ? text.empty : ''); setHidden(empty, !none);
     }
-    setHidden(switcher, released || !$('fleet-tabs')?.querySelector('[data-fleet]:not([data-fleet="all"])'));
+    // Fleets lists the teams itself, so ▾ stands down there.
+    setHidden(switcher, released || tab === 'fleets' || !$('fleet-tabs')?.querySelector('[data-fleet]:not([data-fleet="all"])'));
+    if (menuOpen && switcher.hidden) setMenu(false);
   }
   // A page whose content sits in a disclosure opens it: Bots is its drawer's list, and Hosts opens Computers & status.
   const unfold = el => { if (el && el.tagName === 'DETAILS' && !el.open) el.open = true; };
@@ -464,23 +441,48 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   }
   // Presses on a page that lead elsewhere, seen before app.js handles them (it may draw the pressed control again), so
   // this stays a capture listener that only reads the press and changes the tab, never the page's DOM:
-  // a team chosen in Fleets goes back to the tab that asked, and a bot chosen or messaged in Bots opens Rooms, where
-  // its details, its conversation and the message box are.
+  // a team chosen on Fleets goes back to the tab shown before it, and a bot chosen or messaged in Bots opens Rooms,
+  // where its details, its conversation and the message box are.
   function pagePress(event) {
     const target = event.target;
     const within = (selector, home) => target?.closest?.(selector)?.closest?.(home);
     if (tab === 'fleets' && within('button[data-fleet]', '#fleet-tabs')) select(back);
     else if (tab === 'bots' && within('[data-bot-inspect], [data-bot-message]', '#fleet')) select('rooms');
   }
-  function switchPress() {
-    if (switcher.hidden) return;
-    select('fleets');
-    (teams().find(b => b.classList.contains('on')) ?? teams()[0])?.focus?.();
+  // The menu is drawn from the teams list each time it opens; it lists only, and a choice presses the list's own team.
+  const choices = () => [...menu.children];
+  function setMenu(next, returnFocus = false) {
+    if (next && (switcher.hidden || released || disposed)) return;
+    if (next === menuOpen) return;
+    menuOpen = next;
+    menu.replaceChildren(...(next ? teams().map(team => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'room-team-choice'; item.textContent = team.dataset.label || team.dataset.fleet;
+      item.setAttribute('role', 'menuitemradio'); item.setAttribute('aria-checked', String(team.classList.contains('on')));
+      item.addEventListener('click', () => { setMenu(false, true); if (team.isConnected && !team.disabled) team.click(); });
+      return item;
+    }) : []));
+    setHidden(menu, !next);
+    switcher.setAttribute('aria-expanded', String(next));
+    if (next) (choices().find(item => item.getAttribute('aria-checked') === 'true') ?? choices()[0])?.focus?.();
+    else if (returnFocus) switcher.focus?.();
+  }
+  // Arrows, Home and End move along the teams; Escape closes and returns to ▾; Tab closes and moves on.
+  function menuKey(event) {
+    const items = choices(), at = items.indexOf(document.activeElement);
+    const to = {ArrowDown:at + 1, ArrowUp:at - 1, Home:0, End:items.length - 1}[event.key];
+    if (to !== undefined && items.length) { event.preventDefault(); items[(to + items.length) % items.length].focus?.(); }
+    else if (event.key === 'Escape') { event.preventDefault(); setMenu(false, true); }
+    else if (event.key === 'Tab') setMenu(false);
+  }
+  // A press anywhere else closes it.
+  function outsidePress(event) {
+    if (menuOpen && !inside(event.target, menu) && !inside(event.target, switcher)) setMenu(false);
   }
 
   function release() {
     if (released) return;
-    released = true; paint();
+    released = true; setMenu(false); paint();
   }
   function sync() {
     if (disposed || released) return;
@@ -499,7 +501,9 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
 
   nav.addEventListener('click', navPress);
   document.addEventListener('click', pagePress, true);
-  switcher.addEventListener('click', switchPress);
+  switcher.addEventListener('click', () => setMenu(!menuOpen, true));
+  menu.addEventListener('keydown', menuKey);
+  document.addEventListener('pointerdown', outsidePress, true);
   document.addEventListener(RELEASE_EVENT, release);
   // Attributes anywhere (the view's own hidden flags and classes), and children only where a page's content is drawn,
   // so streamed messages never wake it.
@@ -520,10 +524,12 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     observer?.disconnect();
     nav.removeEventListener('click', navPress);
     document.removeEventListener('click', pagePress, true);
+    document.removeEventListener('pointerdown', outsidePress, true);
     document.removeEventListener(RELEASE_EVENT, release);
-    switcher.remove();
+    switcher.remove(); menu.remove();
     mark('workspaceTab', null); mark('workspacePage', null);
     setHidden(page, true);
   }
-  return Object.freeze({select, sync, dispose, release, get tab() { return tab; }, get released() { return released; }, switcher});
+  return Object.freeze({select, sync, dispose, release, get tab() { return tab; }, get released() { return released; },
+    get menuOpen() { return menuOpen; }, switcher, menu});
 }
