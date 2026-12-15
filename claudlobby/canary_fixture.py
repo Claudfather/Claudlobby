@@ -156,11 +156,11 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
-    config["fleet"]["bots"]["manager"]["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
     if manager_dialog:
         config["fleet"]["bots"]["manager"]["env"].update(
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
             OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
+    config["fleet"]["bots"]["manager"]["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     if (worker_activity or manager_dialog) and fleet.plugins.required:
