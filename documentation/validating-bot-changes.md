@@ -223,6 +223,14 @@ on `legacy` for `absent` alone. Only pulses one, four and six should deliver
 both alerts to the same manager, in either order. Neither event belongs
 on `canary`. Remove the fixture before other checks.
 
+For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
+Run `bot stop worker` on `canary`. Pulse that roster between two verified
+control messages to the manager. The worker should read `stopped stopped`
+and the manager should receive only the controls. Pulse `legacy` with the
+worker still down. That roster has no stop record, so the same manager
+should receive both alerts. Check that the worker's `unit_missing` event
+reports a missing session on `legacy` and no supervision fault on `canary`.
+
 To check held manager input (#2120), start a fresh `--with-legacy-pulse`
 fixture. Run `canary manager ID hold-draft` and wait for `draft held` in the
 manager's input log. Run `canary tick ID` and verify a HELD heartbeat.
