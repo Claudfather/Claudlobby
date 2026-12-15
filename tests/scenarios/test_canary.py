@@ -1,6 +1,6 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -456,7 +456,7 @@ def check_session_pulse(fleet, state, count=None):
     pulse = fleet("fleet", "pulse")
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
-    if count is not None:  # The first pulse checks the entire event list.
+    if count is not None:
         assert len(bot_events(fleet, "worker", "session_missing")) == count
     return pulse
 
@@ -465,9 +465,9 @@ def check_session_pulse(fleet, state, count=None):
 def lost_worker(fleet):
     before = fleet.exercise("servers")["servers"]
     fleet.exercise("crash")
-    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     try:
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
         yield before["manager"]
     finally:
         # The manager may have changed. Rebind to a live canary manager

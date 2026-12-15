@@ -68,7 +68,7 @@ submission across the three pulses. Run `bot restart manager`, verify a new
 manager pane with `canary servers ID`, then pulse again. Expect one more
 submission after the new `listening` line and four worker events in total.
 Recover the worker with `canary tick ID`. A healthy pulse must show the
-worker up and leave both counts unchanged. Crash that worker again and
+worker up, with four events and two submissions so far. Crash that worker again and
 pulse once more. Expect a fifth worker event and a third submission,
 with no further change of manager. Recover the worker before teardown.
 
