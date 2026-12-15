@@ -1265,12 +1265,15 @@ def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatc
     assert record["finalized"] and record["phase"] == "quiesce" and not record["maintenance"]
     assert record["consumers"][bot]["intent"]["disposition"] == "stopped"
     assert record["scope"] == _scope(record["consumers"])
+    intent = record["consumers"][bot]["intent"]
+    running = operation.consumer_scope([dict(intent, disposition="running")])
+    assert record["scope"][bot] != running[bot]
     assert case.dispatches == [record["request_id"]] and case.installation.preflight() == case.target
 
 
 @pytest.mark.parametrize("finished", [False, True], ids=["unchanged", "oneshot-finished"])
 def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tmp_path, monkeypatch, finished):
-    """A scheduled service can finish between the two saves without changing how it should restore."""
+    """This in-process check freezes intent. A failed child can also record a stage error."""
     from claudlobby import git_update as updater
     from tests.no_team_start import Case
     from tests.test_git_update import _saves
