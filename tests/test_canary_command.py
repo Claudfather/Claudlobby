@@ -12,7 +12,7 @@ from tests.conftest import constructed_env
 
 @pytest.mark.parametrize("action", [
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
-    ("up", "--worker-activity", "limited"),
+    ("up", "--worker-activity", "limited"), ("up", "--slow-manager"),
     ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
     ("manager", "a" * 20, "ignore-input"), ("manager", "a" * 20, "accept-input"),
     ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
@@ -338,9 +338,12 @@ def test_rendered_bot_units_override_manager_plane_routing(scratch_plane_env, mo
                 # Replay the provider's real submit hooks with manager defaults.
                 cwd = Path(unit["working_directory"])
                 # A native manager's environment must not opt a default fixture into the dialog.
-                assert "export CANARY_MANAGER_DIALOG=0" in (cwd / "bot.conf").read_text().splitlines()
+                config_lines = (cwd / "bot.conf").read_text().splitlines()
+                assert "export CANARY_MANAGER_DIALOG=0" in config_lines
+                if unit["bot"] == "manager":
+                    assert "export CANARY_SLOW_MANAGER=0" in config_lines
                 if unit["bot"] == "worker":
-                    assert "export CANARY_RECORD_TIERS=0" in (cwd / "bot.conf").read_text().splitlines()
+                    assert "export CANARY_RECORD_TIERS=0" in config_lines
                 settings = json.loads((cwd / ".claude/settings.local.json").read_text())
                 env.update(BOT_ID=unit["bot"], FLEET_NAME=unit["fleet"])
                 payload = json.dumps(dict(hook_event_name="UserPromptSubmit", session_id="canary",

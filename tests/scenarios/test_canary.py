@@ -52,7 +52,8 @@ def result(cli, env, *args, expected_error=None):
 @pytest.fixture
 def fleet(test_cli, request):
     outer = constructed_env()
-    fixture = result(test_cli, outer, "canary", "up", *getattr(request, "param", ()))
+    options = getattr(request, "param", ())
+    fixture = result(test_cli, outer, "canary", "up", *options)
     identifier = fixture["id"]
     try:
         listed = result(test_cli, outer, "canary", "list")["items"]
@@ -74,6 +75,12 @@ def fleet(test_cli, request):
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
 
+        def wait_for_manager(launch):
+            if "--slow-manager" in options:
+                markers = ["listening", "delayed prompt drawn"]
+                lines = wait_for_input_receipt(call, "manager", markers[-1], count=launch)
+                assert [line for line in lines if line in markers] == markers * launch
+
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
@@ -89,6 +96,8 @@ def fleet(test_cli, request):
         call.pulse = pulse
         call.prime_manager = prime_manager
         call.exercise = exercise
+        call.wait_for_manager = wait_for_manager
+        call.wait_for_manager(1)
         yield call
     finally:
         removed = result(test_cli, outer, "canary", "down", identifier)
@@ -616,7 +625,12 @@ def test_unresponsive_manager_waits_once_until_replacement(fleet):
     assert fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"] == [failed]
 
 
-@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def manager_starts(*options):
+    return pytest.mark.parametrize("fleet", [options, (*options, "--slow-manager")],
+                                   ids=["prompt", "slow"], indirect=True)
+
+
+@manager_starts("--with-legacy-pulse")
 def test_pulse_resolves_socket_independently_of_service(fleet):
     def check_pulse(column, count, *, reminder=False):
         pulse = fleet.pulse(scope="legacy", reminder=reminder)
@@ -728,7 +742,7 @@ def lost_worker(fleet):
         recover_worker(fleet, {"manager": down["manager"], "worker": before["worker"]})
 
 
-@pytest.mark.parametrize("fleet", [("--with-undeclared-dir", "--worker-activity", "turn")], indirect=True)
+@manager_starts("--with-undeclared-dir", "--worker-activity", "turn")
 def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     # Uptime sees directories with bot.conf, reconcile sees declarations.
     # An empty event list alone would also pass if the fixture were missing.
@@ -804,6 +818,7 @@ def restart_alert_recipient(fleet, before, delivered):
     verify_manager_receipts(fleet, before, delivered)
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
+    fleet.wait_for_manager(2)
     check_alert_receipts(fleet, delivered + ["listening"])
     current = fleet.exercise("servers")["servers"]
     assert current["manager"]["pane"] != before["manager"]["pane"]

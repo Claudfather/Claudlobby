@@ -170,7 +170,7 @@ def _env_tiers(paths, base, fleet):
 
 
 def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False,
-            with_env_tiers=False):
+            with_env_tiers=False, slow_manager=False):
     import yaml
 
     from . import composer
@@ -185,12 +185,14 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
     config["fleet"]["bots"]["worker"]["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
+    manager = config["fleet"]["bots"]["manager"]
+    manager["env"]["CANARY_SLOW_MANAGER"] = "1" if slow_manager else "0"
     if manager_dialog:
-        config["fleet"]["bots"]["manager"]["startup_prompt"] = "Canary startup for {{ bot_id }}"
-        config["fleet"]["bots"]["manager"]["env"].update(
+        manager["startup_prompt"] = "Canary startup for {{ bot_id }}"
+        manager["env"].update(
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
             OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
-    config["fleet"]["bots"]["manager"]["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
+    manager["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     if with_env_tiers:
@@ -255,7 +257,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
 
 
 def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
-            manager_dialog=False, with_legacy_pulse=False, with_projects=False, with_env_tiers=False):
+            manager_dialog=False, with_legacy_pulse=False, with_projects=False, with_env_tiers=False,
+            slow_manager=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -285,7 +288,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
     rendered = _render(paths, prefix, base, worker_activity=worker_activity,
                        manager_dialog=manager_dialog, with_legacy_pulse=with_legacy_pulse,
-                       with_env_tiers=with_env_tiers)
+                       with_env_tiers=with_env_tiers, slow_manager=slow_manager)
     if with_projects:
         _projects(paths.bot_runtime("worker") / "projects")
     if with_undeclared_dir:

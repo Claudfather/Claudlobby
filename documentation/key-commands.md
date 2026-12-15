@@ -43,6 +43,7 @@ claudlobby bot create --interactive  # author a bot; this does not start it
 
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
+claudlobby canary up --with-legacy-pulse --slow-manager  # late manager prompt on both starts
 claudlobby canary list  # this user's marked fixtures
 claudlobby canary crash <ID>  # request one offline worker exit
 claudlobby --json canary servers <ID>  # compare private socket and pane identities

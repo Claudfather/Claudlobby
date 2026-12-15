@@ -23,6 +23,7 @@ from typing import NamedTuple
 
 
 FAULT_EXIT_SECONDS = 15
+SLOW_MANAGER_SECONDS = 3
 HOOK_SHELL = ("/bin/bash", "-c")
 AGED_READ_CASES = ("held", "stalled")
 DRAFT_TEXT = "Canary unsent draft"
@@ -207,9 +208,11 @@ def main():
     controls = {}
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
-    dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
-    unit_alerts = directory.name == "manager" and os.environ.get("CANARY_RECORD_UNIT_ALERTS") == "1"
-    receipts = _canary_log(directory, "canary-input.log") if activity or dialog or unit_alerts else None
+    manager = directory.name == "manager"
+    dialog = manager and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
+    unit_alerts = manager and os.environ.get("CANARY_RECORD_UNIT_ALERTS") == "1"
+    slow = manager and os.environ.get("CANARY_SLOW_MANAGER") == "1"
+    receipts = _canary_log(directory, "canary-input.log") if any((activity, dialog, unit_alerts, slow)) else None
     if receipts:
         if dialog and (flag == "--resume") != transcript.is_file():
             raise SystemExit("manager launch mode disagrees with its fixture transcript")
@@ -241,9 +244,13 @@ def main():
     inputs = [0, *controls]
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
+    if slow:
+        # As in the late input-box rehearsal, entering raw mode discards
+        # anything typed too early (#2136).
+        time.sleep(SLOW_MANAGER_SECONDS)
     tty.setraw(0)
     prompt_bytes = b"> "
-    if directory.name == "manager" and aged_read:
+    if manager and aged_read:
         # Save the insertion point, draw three footer lines, then return to it.
         prompt_bytes = b"\x1b[J--------\r\n> \x1b7\r\n--------\r\n\r\n  auto mode on\x1b8"
     # Keep a real non-empty static pane for the pulse detector. No activity
@@ -254,9 +261,11 @@ def main():
         _hooks(directory, sid, "StopFailure", error="rate_limit", last_assistant_message=line)
         print(line, flush=True)
         print("limit shown", file=receipts)
-    elif directory.name == "manager" or activity in ("tool", "limited"):
+    elif manager or activity in ("tool", "limited"):
         # A resumed limited worker returns to an empty prompt.
         os.write(1, prompt_bytes)
+        if slow:
+            print("delayed prompt drawn", file=receipts)
     else:
         if activity == "held":
             print(HELD_PROMPT, end="", flush=True)
