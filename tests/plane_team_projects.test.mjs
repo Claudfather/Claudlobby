@@ -350,3 +350,10 @@ test('a change that ended failed says so in words, from the list or the parts re
   v.m.set(projectsRead(answer({teams:[team({change:{state:'failed', request_id:RID, line:null}})]}))); v.draw({changing:true});
   assert.ok(lines(v.root).includes(PROJECT_TEXT.changing) && !lines(v.root).includes(PROJECT_TEXT.failed), 'a new change under way replaces it');
 });
+
+test('the projects block spans the full width of the card at every width', async () => {
+  const css = await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8');
+  const rule = /\.workspace-parts \.part-projects \{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.match(rule, /grid-column:\s*1 \/ -1/);
+  assert.doesNotMatch(rule, /grid-column:\s*2/);
+});

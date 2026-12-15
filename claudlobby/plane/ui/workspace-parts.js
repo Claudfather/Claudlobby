@@ -558,7 +558,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     projects?.dispose(); projectsFor = null;
     projects = createTeamProjects({request:ask => request('project', ask), words:{waiting:TEAM_START_TEXT.waiting, stop:CLAUDE_TEXT.stop},
       stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
-    rows.bots.row.append(projects.build(document));
+    root.append(projects.build(document)); // its own full-width block below the status rows, not inside the Bots row
     // The Claude part, inside the provider row: one line, at most one button, and the lifted sign-in step.
     const claudeBox = make('div','part-claude'), line = make('p','part-claude-line'), actions = make('div','setup-actions'),
       button = make('button','pill setup-primary part-claude-button'), stop = make('button','pill ghost part-claude-button',CLAUDE_TEXT.stop),

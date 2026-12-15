@@ -237,7 +237,7 @@ test('unconnected Rooms and Tasks explain owner pairing without claiming it is d
 
 test('unreadable Rooms and Tasks retain known expiry guidance without hiding readable peers',async()=>{
   const h=harness();h.mount();await h.api.checkAccount();await flush();
-  assert.match(h.ui.get('view-nav').children[0].children[0].textContent,/Recorder and activity search are unavailable/);
+  assert.doesNotMatch(JSON.stringify((h.ui.get('view-nav').children[0].children||[]).map(n=>n.textContent)),/unavailable/);
   await h.api.act(0,'connect');h.time=1000;await h.api.act(1,'connect');
   h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')(); // a visible view would reconnect
   h.time=900000;h.timer(900000);await flush();
@@ -428,12 +428,12 @@ test('stable stream facade rejects stale callbacks; adding/removing listeners do
 
 test('controls retain focus across state updates and disable unsupported navigation/inspection honestly',async()=>{
   const h=harness();h.mount();await h.api.checkAccount();await flush();
-  for(const n of h.ui.nav)assert.equal(n.disabled,!['channel','tasks','grid'].includes(n.dataset.view));assert.equal(h.ui.get('search').disabled,true);
+  for(const n of h.ui.nav){const kept=['channel','tasks','grid'].includes(n.dataset.view);assert.equal(n.disabled,!kept);assert.equal(!!n.hidden,!kept,'an unavailable control is left out, not shown disabled');}assert.equal(h.ui.get('search').disabled,true);assert.equal(h.ui.get('search').hidden,true);
   const root=h.ui.get('owner-session'),row=root.children[1],check=root.children[0].children[1];check.focus();await h.api.checkAccount();assert.equal(h.ui.document.activeElement,check);assert.equal(root.children[0].children[1],check);
   const connect=row.children[1].children[0];assert.equal(connect.disabled,false);connect.click();await flush();assert.equal(h.api.snapshot().computers[0].state,'ready');assert.equal(row.children[1].children[0],connect);
   for(const id of ['fleet','channel']){
     const target=h.ui.get(id);assert.ok(h.ui.observers[0].targets.includes(target));
-    const inspect=new h.ui.Element('button');inspect.dataset.botInspect='actor';target.append(inspect);h.ui.observers[0].fn();assert.equal(inspect.disabled,true);assert.match(inspect.title,/Activity and task records/);
+    const inspect=new h.ui.Element('button');inspect.dataset.botInspect='actor';target.append(inspect);h.ui.observers[0].fn();assert.equal(inspect.disabled,true);assert.equal(inspect.hidden,true);
     const presence=new h.ui.Element('button');presence.dataset.botInspect='actor';presence.dataset.botInspection='presence';target.append(presence);
     let inspections=0;presence.addEventListener('click',()=>{inspections++;});h.ui.observers[0].fn();
     assert.equal(presence.disabled,false);assert.equal(presence.title,'');presence.click();assert.equal(inspections,1);
@@ -5781,7 +5781,7 @@ test('a saved workspace stays neutral through Connect and a pending parts read',
     issuer:l.h.doc.shell_origin,host_uid:'host_'+'a'.repeat(32),operational_origin:l.h.doc.operational_origin,
     binding_revision:1,binding_generation:id(6),expires_at:1800000120}));await flush();
   neutral('Checking this computer’s workspace…');
-  assert.equal(buttonOf(l.panel(),'Check workspace').getAttribute('aria-disabled'),'true');
+  assert.equal(buttonOf(l.panel(),'Check workspace').hidden,true,'no grey button while the check runs');
   parts.resolve(reply(200,partsAnswer({teams:1})));await flush();
   assert.equal(l.panel(),undefined);assert.equal(setupMarker(l),undefined);
   assert.equal(partsOf(l.host)?.hidden,false);
@@ -7385,12 +7385,14 @@ const projectButtons=l=>descendants(projectsBox(l)).filter(n=>n.tagName==='BUTTO
 const projectLines=l=>visibleLeaves(projectsBox(l)).filter(text=>!projectButtons(l).some(n=>n.textContent===text));
 const projectCalls=l=>l.h.calls.filter(c=>c.url===setupURL+'projects');
 const CHANGING='Changing your team’s projects. Its bots are restarting.';
-test('projects: the workspace page lists a one-team computer\'s projects from one setup-projects read, under the Bots row',async t=>{
+test('projects: the workspace page lists a one-team computer\'s projects from one setup-projects read, as its own block below the status rows',async t=>{
   const {l}=await projectsPage(t);
   assert.equal(projectCalls(l).length,1,'read once for the connection');
   assert.equal(visible(projectsBox(l)),true);
-  const bots=partsOf(l.host).children.find(n=>n.className==='parts-list').children.find(n=>n.dataset.part==='bots');
-  assert.ok(descendants(bots).includes(projectsBox(l)),'under the Bots row');
+  const parts=partsOf(l.host),bots=parts.children.find(n=>n.className==='parts-list').children.find(n=>n.dataset.part==='bots');
+  assert.ok(!descendants(bots).includes(projectsBox(l)),'not inside the Bots row');
+  assert.ok(parts.children.includes(projectsBox(l)),'its own block below the status rows');
+  assert.ok(parts.children.indexOf(projectsBox(l))>parts.children.indexOf(parts.children.find(n=>n.className==='parts-list')),'after the list');
   assert.deepEqual(projectLines(l),['Projects','first-project · on this computer','notes · on this computer']);
   assert.deepEqual(projectButtons(l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
   // A focus refresh reads it again; a read that is lost keeps what is shown.
