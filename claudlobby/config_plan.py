@@ -6,7 +6,7 @@ Historical plans can be inspected but never created or admitted for deployment.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import os
@@ -40,7 +40,22 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(path))
 
 
-def path_state(path: Path, *, source: bool = False) -> dict:
+@dataclass(frozen=True)
+class InputAsset:
+    """One selected file in memory only. Its origin determines mode policy."""
+    content: bytes
+    mode: int
+    resolved: Path
+
+
+@dataclass
+class _AssetCapture:
+    directory: bool
+    files: dict[str, InputAsset] = field(default_factory=dict)
+
+
+def path_state(path: Path, *, source: bool = False,
+               capture: _AssetCapture | None = None) -> dict:
     """Fingerprint content/links, not volatile timestamps or secret values.
 
     Sources include linked content; generated destinations record the link
@@ -49,10 +64,12 @@ def path_state(path: Path, *, source: bool = False) -> dict:
     """
     path = _absolute(path)
 
-    def visit(node: Path, ancestors: frozenset[Path]) -> dict:
+    def visit(node: Path, ancestors: frozenset[Path], name: str) -> dict:
         try:
             info = node.lstat()
         except FileNotFoundError:
+            if capture is not None:
+                raise ConfigInputChanged(f"selected asset is missing: {node}")
             return {"kind": "absent"}
         mode = stat.S_IMODE(info.st_mode)
         if stat.S_ISLNK(info.st_mode):
@@ -61,19 +78,25 @@ def path_state(path: Path, *, source: bool = False) -> dict:
                 target = node.resolve()
                 if target in ancestors:
                     raise PlanError(f"cyclic source link: {node}")
-                state["content"] = visit(target, ancestors | {target})
+                state["content"] = visit(target, ancestors | {target}, name)
             return state
+        if capture is not None and not name and capture.directory != stat.S_ISDIR(info.st_mode):
+            raise ConfigInputChanged(f"selected asset changed type: {node}")
         if stat.S_ISREG(info.st_mode):
-            return {"kind": "file", "mode": mode,
-                    "sha256": _digest(node.read_bytes())}
+            resolved = node.resolve() if capture is not None else None
+            content = node.read_bytes()
+            if capture is not None:
+                capture.files[name] = InputAsset(content, mode & 0o777, resolved)
+            return {"kind": "file", "mode": mode, "sha256": _digest(content)}
         if stat.S_ISDIR(info.st_mode):
+            parents = ancestors | {node.resolve()}
             return {"kind": "directory", "mode": mode, "entries": {
-                child.name: visit(child, ancestors | {node.resolve()})
+                child.name: visit(child, parents, os.path.join(name, child.name) if capture is not None else "")
                 for child in sorted(node.iterdir())}}
         raise PlanError(f"unsupported configuration input/output: {node}")
 
     try:
-        return {"resolved": str(path.resolve()), "node": visit(path, frozenset())}
+        return {"resolved": str(path.resolve()), "node": visit(path, frozenset(), "")}
     except (OSError, RuntimeError) as exc:
         raise PlanError(f"cannot inspect configuration path {path}: {exc}") from exc
 
@@ -214,12 +237,25 @@ class ConfigPlanBuilder:
         self.changes: dict[str, ConfigChange] = {}
         self.contents: dict[str, bytes] = {}
 
-    def input(self, path: Path, *, follow_links: bool = True) -> None:
+    def input(self, path: Path, *, follow_links: bool = True,
+              capture: _AssetCapture | None = None) -> None:
         target = str(_absolute(path))
-        state = {"follow_links": follow_links, "state": path_state(path, source=follow_links)}
+        state = {"follow_links": follow_links, "state": path_state(path, source=follow_links, capture=capture)}
         if target in self.inputs and self.inputs[target] != state:
             raise ConfigInputChanged(f"input changed during rendering: {target}")
         self.inputs[target] = state
+
+    def input_assets(self, path: Path) -> dict[str, InputAsset]:
+        """Use the same walk for the fingerprint and files, retaining logical link names."""
+        capture = _AssetCapture(directory=True)
+        self.input(path, capture=capture)
+        return capture.files
+
+    def input_asset(self, path: Path) -> InputAsset:
+        """Capture one selected file, including the mode of a linked target."""
+        capture = _AssetCapture(directory=False)
+        self.input(path, capture=capture)
+        return capture.files[""]
 
     def input_snapshot(self, path: Path) -> tuple[bytes | None, str | None]:
         """Retain and return the exact authored bytes used by staged rendering.

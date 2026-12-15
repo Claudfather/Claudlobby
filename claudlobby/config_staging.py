@@ -8,6 +8,7 @@ enrollment and registry receipts remain with their canonical owners.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -121,35 +122,37 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
     skill_tree = directory / ".claude/skills"
     previous_skills = committed_trees.get(str(skill_tree), {})
 
-    def stage_skill(name, source, item):
-        if (previous_skills and source.is_relative_to(paths.package.library)
-                and source.resolve().is_relative_to(paths.package.library.resolve())):
+    library = paths.package.library
+    package_root = library.resolve() if previous_skills else None
+
+    def stage_skill(name, source, asset):
+        item = (asset.content, asset.mode)
+        if (package_root is not None and source.is_relative_to(library)
+                and asset.resolved.is_relative_to(package_root)):
             item = _with_committed_mode(name, item, previous_skills)
         frozen[name] = item
 
     for leaf, source in sources.items():
-        builder.input(source)
-        snapshot = _snapshot(source)
+        snapshot = builder.input_assets(source)
         if "SKILL.md" in snapshot:
             # The library's neutral model_tier/context, translated for this
             # bot's agent CLI (#3312); a skill without them keeps its bytes.
-            content, mode = snapshot["SKILL.md"]
+            asset = snapshot["SKILL.md"]
             try:
-                text = content.decode("utf-8")
+                text = asset.content.decode("utf-8")
                 handed = compose.skill_text_for_bot(text, bot, skill=leaf, log=log)
             except UnicodeDecodeError:
                 handed = text = None
             except ValueError as exc:
                 raise PlanError(f"bot {bot.bot_id!r}: {exc}") from exc
             if handed != text:
-                snapshot["SKILL.md"] = (handed.encode("utf-8"), mode)
+                snapshot["SKILL.md"] = replace(asset, content=handed.encode("utf-8"))
         for name, item in snapshot.items():
             stage_skill(f"{leaf}/{name}", source / name, item)
     # Each shared partial sits beside the copied skills, as in library/skills/,
     # so a skill's ../_<name>.md link resolves in the bot's copy too.
     for name, partial in paths.skill_partials().items():
-        content, _digest = builder.input_snapshot(partial)
-        stage_skill(name, partial, (content, partial.stat().st_mode & 0o777))
+        stage_skill(name, partial, builder.input_asset(partial))
     builder.tree(skill_tree, frozen)
 
     mounts = directory / "mounts"
