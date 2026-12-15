@@ -336,6 +336,86 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
         assert not bot_events(fleet, "manager", "activity_stuck")
     assert rows[0]["data"]["unknown_since_epoch"] == rows[1]["data"]["unknown_since_epoch"]
     assert fleet.exercise("servers")["servers"] == before
+    calls = bot_events(fleet, "manager", "tool_call")
+    assert len(calls) == 1 and calls[0]["data"]["tool"] == "Read"
+    stop_start_before_tick(fleet, before, "manager", "worker", rows[0]["data"]["unknown_since_epoch"])
+    assert bot_events(fleet, "manager", "pane_unknown") == rows
+    assert bot_events(fleet, "manager", "tool_call") == calls
+
+
+def stop_start_before_tick(fleet, before, bot, peer, since):
+    # A planned restart requires an idle pane. Use an explicit stop here.
+    assert fleet("bot", "stop", bot)["state"] == "stopped"
+    stopped = roster(fleet)
+    assert not stopped[bot]["enrolled"] and stopped[bot]["session"] == "absent"
+    assert stopped[peer]["session"] == "ready"
+    assert fleet("bot", "start", bot)["state"] == "running"
+    after = fleet.exercise("servers")["servers"]
+    assert after[bot]["pane"] != before[bot]["pane"]
+    assert after[peer] == before[peer]
+    # Pulse before a new watchdog observation. The old one must still
+    # be within its five-minute freshness window, ruling out expiry.
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert 0 <= time.time() - since < 300
+    return after
+
+
+def observe_worker_alert(fleet, state, event, count=1):
+    fleet.exercise("tick")
+    assert [row["state"] for row in heartbeats(fleet, "worker")] == [state] * count
+    time.sleep(1.1)  # both fixture thresholds run from the first watchdog observation
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    alerts = bot_events(fleet, "worker", event)
+    assert len(alerts) == count
+    return alerts
+
+
+@pytest.mark.parametrize("fleet", [("--worker-activity", "held")], indirect=True)
+def test_worker_hold_starts_over_after_stop_and_start(fleet):
+    before = fleet.exercise("servers")["servers"]
+    time.sleep(2.1)  # age the offline agent's Read beyond its busy window
+    first, = observe_worker_alert(fleet, "HELD", "input_held")
+    # Only this disposable provider recreates the same synthetic text.
+    after = stop_start_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
+    assert bot_events(fleet, "worker", "input_held") == [first]
+    time.sleep(2.1)  # the new worker also starts with a Read
+    both = observe_worker_alert(fleet, "HELD", "input_held", count=2)
+    assert first in both
+    assert max(row["data"]["held_since_epoch"] for row in both) > first["data"]["held_since_epoch"]
+    assert fleet.exercise("servers")["servers"] == after
+
+
+@pytest.mark.parametrize("fleet", [("--worker-activity", "limited")], indirect=True)
+def test_account_limit_outlives_its_pane_until_a_new_tick(fleet):
+    before = fleet.exercise("servers")["servers"]
+    # Process identity can arrive before StopFailure finishes and the
+    # display can precede a staged hook event. Retry only the reads.
+    wait_for_input_receipt(fleet, "worker", "limit shown")
+    deadline = time.monotonic() + 15
+    while not (hits := bot_events(fleet, "worker", "usage_limit_hit")):
+        assert time.monotonic() < deadline, "no recorded StopFailure"
+        time.sleep(0.2)
+    hit, = hits
+    assert hit["source"] == "hook" and hit["data"]["limit_line"] == "You've hit your session limit"
+    first, = observe_worker_alert(fleet, "LIMIT", "usage_limit_held")
+    data = first["data"]
+    assert data["reset_epoch"] is None and data["resume"] == "off"
+    assert data["limit"] == "session limit"
+
+    # The account observation must survive startup, unlike a pane hold.
+    after = stop_start_before_tick(fleet, before, "worker", "manager", data["since_epoch"])
+    both = bot_events(fleet, "worker", "usage_limit_held")
+    assert len(both) == 2 and first in both
+    assert all(row["data"] == data for row in both)
+    # The resumed worker presents an empty prompt. Only now can the
+    # watchdog retire the old observation.
+    fleet.exercise("tick")
+    assert [row["state"] for row in heartbeats(fleet, "worker")] == ["LIMIT", "IDLE"]
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    assert bot_events(fleet, "worker", "usage_limit_held") == both
+    assert bot_events(fleet, "worker", "usage_limit_hit") == [hit]
+    assert not bot_events(fleet, "worker", "keepalive_limit_resume")
+    assert fleet.exercise("servers")["servers"] == after
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):

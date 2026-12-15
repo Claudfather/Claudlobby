@@ -103,8 +103,28 @@ The idle manager displays an error after receiving the reload. Wait for
 Its two `bot.heartbeat` samples should show IDLE then UNKNOWN. Run
 `fleet pulse` twice, waiting one second before each sweep. Expect two
 manager `pane_unknown` events with the same `unknown_since_epoch`
-and no manager `activity_stuck`. Keep the existing channel
-check for one page per episode. This offline canary has no channels.
+and no manager `activity_stuck`. Keep the separate channel check for
+one page per episode.
+
+In a fresh `--worker-activity held` canary, wait two seconds, tick,
+wait one second and pulse. Expect HELD and one worker `input_held` event.
+
+For the account control, use `--worker-activity limited`. On first
+launch the offline worker reports one synthetic `StopFailure` with no
+reset time. Wait for `limit shown` in `bot logs worker` and one
+`usage_limit_hit` event. Tick, wait one second and pulse. Expect LIMIT
+and one `usage_limit_held` event.
+
+In each of these three disposable fixtures, stop and start the affected
+bot. A stop discards unsent input. Verify the new pane and unchanged
+peer with `canary servers ID`. Run `fleet pulse` before another tick,
+within five minutes of the original observation.
+
+| Fixture | First pulse after starting | Further check |
+| --- | --- | --- |
+| Unreadable manager | No third `pane_unknown` | No second Read to mask a stale observation |
+| Held worker | No second `input_held` | Wait two seconds, tick, wait one second and pulse. The recreated draft has a later `held_since_epoch`. |
+| Limited worker | Second `usage_limit_held` with the original `since_epoch` | Tick and pulse. Expect IDLE, no third alert and no automated resume. |
 
 For the uncommitted work check (#1728), use `canary up --with-projects`.
 It creates four local Git repositories in the private worker's projects
