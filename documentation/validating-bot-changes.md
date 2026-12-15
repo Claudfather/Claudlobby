@@ -50,6 +50,17 @@ Run `--json --root ROOT --fleet canary fleet reconcile`. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
 
+For the environment check (#1226), use `canary up --with-env-tiers`.
+In `bot logs worker`, compare the synthetic labels in `canary-tiers.log`
+with `config explain CANARY_TIER_CONTEST --bot worker` and the other
+`CANARY_TIER_` keys. Each tier supplies its own label. `CONTEST` resolves
+at the bot and `GUARDED` keeps the host assignment after scaffolding.
+Expect `config explain CANARY_TIER_BLANK --bot worker` to report
+`BLANKED` and exit 4. Run `bot stop worker` and `bot start worker`.
+Check for a different worker pane and two identical log entries.
+Only the four labels, empty, or null for an unknown or missing value
+can appear in this log. Keep the credential reconciliation rehearsal.
+
 For the roster check, start a fresh fixture with
 `claudlobby --json canary up --with-undeclared-dir`. The fixture has an
 inert directory named `retired` with no account, unit or process.

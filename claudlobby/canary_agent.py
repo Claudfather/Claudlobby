@@ -130,6 +130,15 @@ def _receipt(prompt):
     return "other"
 
 
+def _tier_labels():
+    # Only the fixed synthetic labels can reach the public bot log.
+    labels = {}
+    for key in ("HOST", "ROOT", "FLEET", "BOT", "CONTEST", "GUARDED", "BLANK"):
+        value = os.environ.get("CANARY_TIER_" + key)
+        labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
+    return labels
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         print("2.1.330 (Claude Code fixture)")
@@ -139,6 +148,9 @@ def main():
     if (Path.home() != base / "home" or directory.name not in {"manager", "worker"}
             or directory.parent != base / "data/local/canary/runtime/bots"):
         raise SystemExit("outside canary")
+    if directory.name == "worker" and os.environ.get("CANARY_RECORD_TIERS") == "1":
+        with _canary_log(directory, "canary-tiers.log") as log:
+            print(json.dumps(_tier_labels()), file=log)
     account = base / "home" / directory.name
     flag = "--resume" if "--resume" in sys.argv else "--session-id"
     sid = sys.argv[sys.argv.index(flag) + 1]
