@@ -94,31 +94,34 @@ def _coverage_line(plane, window_s, family=None) -> str:
         return f"coverage: unknown — {exc}"
 
 
-def _uptime_update_stamp(root):
-    from ..git_update import _record_stamp
+def _uptime_update_stamp(installation):
+    from ..git_update import update_record_stamp
     try:
-        return _record_stamp(root / "state/update.json")
+        return update_record_stamp(installation)
     except OSError:
         return None
 
 
 def _uptime_pauses(context, stamp):
     """Optional history only. A refused or incomplete read leaves uptime alone."""
+    if not stamp or stamp.kind != "git":
+        return None, {}
+
     from ..directory import MAX_DIRECTORY_BYTES, published_directory
     from ..git_update import read_update
     from ..operation_context import is_generated_caller
     from ..supervision_inventory import read_bounded_regular
-    from ..uptime import fleet_update_pauses
+    from ..update_services import fleet_update_pauses
 
     paths, fleet = context.paths, context.fleet.name
-    token = _uptime_update_stamp(paths.root)
-    if not token or not stamp or stamp.kind != "git":
-        return None, {}
     try:
+        installation = paths.package.installation
+        token = _uptime_update_stamp(installation)
+        if not token:
+            return None, {}
         generated = is_generated_caller()
         if generated and published_directory(paths.root, fleet).stamp != stamp:
             return None, {}
-        installation = paths.package.installation
         record = read_update(installation, reader=lambda path: read_bounded_regular(path, MAX_DIRECTORY_BYTES)[1])
         pauses = fleet_update_pauses(record, installation, stamp, fleet, include_recorder=not generated)
         if pauses:
@@ -157,7 +160,7 @@ def _uptime(args, context, stamp) -> CommandOutput:
         raise CommandFailure("unavailable", "uptime Plane source could not answer") from exc
     finally:
         plane.close()
-    if token and _uptime_update_stamp(context.paths.root) != token:
+    if token and _uptime_update_stamp(context.paths.package.installation) != token:
         # A new request can retain the very same configuration fingerprint.
         for windows_for_bot in results.values():
             for metrics in windows_for_bot.values():

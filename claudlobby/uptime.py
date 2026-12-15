@@ -39,70 +39,6 @@ _MAX_INTERVAL_SECS = 600
 _UP_STATES = frozenset({"BUSY", "IDLE", "UNKNOWN", "SKIP", "HELD", "LIMIT"})
 
 
-def fleet_update_pauses(record, installation, stamp, fleet, *, include_recorder):
-    """Select only unchanged, published monitors with complete pause observations."""
-    from .active_config import _fingerprint
-    from .git_update import closed_update_pauses, _point
-    from .supervision_inventory import _target
-
-    if not record or not record.get("coverage"):
-        return ()
-    snapshot = record["candidate_config"]
-    # The record's top-level fingerprint describes the render, not config.json.
-    if (record["target"] != stamp.source_revision or snapshot["revision"] != stamp.source_revision
-            or snapshot["fingerprint"] != stamp.config_fingerprint
-            or _fingerprint(snapshot) != stamp.config_fingerprint or fleet not in snapshot["fleets"]):
-        return ()
-    closed = closed_update_pauses(record, _point())
-    if not closed:
-        return ()
-    placement = snapshot["supervision"]
-    linux = placement["manager"] == "Linux"
-
-    def unchanged(unit):
-        source = Path(unit["source"])
-        key = _target(placement["manager"], placement["domain"], source)
-        progress = record["consumers"][key]
-        intent = progress["intent"]
-        # A replacement job can occupy the same path. Verify the frozen
-        # before-image as well as the published command and restored bytes.
-        if (intent["manager"] == placement["manager"] and intent["phase"] == unit["phase"]
-                and unit["enroll"] and len(intent["installed"]) == 1
-                and intent["installed"][0]["path"] == str(Path(placement["directory"]) / source.name)
-                and progress.get("restore") == "done" and "restore_error" not in progress
-                and all(intent["declaration"][field] == unit[field]
-                        for field in ("source", "scope", "fleet", "bot", "service", "working_directory"))
-                and progress.get("publication_complete") is True
-                and intent["generated"]["sha256"] == intent["installed"][0]["sha256"]
-                == unit["sha256"] == progress["publication"]):
-            return key
-
-    units = {item["source"]: item for item in snapshot["units"] if item["platform"] == placement["manager"]}
-    intervals = []
-    for unit in units.values():
-        admission = unit["admission"]
-        if not admission:
-            continue
-        if (unit["scope"] == "fleet" and unit["fleet"] == fleet and unit["phase"] == "producers"
-                and admission["mode"] == "oneshot"
-                and admission["command"] == [str(installation.native / "keepalive-all.sh"), fleet]):
-            if linux:
-                timer = units.get(str(Path(unit["source"]).with_suffix(".timer")))
-                if not timer or timer["service"] != Path(unit["source"]).name or not unchanged(unit):
-                    continue
-                unit = timer
-        elif not (include_recorder and unit["scope"] == "host" and unit["phase"] == "ingest"
-                  and admission["mode"] == "exec" and "PLANE_SOCKET" not in unit["environment"]
-                  and admission["command"] == [str(installation.cli), "--root", str(installation.data_root),
-                                               "plane", "serve"]):
-            continue
-        key = unchanged(unit)
-        if key in closed:
-            start, end = closed[key]
-            intervals.append((datetime.fromtimestamp(start, timezone.utc), datetime.fromtimestamp(end, timezone.utc)))
-    return tuple(intervals)
-
-
 def _pause_union(pauses, cutoff, now):
     """Disjoint half-open intervals intersecting this window."""
     spans = []
@@ -211,6 +147,9 @@ def compute_metrics(
     samples = [(ts, state) for ts, state in windowed if state != "RESTART"]
     pauses = _pause_union(update_pauses, cutoff, now)
     overlap = sum((end - start for start, end in pauses), timedelta())
+    if pauses:
+        # A sample earlier than this cannot reach even the first pause.
+        earliest = pauses[0][0] - timedelta(seconds=_MAX_INTERVAL_SECS)
     for i, (ts, state) in enumerate(samples):
         if i + 1 < len(samples):
             duration = (samples[i + 1][0] - ts).total_seconds()
@@ -232,7 +171,7 @@ def compute_metrics(
 
         # Subtract the very intervals credited above. A restart is not
         # a sample and the uncredited tail past the cap stays a gap.
-        if pauses and duration:
+        if pauses and duration and earliest < ts < pauses[-1][1]:
             stop = ts + timedelta(seconds=duration)
             for start, end in pauses:
                 if ts < end and stop > start:

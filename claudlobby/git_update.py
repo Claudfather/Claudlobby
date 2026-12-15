@@ -2879,6 +2879,11 @@ def _record_stamp(path):
     return observed.st_ino, observed.st_size, observed.st_mtime_ns
 
 
+def update_record_stamp(installation):
+    """Detect turnover while reading the current request without taking a lock."""
+    return _record_stamp(installation.data_root / "state/update.json")
+
+
 # Progress is a bounded projection of the record, never another coordinator.
 # The observer uses the surviving job support even midway through a Git cutover.
 _PROGRESS_DEADLINE = 5
@@ -3448,11 +3453,10 @@ def _follow_progress(installation, args):
 
 def _status(installation, action):
     """The compact status, timed only when the record did not change while it was read."""
-    path = installation.data_root / "state/update.json"
-    before = _record_stamp(path)
+    before = update_record_stamp(installation)
     record = read_update(installation)
     written_at = None
-    if record is not None and before is not None and _record_stamp(path) == before:
+    if record is not None and before is not None and update_record_stamp(installation) == before:
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
     return status_view(record, action=action, written_at=written_at)
 
