@@ -448,8 +448,15 @@ def test_pulse_checks_declared_worker_and_ignores_leftover(fleet):
     assert events["next_cursor"] is None
     assert not any(row["bot"] == "retired" for row in events["items"])
     assert [row["type"] for row in events["items"] if row["bot"] == "worker"] == ["session_missing"]
-    manager = check_session_alert_recipient(fleet, before["manager"])
-    recover_worker(fleet, {"manager": manager, "worker": before["worker"]})
+    try:
+        manager = check_session_alert_recipient(fleet, before["manager"])
+    finally:
+        # The manager may have changed. Rebind to a live canary manager
+        # before recovering the worker, even on a missed alert (#831).
+        down = fleet.exercise("servers")["servers"]
+        assert down["worker"] is None
+        recover_worker(fleet, {"manager": down["manager"], "worker": before["worker"]})
+    assert down["manager"] == manager
     assert_watchdog_samples(fleet, 1, 1)
 
 
@@ -468,7 +475,10 @@ def check_session_alert_recipient(fleet, original):
     for count in (2, 3):
         assert fleet("fleet", "pulse")["tick"] == "completed"
         assert len(bot_events(fleet, "worker", "session_missing")) == count
-        check_receipts(delivered)
+    # Drain both receivers with a verified control so a queued duplicate
+    # cannot hide behind a previously recorded submission.
+    fleet.prime_manager()
+    check_receipts(delivered)
     assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
 
     restarted = fleet("bot", "restart", "manager")
@@ -478,6 +488,7 @@ def check_session_alert_recipient(fleet, original):
     assert current["manager"]["pane"] != original["pane"] and current["worker"] is None
     assert fleet("fleet", "pulse")["tick"] == "completed"
     assert len(bot_events(fleet, "worker", "session_missing")) == 4
+    fleet.prime_manager()
     check_receipts(delivered * 2)
     return current["manager"]
 
