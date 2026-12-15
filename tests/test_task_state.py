@@ -303,3 +303,14 @@ def test_the_newest_deadline_fact_is_the_assignments_deadline(conn):
     _deadline_fact(conn, "wi_wait", "asg_wait", None, "2026-09-01T07:00:00Z")
     open_ended = _read(conn, "wi_wait").current_assignment
     assert (open_ended.expected_by, open_ended.deadline_set_at) == (None, "2026-09-01T07:00:00Z")
+
+
+@pytest.mark.parametrize("session", [None, "sess_" + "1" * 32])
+def test_task_history_preserves_the_executing_session(conn, session):
+    from dataclasses import asdict
+    _task(conn, "wi_session")
+    _assignment(conn, "asg_session", "wi_session")
+    _event(conn, "wi_session", "asg_session", "accepted", session_uid=session)
+    task = _read(conn, "wi_session")
+    assert task.history[-1].session_uid == session
+    assert asdict(task)["history"][-1]["session_uid"] == session

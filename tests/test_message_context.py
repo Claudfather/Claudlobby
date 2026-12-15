@@ -236,3 +236,10 @@ def test_offline_operator_checks_both_fleets_in_one_publication(two_fleet, monke
     assert not matches_retained_operator_route(route.selected, replace(stamp, config_fingerprint="0" * 64), view)
     view.recipient_uid = fleets["origin"]["bots"]["worker"]
     assert not matches_retained_operator_route(route.selected, stamp, view)
+
+
+def test_generated_message_route_binds_the_callers_session(selected, monkeypatch):
+    from claudlobby.plane.ids import derive_session_uid
+    _, package = selected
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "message-session")
+    assert resolve_message_route("worker", package=package).session_uid == derive_session_uid("message-session")
