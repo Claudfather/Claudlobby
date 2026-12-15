@@ -399,7 +399,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     const token = ++projectsToken, epoch = client.snapshot().epoch;
     let value = null;
     try { value = projectsRead(await client.setupProjects()); } catch { value = null; }
-    if (disposed || token !== projectsToken || client.snapshot().epoch !== epoch || !value) return;
+    if (disposed || token !== projectsToken || client.snapshot().epoch !== epoch) return;
+    if (!value) { projects?.readFailed(); onChange(); return; } // no list yet: the view says so; a list already shown stays
     const was = projectsChanging();
     projects?.set(value);
     if (token > approvedToken) approvedChange = false; // read after the answer: the list says where the change stands
@@ -608,7 +609,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       chart:starter, linkDisabled:busy || waiting || !!settling});
     renderClaude(claude);
     renderRequests();
-    projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing'});
+    projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing',
+      failed:current.projectsChange?.state === 'failed'});
     // The helper has no name in core: drawn only when the embedding page names it.
     rows.helper.row.hidden = !names?.helper;
     if (names?.helper) set('helper', names.helper, current.helper, current.helper === 'later' ? PART_TEXT.later : PART_TEXT.asleep);
