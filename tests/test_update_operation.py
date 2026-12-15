@@ -2005,6 +2005,9 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
     (0.945, 0.96, "open_request"),   # 55 ms of sleep leaves a complete second for the retry.
     (1.394, 0.55, "open_request"),   # Already past the first retry start.
     (1.394, 0.62, "observation_changed"),  # A late answer is never admitted.
+    (0.945, "unavailable", "operator_evidence_unavailable"),
+    (0.945, "wrapped_timeout", "observation_changed"),
+    (0.945, "native_timeout", "observation_changed"),
     (2.01, None, "observation_changed"),  # Never start a retry after the deadline.
 ])
 def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
@@ -2026,6 +2029,15 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
             now[0] += first
             raise CommandFailure("unavailable", "moving") from supervision_inventory.CatalogChanged("moved")
         assert retry is not None and adapter.remaining() == pytest.approx(2.0 - now[0])
+        if retry == "unavailable":
+            raise CommandFailure("unavailable", "missing ancestry evidence")
+        if retry == "wrapped_timeout":
+            now[0] = 2.01
+            raise CommandFailure("unavailable", "native evidence unavailable") from TimeoutError()
+        if retry == "native_timeout":
+            import subprocess
+            now[0] = 2.01
+            raise subprocess.TimeoutExpired("probe", 1)
         now[0] += retry
         return {}, None
 

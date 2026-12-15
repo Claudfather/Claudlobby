@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 import plistlib
 import re
+import subprocess
 import time
 
 from .command_result import CommandFailure
@@ -179,30 +180,29 @@ def summarize(installation, head, requested, inputs, deadline):
         return _read_operator_context(root, adapter=adapter)
 
     settle_end = min(deadline, time.monotonic() + 2.0)
-    moved = False
+    attempts = 0
 
     def initial_gate():
-        nonlocal moved
-        if moved:
-            result = gate(settle_end)
-            _remaining(settle_end)  # A late reply cannot establish a settled view.
-            return result
-        try:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
             return gate()
-        except CommandFailure as exc:
-            moved = _moved(exc)
-            raise
+        result = gate(settle_end)
+        _remaining(settle_end)  # A late reply cannot establish a settled view.
+        return result
 
     try:
         current, inventory = read_settled(initial_gate, settle_s=min(2.0, _remaining(deadline)),
                                           pace_from_start=True)
-    except (CommandFailure, TimeoutError) as exc:
-        if isinstance(exc, CommandFailure) and exc.error.code == "conflict":
-            blocker = "operator_required"
-        elif moved:
-            blocker = "observation_changed"
-        elif isinstance(exc, TimeoutError):
+    except (TimeoutError, subprocess.TimeoutExpired):
+        if attempts < 2:
             raise
+        return {**header, "blockers": ["observation_changed"]}
+    except CommandFailure as exc:
+        if exc.error.code == "conflict":
+            blocker = "operator_required"
+        elif _moved(exc) or (attempts > 1 and time.monotonic() >= settle_end):
+            blocker = "observation_changed"
         else:
             blocker = "operator_evidence_unavailable"
         return {**header, "blockers": [blocker]}
