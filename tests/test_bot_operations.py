@@ -2148,3 +2148,17 @@ def test_manager_mismatch_precedes_drifted_unit(git_bot_binding):
     Path(source).write_text("changed")
     with pytest.raises(bot_operations.BotLifecycleError, match="committed native manager differs"):
         bot_operations._current_bot_binding(case.root, current, case.destination, "lead", case.adapter)
+
+
+def test_bot_start_refuses_plainly_while_an_update_brings_the_bot_back(cold, monkeypatch, capsys):  # noqa: F811
+    from claudlobby import planned_restart
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    seen = []
+    def active(bot_dir, root):
+        seen.append(bot_dir.name)
+        return {"by": "update"} if bot_dir.name == "worker" else None
+    monkeypatch.setattr(planned_restart, "active", active)
+    refused = worker.call("bot", "start", "worker", expected=4)
+    assert "worker is restarting for an update and will be back on its own" in refused["error"]["message"]
+    assert "nothing to start" in refused["error"]["message"] and worker.native.actions == []
+    assert seen == ["worker"]

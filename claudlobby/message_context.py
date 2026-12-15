@@ -15,8 +15,8 @@ from .activation_identity import read_current_identity_bindings
 from .activation_state import ActivationError
 from .context import Context
 from .message_transport import TransportDestination
-from .operation_context import resolve_operation_scope
-from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding
+from .operation_context import bind_task_context, resolve_operation_scope
+from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding, same_native_route
 from .resources import PackageResources
 from .supervision import build_supervision_spec
 from .task_operations import TaskActor, TaskOperationContext
@@ -149,6 +149,33 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
     any recording or transport.
     """
     selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
+    return _route(target, selected, origin, caller_context)
+
+
+def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: PackageResources,
+                       selected_fleet: str, sender_fleet: str | None, sender_bot: str | None,
+                       human_alias: str | None) -> MessageRoute:
+    """Resolve again the route of a message held while its recipient restarted for an update.
+
+    The sender is the one the held request recorded, not this process's environment, so
+    the result must name every party and native target the request froze; anything else
+    refuses. It authorizes nothing the original send had not.
+    """
+    selected = resolve_active_context(root=root, fleet=selected_fleet, package=package)
+    if sender_bot is not None:
+        origin = resolve_active_context(root=root, fleet=sender_fleet, bot=sender_bot, package=package)
+        caller_context = None
+    else:
+        origin, caller_context = None, bind_task_context(selected, operator_alias=human_alias)
+    target = frozen.recipient_alias.removeprefix("bot:")
+    route = _route(target, selected, origin, caller_context)
+    if not same_native_route(frozen, route.receipt_binding()):
+        raise MessageContextError("held message route differs from its frozen request")
+    return route
+
+
+def _route(target: str, selected: Context, origin: Context | None,
+           caller_context: TaskOperationContext | None) -> MessageRoute:
     if origin is None:
         if (not isinstance(caller_context, TaskOperationContext)
                 or not caller_context.caller.alias.startswith("human:")

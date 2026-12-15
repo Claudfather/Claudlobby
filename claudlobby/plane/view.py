@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..context import resolve_paths
+from ..planned_restart import held_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module
 from ..resources import PackageResources
@@ -493,6 +494,8 @@ _DELIVERY_PHRASE = {
     "unconfirmed": "sent, not yet confirmed",
     "altered": "ARRIVED ALTERED",
 }
+# A message held while its recipient restarts for an update (planned_restart).
+HELD_PHRASE = "Waiting — teammate restarting"
 
 
 def _delivery_phrase(row: dict) -> str | None:
@@ -657,6 +660,15 @@ def _recent_checkins(conn, fleet):
     rows.sort(key=lambda r: (_epoch(r["occurred_at"]) or 0, r["ingest_seq"]), reverse=True)
     return {"checkins": rows[:limit], "checkins_state": "unavailable" if unavailable else "ok", "checkins_limit": limit,
             "checkins_truncated": len(rows) > limit}
+
+
+def _mark_held(channel: dict, held: frozenset[str]) -> dict:
+    """A held message's recipient is restarting for an update, which delivers it once when it is back."""
+    for thread in channel.get("threads", ()) if held else ():
+        for message in thread["messages"]:
+            if message["msg_id"] in held and message["delivery"] != "delivered":
+                message["delivery"], message["delivery_state"] = "unconfirmed", HELD_PHRASE
+    return channel
 
 
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
@@ -2156,8 +2168,9 @@ def create_app(
     def channel(limit: int = 120, fleet: str | None = None):
         limit = max(1, min(int(limit), _CHANNEL_LIMIT_MAX))
         names = _channel_names(root)
+        held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _fetch_channel(c, names, limit, fleet), snapshot=True))
+            envelope(lambda c: _mark_held(_fetch_channel(c, names, limit, fleet), held), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):

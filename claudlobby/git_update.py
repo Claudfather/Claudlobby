@@ -708,6 +708,7 @@ class UpdateStore:
             history = _plain(self.state / "mission-operations")
             history.mkdir(mode=0o700, exist_ok=True)
             _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
+        # Compact separators: lib-common.sh's bot_planned_restart matches "request_id":"…" and "phase":"done".
         _write(self.state / "update.json", json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
 
     def prepare(self, target_commit, *, config_fingerprint, scope, request_id,
