@@ -8,6 +8,12 @@ from ..command_result import CommandFailure, CommandOutput
 from ..reference_hints import note_prefix, uuid_shape
 
 
+def message_line(message: dict) -> str:
+    """Format verified fields in the same order for both request views."""
+    return ("{sender} -> {recipient}  recording={recording}  proof={recording_proof}  transport={transport}  "
+            "receipt={receipt_observation}  integrity={integrity_verdict}".format(**message))
+
+
 def _lines(view) -> tuple[str, ...]:
     lines = [f"{view.request_id}\t{view.operation}/v{view.operation_version}\t"
              f"observed_attempt={view.observed_attempt}"]
@@ -151,8 +157,7 @@ def _read(root, fleet, request_id, *, identity=None, recipient=None, local_recov
             data["message"] = message
             # Native paths from the frozen route stay private.
             data["request"].pop("route", None)
-            lines += ("{sender} -> {recipient}  recording={recording}  proof={recording_proof}  transport={transport}  "
-                      "receipt={receipt_observation}  integrity={integrity_verdict}".format(**message),)
+            lines += (message_line(message),)
             if (message["confirmed"] and pointer and pointer.operator == message["sender"]
                     and pointer.recipient == message["recipient"]):
                 from ..pending_requests import complete

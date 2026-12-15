@@ -13,7 +13,8 @@ def register_message_write_subparsers(children):
         "send", help="Send one ordinary message to a declared bot",
         description="For remote sends, select both --host and --fleet before message send.",
         epilog=f"Verify with {REMOTE_REQUEST_SHOW_EXAMPLE}. "
-               "If the reply is lost, run claudlobby request pending before attempting another send.",
+               "Keep the original UUID. If the reply is lost, run claudlobby request pending "
+               "on this account and inspect the original request. Do not resend.",
     )
     sending.add_argument("--json", action="store_true", help="One schema-1 result object")
     sending.add_argument("--to", action=SingleSelector, required=True, metavar="BOT",
