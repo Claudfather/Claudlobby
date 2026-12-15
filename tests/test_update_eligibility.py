@@ -1,6 +1,7 @@
 """Screen an old installation without invoking it, staging inputs or fetching."""
 
 import json
+import logging
 from pathlib import Path
 import shutil
 import sys
@@ -37,7 +38,8 @@ def predecessor(update, tmp_path, monkeypatch):
         record.update(phase="done", maintenance=False, config_committed=True, health_errors={})
         store.save(record)
 
-    def gate(path, *, adapter):
+    def gate(path, *, adapter, legacy_supervisor):
+        assert legacy_supervisor
         assert path == root and adapter.package.installation == installation
         # Exercise the adapter's actual legacy prefetch path. The synthetic
         # supervisor has no batch verb and must never be asked for one.
@@ -129,3 +131,38 @@ def test_screen_requires_explicit_local_inputs_and_an_operator(tmp_path, monkeyp
     assert checker.main([str(tmp_path), "a" * 40, "b" * 40]) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "operator_required"
     assert not list(tmp_path.iterdir())
+
+
+def test_legacy_caller_check_uses_only_supported_verbs_and_silences_private_warnings(
+        predecessor, monkeypatch, capsys, caplog):
+    from claudlobby import active_config, config, config_units, supervision_inventory as native
+    from claudlobby.commands import operator_context
+
+    installation, bridge, writer = predecessor
+    calls = []
+
+    def snapshot(*args, **kwargs):
+        config._coerce_bot("private-name", {"persona": "example"}, {})
+        return {}
+
+    def call(self, verb, *args, **kwargs):
+        calls.append(verb)
+        assert verb == "svc_activation_assert_external"
+        return SimpleNamespace(returncode=1)
+
+    unit = SimpleNamespace(installed=[SimpleNamespace(path="/example.service")], target="example.service")
+    inventory = SimpleNamespace(require_complete=lambda: SimpleNamespace(units=[unit]))
+    monkeypatch.setattr(update_plan, "_read_operator_context", operator_context._read_operator_context)
+    monkeypatch.setattr(active_config, "read_current_config", snapshot)
+    monkeypatch.setattr(config_units, "current_git_declarations", lambda *args: {})
+    monkeypatch.setattr(native, "collect_enrollment", lambda *args, **kwargs: inventory)
+    monkeypatch.setattr(native.Adapter, "read", lambda *args: "manager\tLinux\ndirectory\t/units\n")
+    monkeypatch.setattr(native.Adapter, "call", call)
+    monkeypatch.setattr(native.Adapter, "one_pass", lambda *args: pytest.fail("legacy inventory batching"))
+    previous = logging.root.manager.disable
+    assert checker.main([str(installation.directory), bridge, writer]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out)["reason"] == "operator_required"
+    assert calls == ["svc_activation_assert_external"]
+    assert not err and "private-name" not in out + caplog.text
+    assert logging.root.manager.disable == previous

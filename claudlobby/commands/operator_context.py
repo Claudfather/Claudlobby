@@ -32,7 +32,7 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     read_settled(lambda: _read_operator_context(root), settle_s=SETTLE_S if settle_s is None else settle_s)
 
 
-def _read_operator_context(root, *, adapter=None):
+def _read_operator_context(root, *, adapter=None, legacy_supervisor=False):
     """One whole read of the gate."""
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
@@ -58,13 +58,13 @@ def _read_operator_context(root, *, adapter=None):
         catalog = adapter.read("svc_inventory_catalog")
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
-        if one_pass is not None:
+        if one_pass is not None and not legacy_supervisor:
             adapter = one_pass(catalog)  # the same reads, in a few processes
         declarations = current_git_declarations(snapshot, manager)
         inventory = collect_enrollment(root_path, declarations, adapter=adapter).require_complete()
         # a template runs nothing, so it can host no caller
         units = [unit for unit in inventory.units if unit.installed and not is_unit_template(unit.target)]
-        for status in _external_statuses(adapter, units, str(os.getpid())):
+        for status in _external_statuses(adapter, units, str(os.getpid()), batch_supported=not legacy_supervisor):
             if status == 1:
                 raise CommandFailure("conflict", "operation requires an operator shell outside a managed unit")
             if status != 0:
@@ -89,7 +89,7 @@ def _read_operator_context(root, *, adapter=None):
                              data=data) from exc
 
 
-def _external_statuses(adapter, units, caller):
+def _external_statuses(adapter, units, caller, *, batch_supported=True):
     """Each unit's ``svc_activation_assert_external`` status, in order: 0 external, 1 it hosts the caller.
 
     One ``svc_activation_assert_external_each`` asks about every unit, as that verb asks about
@@ -99,12 +99,13 @@ def _external_statuses(adapter, units, caller):
     if not units:
         return
     pairs = [(str(unit.installed[0].path), unit.target) for unit in units]
-    batch = adapter.call("svc_activation_assert_external_each", caller,
-                         *(part for pair in pairs for part in pair), timeout=30 * len(pairs))
-    lines = (getattr(batch, "stdout", None) or "").split("\n")
-    if (getattr(batch, "returncode", None) == 0 and len(lines) == len(pairs) + 1 and lines[-1] == ""
-            and all(line in ("0", "1", "3") for line in lines[:-1])):
-        yield from (int(line) for line in lines[:-1])
-        return
+    if batch_supported:
+        batch = adapter.call("svc_activation_assert_external_each", caller,
+                             *(part for pair in pairs for part in pair), timeout=30 * len(pairs))
+        lines = (getattr(batch, "stdout", None) or "").split("\n")
+        if (getattr(batch, "returncode", None) == 0 and len(lines) == len(pairs) + 1 and lines[-1] == ""
+                and all(line in ("0", "1", "3") for line in lines[:-1])):
+            yield from (int(line) for line in lines[:-1])
+            return
     for path, target in pairs:
         yield adapter.call("svc_activation_assert_external", path, target, caller).returncode

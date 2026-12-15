@@ -8,6 +8,7 @@ in this module admits a release pair, emits consent or creates host state.
 
 import argparse
 import json
+import logging
 import os
 from pathlib import Path
 import platform
@@ -57,12 +58,14 @@ def _first_blocker(installation, head, bridge, writer, deadline):
     if not _entry_matches(installation, receipt):
         return "entry_mismatch"
 
-    # Neither studied supervisor implements svc_inventory_launchd_batch.
-    # Keep both full operator and inventory reads using their original verbs.
-    report = update_plan.summarize(installation, head, bridge, None, deadline, batch_launchd=False)
+    # Neither predecessor offers batched caller checks or launchd reads.
+    # Use both full operator reads with their original single-unit verbs.
+    report = update_plan.summarize(installation, head, bridge, None, deadline, legacy_supervisor=True)
     if report.get("current") != head or report.get("target") != bridge:
-        if report.get("blockers") == ["open_request"]:
-            return "open_request"
+        for reason in ("open_request", "operator_required", "operator_evidence_unavailable",
+                       "observation_changed", "source_changed"):
+            if report.get("blockers") == [reason]:
+                return reason
         return "inspection_unavailable"
     # Forecasts always report these later gates. None is treated as positive
     # evidence. The old coordinator already fails an earlier feasibility gate.
@@ -114,11 +117,17 @@ def main(argv=None):
     if not args.installation.is_absolute() or not all(
             git_update._COMMIT.fullmatch(value) for value in (args.bridge, args.writer)):
         parser.error("supply one absolute installation directory and two full commit IDs")
+    # The standalone process parses private declarations before native
+    # operator verification. Even deprecation warnings may name a bot.
+    previous = logging.root.manager.disable
     try:
+        logging.disable(logging.CRITICAL)
         with git_update._plan_deadline():
             reason = _screen(args.installation, args.bridge, args.writer)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
         reason = "inspection_unavailable"
+    finally:
+        logging.disable(previous)
     action = "inspect_original_request" if reason == "open_request" else "leave_unchanged"
     print(json.dumps({"schema": "transition-check/v1", "decision": "hold", "reason": reason,
                       "next": action, "invoked": False}))
