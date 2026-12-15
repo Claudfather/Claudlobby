@@ -3787,6 +3787,9 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     counts = interrupted["coverage"]["schedules"]
     assert counts["release_unconfirmed"] == 1 and counts["longest_quiet_s"] is None
     assert "unconfirmed" in updater._progress_text(interrupted)
+    retry["coverage"]["fenced"]["monotonic"] = 5000  # A reboot reset the worker clock.
+    rebooted = _frame(retry)["coverage"]
+    assert rebooted["fenced_at"] is None and rebooted["schedules"] == counts
     stamp(125, "hold_marked", key)
     stamp(126, "releasing", key)
     stamp(127, "released", key)
@@ -3803,9 +3806,14 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     del timer["restore_error"]
     # A new entry can see prior evidence but cannot join the two into a duration.
     record["runner_progress"]["entry_seq"] += 1
+    record["job_clock"]["entered_at"] = 135
+    record["runner_progress"]["entered"] = record["runner_progress"]["stage_started"] = {"at": 135, "monotonic": 45}
     partial = _frame(record)["coverage"]
     assert partial["committed_at"] is None and partial["schedules"]["longest_quiet_s"] is None
     assert partial["schedules"]["uncertain"] == 1 and partial["schedules"]["restored"] == 0
+    assert partial["schedules"]["release_unconfirmed"] == 0
+    record["coverage"]["units"][key]["hold_marked"]["entry_seq"] += 1
+    assert _frame(record)["coverage"]["schedules"]["release_unconfirmed"] == 1
 
 
 def test_progress_coverage_rejects_foreign_or_broken_clocks_without_changing_actions():

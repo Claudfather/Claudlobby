@@ -818,15 +818,16 @@ def _held_start(row, key, desired):
 
 
 def _drop_ins(adapter, row, unit):
-    return _parse_drop_ins(unit, _native(adapter, row, "svc_inventory_properties", unit))
+    props = _hold_properties(unit, _native(adapter, row, "svc_inventory_properties", unit))
+    return props["DropInPaths"].split()
 
 
-def _parse_drop_ins(unit, block):
+def _hold_properties(unit, block):
     from .supervision_inventory import _key_values
     props = _key_values(block.splitlines())
     if props.get("Id") != unit or "DropInPaths" not in props:
         raise UpdateError("held unit properties are not exact")
-    return props["DropInPaths"].split()
+    return props
 
 
 def _released_drop_ins(adapter, row, service, observe_timer):
@@ -836,7 +837,14 @@ def _released_drop_ins(adapter, row, service, observe_timer):
         try:
             blocks = _native(adapter, row, "svc_inventory_properties", service, timer, timeout=1).split("\n\n")
             if len(blocks) == 2:
-                return _parse_drop_ins(service, blocks[0]), _parse_drop_ins(timer, blocks[1])
+                job = _hold_properties(service, blocks[0])
+                schedule = _hold_properties(timer, blocks[1])
+                paths = job["DropInPaths"].split()
+                if (schedule.get("ActiveState") != "active" or any(
+                        unit.get("LoadState") != "loaded" or unit.get("NeedDaemonReload") != "no"
+                        for unit in (job, schedule))):
+                    return paths, None
+                return paths, schedule["DropInPaths"].split()
         except (OSError, RuntimeError, ValueError):
             pass
     # A missing or malformed joint answer proves neither identity. The

@@ -2980,22 +2980,51 @@ def _coverage_view(record, frame, now):
     coverage = record.get("coverage")
     if not coverage or coverage["request_id"] != record["request_id"]:
         return None
+    view = {"fenced_at": None, "committed_at": None, "schedules": None, "recorders": None}
+    # A reboot can separate the pre-dispatch fence from a new runner's
+    # observations. Keep the old clock unknown without hiding a new hold.
+    entered = None
+    if frame["entry_elapsed_s"] is not None and frame["worker"] != "unknown":
+        entered = record["runner_progress"]["entered"]
     fence = coverage["fenced"]
-    _elapsed(fence, now)
-    view = {"fenced_at": _utc(fence["at"]), "committed_at": None, "schedules": None, "recorders": None}
-    if frame["entry_elapsed_s"] is None or frame["worker"] == "unknown":
+    try:
+        _elapsed(fence, now)
+        if entered:
+            _elapsed(entered, now, fence)
+        view["fenced_at"] = _utc(fence["at"])
+    except UpdateError:
+        if not entered or frame["entry_seq"] < 2 or fence["at"] > entered["at"]:
+            return None
+    if not entered:
         return view
-    # _progress_state has verified the frozen consumers and the current entry.
-    entered = record["runner_progress"]["entered"]
-    _elapsed(entered, now, fence)
 
-    def point(events, name, after):
+    def point(events, name, after, owner=frame, end=now):
         value = events.get(name)
         if (not value or type(value["attempt"]) is not int or type(value["entry_seq"]) is not int
-                or value["attempt"] != frame["attempt"] or value["entry_seq"] != frame["entry_seq"]):
+                or value["attempt"] != owner["attempt"] or value["entry_seq"] != owner["entry_seq"]):
             return None
-        _elapsed(value, now, after)
+        _elapsed(value, end, after)
         return value
+
+    def hold(events, after, owner=frame, end=now):
+        resume = None
+        for name in ("installing_hold", "hold_loaded", "resuming", "hold_marked", "releasing", "released"):
+            after = point(events, name, after, owner, end)
+            if not after:
+                break
+            if name == "resuming":
+                resume = after
+        return resume, after
+
+    def earlier_release(events):
+        # The previous entry can resolve its own hold, never a new one.
+        prior = events.get("released")
+        try:
+            return (prior and 0 < prior["entry_seq"] < frame["entry_seq"]
+                    and 0 < prior["attempt"] <= frame["attempt"] and prior["at"] <= entered["at"]
+                    and hold(events, None, prior, prior)[1])
+        except _READ_ERRORS:
+            return False
 
     committing = point(coverage, "committing", entered)
     committed = committing and point(coverage, "committed", committing)
@@ -3015,18 +3044,12 @@ def _coverage_view(record, frame, now):
         # A runner can enter after the commit, install a hold, then lose
         # its reply. A missing pause duration must not conceal that hold.
         boundary = committed or entered
-        held = group == "schedules" and intent["manager"] == "Linux"
-        if held:
-            installing = point(events, "installing_hold", boundary)
-            boundary = installing and point(events, "hold_loaded", installing)
-        resume = boundary and point(events, "resuming", boundary)
-        verified = resume
-        if held:
-            mark = resume and point(events, "hold_marked", resume)
-            releasing = mark and point(events, "releasing", mark)
-            verified = releasing and point(events, "released", releasing)
-            if "installing_hold" in events and not verified:
+        if group == "schedules" and intent["manager"] == "Linux":
+            resume, verified = hold(events, boundary)
+            if "installing_hold" in events and not verified and not earlier_release(events):
                 counts["release_unconfirmed"] += 1
+        else:
+            resume = verified = point(events, "resuming", boundary)
 
         pausing = point(events, "pausing", entered)
         quiet = pausing and point(events, "quiet", pausing)

@@ -101,8 +101,10 @@ evidence in this entry. `longest_quiet_s` measures the longest observed
 interval from a verified quiet unit to its resume request. Open intervals
 have no duration. Native startup can take longer.
 
-On Linux, `coverage.schedules.release_unconfirmed` counts observed timer
-holds without a confirmed release in that interval. A held start deliberately
+On Linux, `coverage.schedules.release_unconfirmed` counts timer holds
+without a confirmed release. A complete release observed in an earlier
+entry still resolves that hold. Both units must be loaded without pending
+reloads or drop-ins, with the timer active. A held start deliberately
 skips work to prevent catch-up. Even a restored schedule needs a separately
 verified successful run. Keep the original request and inspect its worker
 before intervening. Never trigger a replacement run to fill the gap.

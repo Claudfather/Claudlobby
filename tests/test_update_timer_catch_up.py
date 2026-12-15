@@ -245,7 +245,10 @@ def test_release_records_the_mark_before_removal_and_never_replays_a_start(tmp_p
     assert nothing_held(tmp_path, manager) and manager.runs == []
 
 
-@pytest.mark.parametrize("problem", ["still_loaded", "timeout", "malformed"])
+@pytest.mark.parametrize("problem", [
+    "still_loaded", "timeout", "malformed", "inactive_timer", "missing_timer", "missing_service",
+    "reload_timer", "reload_service",
+])
 def test_timer_release_needs_both_definitions_even_when_restore_succeeds(tmp_path, monkeypatch, problem):
     store, manager = restore(tmp_path, monkeypatch, due=False)
     enable_coverage(store)
@@ -260,7 +263,19 @@ def test_timer_release_needs_both_definitions_even_when_restore_succeeds(tmp_pat
                 raise TimeoutError()
             if problem == "malformed":
                 return SimpleNamespace(returncode=0, stdout="Id=unknown\n", stderr="")
-            manager.loaded[TIMER] = [str(manager.runtime / "systemd" / "user" / f"{TIMER}.d" / services._HELD_START)]
+            if problem == "still_loaded":
+                manager.loaded[TIMER] = [str(manager.runtime / "systemd" / "user" / f"{TIMER}.d" / services._HELD_START)]
+            elif problem == "inactive_timer":
+                manager.state[TIMER] = "enabled loaded inactive"
+            elif problem.startswith("missing_"):
+                manager.state[TIMER if problem == "missing_timer" else SERVICE] = "disabled not-found inactive"
+            else:
+                response = native(function, *args, timeout=timeout)
+                blocks = response.stdout.split("\n\n")
+                index = 1 if problem == "reload_timer" else 0
+                blocks[index] = blocks[index].replace("NeedDaemonReload=no", "NeedDaemonReload=yes")
+                response.stdout = "\n\n".join(blocks)
+                return response
         return native(function, *args, timeout=timeout)
 
     manager.call = incomplete
