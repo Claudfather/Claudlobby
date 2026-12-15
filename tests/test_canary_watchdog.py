@@ -153,23 +153,21 @@ def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
         canary.exercise(fixture.id, "manager", control="hold-draft")
 
 
-@pytest.mark.parametrize("mode, stdin_ready", [(None, False), ("draft", True)])
-def test_discard_spares_matching_typed_text_and_queued_input(mode, stdin_ready, capsys):
-    pending = bytearray(DRAFT_TEXT.encode())
+@pytest.mark.parametrize("command, mode, text, queued", [
+    ("discard-draft", None, DRAFT_TEXT, False),
+    ("discard-draft", "draft", DRAFT_TEXT, True),
+    ("ignore-input", None, "typed", False),
+    ("ignore-input", None, "", True),
+    ("ignore-input", "draft", DRAFT_TEXT, False),
+    ("accept-input", "ignoring", "", True),
+])
+def test_manager_control_spares_pending_and_queued_input(command, mode, text, queued, capsys):
+    pending = bytearray(text.encode())
     receipts = io.StringIO()
-    assert _manager_control(MANAGER_CONTROLS["discard-draft"], pending, mode, stdin_ready, receipts) == mode
+    assert _manager_control(MANAGER_CONTROLS[command], pending, mode, queued, receipts) == mode
     assert receipts.getvalue() == "manager control refused\n"
-    assert pending == DRAFT_TEXT.encode()
+    assert pending == text.encode()
     assert not capsys.readouterr().out
-
-
-@pytest.mark.parametrize("text, queued", [(b"typed", False), (b"", True)])
-def test_ignoring_input_requires_an_empty_manager_prompt(text, queued):
-    pending = bytearray(text)
-    receipts = io.StringIO()
-    assert _manager_control(MANAGER_CONTROLS["ignore-input"], pending, None, queued, receipts) is None
-    assert receipts.getvalue() == "manager control refused\n"
-    assert pending == text
 
 
 def _fifo_reader(path):

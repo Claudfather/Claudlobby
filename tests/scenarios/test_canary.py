@@ -432,9 +432,10 @@ def recover_worker(fleet, before):
 
 def pulse_two_alerts(fleet, count):
     assert fleet("fleet", "pulse", scope="legacy")["tick"] == "completed"
+    events = fleet("event", "list", "--source", "pulse", scope="legacy")
+    assert events["next_cursor"] is None
     for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
-        rows = fleet("event", "list", "--type", event, scope="legacy")["items"]
-        assert [row["bot"] for row in rows] == [bot] * count
+        assert [row["bot"] for row in events["items"] if row["type"] == event] == [bot] * count
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
@@ -473,6 +474,7 @@ def test_unresponsive_manager_waits_once_until_replacement(fleet):
     assert failed["bot"] in {"absent", "worker"}
     assert failed["data"]["reason"] == "payload-not-shown"
     assert failed["data"]["session"] == "manager"
+    assert failed["data"]["box"] == "drawn"
 
     pulse_two_alerts(fleet, 2)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ignored

@@ -55,29 +55,29 @@ def agent_pipes(bot, worker_activity, unit_alerts):
     return (MANAGER_PIPE,) if bot == "manager" and unit_alerts else ()
 
 
+_MANAGER_STEPS = {
+    (None, MANAGER_CONTROLS["hold-draft"]): ("draft", "draft held"),
+    ("draft", MANAGER_CONTROLS["discard-draft"]): (None, "draft discarded"),
+    (None, MANAGER_CONTROLS["ignore-input"]): ("ignoring", "ignoring input"),
+    ("ignoring", MANAGER_CONTROLS["accept-input"]): (None, "accepting input"),
+}
+
+
 def _manager_control(control, pending, mode, stdin_ready, receipts):
     """Switch only at an idle prompt, or discard our own untouched draft."""
-    if stdin_ready:
-        pass  # Never flush queued input, even if it looks like the fixture draft.
-    elif mode == "draft" and control == MANAGER_CONTROLS["discard-draft"]:
+    step = _MANAGER_STEPS.get((mode, control))
+    if stdin_ready or step is None or (pending and mode != "draft"):
+        print("manager control refused", file=receipts)
+        return mode
+    next_mode, receipt = step
+    if next_mode == "draft":
+        pending.extend(DRAFT_TEXT.encode())
+        print(REDRAW + HELD_PROMPT, end="", flush=True)
+    elif mode == "draft":
         pending.clear()
         print(EMPTY_PROMPT, end="", flush=True)
-        print("draft discarded", file=receipts)
-        return None
-    elif not pending:
-        if mode is None and control == MANAGER_CONTROLS["hold-draft"]:
-            pending.extend(DRAFT_TEXT.encode())
-            print(REDRAW + HELD_PROMPT, end="", flush=True)
-            print("draft held", file=receipts)
-            return "draft"
-        if mode is None and control == MANAGER_CONTROLS["ignore-input"]:
-            print("ignoring input", file=receipts)
-            return "ignoring"
-        if mode == "ignoring" and control == MANAGER_CONTROLS["accept-input"]:
-            print("accepting input", file=receipts)
-            return None
-    print("manager control refused", file=receipts)
-    return mode
+    print(receipt, file=receipts)
+    return next_mode
 
 
 def open_fault(path):

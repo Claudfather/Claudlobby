@@ -184,7 +184,7 @@ pulse must record both events again without another submission.
 To check an unresponsive manager (#2120), start another fresh legacy
 fixture. Run `canary manager ID ignore-input` and wait for `ignoring input`
 in the manager log. Pulse `legacy` twice. The first pulse should record
-one `send_unsubmitted` with reason `payload-not-shown` for the two alerts.
+one `send_unsubmitted` with reason `payload-not-shown` and box `drawn` for the two alerts.
 Look for `ignored input` and no `ignored Enter`. The second pulse must add
 no input. Run `canary manager ID accept-input`, wait for `accepting input`,
 then pulse a third time. The same manager must still receive nothing.
