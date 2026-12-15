@@ -93,9 +93,9 @@ def hook_sets(settings, directory, recordings):
 
 def prime_recipient(cli, env, root):
     """Wait for the first real receiver proof without retrying the send."""
-    def call(*args):
+    def call(*args, timeout=60):
         run = subprocess.run([*cli, "message", *args], env=env, cwd=root,
-                             text=True, capture_output=True, timeout=60)
+                             text=True, capture_output=True, timeout=timeout)
         return json.loads(run.stdout)
 
     response = call("send", "--to", "manager", "--text", "Canary receipt control",
@@ -103,18 +103,29 @@ def prime_recipient(cli, env, root):
     if response["ok"] and response["data"]["delivery"] == "received":
         return
     data = response["data"] or {}
-    if (response["error"]["code"] != "delivery_unknown" or data.get("delivery") != "submitted"
+    if ((response["error"] or {}).get("code") != "delivery_unknown" or data.get("delivery") != "submitted"
             or data.get("receipt_observation") != "no_history"):
         raise RuntimeError("canary control was not submitted")
     deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        observed = call("receipt", data["message_id"])
+    # No history returns immediately. Once the hook stages its proof,
+    # let the public read wait for ingest within the same observation window.
+    reason = "timeout"
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            observed = call("receipt", data["message_id"], "--wait", str(remaining), timeout=remaining)
+        except subprocess.TimeoutExpired:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         if observed["ok"] and observed["data"]["integrity_verdict"] == "delivered":
             return
-        if observed["error"]["code"] != "receipt_unobservable":
+        code = (observed["error"] or {}).get("code", "unverified")
+        if code != "receipt_unobservable":
+            reason = code
             break
-        time.sleep(0.25)
-    raise RuntimeError("canary control lacks a verified receipt")
+        time.sleep(min(0.25, left))
+    raise RuntimeError(f"canary control lacks a verified receipt ({reason})")
 
 
 def samples(fixture):

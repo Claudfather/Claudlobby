@@ -237,7 +237,7 @@ test('unconnected Rooms and Tasks explain owner pairing without claiming it is d
 
 test('unreadable Rooms and Tasks retain known expiry guidance without hiding readable peers',async()=>{
   const h=harness();h.mount();await h.api.checkAccount();await flush();
-  assert.match(h.ui.get('view-nav').children[0].children[0].textContent,/Recorder and activity search are unavailable/);
+  assert.doesNotMatch(JSON.stringify((h.ui.get('view-nav').children[0].children||[]).map(n=>n.textContent)),/unavailable/);
   await h.api.act(0,'connect');h.time=1000;await h.api.act(1,'connect');
   h.ui.document.visibilityState='hidden';h.ui.listeners.get('visibilitychange')(); // a visible view would reconnect
   h.time=900000;h.timer(900000);await flush();
@@ -428,12 +428,12 @@ test('stable stream facade rejects stale callbacks; adding/removing listeners do
 
 test('controls retain focus across state updates and disable unsupported navigation/inspection honestly',async()=>{
   const h=harness();h.mount();await h.api.checkAccount();await flush();
-  for(const n of h.ui.nav)assert.equal(n.disabled,!['channel','tasks','grid'].includes(n.dataset.view));assert.equal(h.ui.get('search').disabled,true);
+  for(const n of h.ui.nav){const kept=['channel','tasks','grid'].includes(n.dataset.view);assert.equal(n.disabled,!kept);assert.equal(!!n.hidden,!kept,'an unavailable control is left out, not shown disabled');}assert.equal(h.ui.get('search').disabled,true);assert.equal(h.ui.get('search').hidden,true);
   const root=h.ui.get('owner-session'),row=root.children[1],check=root.children[0].children[1];check.focus();await h.api.checkAccount();assert.equal(h.ui.document.activeElement,check);assert.equal(root.children[0].children[1],check);
   const connect=row.children[1].children[0];assert.equal(connect.disabled,false);connect.click();await flush();assert.equal(h.api.snapshot().computers[0].state,'ready');assert.equal(row.children[1].children[0],connect);
   for(const id of ['fleet','channel']){
     const target=h.ui.get(id);assert.ok(h.ui.observers[0].targets.includes(target));
-    const inspect=new h.ui.Element('button');inspect.dataset.botInspect='actor';target.append(inspect);h.ui.observers[0].fn();assert.equal(inspect.disabled,true);assert.match(inspect.title,/Activity and task records/);
+    const inspect=new h.ui.Element('button');inspect.dataset.botInspect='actor';target.append(inspect);h.ui.observers[0].fn();assert.equal(inspect.disabled,true);assert.equal(inspect.hidden,true);
     const presence=new h.ui.Element('button');presence.dataset.botInspect='actor';presence.dataset.botInspection='presence';target.append(presence);
     let inspections=0;presence.addEventListener('click',()=>{inspections++;});h.ui.observers[0].fn();
     assert.equal(presence.disabled,false);assert.equal(presence.title,'');presence.click();assert.equal(inspections,1);
@@ -4327,9 +4327,10 @@ test('on a bridged page a started computer with a team and a ready session shows
   const fleets=await l.workspace.jget('/api/fleets');assert.equal(fleets.state,'ok');assert.equal(fleets.data.fleets.length,1);
   for(const path of ['/api/channel?limit=120','/api/tasks'])assert.equal((await l.workspace.jget(path)).state,'ok',path);
   assert.equal(l.h.calls.filter(c=>/[bc]\.example\.test/.test(c.url)).length,0,'no request is sent toward a hidden computer');
-  // Setup never eats the working room. On a phone the Rooms options button owns the sidebar.
+  // Setup never eats the working room. On a phone the Rooms options button owns the sidebar, and in the phone layout
+  // (phone-layout.js) the header's views and the sidebar sit in the Menu drawer, which the options button opens there.
   for(const selector of await hidingRules())
-    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$/,selector);
+    assert.match(selector,/:root\[data-workspace-view="setup"\]|\[data-setup-focus="only"\]|^html:not\(\[data-workspace-view="setup"\]\) \.plane-workspace\.rooms-view:not\(\.room-options-open\) #rail-fleet$|^html\[data-phone-layout="messenger"\] \.plane-workspace > header$|^\.plane-workspace\.rooms-view:not\(\.room-options-open\) \.phone-menu #rail-fleet$/,selector);
 });
 // The card's disclosure: only connection options in the working form; first-time setup with its paragraph otherwise.
 const disclosure=l=>{const help=descendants(l.cards()[0]).find(n=>n.className==='connection-approval');
@@ -5781,7 +5782,7 @@ test('a saved workspace stays neutral through Connect and a pending parts read',
     issuer:l.h.doc.shell_origin,host_uid:'host_'+'a'.repeat(32),operational_origin:l.h.doc.operational_origin,
     binding_revision:1,binding_generation:id(6),expires_at:1800000120}));await flush();
   neutral('Checking this computer’s workspace…');
-  assert.equal(buttonOf(l.panel(),'Check workspace').getAttribute('aria-disabled'),'true');
+  assert.equal(buttonOf(l.panel(),'Check workspace').hidden,true,'no grey button while the check runs');
   parts.resolve(reply(200,partsAnswer({teams:1})));await flush();
   assert.equal(l.panel(),undefined);assert.equal(setupMarker(l),undefined);
   assert.equal(partsOf(l.host)?.hidden,false);
@@ -7215,6 +7216,12 @@ test('the banner is hidden at 0 requests, and says 1 request or N requests',asyn
     assert.equal(requestCalls(l).length,0,'the list is read only once the banner is opened');
   }
 });
+test('a computer no longer shown hides its request bar itself, wherever the bar sits',async t=>{
+  const {l}=await requestsPage(t,2);
+  const asks=bannerOf(l).parentNode;assert.equal(asks.hidden,false);
+  await l.workspace.act(0,'logout');await flush();
+  assert.equal(asks.hidden,true,'the bar is hidden, not only the parts around it (a phone pins it above the chat)');
+});
 test('the banner shows only on the workspace page and reads team.requests_waiting (capped, malformed is none)',async t=>{
   const {l}=await requestsPage(t,3,[reqRow(1)],{mode:'setup'});
   assert.equal(bannerOf(l)&&visible(bannerOf(l)),false,'not on the setup frame');
@@ -7385,12 +7392,14 @@ const projectButtons=l=>descendants(projectsBox(l)).filter(n=>n.tagName==='BUTTO
 const projectLines=l=>visibleLeaves(projectsBox(l)).filter(text=>!projectButtons(l).some(n=>n.textContent===text));
 const projectCalls=l=>l.h.calls.filter(c=>c.url===setupURL+'projects');
 const CHANGING='Changing your team’s projects. Its bots are restarting.';
-test('projects: the workspace page lists a one-team computer\'s projects from one setup-projects read, under the Bots row',async t=>{
+test('projects: the workspace page lists a one-team computer\'s projects from one setup-projects read, as its own block below the status rows',async t=>{
   const {l}=await projectsPage(t);
   assert.equal(projectCalls(l).length,1,'read once for the connection');
   assert.equal(visible(projectsBox(l)),true);
-  const bots=partsOf(l.host).children.find(n=>n.className==='parts-list').children.find(n=>n.dataset.part==='bots');
-  assert.ok(descendants(bots).includes(projectsBox(l)),'under the Bots row');
+  const parts=partsOf(l.host),bots=parts.children.find(n=>n.className==='parts-list').children.find(n=>n.dataset.part==='bots');
+  assert.ok(!descendants(bots).includes(projectsBox(l)),'not inside the Bots row');
+  assert.ok(parts.children.includes(projectsBox(l)),'its own block below the status rows');
+  assert.ok(parts.children.indexOf(projectsBox(l))>parts.children.indexOf(parts.children.find(n=>n.className==='parts-list')),'after the list');
   assert.deepEqual(projectLines(l),['Projects','first-project · on this computer','notes · on this computer']);
   assert.deepEqual(projectButtons(l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
   // A focus refresh reads it again; a read that is lost keeps what is shown.
@@ -7406,9 +7415,31 @@ test('projects: nothing is read or drawn off the workspace page, for more than o
     assert.equal(projectsBox(l)&&visible(projectsBox(l)),false,JSON.stringify(options));
   }
   const w=await claudePage(t,changeAnswer(null),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'projects',()=>reply(403,{state:'denied'}))});await flush();
-  assert.equal(visible(projectsBox(w.l)),false,'a refused read draws nothing');
+  assert.deepEqual(projectLines(w.l),['Projects','Couldn’t read this team’s projects just now.'],'a refused read says so, with no list');
+  assert.deepEqual(projectButtons(w.l),[]);
   const bad=await projectsPage(t,{list:{...projectsAnswer(),extra:1}});
-  assert.equal(visible(projectsBox(bad.l)),false,'an answer with other keys draws nothing');
+  assert.deepEqual(projectLines(bad.l),['Projects','Couldn’t read this team’s projects just now.'],'an unusable answer says so too');
+});
+test('projects: while the first read is still loading nothing is drawn; a later good read replaces the failure line',async t=>{
+  let release;const gate=new Promise(r=>{release=r;});
+  const w=await claudePage(t,changeAnswer(null),{mode:'workspace',teams:1,before:h=>h.overrides.set(setupURL+'projects',async()=>{await gate;return reply(503,{});})});await flush();
+  assert.equal(visible(projectsBox(w.l)),false,'loading draws no failure line');
+  release();await flush();await flush();
+  assert.ok(projectLines(w.l).includes('Couldn’t read this team’s projects just now.'));
+  w.l.h.overrides.set(setupURL+'projects',()=>reply(200,projectsAnswer()));
+  await focusPage(w.l);
+  assert.equal(projectLines(w.l).includes('Couldn’t read this team’s projects just now.'),false);
+  assert.ok(projectLines(w.l).includes('notes · on this computer'));
+});
+test('projects: a change that ended failed says so, from the parts read or the list',async t=>{
+  const failedLine='That change didn’t finish. Nothing changed.';
+  const a=await projectsPage(t,{state:'failed'});
+  assert.ok(projectLines(a.l).includes(failedLine),'the parts read says failed');
+  const b=await projectsPage(t,{list:projectsAnswer({change:{state:'failed',request_id:PROJECT_RID,line:null}})});
+  assert.ok(projectLines(b.l).includes(failedLine),'the list says failed');
+  assert.deepEqual(projectButtons(b.l).map(n=>n.textContent),['Remove','Remove','New project','Add a project']);
+  const many=await projectsPage(t,{state:'failed',teams:2});
+  assert.equal(visible(projectsBox(many.l)),false,'more than one team stays blank');
 });
 test('projects: Remove posts exactly one request-run project frame with fleet, intent and name, and nothing else is sent',async t=>{
   const {l}=await projectsPage(t);

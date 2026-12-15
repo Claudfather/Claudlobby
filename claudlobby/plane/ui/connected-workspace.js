@@ -262,7 +262,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const stream of streams) stream.detach();
     paused = true; invoke(mount?.onPause);
     if (mount) {
-      // A changed account cannot leave private records in a paused old document.
+      // A changed account cannot leave private records in a paused old document. First the phone layout
+      // (phone-layout.js RELEASE_EVENT) puts every control it moved out of the main area back, so the wipe takes them.
+      const view = mount.document.defaultView;
+      if (view?.Event) mount.document.dispatchEvent?.(new view.Event('plane-workspace-cleared'));
       mount.element.replaceChildren(); mount.controls = null; mount.entryControls = null;
       // render below hides the emptied host and leaves the main area as it was; a setup-only view keeps its status line
       mount.setupHost?.replaceChildren(...(mount.setupStatus ? [mount.setupStatus] : []));
@@ -1081,6 +1084,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         button.dataset.operation = operation;
         button.textContent = {parts:'Check workspace',check:'Check connection',connect:'Connect'}[operation];
         button.setAttribute('aria-disabled', String(operation === 'parts' ? !!busy || reading : disabled(operation)));
+        const hide = operation === 'parts' && (!!busy || reading); // nothing to press while the check runs
+        if (hide && !button.hidden && globalThis.document?.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
+        button.hidden = hide;
       } else if (browserTransport) {
         // The panel's Connect step mirrors this card's own Connect or Check connection; it adds no other operation.
         const operation = primaryOperation === 'check' ? 'check' : 'connect';
@@ -1118,7 +1124,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (working !== framedWorking) { framedWorking = working; invoke(mount.onFormChange); invoke(mount.onFormPost); }
     }
     if (mount.setupHost) {
-      const focusing = controls.rows.some(row => row.focused), rail = mount.setupHost.parentNode;
+      // The rail the host was mounted in: on a phone the host may sit in the menu drawer (phone-layout.js) meanwhile.
+      const focusing = controls.rows.some(row => row.focused), rail = mount.rail ?? mount.setupHost.parentNode;
       const showing = focusing || controls.rows.some(row => row.partsShown);
       if (mount.setupStatus) {
         // Browser carrier. In the working form the parts are a strip above the teams and the status line is hidden;
@@ -1158,24 +1165,18 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (setupHost) { setupStatus = document.createElement('p'); setupStatus.className = 'setup-only-status';
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
-    mount = {document,element,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
-    const unavailable = 'Unavailable in this connected read view. Activity and task records remain available.';
-    const tools = document.getElementById('view-nav')?.querySelector?.('details');
-    if (tools) {
-      const explanation = document.createElement('p'); explanation.className = 'note';
-      explanation.textContent = 'Team details, Recorder and activity search are unavailable in this connected view. Use Rooms, Tasks or All agents.';
-      tools.append(explanation);
-    }
+    mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
+    // Controls this view cannot offer are left out, not shown disabled.
     const disable = () => {
       for (const button of document.querySelectorAll('#view-nav button, [data-bot-inspect]')) {
         if ((['channel','tasks','grid'].includes(button.dataset.view)
             || button.dataset.botInspect && button.dataset.botInspection === 'presence')
             && !['denied','disposed'].includes(phase)) {
-          button.disabled = false; button.title = ''; continue;
+          button.hidden = false; button.disabled = false; button.title = ''; continue;
         }
-        button.disabled = true; button.title = unavailable;
+        button.hidden = true; button.disabled = true;
       }
-      const search = document.getElementById('search'); if (search) { search.disabled = true; search.title = unavailable; search.value = ''; }
+      const search = document.getElementById('search'); if (search) { search.hidden = true; search.disabled = true; search.value = ''; }
     };
     disable();
     const observer = MutationObserver ? new MutationObserver(disable) : null;

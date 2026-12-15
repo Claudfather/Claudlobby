@@ -2463,7 +2463,7 @@ def create_app(
     # per page load — index() already reads the file per request.
     _UI_FILES = ("index.html", "app.js", "panel-state.js", "api-client.js",
                  "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js",
-                 "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
+                 "phone-layout.js", "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
 
     def asset_token() -> str:
         stamp = ":".join(
@@ -2508,7 +2508,7 @@ def create_app(
 
     @app.get("/app.js")
     def app_js():
-        return _busted_js("app.js", ("panel-state.js", "api-client.js", "work-loop.js", "workspace-display.js", "mission-form.js"))
+        return _busted_js("app.js", ("panel-state.js", "api-client.js", "work-loop.js", "workspace-display.js", "mission-form.js", "phone-layout.js"))
 
     @app.get("/work-loop.js")
     def work_loop_js():
