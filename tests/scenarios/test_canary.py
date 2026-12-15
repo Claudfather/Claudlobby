@@ -274,6 +274,25 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
 
 
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
+def test_authored_prompt_is_submitted_only_on_fresh_start(fleet):
+    # The manager fixture records each Enter. A verified message after
+    # each launch drains earlier input, including any extra submission.
+    def submissions():
+        fleet.prime_manager()
+        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
+        return [line for line in lines if line != "input"]
+
+    before = fleet.exercise("servers")["servers"]
+    fresh = ["listening", "authored startup", "other"]
+    assert submissions() == fresh
+    assert fleet("bot", "restart", "manager")["handoff"] == "native_session"
+    after = fleet.exercise("servers")["servers"]
+    assert after["manager"]["pane"] != before["manager"]["pane"]
+    assert after["worker"] == before["worker"]
+    assert submissions() == fresh + ["listening", "other"]
+
+
+@pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
 def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
     before = fleet.exercise("servers")["servers"]
     mark_for_reload(fleet)

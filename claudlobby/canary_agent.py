@@ -114,6 +114,8 @@ def _canary_log(directory, name):
 
 
 def _receipt(prompt):
+    if prompt.removeprefix("set +H; ") == "Canary startup for manager":
+        return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
     if prompt.startswith("[FLEET-PULSE] worker session_missing "):
