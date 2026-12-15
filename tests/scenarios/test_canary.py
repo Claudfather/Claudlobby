@@ -214,6 +214,8 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     before = fleet.exercise("servers")["servers"]
     worker_input = request_reload(fleet)
     time.sleep(2.1)  # let both real Read calls age past the one-second busy window
+    prior = bot_log(fleet, "manager", "canary-input.log").splitlines()
+    assert prior and prior[0] == "listening"
     fleet.exercise("tick")
     for bot, state in (("manager", "IDLE"), ("worker", worker_state)):
         sample, = heartbeats(fleet, bot)
@@ -230,6 +232,11 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     received = check_manager_only_reload(fleet, worker_input)
     push, = [line for line in received if line.startswith("[FLEET-PULSE]")]
     assert push.startswith(f"[FLEET-PULSE] worker {expected}")
+    # The alert follows the two clean submits. An extra Enter on the
+    # fresh prompt is a third submission even if both reloads succeeded.
+    assert received[:len(prior)] == prior
+    assert [line for line in received[len(prior):] if line != "input"] == [
+        "/reload-plugins", "/reload-skills", push]
     if worker_state == "HELD":
         assert alert["data"]["turn"] == "none"
         assert "operator presses Enter in its pane" in push and "do not restart" in push

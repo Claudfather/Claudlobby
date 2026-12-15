@@ -102,6 +102,9 @@ Then `fleet pulse` should report `input_held` or
 `activity_stuck` for the worker respectively. In `bot logs manager`,
 `canary-input.log` records input arrivals and a fixed set of received
 command and alert phrases. The worker should receive no keystrokes.
+The manager keeps the last command visible above its prompt and a footer
+below. Expect only the two reload submissions before the alert. Ignore
+`input` lines, which count reads. An extra Enter adds an `other` line.
 
 Run `canary clear ID --activity` to have that offline worker discard its
 simulated draft or end its simulated turn. The offline provider resets its

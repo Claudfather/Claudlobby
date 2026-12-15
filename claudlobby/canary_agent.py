@@ -150,7 +150,8 @@ def main():
     receipts = _receipt_log(directory) if activity or dialog else None
     if receipts:
         print("listening", file=receipts)
-    if dialog or activity in AGED_READ_CASES or (directory.name == "worker" and activity == "tool"):
+    aged_read = activity in AGED_READ_CASES
+    if dialog or aged_read or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
@@ -171,11 +172,15 @@ def main():
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
+    prompt_bytes = b"> "
+    if directory.name == "manager" and aged_read:
+        # Save the insertion point, draw three footer lines, then return to it.
+        prompt_bytes = b"\x1b[J--------\r\n> \x1b7\r\n--------\r\n\r\n  auto mode on\x1b8"
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
     if directory.name == "manager" or activity == "tool":
         # Only the recent Read distinguishes the tool worker from an idle bot.
-        print("> ", end="", flush=True)
+        os.write(1, prompt_bytes)
     else:
         if activity == "held":
             print("❯\u00a0Canary unsent draft", end="", flush=True)
@@ -218,7 +223,7 @@ def main():
             return
         if receipts:
             print("input", file=receipts)
-        os.write(1, chunk.replace(b"\r", b"\r\n> "))
+        os.write(1, chunk.replace(b"\r", b"\r\n" + prompt_bytes))
         pending.extend(chunk)
         # tmux submits with CR. Literal LFs are part of the message. Consume
         # every submission separately, including the initial startup prompt.
