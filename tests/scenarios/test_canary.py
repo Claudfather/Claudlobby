@@ -498,6 +498,8 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     check_stop()
     stopped = fleet.exercise("servers")["servers"]
     assert stopped["worker"] is None
+    # Pulse the owner first in this fresh fixture. Both rosters share
+    # alert history by bot name, so no earlier alert may mask a push.
     before = manager_receipts_after_control(fleet)
     pulse = fleet("fleet", "pulse")
     assert pulse["tick"] == "completed"
@@ -512,8 +514,10 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     verify_manager_receipts(fleet, stopped, ["listening", UNIT_ALERT])
     missing, = fleet("event", "list", "--type", "unit_missing", scope="legacy")["items"]
     assert missing["data"]["session"] == "missing"
-    for event in ("unit_missing", "service_down", "session_missing", "crash_loop"):
-        assert not bot_events(fleet, "worker", event)
+    worker = fleet("event", "list", "--bot", "worker")
+    assert worker["next_cursor"] is None
+    faults = {"unit_missing", "service_down", "session_missing", "crash_loop"}
+    assert not [row for row in worker["items"] if row["type"] in faults]
 
 
 def assert_watchdog_samples(fleet, ticks, restarts):

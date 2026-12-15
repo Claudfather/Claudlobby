@@ -200,7 +200,7 @@ After `canary crash ID`, wait for `canary servers ID` to show a null
 worker and the original manager. Run the second `--fleet legacy fleet pulse`
 before recovery. Expect `worker DOWN unit-missing` while the manager stays up.
 The extra roster has no units, channels or timers.
-**Pulse only the legacy roster in this installation.**
+**For this socket check, pulse only the legacy roster.**
 The original pulse stores pane clocks and alert history by
 bot name across fleets. Run `canary tick ID` to recover the real worker
 before the third pulse. Verify a new worker pane and the original manager with
@@ -224,12 +224,14 @@ both alerts to the same manager, in either order. Neither event belongs
 on `canary`. Remove the fixture before other checks.
 
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
-Run `bot stop worker` on `canary`. Pulse that roster between two verified
-control messages to the manager. The worker should read `stopped stopped`
-and the manager should receive only the controls. Pulse `legacy` with the
-worker still down. That roster has no stop record, so the same manager
-should receive both alerts. Check that the worker's `unit_missing` event
-reports a missing session on `legacy` and no supervision fault on `canary`.
+Run `bot stop worker` on `canary`. Pulse the owning roster once before
+any legacy pulse so shared alert history cannot mask a push. Bracket that
+pulse with two verified control messages to the manager. The worker should
+read `stopped stopped` and only the controls should be submitted.
+Pulse `legacy` with the worker still down. That roster has no stop record,
+so the same manager should receive both alerts. On `legacy`, the worker's
+`unit_missing` event must report a missing session. On `canary`, expect
+no worker supervision fault.
 
 To check held manager input (#2120), start a fresh `--with-legacy-pulse`
 fixture. Run `canary manager ID hold-draft` and wait for `draft held` in the
