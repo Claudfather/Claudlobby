@@ -107,12 +107,13 @@ class Manager:
         elif function == "svc_activation_snapshot":
             output = self.state[args[1]]
         elif function == "svc_inventory_properties":
-            unit = args[0]
-            file_state, load, active = self.state[unit].split()
-            output = "\n".join((f"Id={unit}", f"LoadState={load}", f"ActiveState={active}",
-                                f"UnitFileState={file_state}", "FragmentPath=", "NeedDaemonReload=no",
-                                "DropInPaths=" + ("" if load == "masked" else " ".join(self.loaded[unit])),
-                                "Triggers=", "TriggeredBy="))
+            def properties(unit):
+                file_state, load, active = self.state[unit].split()
+                return "\n".join((f"Id={unit}", f"LoadState={load}", f"ActiveState={active}",
+                                  f"UnitFileState={file_state}", "FragmentPath=", "NeedDaemonReload=no",
+                                  "DropInPaths=" + ("" if load == "masked" else " ".join(self.loaded[unit])),
+                                  "Triggers=", "TriggeredBy="))
+            output = "\n\n".join(properties(unit) for unit in args)
         else:
             raise AssertionError(f"unexpected native call {function}")
         return SimpleNamespace(returncode=0, stdout=output, stderr="")
@@ -252,7 +253,7 @@ def test_timer_release_needs_both_definitions_even_when_restore_succeeds(tmp_pat
     probes = []
 
     def incomplete(function, *args, timeout=30):
-        if (function == "svc_inventory_properties" and args == (TIMER,)
+        if (function == "svc_inventory_properties" and args == (SERVICE, TIMER)
                 and manager.calls.count("svc_activation_reload") == 2):
             probes.append(timeout)
             if problem == "timeout":

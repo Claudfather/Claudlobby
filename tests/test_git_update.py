@@ -3777,6 +3777,16 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     frame = _frame(record)
     assert frame["coverage"]["schedules"]["release_unconfirmed"] == 1
     assert "unconfirmed" in updater._progress_text(frame)
+    # A fresh runner may have installed the hold after an earlier runner committed.
+    from copy import deepcopy
+    retry = deepcopy(record)
+    retry["runner_progress"]["entry_seq"] += 1
+    for edge in ("installing_hold", "hold_loaded", "resuming"):
+        retry["coverage"]["units"][key][edge]["entry_seq"] += 1
+    interrupted = _frame(retry)
+    counts = interrupted["coverage"]["schedules"]
+    assert counts["release_unconfirmed"] == 1 and counts["longest_quiet_s"] is None
+    assert "unconfirmed" in updater._progress_text(interrupted)
     stamp(125, "hold_marked", key)
     stamp(126, "releasing", key)
     stamp(127, "released", key)

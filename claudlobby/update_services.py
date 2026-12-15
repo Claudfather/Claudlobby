@@ -817,12 +817,31 @@ def _held_start(row, key, desired):
             "mark": runtime / "claudlobby-update-held-start" / service}
 
 
-def _drop_ins(adapter, row, unit, *, timeout=30):
+def _drop_ins(adapter, row, unit):
+    return _parse_drop_ins(unit, _native(adapter, row, "svc_inventory_properties", unit))
+
+
+def _parse_drop_ins(unit, block):
     from .supervision_inventory import _key_values
-    props = _key_values(_native(adapter, row, "svc_inventory_properties", unit, timeout=timeout).splitlines())
+    props = _key_values(block.splitlines())
     if props.get("Id") != unit or "DropInPaths" not in props:
         raise UpdateError("held unit properties are not exact")
     return props["DropInPaths"].split()
+
+
+def _released_drop_ins(adapter, row, service, observe_timer):
+    """Use one native read for both definitions. Always enforce the service check."""
+    if observe_timer:
+        timer = row["target"]
+        try:
+            blocks = _native(adapter, row, "svc_inventory_properties", service, timer, timeout=1).split("\n\n")
+            if len(blocks) == 2:
+                return _parse_drop_ins(service, blocks[0]), _parse_drop_ins(timer, blocks[1])
+        except (OSError, RuntimeError, ValueError):
+            pass
+    # A missing or malformed joint answer proves neither identity. The
+    # original service-only read retains its own full budget and authority.
+    return _drop_ins(adapter, row, service), None
 
 
 def _write_hold(path, text):
@@ -890,19 +909,13 @@ def _release_held_start(adapter, row, source, held, store, record):
         except OSError:
             pass  # the directory holds another drop-in
     _native(adapter, row, "svc_activation_reload")
-    service_drop_ins = _drop_ins(adapter, row, held["service"])
+    service_drop_ins, timer_drop_ins = _released_drop_ins(
+        adapter, row, held["service"], marked and record.get("coverage"))
     if str(service_hold) in service_drop_ins:
         raise UpdateError("released timer hold is still loaded")
     mark.unlink(missing_ok=True)
-    # The existing restore contract checks only the service. Claim release
-    # in coverage only after observing both definitions clear. An unavailable
-    # extra observation must not change restore health or cause a second start.
-    if marked and not service_drop_ins and record.get("coverage"):
-        try:
-            if not _drop_ins(adapter, row, row["target"], timeout=1):
-                record_coverage(record, "released", row["target"])
-        except (OSError, RuntimeError, ValueError):
-            pass
+    if not service_drop_ins and timer_drop_ins == []:
+        record_coverage(record, "released", row["target"])
 
 
 def observe_added_absence(row, adapter):

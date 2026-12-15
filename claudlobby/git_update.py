@@ -2951,7 +2951,7 @@ def _unit_summary(record):
         bots += bot
         bots_done += bool(bot and done)
         other_done += bool(not bot and done)
-        if _active_schedule(key, intent) and item.get("stop") == "done" and "restore_error" not in item:
+        if _active_schedule(key, intent) and _unit_done(item, "stop"):
             if item.get("restore") == "done":
                 restored += 1
             elif item.get("restore") is None:
@@ -3012,6 +3012,22 @@ def _coverage_view(record, frame, now):
             continue
         counts = view[group]
         events = coverage["units"].get(key, {})
+        # A runner can enter after the commit, install a hold, then lose
+        # its reply. A missing pause duration must not conceal that hold.
+        boundary = committed or entered
+        held = group == "schedules" and intent["manager"] == "Linux"
+        if held:
+            installing = point(events, "installing_hold", boundary)
+            boundary = installing and point(events, "hold_loaded", installing)
+        resume = boundary and point(events, "resuming", boundary)
+        verified = resume
+        if held:
+            mark = resume and point(events, "hold_marked", resume)
+            releasing = mark and point(events, "releasing", mark)
+            verified = releasing and point(events, "released", releasing)
+            if "installing_hold" in events and not verified:
+                counts["release_unconfirmed"] += 1
+
         pausing = point(events, "pausing", entered)
         quiet = pausing and point(events, "quiet", pausing)
         if not quiet or item.get("stop") != "done":
@@ -3024,22 +3040,9 @@ def _coverage_view(record, frame, now):
             counts["uncertain"] += 1
             continue
         _elapsed(committed, now, quiet)
-        boundary = committed
-        held = group == "schedules" and intent["manager"] == "Linux"
-        if held:
-            installing = point(events, "installing_hold", committed)
-            boundary = installing and point(events, "hold_loaded", installing)
-        resume = boundary and point(events, "resuming", boundary)
         if resume:
             elapsed = _elapsed(quiet, resume)
             counts["longest_quiet_s"] = max(counts["longest_quiet_s"] or 0, elapsed)
-        verified = resume
-        if held:
-            mark = resume and point(events, "hold_marked", resume)
-            releasing = mark and point(events, "releasing", mark)
-            verified = releasing and point(events, "released", releasing)
-            if boundary and not verified:
-                counts["release_unconfirmed"] += 1
         if verified and point(events, "restored", verified) and _unit_done(item, "restore"):
             counts["restored"] += 1
         else:
