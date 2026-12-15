@@ -114,6 +114,9 @@ def _canary_log(directory, name):
 
 
 def _receipt(prompt):
+    # Match only the rendered fixture text, with or without the shell guard.
+    if prompt.removeprefix("set +H; ") == "Canary startup for manager":
+        return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
     if prompt.startswith("[FLEET-PULSE] worker session_missing "):
@@ -143,8 +146,6 @@ def main():
         raise SystemExit("invalid fixture session")
     transcript = account / "projects" / re.sub("[^A-Za-z0-9]", "-", str(directory)) / (sid + ".jsonl")
     transcript.parent.mkdir(parents=True, exist_ok=True)
-    with transcript.open("a") as output:
-        print(json.dumps({"sessionId": sid, "type": "canary"}), file=output)
     record = account / "sessions" / f"{os.getpid()}.json"
     record.parent.mkdir(exist_ok=True)
     start, domain = _start()
@@ -156,7 +157,13 @@ def main():
     dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
     receipts = _canary_log(directory, "canary-input.log") if activity or dialog else None
     if receipts:
+        if dialog and (flag == "--resume") != transcript.is_file():
+            raise SystemExit("manager launch mode disagrees with its fixture transcript")
         print("listening", file=receipts)
+        if dialog and flag == "--resume":
+            print("resumed", file=receipts)
+    with transcript.open("a") as output:
+        print(json.dumps({"sessionId": sid, "type": "canary"}), file=output)
     aged_read = activity in AGED_READ_CASES
     if dialog or aged_read or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases

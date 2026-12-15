@@ -168,14 +168,19 @@ def request_reload(fleet):
     return worker_input
 
 
-def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
+def wait_for_log(fleet, bot, filename, ready, expected):
     deadline = time.monotonic() + 15
     while True:
-        lines = bot_log(fleet, bot, "canary-input.log").splitlines()
-        if lines.count(receipt) >= count:
+        lines = bot_log(fleet, bot, filename).splitlines()
+        if ready(lines):
             return lines
-        assert time.monotonic() < deadline, (bot, receipt, count, lines)
+        assert time.monotonic() < deadline, (bot, filename, expected, lines)
         time.sleep(0.2)
+
+
+def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
+    return wait_for_log(fleet, bot, "canary-input.log", lambda lines: lines.count(receipt) >= count,
+                        (receipt, count))
 
 
 def check_commands(bot, lines):
@@ -271,6 +276,32 @@ def test_reload_and_alert_follow_worker_activity(fleet, worker_state, expected, 
     assert [sample["state"] for sample in heartbeats(fleet, "manager")] == ["IDLE", "IDLE"]
     assert not fleet("event", "list", "--type", "keepalive_restart")["items"]
     assert fleet.exercise("servers")["servers"] == before
+
+
+def manager_receipts_after_control(fleet):
+    # A verified message drains earlier input, including any extra Enter.
+    # One submission can span many input chunks.
+    fleet.prime_manager()
+    lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
+    assert lines and lines[0] == "listening", "incomplete receiver log"
+    return [line for line in lines if line != "input"]
+
+
+@pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
+def test_authored_prompt_is_submitted_only_on_fresh_start(fleet):
+    before = fleet.exercise("servers")["servers"]
+    # READY precedes the launcher's decision to submit or skip the prompt.
+    wait_for_input_receipt(fleet, "manager", "authored startup")
+    fresh = ["listening", "authored startup", "other"]
+    assert manager_receipts_after_control(fleet) == fresh
+    resumed = " NATIVE RESUME "
+    assert resumed not in bot_log(fleet, "manager", "startup.log")
+    assert fleet("bot", "restart", "manager")["handoff"] == "native_session"
+    wait_for_log(fleet, "manager", "startup.log", lambda lines: any(resumed in line for line in lines), resumed)
+    after = fleet.exercise("servers")["servers"]
+    assert after["manager"]["pane"] != before["manager"]["pane"]
+    assert after["worker"] == before["worker"]
+    assert manager_receipts_after_control(fleet) == fresh + ["listening", "resumed", "other"]
 
 
 @pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
@@ -600,15 +631,8 @@ def test_repeated_worker_loss_recovers_once_per_sweep(fleet):
 @pytest.mark.parametrize("fleet", [("--worker-activity", "turn")], indirect=True)
 def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     """Two overlapping public sends of the numbered payloads from #2036."""
-    def submissions():
-        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
-        assert lines and lines[0] == "listening", "incomplete receiver log"
-        # One submission can span many input chunks.
-        return [line for line in lines[1:] if line != "input"]
-
-    fleet.prime_manager()
-    before = submissions()
-    assert before and before[-1] == "other"  # control reached the receiver
+    before = manager_receipts_after_control(fleet)
+    assert before[-1] == "other"  # control reached the receiver
     ready = Barrier(2, timeout=30)
 
     def send(letter):
@@ -632,5 +656,4 @@ def test_concurrent_sends_to_one_pane_have_distinct_intact_receipts(fleet):
     assert max(a_start, b_start) < min(a_end, b_end)
     assert a_id != b_id
     # A fresh receipt must follow any extra Enter queued while submit hooks ran.
-    fleet.prime_manager()
-    assert submissions() == [*before, "other", "other", "other"]
+    assert manager_receipts_after_control(fleet) == [*before, "other", "other", "other"]
