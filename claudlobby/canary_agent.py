@@ -25,20 +25,48 @@ from typing import NamedTuple
 FAULT_EXIT_SECONDS = 15
 HOOK_SHELL = ("/bin/bash", "-c")
 AGED_READ_CASES = ("held", "stalled")
+DRAFT_TEXT = "Canary unsent draft"
+HELD_PROMPT = "❯\u00a0" + DRAFT_TEXT
+REDRAW = "\x1b[2J\x1b[H"
+EMPTY_PROMPT = REDRAW + "> "
 _APPEND = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
-class WorkerControl(NamedTuple):
+class OfflineControl(NamedTuple):
     name: str
     token: bytes
 
 
-WORKER_EXIT = WorkerControl("worker-exit", b"x")
-WORKER_IDLE = WorkerControl("worker-idle", b"i")
+WORKER_EXIT = OfflineControl("worker-exit", b"x")
+WORKER_IDLE = OfflineControl("worker-idle", b"i")
+# Preserve request order even when the agent is busy running a hook.
+MANAGER_PIPE = "manager-control"
+MANAGER_CONTROLS = {
+    "hold-draft": OfflineControl(MANAGER_PIPE, b"h"),
+    "discard-draft": OfflineControl(MANAGER_PIPE, b"d"),
+}
 
 
-def worker_controls(activity):
-    return (WORKER_EXIT, WORKER_IDLE) if activity in AGED_READ_CASES else (WORKER_EXIT,)
+def agent_pipes(bot, worker_activity, unit_alerts):
+    if bot == "worker":
+        return (WORKER_EXIT.name, WORKER_IDLE.name) if worker_activity in AGED_READ_CASES else (WORKER_EXIT.name,)
+    return (MANAGER_PIPE,) if bot == "manager" and unit_alerts else ()
+
+
+def _change_draft(control, pending, owned, stdin_ready, receipts):
+    """Only the untouched fixture draft can be discarded. Never flush stdin."""
+    if control == MANAGER_CONTROLS["hold-draft"] and not pending and not stdin_ready:
+        pending.extend(DRAFT_TEXT.encode())
+        print(REDRAW + HELD_PROMPT, end="", flush=True)
+        print("draft held", file=receipts)
+        return True
+    if control == MANAGER_CONTROLS["discard-draft"] and owned and not stdin_ready:
+        pending.clear()
+        print(EMPTY_PROMPT, end="", flush=True)
+        print("draft discarded", file=receipts)
+        return False
+    print("draft refused", file=receipts)
+    return owned
 
 
 def open_fault(path):
@@ -163,8 +191,8 @@ def main():
     record = account / "sessions" / f"{os.getpid()}.json"
     record.parent.mkdir(exist_ok=True)
     start, domain = _start()
-    # The controller has no PID or signal authority. Only the offline worker
-    # listens to the fixture FIFO, and only while this session is alive.
+    # Only the offline agents listen to their respective fixture FIFOs.
+    # The controller has no PID or signal authority.
     controls = {}
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
@@ -196,9 +224,9 @@ def main():
             pass
         else:
             crash_at = time.monotonic() + FAULT_EXIT_SECONDS
+    for pipe in agent_pipes(directory.name, activity, unit_alerts):
         flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW
-        for control in worker_controls(activity):
-            controls[os.open(base / control.name, flags)] = control
+        controls[os.open(base / pipe, flags)] = pipe
     inputs = [0, *controls]
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
@@ -220,12 +248,13 @@ def main():
         os.write(1, prompt_bytes)
     else:
         if activity == "held":
-            print("❯\u00a0Canary unsent draft", end="", flush=True)
+            print(HELD_PROMPT, end="", flush=True)
         elif activity in ("turn", "stalled"):
             print("Working (esc to interrupt)", flush=True)
         else:
             print("Canary worker waiting", flush=True)
     pending = bytearray()
+    owns_draft = False
     while True:
         remaining = None if crash_at is None else max(0, crash_at - time.monotonic())
         ready, _, _ = select.select(inputs, [], [], remaining)
@@ -236,28 +265,33 @@ def main():
                     os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
                 crash_at = None
-        for fd, control in controls.items():
+        for fd, pipe in controls.items():
             if fd not in ready:
                 continue
             try:
-                if os.read(fd, 1) != control.token:
-                    continue
+                control = OfflineControl(pipe, os.read(fd, 1))
             except BlockingIOError:
                 continue
             if control == WORKER_EXIT:
                 os._exit(42)
+            if pipe == MANAGER_PIPE:
+                owns_draft = _change_draft(control, pending, owns_draft, 0 in ready, receipts)
+                continue
+            if control != WORKER_IDLE:
+                continue
             # A stalled startup may already have bytes without Enter. A
             # fresh prompt must not prepend them to the next submission.
             pending.clear()
             termios.tcflush(0, termios.TCIFLUSH)
             ready.clear()  # the old readable-stdin notification is stale
-            print("\x1b[2J\x1b[H> ", end="", flush=True)
+            print(EMPTY_PROMPT, end="", flush=True)
             print("prompt reset", file=receipts)
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)
         if not chunk:
             return
+        owns_draft = False  # even typed text identical to the fixture's is private
         if receipts:
             print("input", file=receipts)
         os.write(1, chunk.replace(b"\r", b"\r\n" + prompt_bytes))
@@ -272,7 +306,7 @@ def main():
             _hooks(directory, sid, "UserPromptSubmit", prompt=prompt)
             if dialog and prompt == "/reload-skills":
                 # Replace the prompt with neither a running turn nor an input box.
-                print("\x1b[2J\x1b[Herror: pathspec did not match any file", flush=True)
+                print(REDRAW + "error: pathspec did not match any file", flush=True)
                 print("dialog shown", file=receipts)
 
 

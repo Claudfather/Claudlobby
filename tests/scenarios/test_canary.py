@@ -556,6 +556,33 @@ def recover_worker(fleet, before):
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_held_manager_defers_both_alerts_without_typing(fleet):
+    def pulse(count):
+        assert fleet("fleet", "pulse", scope="legacy")["tick"] == "completed"
+        for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
+            rows = fleet("event", "list", "--type", event, scope="legacy")["items"]
+            assert [row["bot"] for row in rows] == [bot] * count
+
+    before = fleet.exercise("servers")["servers"]
+    fleet.prime_manager()
+    fleet.exercise("manager", "hold-draft")
+    held = wait_for_input_receipt(fleet, "manager", "draft held")
+    fleet.exercise("tick")
+    sample, = heartbeats(fleet, "manager")
+    assert sample["state"] == "HELD"
+    pulse(1)
+    assert bot_log(fleet, "manager", "canary-input.log").splitlines() == held
+
+    # Only the fixture can discard its own untouched input. The next pulse
+    # must still deliver both alerts to this manager inside the quiet window.
+    fleet.exercise("manager", "discard-draft")
+    assert wait_for_input_receipt(fleet, "manager", "draft discarded") == held + ["draft discarded"]
+    for count in (2, 3):
+        pulse(count)
+        verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_pulse_resolves_socket_independently_of_service(fleet):
     def check_pulse(column, count, *, reminder=False):
         pulse = fleet.pulse(scope="legacy", reminder=reminder)

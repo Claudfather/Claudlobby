@@ -216,6 +216,15 @@ on `legacy` for `absent` alone. Only pulses one, four and six should deliver
 both alerts to the same manager, in either order. Neither event belongs
 on `canary`. Remove the fixture before other checks.
 
+To check held manager input (#2120), start a fresh `--with-legacy-pulse`
+fixture. Run `canary manager ID hold-draft` and wait for `draft held` in the
+manager's input log. Run `canary tick ID` and verify a HELD heartbeat.
+Pulse `legacy`. Both events should be recorded without a single new
+input or submission in that log. Run `canary manager ID discard-draft` and wait
+for `draft discarded`. Only the untouched synthetic draft can be cleared.
+The next pulse must deliver both alerts to the original manager. A third
+pulse must record both events again without another submission.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated

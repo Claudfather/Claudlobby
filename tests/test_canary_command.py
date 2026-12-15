@@ -14,6 +14,7 @@ from tests.conftest import constructed_env
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
     ("up", "--worker-activity", "limited"),
     ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
+    ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),
     ("up", "--with-projects"), ("up", "--with-env-tiers"),

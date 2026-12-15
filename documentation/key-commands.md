@@ -49,6 +49,8 @@ claudlobby --json canary servers <ID>  # compare private socket and pane identit
 claudlobby canary crash <ID> --server  # stop only the offline worker's private tmux server
 claudlobby canary tick <ID>  # one sweep through the generated watchdog command
 claudlobby canary clear <ID>  # disarm a crash --repeat before the next sweep
+claudlobby canary manager <ID> hold-draft     # simulate unsent input on the offline --with-legacy-pulse manager
+claudlobby canary manager <ID> discard-draft  # clear only that synthetic draft
 claudlobby canary down <ID>  # only the ID printed by up or list
 
 # Operations
