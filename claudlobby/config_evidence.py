@@ -8,12 +8,13 @@ A match in both categories says nothing about the remaining settings.
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 from typing import Literal
 
+from . import config
 from .active_config import _fingerprint, _validate_snapshot
-from .composer import _resolve_timer_schedule
-from .config import is_pos_int
+from .composer import LEAF_MANAGER_GATED_JOBS, _resolve_timer_schedule
 from .config_plan import PlanError, _digest, _json
 from .context import Context
 from .installation import Installation
@@ -79,7 +80,7 @@ def _job_schedule(job: dict, defaults: dict, *, observability: bool) -> dict:
             "interval", "interval_from", "startup_delay", "schedule", "slot", "persistent",
             "randomized_delay", "enroll", "script", "type", "abandon_children"}
             or any(type(job[key]) is not bool for key in ("enroll", "slot", "persistent") if key in job)
-            or any(not is_pos_int(job[key]) for key in ("interval", "startup_delay") if key in job)
+            or any(not config.is_pos_int(job[key]) for key in ("interval", "startup_delay") if key in job)
             or type(job.get("randomized_delay", 0)) is not int or job.get("randomized_delay", 0) < 0):
         raise ValueError
     if "interval_from" in job:
@@ -87,7 +88,7 @@ def _job_schedule(job: dict, defaults: dict, *, observability: bool) -> dict:
         if (job["interval_from"] != "observability.pulse_interval"
                 or not isinstance(section, dict)
                 or ((observability or "pulse_interval" in section)
-                    and not is_pos_int(section.get("pulse_interval")))):
+                    and not config.is_pos_int(section.get("pulse_interval")))):
             raise ValueError
     if "schedule" in job and not re.fullmatch(
             r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\*-\*-\* (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",
@@ -99,20 +100,36 @@ def _job_schedule(job: dict, defaults: dict, *, observability: bool) -> dict:
 
 
 def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...],
-                         policy_sha256: str | None) -> _Projection:
-    """Use one renderer's parsed contexts and its separate, nonsecret policy proof."""
+                         source_revision: str, policy_sha256: str | None) -> _Projection:
+    """Compare only the independent renderer's own complete set of contexts."""
     if policy_sha256 is not None and not _is_sha256(policy_sha256):
         raise PlanError("invalid policy proof")
-    if (not isinstance(fleets, tuple) or len(fleets) != len(contexts)
+    if (not isinstance(source_revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", source_revision)
+            or not isinstance(fleets, tuple) or not isinstance(contexts, dict) or len(fleets) != len(contexts)
             or not all(isinstance(name, str) and name for name in fleets) or set(fleets) != contexts.keys()):
         return _Projection(None, None)
+
+    # load_fleet_snapshot loads defaults beside the executing parser. Passing
+    # another checkout's package into context_from_plan does not select its code.
+    if contexts:
+        try:
+            package = contexts[fleets[0]].paths.package
+            if (package.source_revision != source_revision or package.installation is None
+                    or package.system_yaml != Path(config.__file__).with_name("system.yaml")
+                    or any(ctx.fleet.name != name or ctx.paths.package != package for name, ctx in contexts.items())):
+                return _Projection(None, None)
+        except AttributeError:
+            return _Projection(None, None)
+
     schedules = {}
     try:
         for name, context in contexts.items():
-            system = context.fleet.system_defaults
-            if (not isinstance(name, str) or not name or name != context.fleet.name
-                    or type(system.enabled) is not bool or type(system.timers) is not bool
-                    or type(system.observability) is not bool):
+            fleet = context.fleet
+            system = fleet.system_defaults
+            if (type(system.enabled) is not bool or type(system.timers) is not bool
+                    or type(system.observability) is not bool
+                    or fleet.sweep_enabled() or fleet.briefing_enabled()):
+                # Independently scheduled sweeps and briefings are outside this trial.
                 raise ValueError
             if not (system.enabled and system.timers):
                 schedules[name] = None
@@ -124,6 +141,11 @@ def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...
                 key: _job_schedule(job, context.merged_defaults, observability=system.observability)
                 for key, job in jobs.items()
             }
+            # The composer ranks even suppressed jobs for slot placement,
+            # but a singleton fleet does not receive their units.
+            if not fleet.leaf_manager_bots():
+                for key in LEAF_MANAGER_GATED_JOBS.intersection(jobs):
+                    schedules[name][key]["suppressed"] = True
         return _Projection(_digest(_json(schedules)), policy_sha256)
     except (AttributeError, ValueError, TypeError):
         return _Projection(None, policy_sha256)

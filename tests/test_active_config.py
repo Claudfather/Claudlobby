@@ -584,8 +584,8 @@ def trial(frozen):
     _commit(plan, package)
     legacy = active_config.read_current_config(root, installation=package.installation)
     context = active_config.context_from_plan(plan, "example", package=package)
-    projection = evidence._settings_projection({"example": context}, fleets=plan.fleets,
-                                               policy_sha256="c" * 64)
+    projection = evidence._settings_projection(
+        {"example": context}, fleets=plan.fleets, source_revision=plan.revision, policy_sha256="c" * 64)
     extended = {**legacy, "settings_evidence": {
         "schema": "schedule-trial/1", "revision": plan.revision,
         "render_fingerprint": plan.fingerprint, **asdict(projection)}}
@@ -694,8 +694,8 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
     monkeypatch.setattr(config, "_load_system_defaults", lambda: candidate)
     before = _read_trial(extended, package, expected)
     context = active_config.context_from_plan(plan, "example", package=package)
-    after = evidence._settings_projection({"example": context}, fleets=plan.fleets,
-                                               policy_sha256=before.policy_sha256)
+    after = evidence._settings_projection(
+        {"example": context}, fleets=plan.fleets, source_revision=plan.revision, policy_sha256=before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {"schedules": schedules, "policy": "same"}
     assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
     assert active_config.read_current_config(root, installation=package.installation) == legacy
@@ -704,10 +704,11 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
 def test_trial_distinguishes_missing_and_changed_policy(trial):
     package, _, extended, expected = trial
     before = _read_trial(extended, package, expected)
-    snapshot, contexts = active_config.read_current_snapshot(
-        package.installation.data_root, installation=package.installation)
+    plan = read_rendered(package.installation.data_root, expected.render_fingerprint)
+    context = active_config.context_from_plan(plan, "example", package=package)
     for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
-        after = evidence._settings_projection(contexts, fleets=tuple(snapshot["fleets"]), policy_sha256=digest)
+        after = evidence._settings_projection(
+            {"example": context}, fleets=plan.fleets, source_revision=plan.revision, policy_sha256=digest)
         assert evidence._compare_evidence(before, after) == {"schedules": "same", "policy": result}
 
 
@@ -718,19 +719,22 @@ def test_trial_never_equates_invalid_digest_types():
 
 
 def test_trial_requires_every_fleet_even_when_no_contexts_are_returned(trial):
-    package, _, _, _ = trial
-    _, contexts = active_config.read_current_snapshot(
-        package.installation.data_root, installation=package.installation)
+    package, _, _, expected = trial
+    plan = read_rendered(package.installation.data_root, expected.render_fingerprint)
+    contexts = {"example": active_config.context_from_plan(plan, "example", package=package)}
 
     def project(rows, fleets):
-        return evidence._settings_projection(rows, fleets=fleets, policy_sha256="c" * 64)
+        return evidence._settings_projection(
+            rows, fleets=fleets, source_revision=plan.revision, policy_sha256="c" * 64)
 
     unknown = evidence._Projection(None, None)
+    assert project(contexts, plan.fleets).schedules_sha256 is not None
     assert project({}, ("example",)) == unknown
     assert project(contexts, ("example", "second")) == unknown
     assert project(contexts, ("example", "example")) == unknown
     assert project(contexts, ()) == unknown
     assert project(contexts, ("second",)) == unknown
+    assert project({"example": None}, plan.fleets) == unknown
     assert project({}, ()).schedules_sha256 is not None
 
 
@@ -745,3 +749,90 @@ def test_trial_pulse_fallback_requires_observability_opt_out(interval):
         evidence._job_schedule(job, {}, observability=True)
     with pytest.raises(ValueError):
         evidence._job_schedule(job, {"observability": {"pulse_interval": False}}, observability=False)
+
+
+def test_trial_refuses_a_package_label_from_another_renderer(trial):
+    package, _, _, expected = trial
+    plan = read_rendered(package.installation.data_root, expected.render_fingerprint)
+    # The context accepts an explicit package, but its parser is still the
+    # executing module. A different package's metadata cannot prove its defaults.
+    for wrong in (replace(package, source_revision="b" * 40),
+                  replace(package, system_yaml=package.installation.source / "claudlobby/system.yaml"),
+                  replace(package, installation=None)):
+        context = active_config.context_from_plan(plan, "example", package=wrong)
+        assert evidence._settings_projection(
+            {"example": context}, fleets=plan.fleets, source_revision=plan.revision,
+            policy_sha256="c" * 64) == evidence._Projection(None, None)
+
+
+@pytest.mark.parametrize("change,result", [
+    ("singleton", "changed"), ("briefing", "unknown"), ("sweep", "unknown"),
+])
+def test_trial_detects_changes_outside_the_merged_job_table(trial, change, result):
+    package, legacy, extended, expected = trial
+    item = legacy["fleets"]["example"]
+    data = json.loads(item["fleet"])
+    fleet = data["fleet"]
+    if change == "singleton":
+        del fleet["bots"]["worker"]
+    elif change == "briefing":
+        fleet["bots"]["worker"]["briefing"] = {"slots": {"morning": "*-*-* 08:30:00"}}
+    else:
+        fleet["sweep"] = {"owner_bot": "worker", "repos": ["owner/repo"]}
+    context = active_config.snapshot_context(
+        package.installation.data_root, "example", dict(item, fleet=json.dumps(data)), bot=None, package=package)
+    before = _read_trial(extended, package, expected)
+    after = evidence._settings_projection(
+        {"example": context}, fleets=("example",), source_revision=expected.revision,
+        policy_sha256=before.policy_sha256)
+    assert evidence._compare_evidence(before, after) == {"schedules": result, "policy": "same"}
+
+
+def test_trial_compares_overridden_and_inherited_defaults_across_installed_revisions(frozen):
+    """Each revision reads the same declaration with its own uncached package parser."""
+    import yaml
+    from claudlobby.canary_fixture import install_fixture
+    from tests.no_team_start import _commit as commit_source
+    from tests.test_package_resources import _run
+
+    root, manifest, _, _, package = frozen
+    installation = package.installation
+    install_fixture(installation, package, package.system_yaml.parent, package.seeds / "requirements-runtime.lock")
+    doc = json.loads(manifest.read_text())
+    del doc["fleet"]["system_defaults"]
+    doc["fleet"]["defaults"] = {"jobs": {"keepalive": {"interval": 120}}}
+    item = json.dumps({"fleet": json.dumps(doc), "manifest": str(manifest), "projects": None})
+    read = """
+from dataclasses import asdict
+from pathlib import Path
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from claudlobby.active_config import snapshot_context
+from claudlobby.config_evidence import _settings_projection
+from claudlobby.installation import read_installation
+from claudlobby.resources import get_resources
+installation = read_installation(Path(sys.argv[2]))
+package = get_resources(installation=installation)
+context = snapshot_context(installation.data_root, "example", json.loads(sys.argv[3]), bot=None, package=package)
+print(json.dumps(asdict(_settings_projection(
+    {"example": context}, fleets=("example",), source_revision=sys.argv[4], policy_sha256=None))))
+"""
+
+    def project(message):
+        revision = commit_source(installation, message)
+        out = _run([installation.environment / "bin/python", "-I", "-B", "-c", read,
+                    installation.source, installation.directory, item, revision], root)
+        return evidence._Projection(**json.loads(out))
+
+    first = project("Original defaults")
+    system = installation.source / "claudlobby/system.yaml"
+    candidate = yaml.safe_load(system.read_text())
+    candidate["defaults"]["jobs"]["keepalive"]["interval"] += 30
+    system.write_text(yaml.safe_dump(candidate))
+    overridden = project("Only the overridden interval changed")
+    candidate["defaults"]["observability"]["pulse_interval"] += 60
+    system.write_text(yaml.safe_dump(candidate))
+    inherited = project("The inherited interval changed")
+    assert evidence._compare_evidence(first, overridden) == {"schedules": "same", "policy": "unknown"}
+    assert evidence._compare_evidence(first, inherited) == {"schedules": "changed", "policy": "unknown"}
+    assert not (root / "state/config.json").exists()
