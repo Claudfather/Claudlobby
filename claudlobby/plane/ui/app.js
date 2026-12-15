@@ -17,9 +17,11 @@ import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
 import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
-import { mountPhoneLayout, mountWorkspaceTabs } from "./phone-layout.js";
+import { mountPhoneLayout, mountWorkspaceTabs, markViewControls } from "./phone-layout.js";
 
 const $ = (id) => document.getElementById(id);
+// The tabs' names and Filter's ▾ mark, before anything reads them (phone-layout.js markViewControls).
+try { markViewControls(document); } catch (error) { console.error("view controls", error); }
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
 const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
