@@ -1114,27 +1114,34 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const event of attentionCleared) invoke(mount.onConnectionAttentionCleared, event);
     // Browser carrier. The working form (the bound computer ready with a team, no Launch followed or unfinished, or the
     // same computer through a lapse of its session) is the connected view of that computer: no setup marker, and its
-    // parts sit above its teams (below). Otherwise the setup form: <html data-workspace-view="setup">, under which
-    // workspace.css shows only the setup host.
+    // parts sit above its teams (below). Before a team on the workspace page there is no setup marker either: the tabs
+    // show its parts (data-setup-focus="start"), while the page is still told the setup form. Otherwise the setup form:
+    // <html data-workspace-view="setup">, under which workspace.css shows only the setup host.
     const working = controls.rows.some(row => row.working);
+    // Before a team: a started computer whose parts show and say no team yet, and no first-team panel. Its parts are
+    // the workspace's pages, under the tabs (phone-layout.js mountWorkspaceTabs), on a direct connection and on the
+    // website's workspace page; the setup frame keeps its setup form. The page is still told the setup form (reportForm).
+    const focusing = controls.rows.some(row => row.focused);
+    const teamless = !focusing && (!browserTransport || mode === 'workspace')
+      && controls.rows.some((row,index) => row.partsShown && clients[index].parts.teams() === 0);
     if (browserTransport) {
-      invoke(() => { const page = document.documentElement, form = working ? null : 'setup';
+      invoke(() => { const page = document.documentElement, form = working || teamless ? null : 'setup';
         if (page && page.getAttribute('data-workspace-view') !== form)
           form ? page.setAttribute('data-workspace-view',form) : page.removeAttribute('data-workspace-view'); });
       if (working !== framedWorking) { framedWorking = working; invoke(mount.onFormChange); invoke(mount.onFormPost); }
     }
     if (mount.setupHost) {
       // The rail the host was mounted in: on a phone the host may sit in the menu drawer (phone-layout.js) meanwhile.
-      const focusing = controls.rows.some(row => row.focused), rail = mount.rail ?? mount.setupHost.parentNode;
+      const rail = mount.rail ?? mount.setupHost.parentNode;
       const showing = focusing || controls.rows.some(row => row.partsShown);
       if (mount.setupStatus) {
         // Browser carrier. In the working form the parts are a strip above the teams and the status line is hidden;
         // through a lapse with no parts to show the host is hidden. In the setup form the host is the whole main area,
         // with a plain line until the panel or the parts show.
         // Retirement keeps the line in its host; a closed view writes nothing more to it.
-        if (working) {
+        if (working || teamless) {
           mount.setupStatus.hidden = true;
-          mount.setupHost.hidden = !showing; if (rail) rail.dataset.setupFocus = 'shared';
+          mount.setupHost.hidden = !showing; if (rail) rail.dataset.setupFocus = working ? 'shared' : 'start';
         } else {
           if (phase !== 'disposed') {
             const [text,waiting] = showing ? [''] : setupOnlyNote(); mount.setupStatus.hidden = showing;
@@ -1146,10 +1153,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       } else {
         mount.setupHost.hidden = !showing;
         // Only setup to show: the panel replaces the main area; beside a readable computer it sits above its teams.
-        // A started computer with no team has no teams to sit above, so its parts alone count as nothing readable.
-        // A computer whose parts show counts by its teams, so a renewal of its session does not move the layout.
+        // A started computer with no team has no teams to sit above: its parts are the tabs' pages ('start'), unless a
+        // first-team panel takes the view. A computer whose parts show counts by its teams, so a renewal of its session
+        // does not move the layout.
         if (showing) rail.dataset.setupFocus = clients.some(({client,reference,parts},index) => shown(reference)
-          && (controls.rows[index]?.partsShown ? parts.teams() !== 0 : client.snapshot().state === 'ready')) ? 'shared' : 'only';
+          && (controls.rows[index]?.partsShown ? parts.teams() !== 0 : client.snapshot().state === 'ready')) ? 'shared'
+          : teamless ? 'start' : 'only';
         else delete rail.dataset.setupFocus;
       }
     }

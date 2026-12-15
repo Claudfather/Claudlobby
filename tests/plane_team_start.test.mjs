@@ -41,11 +41,11 @@ const RID = '00000000-0000-4000-8000-000000000077';
 const memory = () => { const map = new Map();
   return {map, getItem:k => map.has(k) ? map.get(k) : null, setItem:(k, v) => map.set(k, String(v)), removeItem:k => map.delete(k)}; };
 // After Claude is linked, on the workspace page, with no team: the goal and Start team.
-const BASE = Object.freeze({start:{state:'none'}, teams:0, step:true, offerLink:false, linked:true, canRun:true, live:true, chart:false});
+const BASE = Object.freeze({start:{state:'none'}, teams:0, step:true, linked:true, canRun:true, live:true, chart:false});
 function harness({storage = memory(), input = {}, answer = true, clock = {t:1_000_000}} = {}) {
   const document = dom(), requests = [], copies = [], timers = [];
-  let links = 0, current = {...BASE, ...input};
-  const ts = createTeamStart({storage, storageKey:KEY, request:goal => { requests.push(goal); return answer; }, onLink:() => { links++; },
+  let current = {...BASE, ...input};
+  const ts = createTeamStart({storage, storageKey:KEY, request:goal => { requests.push(goal); return answer; },
     copyText:async text => { copies.push(text); }, now:() => clock.t, stopAfter:10000,
     setTimeout:(fn, ms) => { const timer = {fn, ms, active:true}; timers.push(timer); return timer; },
     clearTimeout:timer => { if (timer) timer.active = false; }, onChange:() => ts.render(current)});
@@ -53,7 +53,7 @@ function harness({storage = memory(), input = {}, answer = true, clock = {t:1_00
   const root = ts.build(document, chart);
   ts.render(current);
   const field = () => all(root).find(n => n.tagName === 'TEXTAREA');
-  return {ts, root, chart, storage, requests, copies, timers, clock, document, field, links:() => links,
+  return {ts, root, chart, storage, requests, copies, timers, clock, document, field,
     set(next) { current = {...current, ...next}; ts.render(current); },
     type(value) { field().value = value; field().handlers.input(); },
     fire(ms) { for (const timer of timers.filter(x => x.active && x.ms <= ms)) { timer.active = false; timer.fn(); } }};
@@ -81,19 +81,12 @@ test('the goal follows core\'s rule: one paragraph of 1 to 2000 characters, trim
   assert.equal(teamGoal(oneParagraph('First\r\nsecond')).problem, null);
 });
 
-test('before Claude is linked: the starter team, then one button, which asks for the link and nothing else', () => {
-  const h = harness({input:{offerLink:true, linked:false, chart:true}});
-  const seen = shown(h.root);
-  assert.ok(seen.indexOf(h.chart) >= 0 && seen.indexOf(h.chart) < seen.indexOf(button(h.root, TEAM_START_TEXT.link)), 'the bots first');
-  assert.deepEqual(leaves(h.root), ['Link Claude to start your team']);
-  assert.equal(shown(h.root).includes(h.field()), false, 'no goal before Claude');
-  button(h.root, TEAM_START_TEXT.link).click();
-  assert.equal(h.links(), 1); assert.deepEqual(h.requests, []);
-  h.set({linkDisabled:true});
-  assert.equal(button(h.root, TEAM_START_TEXT.link).disabled, true, 'not a second time while the link is asked for');
-  // Where the view does not offer the link (another page, or the Claude part has a line), the step shows only the bots.
-  h.set({offerLink:false, linkDisabled:false});
+test('before Claude is linked: only the starter team, and no button (Link Claude is the Claude part\'s, on Connectors)', () => {
+  const h = harness({input:{linked:false, chart:true}});
   assert.deepEqual(leaves(h.root), []); assert.equal(h.root.hidden, false); assert.equal(h.chart.hidden, false);
+  assert.equal(shown(h.root).includes(h.field()), false, 'no goal before Claude');
+  assert.equal(shown(h.root).some(n => n.tagName === 'BUTTON'), false);
+  assert.equal('link' in TEAM_START_TEXT, false, 'the step has no Link Claude of its own');
 });
 
 test('after Claude is linked: the goal with Start team under it, which asks the page with the trimmed goal, once', () => {
@@ -342,7 +335,7 @@ test('the step\'s box takes no place in the layout: with no team start the start
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.match(plain, /\.workspace-parts \.part-team-start \{ display:contents; \}/);
   assert.doesNotMatch(plain, /\.part-team-start \.part-team \{/, 'the starter team keeps its own spacing');
-  const h = harness({input:{start:null, step:true, offerLink:false, linked:false, canRun:false, chart:true}});
+  const h = harness({input:{start:null, step:true, linked:false, canRun:false, chart:true}});
   assert.equal(h.root.hidden, false);
   assert.deepEqual(h.root.children.filter(n => !n.hidden), [h.chart], 'only the starter team shows');
 });

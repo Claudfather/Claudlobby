@@ -341,7 +341,8 @@ export function mountPhoneLayout({document, window = document.defaultView, query
 // never a copy: workspace.css shows each page's part of the view under <html data-workspace-tab>, and Rooms is the chat
 // alone at every width. The choice is kept for this visit, in this browser tab (sessionStorage); the view's address
 // stays the one the website gave it. The setup form, and a computer whose first-team setup takes the view, have no
-// tabs (no data-workspace-tab), so they look as they did before.
+// tabs (no data-workspace-tab), so they look as they did before. A started computer with no team yet
+// (data-setup-focus="start", connected-workspace.js) has them: see START_TEXT.
 export const TABS = Object.freeze(['rooms', 'tasks', 'fleets', 'hosts', 'projects', 'bots', 'connectors']);
 export const TAB_KEY = 'claudlobby:workspace-tab';
 // Each page's heading, its one line, and the line it shows while it has nothing to show.
@@ -358,6 +359,21 @@ export const PAGE_TEXT = Object.freeze({
     lede:'The sign-ins your computer uses for your teams. Claude is here today; GitHub and others come later.',
     empty:'Sign-ins show here once your computer is connected.'})});
 export const SWITCH_TEXT = 'Switch team';
+// Before a team, Rooms and Tasks are pages too, each with one plain line, and Rooms has one button to the tab that holds
+// the next step: Connectors (Claude's row, with its Link Claude) until Claude is linked, then Bots (the team's start).
+// Bots shows the starter team (the parts' Bots row) under its own line. The tabs open on Connectors while Claude is not
+// linked.
+export const START_TEXT = Object.freeze({
+  rooms:'Your team’s chat starts here once Claude is linked.', toConnectors:'Go to Connectors',
+  roomsLinked:'Your team’s chat starts here once your team starts.', toBots:'Go to Bots',
+  tasks:'Your team’s tasks show here once it starts.',
+  bots:'Meet your team.'});
+// The pages' words before a team, where they differ from PAGE_TEXT's.
+const START_PAGES = Object.freeze({
+  rooms:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.rooms}),
+  roomsLinked:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.roomsLinked}),
+  tasks:Object.freeze({title:'Tasks', lede:'', empty:START_TEXT.tasks}),
+  bots:Object.freeze({...PAGE_TEXT.bots, lede:START_TEXT.bots})});
 
 // index.html keeps to the attributes the website admits, so the marks the view reads beyond them are added on load:
 // each tab button's name (data-tab) from its id (tab-rooms, tab-tasks, …; #tab-page is a page's heading, not a tab),
@@ -382,21 +398,34 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   if (storage === undefined) { try { storage = window?.sessionStorage ?? null; } catch { storage = null; } }
   const page = $('tab-page'), title = $('tab-page-title'), lede = $('tab-page-lede'), empty = $('tab-page-empty');
   const setupOnly = () => rail.dataset.setupFocus === 'only' || html.dataset.workspaceView === 'setup';
+  const beforeTeam = () => rail.dataset.setupFocus === 'start';
   // app.js's view: Rooms (body.rooms-view), Tasks (its lists shown) or one of More's.
   const appView = () => body.classList.contains('rooms-view') ? 'rooms' : $('rail-right')?.hidden === false ? 'tasks' : 'more';
   const shownTo = el => { if (!el) return false; for (let n = el; n && n !== body; n = n.parentNode) if (n.hidden) return false; return true; };
   const setHidden = (el, value) => { if (el && el.hidden !== value) el.hidden = value; };
   const setText = (el, text) => { if (el && el.textContent !== text) el.textContent = text; };
   const parts = () => $('setup-focus')?.querySelector('.workspace-parts') ?? null;
+  const linked = () => parts()?.querySelector('.part[data-part="provider"]')?.dataset.state === 'linked';
   // What each page shows, by the hidden flags the view itself sets: none of it shown, and the page says so in a line.
+  // Before a team, Rooms and Tasks have nothing to show, and Bots shows the starter team in the parts' Bots row.
   const filled = {
+    rooms:() => false, tasks:() => false,
     fleets:() => !!$('fleet-tabs')?.querySelector('[data-fleet]'),
     hosts:() => shownTo(parts()) || shownTo($('owner-session')),
     projects:() => shownTo(parts()?.querySelector('.part-projects')),
-    bots:() => !!$('fleet')?.children.length,
+    bots:() => !!$('fleet')?.children.length || beforeTeam() && shownTo(parts()?.querySelector('.part[data-part="bots"]')),
     connectors:() => shownTo(parts()?.querySelector('.part[data-part="provider"]'))};
+  // Each tab's page words: PAGE_TEXT, and before a team START_PAGES' (linked: Claude is linked).
+  const pageText = (name, start, linked) => !start ? PAGE_TEXT[name] ?? null
+    : START_PAGES[name === 'rooms' && linked ? 'roomsLinked' : name] ?? PAGE_TEXT[name] ?? null;
+  // Rooms' one button before a team: to the tab with the next step (paint names it in data-target).
+  const go = document.createElement('button');
+  go.type = 'button'; go.id = 'tab-page-go'; go.className = 'pill setup-primary tab-page-go'; go.hidden = true;
+  page?.append(go);
+  go.addEventListener('click', () => select(go.dataset.target));
 
   let tab = 'rooms', back = 'rooms', lastView = appView(), released = false, disposed = false, heard;
+  let startSeen = false; // the tabs opened on Connectors once for a computer with no team yet and Claude not linked
   const read = () => { try { const value = storage?.getItem(TAB_KEY); return TABS.includes(value) ? value : null; } catch { return null; } };
   const save = () => { try { storage?.setItem(TAB_KEY, tab); } catch { /* kept for this page only */ } };
 
@@ -421,7 +450,8 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     else if (html.dataset[name] !== value) html.dataset[name] = value; };
   function paint() {
     const shown = released || setupOnly() || !TABS.includes(tab) ? null : tab;
-    const text = shown ? PAGE_TEXT[shown] : null;
+    const start = beforeTeam(), linkedNow = start && linked();
+    const text = shown ? pageText(shown, start, linkedNow) : null;
     mark('workspaceTab', shown); mark('workspacePage', text ? '' : null);
     if (shown !== heard) { heard = shown; try { onTab(shown); } catch (error) { console.error('workspace tab listener', error); } }
     for (const button of tabButtons) {
@@ -433,8 +463,12 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     setHidden(page, !text);
     if (text) {
       const none = !filled[shown]();
-      setText(title, text.title); setText(lede, text.lede); setText(empty, none ? text.empty : ''); setHidden(empty, !none);
+      setText(title, text.title); setText(lede, text.lede); setHidden(lede, !text.lede);
+      setText(empty, none ? text.empty : ''); setHidden(empty, !none);
     }
+    const going = shown === 'rooms' && start;
+    setHidden(go, !going);
+    if (going) { go.dataset.target = linkedNow ? 'bots' : 'connectors'; setText(go, linkedNow ? START_TEXT.toBots : START_TEXT.toConnectors); }
     // Fleets lists the teams itself, so ▾ stands down there.
     setHidden(switcher, released || tab === 'fleets' || !$('fleet-tabs')?.querySelector('[data-fleet]:not([data-fleet="all"])'));
     if (menuOpen && switcher.hidden) setMenu(false);
@@ -499,9 +533,18 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     if (released) return;
     released = true; setMenu(false); paint();
   }
+  // A computer with no team yet opens on Connectors, once, while Claude is not linked: the next step is there. True when
+  // it did, so the caller leaves the tab alone. The first sight of the state is marked either way.
+  function opening() {
+    if (startSeen || setupOnly() || !beforeTeam()) return false;
+    startSeen = true;
+    if (linked()) return false;
+    select('connectors'); return true;
+  }
   function sync() {
     if (disposed || released) return;
     if (!rail.isConnected) { release(); return; }
+    if (opening()) return;
     // The view moved by itself (Open team in All agents, or a view of More's): its tab follows.
     const view = appView();
     if (view !== lastView) { lastView = view; if (tab !== view) { tab = view; if (TABS.includes(view)) save(); } }
@@ -529,7 +572,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   // Back where this visit left off, by the tab's own press (Rooms and Tasks are app.js's views, drawn by theirs).
   const saved = read();
   const restore = tabButtons.find(button => button.dataset.tab === saved);
-  if (restore && !restore.hidden && !restore.disabled) restore.click();
+  if (!opening() && restore && !restore.hidden && !restore.disabled) restore.click();
   paint();
 
   function dispose() {
@@ -541,7 +584,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     document.removeEventListener('click', pagePress, true);
     document.removeEventListener('pointerdown', outsidePress, true);
     document.removeEventListener(RELEASE_EVENT, release);
-    switcher.remove(); menu.remove();
+    switcher.remove(); menu.remove(); go.remove();
     mark('workspaceTab', null); mark('workspacePage', null);
     setHidden(page, true);
   }

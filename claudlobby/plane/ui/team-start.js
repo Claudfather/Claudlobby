@@ -1,11 +1,11 @@
-// The Bots step's team start, in the order a first visit takes: see the bots, link Claude, then the goal and Start team.
+// The Bots step's team start, in the order a first visit takes: see the bots, then, once Claude is linked (the Claude
+// part's own Link Claude, on the Connectors tab), the goal and Start team.
 // It also says where a team start stands, from the parts read's team.start (plane/team_start.py team_state).
 // Nothing here starts anything. Start team and Send the goal only ask the embedding page (request-run with run 'team'),
 // which shows the computer's own card; the computer decides. The goal a person types is kept as a draft in this
 // browser's storage, for this computer, until the computer reports a start, so a reload never loses it.
 // Every string is set with textContent, so nothing read from the computer can become markup.
 export const TEAM_START_TEXT = Object.freeze({
-  link:'Link Claude to start your team',
   goal:'What should your team work on?',
   start:'Start team',
   later:'You can change this later.',
@@ -104,8 +104,8 @@ let fields = 0; // each goal field's hint has its own id in the document
 
 // storage: this browser's storage on the view's own origin (localStorage when left out); storageKey: this computer's
 // key in it, or null to keep nothing. request(goal): asks the page to run the team intent with that goal, or with none
-// (null) to send the goal of a team that runs; true when it was sent. onLink(): the parts view's own Link Claude press.
-export function createTeamStart({storage, storageKey = null, request = () => false, onLink = () => {},
+// (null) to send the goal of a team that runs; true when it was sent.
+export function createTeamStart({storage, storageKey = null, request = () => false,
   copyText = async () => {}, now = () => Date.now()/1000, stopAfter = 10000,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout, onChange = () => {}} = {}) {
   let store = storage;
@@ -174,8 +174,6 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
     const stopButton = () => button(TEAM_START_TEXT.stop, 'pill ghost part-team-button', () => { wait(null); onChange(); });
     const root = make('div', 'part-team-start'); root.hidden = true;
     const form = make('div', 'part-team-form');
-    const link = button(TEAM_START_TEXT.link, 'pill setup-primary part-team-button', () => onLink());
-    const linkRow = row(link);
     const goal = make('div', 'part-team-goal'), field = make('label', 'setup-field'), area = make('textarea', 'setup-input part-team-field');
     area.rows = 3; area.value = draft;
     area.addEventListener('input', () => { draft = area.value; ending = null; save(); onChange(); });
@@ -192,7 +190,7 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
       draft = REPAIRS[problem](draft); area.value = draft; save(); onChange(); area.focus?.(); });
     const counter = make('p', 'part-team-counter'), later = make('p', 'part-team-later', TEAM_START_TEXT.later);
     goal.append(field, row(start, stop), hint, repair, counter, later);
-    form.append(linkRow, goal);
+    form.append(goal);
     const note = make('p', 'part-team-line'); note.setAttribute('role', 'status');
     const noteDetails = make('details', 'part-team-details'), noteHelp = make('p', 'part-team-detail');
     noteDetails.append(make('summary', '', TEAM_START_TEXT.details), noteHelp);
@@ -211,7 +209,7 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
     details.append(make('summary', '', TEAM_START_TEXT.details), detailLines, copyRow, copyNote);
     state.append(line, extra, row(send, sendStop), details);
     root.append(...(chart ? [chart] : []), form, state, note, noteDetails);
-    mount = {root, form, linkRow, link, goal, area, start, stop, hint, repair, counter, note, noteDetails, noteHelp,
+    mount = {root, form, area, start, stop, hint, repair, counter, note, noteDetails, noteHelp,
       state, line, extra, send, sendStop, details, detailLines, copyRow, copyNote, make};
     return root;
   }
@@ -223,9 +221,9 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
   const set = (node, text) => { if (node.textContent !== text) node.textContent = text; node.hidden = !text; };
 
   // input: start, the parts read's team.start (null from a core with none); teams, the computer's team count; step,
-  // whether the Bots step is drawn here (a started computer with no team and no Launch under way); offerLink, whether
-  // its Link Claude is the one this view offers; linked, Claude is linked; canRun, this page may be asked to run the
-  // team intent; live, the connection reads; chart, the starter team is shown above.
+  // whether the Bots step is drawn here (a started computer with no team and no Launch under way); linked, Claude is
+  // linked; canRun, this page may be asked to run the team intent; live, the connection reads; chart, the starter team
+  // is shown above.
   function render(input) {
     last = input;
     if (!mount) return;
@@ -241,15 +239,12 @@ export function createTeamStart({storage, storageKey = null, request = () => fal
       // The marker belongs to that launch: once a read says something else it goes, here and in storage.
       if (since || !sinceCleared && input.start) { since = null; sinceCleared = true; if (sinceKey) put(sinceKey, null); }
     } else sinceCleared = false;
-    const formShown = kind === 'none' && input.step && (input.offerLink || input.linked && input.canRun);
+    const formShown = kind === 'none' && input.step && input.linked && input.canRun;
     const stateShown = kind !== 'none' && (!input.teams || NEEDS_PERSON.includes(kind)
       || kind === 'running' && input.start.goal?.state !== 'sent');
     m.root.hidden = !formShown && !stateShown && !input.chart;
     m.form.hidden = !formShown;
-    m.linkRow.hidden = !(formShown && input.offerLink && !input.linked);
-    m.link.disabled = !!input.linkDisabled || !input.live;
-    m.goal.hidden = !(formShown && input.linked && input.canRun);
-    if (!m.goal.hidden) {
+    if (formShown) {
       const value = check();
       if (m.area.value !== draft) m.area.value = draft;
       m.start.hidden = notHere; m.start.disabled = !!waiting || !!value.problem || !input.live;

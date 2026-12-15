@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { mountPhoneLayout, mountWorkspaceTabs, markViewControls, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT, TABS, TAB_KEY, PAGE_TEXT, SWITCH_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
+import { mountPhoneLayout, mountWorkspaceTabs, markViewControls, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT, TABS, TAB_KEY, PAGE_TEXT, START_TEXT, SWITCH_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
 
 // The selectors the layout asks for: tag, #id, .class, [attr] and [attr="value"], :checked, :not([...]), in lists.
 const camel = name => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -614,4 +614,83 @@ test('a saved tab the view left out is not restored', () => {
   const d = dom(); tabButton(d, 'tasks').hidden = true; let pressed = 0; tabButton(d, 'tasks').addEventListener('click', () => pressed++);
   tabsOf(d, {storage:memory({[TAB_KEY]:'tasks'})});
   assert.equal(pressed, 0); assert.equal(d.html.dataset.workspaceTab, 'rooms');
+});
+
+// Before a team (connected-workspace.js marks data-setup-focus="start": a started computer whose parts say no team yet),
+// the workspace has its tabs too. Rooms and Tasks are plain pages, Bots holds the starter team, Connectors Claude's row.
+function beforeTeam(d, {linked = false} = {}) {
+  d.rail.dataset.setupFocus = 'start'; d.main.dataset.teams = '0';
+  d.tab.remove(); d.bot.remove(); // no team, so no teams list and no roster
+  d.asks.remove(); tree(d.host).find(n => n.className === 'part-projects').hidden = true;
+  const row = part => tree(d.host).find(n => n.dataset?.part === part);
+  row('provider').dataset.state = linked ? 'linked' : 'not_linked'; row('bots').dataset.state = 'starter';
+  d.el('div', {cls:'part-team-start', parent:row('bots')});
+  return {provider:row('provider'), bots:row('bots')};
+}
+const pageGo = d => tree(where(d, 'tab-page')).find(n => n.id === 'tab-page-go');
+
+test('before a team the tabs show and open on Connectors while Claude is not linked, even over a saved tab', () => {
+  const d = dom(); beforeTeam(d);
+  const tabs = tabsOf(d, {storage:memory({[TAB_KEY]:'bots'})});
+  assert.equal(tabs.tab, 'connectors'); assert.equal(d.html.dataset.workspaceTab, 'connectors'); assert.deepEqual(current(d), ['connectors']);
+  assert.equal(where(d, 'tab-page-title').textContent, PAGE_TEXT.connectors.title);
+  assert.equal(where(d, 'tab-page-empty').hidden, true, 'Claude\'s row is the page');
+  // Linked already: the visit's own tab, as with a team.
+  const linked = dom(); beforeTeam(linked, {linked:true});
+  assert.equal(tabsOf(linked, {storage:memory({[TAB_KEY]:'bots'})}).tab, 'bots');
+});
+
+test('before a team Rooms is one plain line with one button to the next step, and Tasks one plain line', () => {
+  const d = dom(); const {provider} = beforeTeam(d); const tabs = tabsOf(d);
+  tabButton(d, 'rooms').click();
+  assert.equal(d.html.dataset.workspaceTab, 'rooms'); assert.equal(d.html.dataset.workspacePage, '', 'a page: the chat\'s parts stay away');
+  assert.equal(where(d, 'tab-page').hidden, false); assert.equal(where(d, 'tab-page-title').textContent, 'Rooms');
+  assert.equal(where(d, 'tab-page-lede').hidden, true);
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.rooms); assert.equal(START_TEXT.rooms, 'Your team’s chat starts here once Claude is linked.');
+  assert.equal(pageGo(d).hidden, false); assert.equal(pageGo(d).textContent, START_TEXT.toConnectors);
+  pageGo(d).click(); assert.equal(tabs.tab, 'connectors');
+  // Claude linked: the next step is the team's start, on Bots.
+  provider.dataset.state = 'linked'; tabButton(d, 'rooms').click();
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsLinked); assert.equal(pageGo(d).textContent, START_TEXT.toBots);
+  pageGo(d).click(); assert.equal(tabs.tab, 'bots');
+  tabButton(d, 'tasks').click();
+  assert.equal(d.html.dataset.workspacePage, ''); assert.equal(where(d, 'tab-page-title').textContent, 'Tasks');
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.tasks); assert.equal(pageGo(d).hidden, true, 'one button, in Rooms only');
+  for (const text of Object.values(START_TEXT)) assert.doesNotMatch(text, /inspection|socket|grant|tailscale|host\b|connect(?:ing|ion)/i);
+});
+
+test('before a team Bots shows the starter team, Hosts the computer, and Fleets and Projects their plain lines', () => {
+  const d = dom(); beforeTeam(d); tabsOf(d);
+  tabButton(d, 'bots').click();
+  assert.equal(where(d, 'tab-page-lede').textContent, START_TEXT.bots); assert.equal(where(d, 'tab-page-empty').hidden, true, 'the starter team is shown');
+  tabButton(d, 'hosts').click(); assert.equal(where(d, 'tab-page-empty').hidden, true);
+  for (const name of ['fleets', 'projects']) {
+    tabButton(d, name).click();
+    assert.equal(where(d, 'tab-page-empty').hidden, false, name); assert.equal(where(d, 'tab-page-empty').textContent, PAGE_TEXT[name].empty, name);
+  }
+  assert.equal(pageGo(d).hidden, true);
+});
+
+test('the tabs come as the computer\'s parts say no team yet, open Connectors once, and keep the person\'s choice after', () => {
+  const d = dom({setupFocus:'only'}), tabs = tabsOf(d);
+  assert.equal(d.html.dataset.workspaceTab, undefined, 'the setup guide has no tabs');
+  beforeTeam(d); tabs.sync();
+  assert.equal(d.html.dataset.workspaceTab, 'connectors');
+  tabButton(d, 'bots').click(); tabs.sync(); assert.equal(tabs.tab, 'bots', 'no second jump');
+  // The team started: Rooms is the chat again.
+  d.rail.dataset.setupFocus = 'shared'; tabButton(d, 'rooms').click();
+  assert.equal(d.html.dataset.workspacePage, undefined); assert.equal(where(d, 'tab-page').hidden, true); assert.equal(pageGo(d).hidden, true);
+});
+
+test('before a team the phone layout is the messenger, its bar saying Claude is not linked', () => {
+  const d = dom(); beforeTeam(d); tabsOf(d); const layout = mount(d);
+  assert.equal(layout.messenger, true);
+  assert.equal(tree(d.heading).find(n => n.className === 'room-status-word').textContent, MENU_TEXT.claude);
+});
+
+test('the stylesheet lays out the tabs before a team: the starter team on Bots, the computer alone on Hosts', async () => {
+  const css = (await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8')).replace(/\s+/g, ' ');
+  assert.match(css, /:root\[data-workspace-tab="bots"\] #rail-channel\[data-setup-focus="start"\] > #setup-focus \{ display:block !important; \}/);
+  assert.match(css, /:root\[data-workspace-tab="bots"\] #rail-channel\[data-setup-focus="start"\] #setup-focus \.parts-list > :not\(\[data-part="bots"\]\)/);
+  assert.match(css, /:root\[data-workspace-tab="hosts"\] #rail-channel\[data-setup-focus="start"\] #setup-focus \.part\[data-part="bots"\]/);
 });

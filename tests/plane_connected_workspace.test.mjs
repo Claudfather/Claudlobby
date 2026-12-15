@@ -4034,7 +4034,8 @@ test('the parts view says only the sentences the owner approved (slice A, with B
 });
 test('a started computer with no team shows its parts in order, with no working control',async t=>{
   const w=await partsWorkspace(t),parts=w.parts();
-  assert.equal(w.host.hidden,false);assert.equal(parts.hidden,false);assert.equal(w.rail.dataset.setupFocus,'only','with no team the parts are the whole view');
+  assert.equal(w.host.hidden,false);assert.equal(parts.hidden,false);
+  assert.equal(w.rail.dataset.setupFocus,'start','with no team yet the parts are the workspace\'s pages, under its tabs (phone-layout.js)');
   assert.deepEqual(partRows(parts),[['computer','linked','a.example.test','Linked'],['provider','not_linked','Claude','Not linked'],['bots','none','Bots','None yet']],
     'no helper row: the embedding page did not name it');
   assert.equal(parts.attributes['aria-label'],'a.example.test');
@@ -4334,11 +4335,31 @@ test('in the working form the card offers only connection options; in the setup 
   assert.equal(setupForm.summary,'Connection options and first-time setup');assert.equal(setupForm.steps.hidden,false);
   assert.equal(setupForm.steps.textContent,'Use your workspace’s guided setup to approve this computer and workspace, then finish first-team setup in the setup panel.');
 });
-test('on a bridged page a started computer with no team keeps the setup form and its parts',async t=>{
+test('in the setup frame a started computer with no team keeps the setup form and its parts',async t=>{
   const w=await workingPage(t,{teams:0}),{l}=w,parts=w.parts();
   assert.equal(setupMarker(l),'setup');assert.equal(l.rail.dataset.setupFocus,'only','the parts are the whole view');
   assert.deepEqual(l.host.children.filter(visible),[parts]);assert.equal(l.panel(),undefined);
   assert.deepEqual(partRows(parts)[2],['bots','none','Bots','None yet']);
+});
+// Before a team on the workspace page: the workspace with its tabs (phone-layout.js), its parts as the tabs' pages.
+// What the page is told stays the same: the setup form, so its frame keeps today's size and form.
+test('on the workspace page a started computer with no team shows the workspace\'s tabs, and the page is told the setup form as before',async t=>{
+  const w=await workingPage(t,{teams:0,mode:'workspace'}),{l}=w,parts=w.parts();
+  assert.equal(setupMarker(l),undefined,'no setup marker: the header and its tabs show');
+  assert.equal(l.rail.dataset.setupFocus,'start','no team yet: the tabs show the parts as their pages');
+  assert.deepEqual(l.host.children.filter(visible),[parts]);assert.equal(l.panel(),undefined);assert.equal(l.status().hidden,true);
+  assert.deepEqual(formsPosted(l),['setup'],'the page hears the setup form, as before a team today');
+  // A team: the working form, as today.
+  l.h.overrides.set(landingRefs[0].endpoint_origin+'/api/owner/connected/setup/state',()=>reply(200,partsAnswer({teams:1})));
+  await focusPage(l);
+  assert.equal(setupMarker(l),undefined);assert.equal(l.rail.dataset.setupFocus,'shared');assert.deepEqual(formsPosted(l),['setup','working']);
+  // The session ends: the setup form and its panel, with no tabs.
+  await l.workspace.act(0,'logout');await flush();
+  assert.equal(setupMarker(l),'setup');assert.equal(l.rail.dataset.setupFocus,'only');
+});
+test('on the workspace page a computer still following its Launch keeps the setup form, with no tabs',async t=>{
+  const w=await workingPage(t,{teams:0,mode:'workspace',answer:()=>reply(200,partsAnswer({team:{state:'launch_unfinished'}}))}),{l}=w;
+  assert.equal(setupMarker(l),'setup');assert.equal(l.rail.dataset.setupFocus,'only');
 });
 test('a session renewal on a bridged working page does not change the form',async t=>{
   const w=await workingPage(t),{l}=w,parts=w.parts(),a=landingRefs[0].endpoint_origin,renew=a+'/api/owner/connected/renew';
@@ -6591,7 +6612,8 @@ test('the workspace page connects on open, reads parts on a setup-only session a
 });
 test('on the workspace page a started computer with no team offers Link Claude, which asks the page',async t=>{
   const {l}=await claudePage(t,linkAnswer(),{mode:'workspace'});
-  assert.equal(setupMarker(l),'setup');assert.equal(partsOf(l.host).hidden,false);assert.equal(l.panel(),undefined);
+  assert.equal(setupMarker(l),undefined);assert.equal(l.rail.dataset.setupFocus,'start','under the tabs: Link Claude is on Connectors');
+  assert.equal(partsOf(l.host).hidden,false);assert.equal(l.panel(),undefined);
   assert.deepEqual(claudeButtons(l),['Link Claude']);assert.equal(claudeLine(l).hidden,true,'not "Link Claude from the page where you added this computer."');
   // Unlike the setup frame, the card offers no first-time setup: this page has no guided setup.
   assert.equal(disclosure(l).summary,'Connection options');assert.equal(disclosure(l).steps.hidden,true);
@@ -6638,26 +6660,28 @@ const stepButton=(l,text)=>descendants(teamStep(l)).find(n=>n.tagName==='BUTTON'
 const goalField=l=>descendants(teamStep(l)).find(n=>n.tagName==='TEXTAREA');
 const typeGoal=(l,value)=>{const field=goalField(l);field.value=value;field.handlers.input();};
 const draftKey=`claudlobby:team-goal:${documentContext.user_id}:${documentContext.workspace_id}:${landingRefs[0].reference_id}`;
-test('on the workspace page the Bots step shows the starter team, then one Link Claude, which asks the page for the link',async t=>{
+test('on the workspace page the Bots step shows the starter team, and Link Claude is the Claude part\'s own, which asks the page for the link',async t=>{
   const {l}=await claudePage(t,startAnswer(),{mode:'workspace',before:h=>h.overrides.set(setupURL+'team',()=>reply(200,STARTER_TEAM))});
   await flush();
   const step=teamStep(l),seen=visibleLeaves(step);
-  assert.equal(visible(step),true);
-  assert.ok(seen.includes('Lead')&&seen.indexOf('Lead')<seen.indexOf('Link Claude to start your team'),seen.join(' | '));
-  assert.deepEqual(claudeButtons(l),[],'one Link Claude, in the Bots step: the Claude part offers none');
+  assert.equal(visible(step),true);assert.ok(seen.includes('Lead'),seen.join(' | '));
+  assert.equal(descendants(step).some(n=>n.tagName==='BUTTON'&&visible(n)&&n.textContent.startsWith('Link Claude')),false,
+    'the Bots step offers no Link Claude: Claude lives on Connectors');
+  assert.deepEqual(claudeButtons(l),['Link Claude'],'one Link Claude, in the Claude part (the Connectors tab)');
   assert.equal(visible(goalField(l)),false,'no goal before Claude');
   assert.deepEqual(partRows(partsOf(l.host))[1],['provider','not_linked','Claude','Not linked']);
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','starter','Bots','Starter team · not started']);
-  stepButton(l,'Link Claude to start your team').click();await flush();
+  claudeButton(l,'Link Claude').click();await flush();
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'link'},SHELL]]);
   assert.equal(claudeLine(l).textContent,claudeSentences.waiting,'the Claude part says the link is under way');
-  assert.equal(stepButton(l,'Link Claude to start your team'),undefined);
+  assert.deepEqual(claudeButtons(l),[],'not a second time while the link is asked for');
 });
-test('on a plain visit whose page refuses the starter team read, the Bots step still offers Link Claude, with no error',async t=>{
+test('on a plain visit whose page refuses the starter team read, Link Claude is still offered, with no error',async t=>{
   const {l}=await claudePage(t,startAnswer(),{mode:'workspace',before:h=>h.overrides.set(setupURL+'team',()=>reply(403,{state:'denied'}))});
   await flush();
   assert.equal(descendants(partsOf(l.host)).some(n=>visible(n)&&/\bteam-chart\b/.test(n.className||'')),false);
-  assert.deepEqual(visibleLeaves(teamStep(l)),['Link Claude to start your team']);
+  assert.deepEqual(visibleLeaves(teamStep(l)),[]);
+  assert.deepEqual(claudeButtons(l),['Link Claude']);
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','starter','Bots','Starter team · not started']);
 });
 test('once Claude is linked, Start team asks the page with run team and the goal, exactly those keys, and the draft is kept',async t=>{
