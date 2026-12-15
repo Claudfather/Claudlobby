@@ -843,6 +843,17 @@ body.plane-workspace { padding:0 24px 24px; }
 #work-receipts > summary { width:fit-content; color:var(--ink); font-size:12px; cursor:pointer; }
 .plane-workspace.rooms-view .work-receipt-records { max-height:min(26dvh,168px); overflow:auto; padding:2px 5px; }
 .plane-workspace.rooms-view .pending-action { flex-wrap:wrap; gap:7px; }
+/* The person's own sends wait as their own bubbles: the shape, side and tint of a sent message in Rooms. */
+#work-pending:empty { display:none; }
+#work-pending .outbox-message {
+  box-sizing:border-box; width:fit-content; min-width:min(18rem,100%); max-width:min(90%,42rem);
+  flex-flow:row wrap; align-items:center; justify-content:flex-end; gap:6px; margin:0 0 9px auto; padding:7px 12px;
+  border:1px solid color-mix(in srgb, var(--ink) 20%, var(--edge)); border-left:3px solid var(--accent); border-radius:10px;
+  background:color-mix(in srgb, var(--accent) 13%, var(--chip));
+}
+#work-pending .outbox-message > div { flex:1 1 100%; min-width:0; }
+#work-pending .outbox-message .outbox-body { margin:0 0 4px; color:var(--ink); font-size:13px; line-height:1.5; white-space:pre-wrap; }
+#work-pending .outbox-message .delivery { display:block; font-size:11px; }
 #work-scope:empty { display:none; }
 @media(min-width:761px) {
   .room-heading { margin-bottom:10px; }
@@ -1263,6 +1274,7 @@ html[data-phone-layout="messenger"] .plane-workspace #search-results {
 html[data-phone-layout="messenger"] .plane-workspace :is(#rail-right,#grid,#fleet-room,#trust) {
   flex:1 1 0; min-height:0; overflow:auto; padding:12px; }
 html[data-phone-layout="messenger"] #channel .room-message { max-width:86%; min-width:0; }
+html[data-phone-layout="messenger"] #work-pending .outbox-message { max-width:86%; min-width:0; }
 /* Jump to latest: a small round button just above the composer, only while the reader has scrolled up. */
 html[data-phone-layout="messenger"] .plane-workspace.rooms-view .room-latest {
   position:absolute; z-index:5; right:12px; bottom:calc(var(--phone-composer-height,96px) + 12px);
