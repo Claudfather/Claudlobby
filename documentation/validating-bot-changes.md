@@ -145,6 +145,8 @@ It refuses other fixture options.
 This adds a second roster called `legacy` inside the disposable installation.
 Only `canary` owns the sessions. The second roster observes those same private
 sockets with no manager service name and a different, absent worker service.
+The legacy roster also declares `absent`, a second worker with no service
+binding and no running session. It starts no additional unit or pane.
 For all four pulses, use the clean environment above. Run
 `--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
 and `worker up unit-missing`. Save `canary servers ID` for comparison.
@@ -163,7 +165,12 @@ in the canary manager's `canary-input.log`. Run `bot restart manager`
 on the owning `canary` roster. Check that only the manager pane changed.
 Pulse `legacy` a fourth time. Require four `unit_missing` events there,
 none on `canary` and a second submission after the new manager's
-`listening` line. Remove the fixture and start fresh for other checks.
+`listening` line.
+
+Each sweep must also show `absent DOWN ok` and record one `session_missing`
+on `legacy` for `absent` alone. Only pulses one and four should deliver
+both alerts to the same manager, in either order. Neither event belongs
+on `canary`. Remove the fixture before other checks.
 
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's

@@ -129,13 +129,18 @@ def _legacy_pulse(paths, prefix, base):
     legacy = replace(paths, fleet_dir=paths.root / "local" / LEGACY)
     legacy_prefix = prefix + LEGACY
     config = _manifest(base, legacy_prefix, fleet_name=LEGACY)
+    # A second worker has neither a service binding nor a live session.
+    # It only exists in the observation roster, never in the enrolled fleet.
+    bots = config["fleet"]["bots"]
+    bots["manager"]["manages"].append("absent")
+    bots["absent"] = dict(bots["worker"], account="absent")
+    config["fleet"]["accounts"]["absent"] = str(base / "home/absent")
     legacy.fleet_yaml.parent.mkdir(parents=True)
     legacy.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
-    for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker")):
+    for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker"), ("absent", "")):
         directory = legacy.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
-        # Only the worker sends to the existing private manager pane.
-        target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot == "worker" else ""
+        target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot != "manager" else ""
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
             f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n{target}")
