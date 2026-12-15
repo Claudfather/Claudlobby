@@ -573,6 +573,12 @@ def test_an_empty_roster_binds_no_identities_and_scans_nothing(no_team, monkeypa
         activation_identity.identity_bindings_from_registry(render, [], package=replace(package, installation=None))
 
 
+def _project_plan(plan, package, policy_sha256):
+    contexts = {name: active_config.context_from_plan(plan, name, package=package) for name in plan.fleets}
+    return evidence._settings_projection(
+        contexts, fleets=plan.fleets, source_revision=plan.revision, policy_sha256=policy_sha256)
+
+
 @pytest.fixture
 def trial(frozen):
     """Synthetic evidence only. The ordinary render and publication stay legacy."""
@@ -583,9 +589,7 @@ def trial(frozen):
     plan = _fleet_builder(root, manifest, projects).freeze(package.source_revision)
     _commit(plan, package)
     legacy = active_config.read_current_config(root, installation=package.installation)
-    context = active_config.context_from_plan(plan, "example", package=package)
-    projection = evidence._settings_projection(
-        {"example": context}, fleets=plan.fleets, source_revision=plan.revision, policy_sha256="c" * 64)
+    projection = _project_plan(plan, package, "c" * 64)
     extended = {**legacy, "settings_evidence": {
         "schema": "schedule-trial/1", "revision": plan.revision,
         "render_fingerprint": plan.fingerprint, **asdict(projection)}}
@@ -693,9 +697,7 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
     # defaults so recomputing both projections here would fail this test.
     monkeypatch.setattr(config, "_load_system_defaults", lambda: candidate)
     before = _read_trial(extended, package, expected)
-    context = active_config.context_from_plan(plan, "example", package=package)
-    after = evidence._settings_projection(
-        {"example": context}, fleets=plan.fleets, source_revision=plan.revision, policy_sha256=before.policy_sha256)
+    after = _project_plan(plan, package, before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {"schedules": schedules, "policy": "same"}
     assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
     assert active_config.read_current_config(root, installation=package.installation) == legacy
@@ -705,10 +707,8 @@ def test_trial_distinguishes_missing_and_changed_policy(trial):
     package, _, extended, expected = trial
     before = _read_trial(extended, package, expected)
     plan = read_rendered(package.installation.data_root, expected.render_fingerprint)
-    context = active_config.context_from_plan(plan, "example", package=package)
     for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
-        after = evidence._settings_projection(
-            {"example": context}, fleets=plan.fleets, source_revision=plan.revision, policy_sha256=digest)
+        after = _project_plan(plan, package, digest)
         assert evidence._compare_evidence(before, after) == {"schedules": "same", "policy": result}
 
 
@@ -759,10 +759,7 @@ def test_trial_refuses_a_package_label_from_another_renderer(trial):
     for wrong in (replace(package, source_revision="b" * 40),
                   replace(package, system_yaml=package.installation.source / "claudlobby/system.yaml"),
                   replace(package, installation=None)):
-        context = active_config.context_from_plan(plan, "example", package=wrong)
-        assert evidence._settings_projection(
-            {"example": context}, fleets=plan.fleets, source_revision=plan.revision,
-            policy_sha256="c" * 64) == evidence._Projection(None, None)
+        assert _project_plan(plan, wrong, "c" * 64) == evidence._Projection(None, None)
 
 
 @pytest.mark.parametrize("change,result", [
