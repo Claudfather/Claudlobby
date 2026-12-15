@@ -97,13 +97,21 @@ def stop_evidence(bot: Path) -> str:
     """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
     from .supervision_inventory import read_bounded_regular
 
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise StopRecordError("ambiguous stop record")
+        return fields
+
     path = record_path(bot)
     if path.resolve() != path:
         return "unknown"
     try:
         info, raw = read_bounded_regular(path, 16384)
-        stop = json.loads(raw)
-        if (info.st_uid != os.getuid() or not isinstance(stop, dict)
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
+            return "unknown"
+        stop = json.loads(raw, object_pairs_hook=unique_fields)
+        if (not isinstance(stop, dict)
                 or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
                 or not isinstance(stop["by"], str) or not _BY.fullmatch(stop["by"])
                 or not isinstance(stop["request_id"], str) or not stop["request_id"]

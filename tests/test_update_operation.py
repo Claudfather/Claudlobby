@@ -1886,8 +1886,18 @@ def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_pa
     assert update_plan.forecast(current, inventory) == {
         "total": 6, "verified_stops": 1, "unknown_bots": 2, "resume_candidates": 1, "paused": 1,
         "disabled": 1, "timer_holds": 1}
-    (root / "stopped/data/.stopped").write_text("{}")
+    record = root / "stopped/data/.stopped"
+    original = record.read_text()
+    alias = record.with_name("alias")
+    alias.hardlink_to(record)
     assert update_plan.forecast(current, inventory)["verified_stops"] == 0
+    alias.unlink()
+    record.chmod(0o622)
+    assert update_plan.forecast(current, inventory)["verified_stops"] == 0
+    record.chmod(0o600)
+    for malformed in ('{"request_id":"conflict",' + original[1:], "{}"):
+        record.write_text(malformed)
+        assert update_plan.forecast(current, inventory)["verified_stops"] == 0
 
     current["supervision"].update(manager="Darwin", domain="gui/42")
     inventory.catalog = f"manager\tDarwin\ndomain\tgui/42\ndirectory\t{tmp_path}\nPID\tStatus\tLabel\n"
