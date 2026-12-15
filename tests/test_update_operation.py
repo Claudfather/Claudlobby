@@ -1996,6 +1996,50 @@ def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeyp
     if case == "denied":
         assert result["blockers"] == ["operator_required"] and waits == [1] and len(reads) == 2
     elif case == "moved":
-        assert result["blockers"] == ["operator_evidence_unavailable"] and sum(waits) == 2
+        assert result["blockers"] == ["observation_changed"] and waits == [1] and len(reads) == 2
     else:
         assert result["blockers"] == ["observation_changed"] and not waits
+
+
+@pytest.mark.parametrize("first, retry, expected", [
+    (0.945, 0.96, "open_request"),   # 55 ms of sleep leaves a complete second for the retry.
+    (1.394, 0.55, "open_request"),   # Already past the first retry start.
+    (1.394, 0.62, "observation_changed"),  # A late answer is never admitted.
+    (2.01, None, "observation_changed"),  # Never start a retry after the deadline.
+])
+def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
+        tmp_path, monkeypatch, first, retry, expected):
+    from claudlobby import git_update, supervision_inventory, update_plan
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.installation import Installation
+
+    now, starts = [0.0], []
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+
+    def sleep(seconds):
+        assert seconds > 0
+        now[0] += seconds
+
+    def gate(root, *, adapter):
+        starts.append(now[0])
+        if len(starts) == 1:
+            now[0] += first
+            raise CommandFailure("unavailable", "moving") from supervision_inventory.CatalogChanged("moved")
+        assert retry is not None and adapter.remaining() == pytest.approx(2.0 - now[0])
+        now[0] += retry
+        return {}, None
+
+    head = "a" * 40
+    installation = Installation(tmp_path / "install", tmp_path / "root")
+    monkeypatch.setattr(supervision_inventory, "_clock", clock.monotonic)
+    monkeypatch.setattr(supervision_inventory, "_sleep", sleep)
+    monkeypatch.setattr(update_plan, "time", clock)
+    monkeypatch.setattr(git_update, "time", clock)
+    monkeypatch.setattr(update_plan, "get_resources", lambda **_: SimpleNamespace(source_revision=head))
+    monkeypatch.setattr(update_plan, "_read_operator_context", gate)
+    monkeypatch.setattr(update_plan, "read_update", lambda *_: {"request_id": "current"})
+    monkeypatch.setattr(update_plan, "_pending", lambda *_: True)
+    result = update_plan.summarize(installation, head, head, None, 5)
+    assert result["blockers"] == [expected]
+    assert starts == ([0.0] if retry is None else [0.0, max(1.0, first)])
+    assert "fleets" not in result and "plan_id" not in result

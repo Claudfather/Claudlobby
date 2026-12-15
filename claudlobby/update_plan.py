@@ -19,7 +19,7 @@ from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
 from .paths import _iter_fleet_dirs
 from .resources import get_resources
 from .stop_record import stop_evidence
-from .supervision_inventory import Adapter, _catalog, launchd_list_rows, read_bounded_regular, read_settled
+from .supervision_inventory import Adapter, _catalog, _moved, launchd_list_rows, read_bounded_regular, read_settled
 
 
 def inspect_target(installation, head, requested, deadline):
@@ -179,18 +179,32 @@ def summarize(installation, head, requested, inputs, deadline):
         return _read_operator_context(root, adapter=adapter)
 
     settle_end = min(deadline, time.monotonic() + 2.0)
-    first = True
+    moved = False
 
     def initial_gate():
-        nonlocal first
-        until = deadline if first else settle_end
-        first = False
-        return gate(until)
+        nonlocal moved
+        if moved:
+            result = gate(settle_end)
+            _remaining(settle_end)  # A late reply cannot establish a settled view.
+            return result
+        try:
+            return gate()
+        except CommandFailure as exc:
+            moved = _moved(exc)
+            raise
 
     try:
-        current, inventory = read_settled(initial_gate, settle_s=min(2.0, _remaining(deadline)))
-    except CommandFailure as exc:
-        blocker = "operator_required" if exc.error.code == "conflict" else "operator_evidence_unavailable"
+        current, inventory = read_settled(initial_gate, settle_s=min(2.0, _remaining(deadline)),
+                                          pace_from_start=True)
+    except (CommandFailure, TimeoutError) as exc:
+        if isinstance(exc, CommandFailure) and exc.error.code == "conflict":
+            blocker = "operator_required"
+        elif moved:
+            blocker = "observation_changed"
+        elif isinstance(exc, TimeoutError):
+            raise
+        else:
+            blocker = "operator_evidence_unavailable"
         return {**header, "blockers": [blocker]}
     record = read_update(installation)
     if _pending(record):

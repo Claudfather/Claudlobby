@@ -160,7 +160,7 @@ _SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
 _clock, _sleep = time.monotonic, time.sleep
 
 
-def read_settled(read, *, settle_s: float = SETTLE_S):
+def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = False):
     """``read()``, read again while it refuses only because the unit catalog moved under it.
 
     A refusal (``CommandFailure`` or ``InventoryError``) that is ``CatalogChanged``, or was raised
@@ -169,20 +169,35 @@ def read_settled(read, *, settle_s: float = SETTLE_S):
     (the reads count); the last refusal then stands. Only a later complete read passes. Every other
     refusal, and any error that is not a refusal, is final at once, and nothing is skipped or
     trusted from an earlier read.
+
+    A deadline-bound forecast paces starts instead of adding a whole sleep
+    after an expensive inventory. Other callers retain the full backoff.
     """
     # Here, not at the top: the retained update job loads this module with its own few modules only.
     from .command_result import CommandFailure
 
-    deadline = _clock() + settle_s
+    started = _clock()
+    deadline = started + settle_s
     wait = _SETTLE_FIRST_S
     while True:
         try:
             return read()
         except (CommandFailure, InventoryError) as failure:
-            left = deadline - _clock()
+            now = _clock()
+            left = deadline - now
             if not _moved(failure) or left <= 0:
                 raise
-        _sleep(min(wait, left))
+            if pace_from_start:
+                delay = started + wait - now
+                if delay >= left:
+                    raise
+                if delay > 0:
+                    _sleep(delay)
+                started = _clock()
+                if started >= deadline:
+                    raise
+            else:
+                _sleep(min(wait, left))
         wait = min(wait * 2, _SETTLE_MOST_S)
 
 
