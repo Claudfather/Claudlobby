@@ -212,8 +212,8 @@ def _stamped(name, digest, at):
         "fleet.yaml": {"path": f"/data/local/{name}/fleet.yaml", "sha256": digest, "present": True}}}).encode()
 
 
-def _input(path, data):
-    return {"follow_links": True, "state": {"resolved": str(path), "node": {"kind": "file", "mode": 0o644,
+def _input(path, data, mode=0o644):
+    return {"follow_links": True, "state": {"resolved": str(path), "node": {"kind": "file", "mode": mode,
                                                                               "sha256": _sha(data)}}}
 
 
@@ -332,6 +332,16 @@ def test_the_candidate_read_every_input_the_unspliced_render_read(tmp_path, monk
                    package=package, candidate_source=str(checkout))
     with pytest.raises(MissionConflict, match="inputs changed"):
         case.check(inputs={overlay: case.inputs[overlay]}, package=package, candidate_source=str(checkout))
+    # The candidate's checkout was made under another umask: Git keeps a file's executable bit, not the rest.
+    case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"package", 0o664)},
+               package=package, candidate_source=str(checkout))
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"package", 0o755)},
+                   package=package, candidate_source=str(checkout))
+    # Any other input keeps its whole mode.
+    with pytest.raises(MissionConflict, match="inputs changed"):
+        case.check(inputs={overlay: _input(Path(overlay), b"role", 0o664), moved: _input(Path(moved), b"package")},
+                   package=package, candidate_source=str(checkout))
     # An input the candidate read that this stage did not.
     extra = str(tmp_path / "data/local/sample/library/extra.md")
     with pytest.raises(MissionConflict, match="inputs changed"):
@@ -677,6 +687,105 @@ def test_the_candidate_may_read_the_package_from_its_own_checkout(tmp_path, monk
     assert outcomes == [None, "configuration inputs changed during recompose"]
     assert read_update(host.installation)["mission_refused"] and _team_files(paths) == published
     assert host.dispatches == dispatches
+
+
+def _git_checkouts(package, tmp_path):
+    """The package as a computer holds it: the installed checkout cloned as the installer clones it (umask
+    077), and the update's candidate, a worktree of it at the same revision made by the computer run under
+    its service manager's umask (002 for an Ubuntu account in a group of its own). A previous update's
+    candidate is still beside it."""
+    import subprocess
+
+    def git(*args, cwd, umask=0o077):
+        subprocess.run(["git", "-c", "maintenance.auto=false", "-c", "user.name=Example",
+                        "-c", "user.email=example@example.invalid", *args],
+                       cwd=cwd, check=True, capture_output=True, umask=umask)
+
+    origin = _package_copy(package, tmp_path / "origin").seeds
+    git("init", "--quiet", ".", cwd=origin)
+    git("add", ".", cwd=origin)
+    git("commit", "--quiet", "-m", "Package", cwd=origin)
+    installed = tmp_path / "installed"
+    git("clone", "--quiet", str(origin), str(installed), cwd=tmp_path)
+    work = tmp_path / "update-work"
+    work.mkdir()
+    for name in ("candidate-previous", "candidate-current"):
+        git("worktree", "add", "--quiet", "--detach", str(work / name), "HEAD", cwd=installed, umask=0o002)
+    return _bound(package, installed), _bound(package, work / "candidate-current")
+
+
+def _bound(package, checkout):
+    from dataclasses import replace
+
+    return replace(package, library=checkout / "library", voices=checkout / "library/voices",
+                   templates=checkout / "templates", seeds=checkout, native=checkout / "claudlobby/_runtime_scripts",
+                   system_yaml=checkout / "claudlobby/system.yaml")
+
+
+def from_git_checkouts(host, package, tmp_path, monkeypatch):
+    """Run the update stages as a computer does: the prepare stage from the installed checkout, the render
+    from the candidate worktree (``_git_checkouts``). Returns the candidate package and each candidate
+    check's outcome, None or its refusal."""
+    from claudlobby import update_entry
+
+    installed, candidate = _git_checkouts(package, tmp_path / "package")
+    # The same package file, in another mode.
+    partial = "skills/_telegram-formatting.md"
+    assert (installed.library / partial).stat().st_mode & 0o777 == 0o600
+    assert (candidate.library / partial).stat().st_mode & 0o777 == 0o664
+    host.native.package = installed
+    render = update_entry._render_candidate
+    monkeypatch.setattr(update_entry, "_render_candidate", lambda store, record, _package: render(store, record, candidate))
+    outcomes = []
+    check = edit.check_candidate
+
+    def spy(current, candidate_snapshot, rendered, record, *, package, candidate_source):
+        # The candidate read the package from its own worktree.
+        assert any(Path(key).is_relative_to(candidate.seeds) for key in rendered.inputs)
+        try:
+            outcomes.append(check(current, candidate_snapshot, rendered, record, package=package,
+                                  candidate_source=str(candidate.seeds)))
+        except Exception as exc:
+            outcomes.append(str(exc))
+            raise
+
+    monkeypatch.setattr(edit, "check_candidate", spy)
+    return candidate, outcomes
+
+
+def test_add_and_remove_from_the_installed_checkout_and_its_candidate_worktree(tmp_path, monkeypatch,
+                                                                              scratch_plane_env):
+    """The prepare stage reads the installed checkout, the render a fresh worktree of the same revision.
+    Their files differ only in the modes Git does not keep, and that is no configuration change; a
+    package file changed in the worktree still is."""
+    from claudlobby.git_update import read_update
+
+    host, paths, package = _host(tmp_path, monkeypatch, scratch_plane_env)
+    original = paths.fleet_yaml.read_bytes()
+    candidate, outcomes = from_git_checkouts(host, package, tmp_path, monkeypatch)
+
+    def change(op, name, origin=None):
+        preview = edit.preview_projects(package, "sample", op, name, origin=origin, authority=LABEL)
+        edit.apply_projects(package, "sample", preview["change"], preview["request_id"], preview["review"],
+                            authorize=lambda: LABEL)
+        return preview
+
+    for op, name, origin in (("add", "second-project", {"local": _origin("second-project")}),
+                             ("remove", "second-project", None)):
+        preview = change(op, name, origin)
+        host.run_job()
+        assert edit.projects_status(package, "sample", preview["request_id"])["phase"] == "done", outcomes
+    assert outcomes == [None, None] and paths.fleet_yaml.read_bytes() == original
+    # A package file the candidate reads, made executable, or changed.
+    published, dispatches = _team_files(paths), list(host.dispatches)
+    changed = candidate.library / "skills/_telegram-formatting.md"
+    for alter in (lambda: changed.chmod(0o775), lambda: changed.write_bytes(changed.read_bytes() + b"\n")):
+        alter()
+        _refused("preview_lapsed", change, "add", "second-project", {"local": _origin("second-project")})
+        assert outcomes[-1] == "configuration inputs changed during recompose"
+        assert read_update(host.installation)["mission_refused"] and _team_files(paths) == published
+        changed.chmod(0o664)
+    assert len(outcomes) == 4 and host.dispatches == dispatches
 
 
 def test_a_projects_edit_never_rides_a_newer_revision(tmp_path, monkeypatch, scratch_plane_env):
