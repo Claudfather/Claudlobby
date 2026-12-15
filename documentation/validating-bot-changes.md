@@ -75,12 +75,20 @@ To check delivery across a manager restart (#831), add `--worker-activity turn`
 when creating the roster fixture. After the first pulse, keep the worker down
 and run two more pulses. In `bot logs manager`, the offline agent's
 `canary-input.log` should show one `[FLEET-PULSE] worker session_missing`
-submission across the three pulses. Run `bot restart manager`, verify a new
-manager pane with `canary servers ID`, then pulse again. Expect one more
-submission after the new `listening` line and four worker events in total.
+submission across the three pulses. Wait just over two seconds, then add
+`FLEET_PULSE_RENOTIFY_AFTER_S=1` to the clean environment for the fourth
+pulse alone. Expect a fourth `session_missing` event and a second
+submission to the same manager. The default remains six hours.
+
+Pulse once more with the default interval before restarting the manager.
+Require five events and still only two submissions to the same manager.
+Run `bot restart manager`, verify a new manager pane with `canary servers ID`,
+then pulse again. Expect a third submission after the new `listening`
+line and six worker events in total.
 Recover the worker with `canary tick ID`. A healthy pulse must show the
-worker up, with four events and two submissions so far. Crash that worker again and
-pulse once more. Expect a fifth worker event and a third submission,
+worker up, still with six events and three submissions. Run
+`canary crash ID` again inside the quiet window and pulse once the
+worker exits. Expect a seventh worker event and a fourth submission,
 with no further change of manager. Recover the worker before teardown.
 
 The offline agent keeps hook diagnostics off the input line. If a hook
@@ -178,7 +186,7 @@ Only `canary` owns the sessions. The second roster observes those same private
 sockets with no manager service name and a different, absent worker service.
 The legacy roster also declares `absent`, a second worker with no service
 binding and no running session. It starts no additional unit or pane.
-For all four pulses, use the clean environment above. Run
+Use the clean environment above for all six pulses. Run
 `--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
 and `worker up unit-missing`. Save `canary servers ID` for comparison.
 After `canary crash ID`, wait for `canary servers ID` to show a null
@@ -192,14 +200,19 @@ before the third pulse. Verify a new worker pane and the original manager with
 `canary servers ID`. Pulse the legacy roster a third time. The worker is up,
 but its legacy unit is still absent. Expect three `unit_missing` events
 on that roster and one submitted `[FLEET-PULSE] worker unit_missing`
-in the canary manager's `canary-input.log`. Run `bot restart manager`
-on the owning `canary` roster. Check that only the manager pane changed.
-Pulse `legacy` a fourth time. Require four `unit_missing` events there,
-none on `canary` and a second submission after the new manager's
-`listening` line.
+in the canary manager's `canary-input.log`.
+
+For the fourth legacy pulse alone, use the shortened reminder procedure above.
+Require four `unit_missing` events and a second submission to the same manager.
+With the default interval restored, pulse `legacy` a fifth time. Require
+five events with no further submission. Run `bot restart manager` on
+the owning `canary` roster. Check that only the manager pane changed.
+Pulse `legacy` a sixth time. Require six `unit_missing` events there and
+none on `canary`. Require a third submission
+after the new manager's `listening` line.
 
 Each sweep must also show `absent DOWN ok` and record one `session_missing`
-on `legacy` for `absent` alone. Only pulses one and four should deliver
+on `legacy` for `absent` alone. Only pulses one, four and six should deliver
 both alerts to the same manager, in either order. Neither event belongs
 on `canary`. Remove the fixture before other checks.
 
