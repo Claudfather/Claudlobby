@@ -556,10 +556,12 @@ def test_losing_one_private_server_spares_its_peer(fleet):
         exits = observe_worker_subreaper(fleet, cleanup) if sys.platform == "linux" else None
         fleet.exercise("crash", "--server")
         assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
-        assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+        lost = fleet.exercise("servers")["servers"]
+        assert lost["worker"] is None, lost
         # Only a confirmed loss permits recovery. Run it even on assertion
         # failure, after observing the original process without a watchdog tick.
         cleanup.callback(recover_worker, fleet, before)
+        assert lost == {"manager": before["manager"], "worker": None}
         if exits is not None:
             events = exits.poll(10_000)
             assert events and events[0][1] & select.POLLIN, ("worker subreaper still alive", events)
