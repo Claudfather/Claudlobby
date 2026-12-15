@@ -158,8 +158,9 @@ def main():
     if receipts:
         print("listening", file=receipts)
     aged_read = activity in AGED_READ_CASES
+    fresh = flag != "--resume"
     # A new Read on dialog resume would mask an old UNKNOWN observation.
-    if (dialog and flag != "--resume") or aged_read or (directory.name == "worker" and activity == "tool"):
+    if (dialog and fresh) or aged_read or (directory.name == "worker" and activity == "tool"):
         # Only the composed hook records activity. In the aged Read cases
         # both bots start with a Read, then the manager returns to idle.
         _hooks(directory, sid, "PreToolUse", tool_name="Read",
@@ -186,16 +187,13 @@ def main():
         prompt_bytes = b"\x1b[J--------\r\n> \x1b7\r\n--------\r\n\r\n  auto mode on\x1b8"
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
-    if directory.name == "worker" and activity == "limited":
-        if flag == "--resume":
-            os.write(1, prompt_bytes)
-        else:
-            # A limit without a reset time cannot trigger a timed resume.
-            line = "You've hit your session limit"
-            _hooks(directory, sid, "StopFailure", error="rate_limit", last_assistant_message=line)
-            print(line, flush=True)
-    elif directory.name == "manager" or activity == "tool":
-        # Only the recent Read distinguishes the tool worker from an idle bot.
+    if directory.name == "worker" and activity == "limited" and fresh:
+        # A limit without a reset time cannot trigger a timed resume.
+        line = "You've hit your session limit"
+        _hooks(directory, sid, "StopFailure", error="rate_limit", last_assistant_message=line)
+        print(line, flush=True)
+    elif directory.name == "manager" or activity in ("tool", "limited"):
+        # A resumed limited worker returns to an empty prompt.
         os.write(1, prompt_bytes)
     else:
         if activity == "held":

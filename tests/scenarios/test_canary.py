@@ -320,24 +320,26 @@ def stop_start_before_tick(fleet, before, bot, peer, since):
     return after
 
 
+def observe_worker_alert(fleet, state, event, count=1):
+    fleet.exercise("tick")
+    assert [row["state"] for row in heartbeats(fleet, "worker")] == [state] * count
+    time.sleep(1.1)  # both fixture thresholds run from the first watchdog observation
+    assert fleet("fleet", "pulse")["tick"] == "completed"
+    alerts = bot_events(fleet, "worker", event)
+    assert len(alerts) == count
+    return alerts
+
+
 @pytest.mark.parametrize("fleet", [("--worker-activity", "held")], indirect=True)
 def test_worker_hold_starts_over_after_stop_and_start(fleet):
-    def observe_hold(count):
-        time.sleep(2.1)  # age the offline agent's Read beyond its busy window
-        fleet.exercise("tick")
-        assert [row["state"] for row in heartbeats(fleet, "worker")] == ["HELD"] * count
-        time.sleep(1.1)  # cross the fixture's input_held threshold
-        assert fleet("fleet", "pulse")["tick"] == "completed"
-        alerts = bot_events(fleet, "worker", "input_held")
-        assert len(alerts) == count
-        return alerts
-
     before = fleet.exercise("servers")["servers"]
-    first, = observe_hold(1)
+    time.sleep(2.1)  # age the offline agent's Read beyond its busy window
+    first, = observe_worker_alert(fleet, "HELD", "input_held")
     # Only this disposable provider recreates the same synthetic text.
     after = stop_start_before_tick(fleet, before, "worker", "manager", first["data"]["held_since_epoch"])
     assert bot_events(fleet, "worker", "input_held") == [first]
-    both = observe_hold(2)
+    time.sleep(2.1)  # the new worker also starts with a Read
+    both = observe_worker_alert(fleet, "HELD", "input_held", count=2)
     assert first in both
     assert max(row["data"]["held_since_epoch"] for row in both) > first["data"]["held_since_epoch"]
     assert fleet.exercise("servers")["servers"] == after
@@ -348,12 +350,7 @@ def test_account_limit_outlives_its_pane_until_a_new_tick(fleet):
     before = fleet.exercise("servers")["servers"]
     hit, = bot_events(fleet, "worker", "usage_limit_hit")
     assert hit["source"] == "hook" and hit["data"]["limit_line"] == "You've hit your session limit"
-    fleet.exercise("tick")
-    sample, = heartbeats(fleet, "worker")
-    assert sample["state"] == "LIMIT"
-    time.sleep(1.1)  # unknown reset time uses the fixture's one-second stall threshold
-    assert fleet("fleet", "pulse")["tick"] == "completed"
-    first, = bot_events(fleet, "worker", "usage_limit_held")
+    first, = observe_worker_alert(fleet, "LIMIT", "usage_limit_held")
     data = first["data"]
     assert data["reset_epoch"] is None and data["resume"] == "off"
     assert data["limit"] == "session limit"
