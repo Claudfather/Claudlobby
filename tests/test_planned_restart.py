@@ -1,5 +1,6 @@
 """A send that finds its recipient restarting for an update is held, then delivered once."""
 
+from dataclasses import replace
 from functools import partial
 import json
 import os
@@ -82,7 +83,8 @@ def _gone(*args, **kwargs):
 
 
 def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate):
-    route, package, _ = estate
+    route, package, conn = estate
+    route = replace(route, session_uid="sess_" + "a" * 32)
     root = route.selected.paths.root
     update = str(uuid4())
     _update(root, update)
@@ -109,10 +111,11 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     def resolve(frozen, **kwargs):
         resolved.append(kwargs)
         assert frozen == route.receipt_binding()
-        return route
+        return replace(route, session_uid=None)
     report = planned_restart.deliver_held(root, package, resolve=resolve, send=send)
     assert report == {"example": {"delivered": ["worker"], "undelivered": []}}
     assert calls == [held.message_id], "delivered once, under the same message ID"
+    assert [r[0] for r in conn.execute("SELECT sender_session_uid FROM communications")] == [route.session_uid]
     assert resolved[0]["sender_bot"] == "caller" and resolved[0]["human_alias"] is None
     saved = _receipt(route, request_id)
     assert [attempt.observation.status for attempt in saved.message_attempts] == ["failed", "submitted"]

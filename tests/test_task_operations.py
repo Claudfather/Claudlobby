@@ -1197,3 +1197,63 @@ def test_one_task_implementation_review_and_manager_signoff_use_successor_assign
     assert _counts(conn)[:2] == (1, 3)
     assert tasks.workstream_closed(conn, fleet_uid=ctx.fleet_uid,
                                    workstream_id=ready.task.workstream_id).startswith("closed")
+
+
+SESSION_A = "sess_" + "a" * 32
+SESSION_B = "sess_" + "b" * 32
+
+
+def test_operation_context_refuses_a_malformed_session(estate):
+    from claudlobby.task_queries import TaskQueryError
+    ctx, _ = estate
+    with pytest.raises(TaskQueryError, match="canonical session uid"):
+        replace(ctx, session_uid="sess_zz")
+
+
+@pytest.mark.parametrize("first_session", [None, SESSION_A])
+@pytest.mark.parametrize("failure", [None, "before_commit", "lost_ack"])
+@pytest.mark.parametrize("door", ["accept", "progress"])
+def test_worker_doors_record_the_committing_session_and_replay_across_clear(
+        estate, monkeypatch, first_session, failure, door):
+    from claudlobby.plane import emit_api
+    ctx, conn = estate
+    admitted = tasks.admit(ctx, str(uuid4()), title="Session evidence")
+    assigned = tasks.assign(ctx, str(uuid4()), admitted.task_id, bot_id="worker")
+    worker = replace(ctx, caller=ctx.bots["worker"], session_uid=first_session)
+    request_id = str(uuid4())
+    if door == "progress":
+        tasks.accept(worker, str(uuid4()), assigned.assignment_id)
+    def call(caller):
+        if door == "accept":
+            return tasks.accept(caller, request_id, assigned.assignment_id)
+        return tasks.progress(caller, request_id, assigned.assignment_id,
+                              ReportPayload("progress", summary="Evidence recorded"))
+    if failure:
+        emit = emit_api.emit_batch
+
+        def interrupt(*args, **kwargs):
+            if failure == "lost_ack":
+                emit(*args, **kwargs)
+            raise OSError("recording interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(emit_api, "emit_batch", interrupt)
+            with pytest.raises(tasks.TaskRecordingError):
+                call(worker)
+    else:
+        assert not call(worker).replayed
+    original = _receipt(ctx, request_id)
+    assert original.format_version == 1
+    result = call(replace(worker, session_uid=SESSION_B))
+    assert result.replayed is (failure != "before_commit")
+    assert result.message_id == original.intent.message_id
+    assert _receipt(ctx, request_id).intent == original.intent
+    expected = SESSION_B if failure == "before_commit" else first_session
+    event = "accepted" if door == "accept" else "progress"
+    assert call(replace(worker, session_uid=SESSION_A)).replayed
+    rows = conn.execute("SELECT session_uid FROM events WHERE event=?", (event,))
+    assert [row[0] for row in rows] == [expected]
+    if door == "progress":
+        assert [row[0] for row in conn.execute("SELECT sender_session_uid FROM communications")] == [expected]
+    task = show_task(conn, admitted.task_id, fleet_uid=ctx.fleet_uid)
+    assert task.history[-1].session_uid == expected
