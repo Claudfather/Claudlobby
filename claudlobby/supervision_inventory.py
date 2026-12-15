@@ -1658,11 +1658,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             issues.append(f"{name}: effective installed definition is unobserved")
         if related:
             issues.append(f"{name}: owned consumer is absent from generated manifest")
-        elif (not _environment(props.get("Environment", "")).get("CLAUDLOBBY_ROOT")
-              and any(anchor in props.get("ExecStart", "")
-                      for declaration in declarations
-                      for key, anchor in declaration.environment
-                      if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))):
+        # related_properties already validated this environment. Only a
+        # release ExecStart needs a second lookup of its root binding.
+        elif (any(anchor in props.get("ExecStart", "")
+                  for declaration in declarations
+                  for key, anchor in declaration.environment
+                  if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))
+              and not _environment(props.get("Environment", "")).get("CLAUDLOBBY_ROOT")):
             issues.append(f"{name}: release consumer has no declared data-root binding")
         elif name in loaded and not installed.get(name) and manager == "Darwin" and not props and name not in missing_foreign:
             issues.append(f"{name}: loaded job has no observable installed binding")
@@ -1789,6 +1791,11 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
                 next_loaded = {name: state for name, state in next_loaded.items() if name in only_names}
+            elif getattr(adapter, "batch_launchd", False) and loaded.keys() != next_loaded.keys():
+                # The forecast's caller check requires the original membership.
+                # Stop before probing arrivals one by one, even if they would
+                # disappear again by the time we ask about caller ancestry.
+                raise CatalogChanged("loaded launchd jobs changed during inventory")
             for name in sorted(missing_foreign):
                 if name in next_loaded:
                     issues.append(_UnobservableJob(f"{name}: loaded ownership remained unobservable"))

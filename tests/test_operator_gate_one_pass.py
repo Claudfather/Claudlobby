@@ -193,6 +193,28 @@ def test_one_pass_inventory_on_launchd_reads_what_the_unit_by_unit_inventory_rea
     assert (after[-1] is None) is (case == "complete")
 
 
+@pytest.mark.parametrize("change", ["arrival", "departure"])
+def test_forecast_rejects_transient_membership_at_the_closing_catalog(tmp_path, monkeypatch, change):
+    obs = _fixture(tmp_path, "complete", "Darwin")
+    opening = obs.catalog()
+    if change == "arrival":
+        closing = opening + "-\t0\tcom.example.arrival\n"
+    else:
+        closing = opening.replace("710\t0\talpha.worker0\n", "")
+    assert closing != opening
+    # The next observation would see the original labels again. The first
+    # inventory must still be discarded before the expensive arrival reads.
+    catalogs = iter((opening, closing, opening, opening))
+    monkeypatch.setattr(obs, "catalog", lambda: next(catalogs))
+    refusal = _inventory(obs, one_pass=True, batch_launchd=True)[-1]
+    assert refusal and refusal[0] is inventory.CatalogChanged
+    assert not any("com.example.arrival" in str(args) for _, args in obs.calls)
+    assert _inventory(obs, one_pass=True, batch_launchd=True)[-1] is None
+    # A settled retry has to query the entire original roster again.
+    reads = [args[0] for function, args in obs.calls if function == "svc_inventory_properties"]
+    assert sorted(reads) == sorted(["gui/501/alpha.worker0", "gui/501/owner"] * 2)
+
+
 def test_one_pass_inventory_asks_one_property_read_and_runs_no_owner_process(tmp_path):
     obs = _fixture(tmp_path, "complete", bots=8)
     _inventory(obs, one_pass=False)
