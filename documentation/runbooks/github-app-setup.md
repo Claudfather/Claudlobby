@@ -173,10 +173,8 @@ so a non-canonically-cased clone (`acmebot` for `AcmeBot`) falls back to the ope
   back to the operator identity.
 
 The credential **values** (`GITHUB_APP_*`, Step 4) live in the fleet `.env`. They *can* sit at
-the host tier (`~/.env`) so several fleets on one box reuse one App's key — but keep the
-**installation id at fleet tier**: every bot on a host shares one git credential cache, and a
-per-bot installation-id override can cross-serve another bot's cached token (the validator
-warns). There is **no single host-level `github_app:`** that flips every fleet on — each
+the host tier (`~/.env`) so several fleets on one box reuse one App's key. Nothing stores an
+App token, so a fleet or a bot with its own App values gets only its own App's tokens. There is **no single host-level `github_app:`** that flips every fleet on — each
 `fleet.yaml` declares its own.
 
 ## Step 5 — verify (the proofs that matter)

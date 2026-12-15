@@ -123,11 +123,19 @@ class TestGithubAppComposedText:
         )
         assert out.index('github.com/OrgA"') < out.index("git-credential-github-app")
 
-    def test_cache_layer_precedes_the_app_helper(self, tmp_path, monkeypatch):
-        out = self._render(tmp_path, monkeypatch, _app_bot())
-        assert out.index("cache --timeout=3000") < out.index(
-            "git-credential-github-app"
-        )
+    def test_nothing_stores_an_app_token(self, tmp_path, monkeypatch):
+        # #3399, 1c (#1286): a `cache` layer kept tokens per URL for every bot
+        # on the host, so one bot could be handed another App's token. Each
+        # App section now names the App helper and nothing else.
+        for orgs in ([], ["OrgA", "OrgB"]):
+            out = self._render(tmp_path, monkeypatch, _app_bot(orgs=orgs))
+            assert "cache" not in out
+            sections = out.split("[credential ")[1:]
+            app_sections = [s for s in sections if "git-credential-github-app" in s]
+            assert len(app_sections) == max(len(orgs), 1)
+            for s in app_sections:
+                helpers = [l.strip() for l in s.splitlines() if l.strip().startswith("helper")]
+                assert len(helpers) == 1 and helpers[0].endswith("git-credential-github-app"), s
 
     def test_app_helper_is_a_baked_absolute_path(self, tmp_path, monkeypatch):
         out = self._render(tmp_path, monkeypatch, _app_bot())

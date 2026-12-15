@@ -4061,7 +4061,8 @@ cat > "$GA_BIN/curl" <<'GACURL'
 #!/bin/bash
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-printf '{"token":"ghs_HARNESSMINT"}' > "$out"
+tok=ghs_HARNESSMINT; [ -e "${0%/bin/curl}/mint2" ] && tok=ghs_HARNESSMINT2
+printf '{"token":"%s"}' "$tok" > "$out"
 printf '201'
 GACURL
 chmod 755 "$GA_BIN/curl"
@@ -4111,12 +4112,15 @@ harness_check "real git fill mints a real openssl-signed token via the REAL help
 grep -q 'ghs_' "$GA_ROOT/composed.gitconfig" && r=no || r=yes
 harness_check "  ...and the composed file itself carries no token" "$r"
 
+# #3399, 1c: nothing keeps a token. After git approves one (as it does after a
+# successful push), the next connection still mints its own.
 printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT\n\n' | ga_env git credential approve 2>/dev/null
-rm -f "$GA_BIN/curl"
+: > "$GA_ROOT/mint2"
 ga_fill2="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill2" = "password=ghs_HARNESSMINT" ] && r=yes || r=no
-harness_check "cache answers after approve with NO curl on the host (mint amortized)" "$r"
-ga_env git credential-cache exit 2>/dev/null || true
+[ "$ga_fill2" = "password=ghs_HARNESSMINT2" ] && r=yes || r=no
+harness_check "after approve, the next fill mints a new token: nothing kept the first" "$r"
+grep -rqs 'ghs_' "$GA_ROOT/home" "$GA_ROOT/xdg" && r=no || r=yes
+harness_check "  ...and no token is on disk under HOME or the cache folder" "$r"
 
 # D9/quit=1: unset the app env + config -> the helper must stop the chain loudly.
 ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base xdg2 git credential fill 2>&1)" && r=no || r=yes

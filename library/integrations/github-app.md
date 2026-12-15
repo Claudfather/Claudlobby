@@ -66,12 +66,10 @@ no human-account churn), short-lived tokens in transit, and branch protection th
 actually binds the bot. Freshbox FAILs a private key that is group/other-readable; keep it
 `0600`. Rotation: [`../../documentation/runbooks/github-app-setup.md`](../../documentation/runbooks/github-app-setup.md).
 
-#### Token lifetime caveat (cache)
+#### No stored tokens
 
-The composed gitconfig layers `cache --timeout=3000` in front of the helper, and git
-re-stores the token with a fresh TTL on every successful auth — so under continuous pushing
-a cached token can outlive its ~1h `ghs_` lifetime. This is self-healing: the next 401
-erases the cache and re-mints, at the cost of one failed round trip. Nothing to configure.
+Nothing keeps an App token. `git` asks the helper for a new one at each connection, as `gh`
+does at each call, so a replaced key counts at once and no bot is handed another App's token.
 
 #### MCP respawn caveat
 
