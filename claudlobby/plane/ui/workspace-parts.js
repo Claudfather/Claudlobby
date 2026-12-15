@@ -32,12 +32,18 @@ export const CLAUDE_TEXT = Object.freeze({
 // Stop waiting (B11) is offered only once a wait has lasted this long. The setup page answers every request, so it is
 // rarely needed, and until then nothing takes Link Claude's place: a double-click cannot press it.
 export const STOP_AFTER_MS = 10000;
-// A team start the computer moves on by itself (planning, launching) is read again this often while the view is visible.
+// A team start the computer moves on by itself is read again this often while it is planning or a project change runs
+// (launching and settling are read faster, below), while the view is visible.
 export const FOLLOW_MS = 15000;
+// A team start in flight (launching) is read this often, so the view says the goal went and the team runs within a few
+// seconds of it, and a started team whose bots are not seen up yet this often (the computer looks for a new team's bots
+// at once when asked, so this is the whole wait). Neither is a global poll: both end with the start.
+export const START_FOLLOW_MS = 5000;
+export const SETTLE_FOLLOW_MS = 3000;
 const MOVING = Object.freeze(['planning','launching']);
 // A started team whose bots the computer's live poll has not seen up yet (team.start.live sampling or down) is read again
-// as often, this many times per start: the poll looks for a new team's bots once a minute.
-export const SETTLE_READS = 8;
+// as often, this many times per start (two minutes in all at SETTLE_FOLLOW_MS, as before).
+export const SETTLE_READS = 40;
 const SETTLING = Object.freeze(['sampling','down']);
 // A change to the team's projects is read again as often, at most this many times (about 10 minutes) from a press, a
 // focus refresh or a new connection: a computer that never says the change ended, or whose reads keep failing, is not
@@ -164,7 +170,7 @@ export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row
 // only for a computer whose core can start a team there: its link marker and its team.start. Link Claude is always the
 // Claude part's own (the Connectors tab). teamKey: where the step keeps the goal's draft in this browser's storage for
 // this computer (null: nowhere).
-export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {},
+export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {}, onStartFinished = () => {},
   mode = null, request = () => false, teamKey = null, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
@@ -190,6 +196,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let projects = null, projectsToken = 0, projectsFor = null, projectsSeen = null, approvedChange = false, approvedFrom = null, approvedToken = 0,
     projectReads = PROJECT_READS;
   let followTimer = null; // the next read of a team start under way
+  let startSeen; // how the last read showed the start (undefined: none read yet); a change into running tells the page (onStartFinished)
   let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
   // line, a later answer still lands); stopShown: the wait has lasted STOP_AFTER_MS, so Stop waiting is offered (its
@@ -261,7 +268,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       }
       if (value && force) projectReads = PROJECT_READS;
       else if (current?.epoch !== epoch) { current = null; dropSignin(); }
-      if (value) { syncSignin(); if (value.link !== null) noOffer = false; }
+      if (value) { syncSignin(); if (value.link !== null) noOffer = false; announceStart(value.start); }
       // No team and no Launch under way: read the starter team once for this connection (again on a focus refresh).
       if (value && wantsTeam()) void chart?.load({force});
       else if (value) chart?.clear();
@@ -282,23 +289,31 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     }
   }
   // A team start under way is read again after FOLLOW_MS, while the view is visible: hidden, it is read once it is shown
-  // again (refresh), and followed on from there. So is a started team whose bots are not seen up yet, SETTLE_READS times.
+  // again (refresh), and followed on from there. So is a started team whose bots are not seen up yet, SETTLE_READS times, at SETTLE_FOLLOW_MS.
   // A change to the team's projects is followed the same way while it runs: its bots restart, and the list shows each
   // bot's copy as it is made.
+  // The page is told once when a start it saw under way reaches running (its goal is recorded and its team has rooms), so
+  // its chat and rooms read again now, not at their next timer. A first read, or a start already running, tells nothing.
+  function announceStart(start) {
+    const seen = start ? `${stateKind(start)}/${start.request_id ?? ''}/${start.goal?.state ?? ''}` : null, before = startSeen;
+    startSeen = seen;
+    if (before !== undefined && seen !== before && stateKind(start) === 'running') onStartFinished();
+  }
   function follow() {
     clearTimeout(followTimer); followTimer = null;
     if (disposed || !current) return;
     const start = current.start, kind = stateKind(start), starting = MOVING.includes(kind);
     const change = !starting && projectsChanging() && projectReads > 0, moving = starting || change;
+    let delay = kind === 'launching' ? START_FOLLOW_MS : FOLLOW_MS;
     if (!moving && kind === 'running' && SETTLING.includes(start.live)) {
       if (settle.id !== start.request_id) settle = {id:start.request_id, left:SETTLE_READS};
       if (settle.left === 0) return;
-      settle.left -= 1;
+      settle.left -= 1; delay = SETTLE_FOLLOW_MS;
     } else if (!moving) return;
     followTimer = setTimeout(() => {
       followTimer = null;
       if (!disposed && visible()) { if (change) projectReads -= 1; void read(); }
-    }, FOLLOW_MS);
+    }, delay);
   }
   const signinKey = () => current?.signin ? `${current.signin.generation}/${current.signin.phase}/${current.signin.attempt_id}` : null;
   function dropSignin() {

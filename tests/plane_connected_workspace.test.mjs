@@ -2970,7 +2970,7 @@ function framedPage(ui) {
 }
 // One localStorage per test, restored once after every landing in it closes (t.after runs first-in, first-out).
 const landingStorage=new WeakMap();
-function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,mode,connector,before,dependencies}={}) {
+function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,mode,connector,before,dependencies,teamStarted}={}) {
   if(!landingStorage.has(t)){const restore=stubLocalStorage();landingStorage.set(t,[]);t.after(()=>{for(const close of landingStorage.get(t))close();restore();});}
   const h=harness({references,connector,dependencies}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
   if(metadata)h.metadata=metadata;
@@ -2978,7 +2978,7 @@ function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],
   if(browser)h.api.dispose();
   const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,mode}):h.api;
   landingStorage.get(t).push(()=>workspace.dispose()); // the guide keeps its saved setup in localStorage, as in a browser
-  workspace.mountSessionControls({document:h.ui.document,element:h.ui.get('owner-session'),onConnectionAttention:event=>attention.push(event)});
+  workspace.mountSessionControls({document:h.ui.document,element:h.ui.get('owner-session'),onConnectionAttention:event=>attention.push(event),...(teamStarted?{onTeamStarted:teamStarted}:{})});
   const cards=()=>h.ui.get('owner-session').children.filter(e=>e.className==='connection-card');
   const rail=h.ui.get('rail-channel'),host=rail.children[0];
   return {h,frame,carrier,workspace,cards,rail,host,attention,
@@ -6776,34 +6776,63 @@ test('with no team start in the parts read, the Bots row holds only the starter 
 
 // A team start from the workspace page. Core's start restarts the computer's owner and view services (a few
 // seconds) and then moves the start from launching to running by itself; the view follows both with no press.
-const {FOLLOW_MS}=await import(partsURL);
+const {FOLLOW_MS,START_FOLLOW_MS,SETTLE_FOLLOW_MS}=await import(partsURL);
 const STARTING='Starting your team… This can take a few minutes. You can leave this page.';
 const UNCONFIRMED='The connection to this computer could not be confirmed. Choose Check connection to look again.';
 const launchingStart={state:'launching',request_id:TEAM_RID};
 const runningStart={state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null},live:'up'};
 const launchingAnswer=()=>linkedStart(launchingStart,{team:{state:'launch_unfinished',start:launchingStart}});
 const runningAnswer=(teams=1)=>linkedStart(runningStart,{teams});
-const followTimers=l=>l.h.timers.filter(x=>x.active&&x.ms===FOLLOW_MS);
+const followTimers=l=>l.h.timers.filter(x=>x.active&&[FOLLOW_MS,START_FOLLOW_MS,SETTLE_FOLLOW_MS].includes(x.ms));
 test('team start status: a team start under way is read again while it lasts, so the view says the team runs once it is up, with no reload',async t=>{
   const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   assert.equal(visibleLeaves(teamStep(l))[0],STARTING);
   const reads=stateCalls(l.h).length;
   assert.equal(followTimers(l).length,1,'one follow-up read is due');
-  l.h.timer(FOLLOW_MS);await flush();
+  l.h.timer(START_FOLLOW_MS);await flush();
   assert.equal(stateCalls(l.h).length,reads+1,'read again while the start is under way');
   assert.equal(followTimers(l).length,1,'and again while it still says launching');
   holder.answer=runningAnswer();
-  l.h.timer(FOLLOW_MS);await flush();
+  l.h.timer(START_FOLLOW_MS);await flush();
   assert.equal(stateCalls(l.h).length,reads+2);
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],'in words, with its own mark');
   assert.equal(visibleLeaves(partsOf(l.host)).includes(STARTING),false,'the starting line is gone');
   assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
 });
+test('team start status: a start under way is read every few seconds and a team not seen up yet more often still, so Running shows within about 5 s',async t=>{
+  assert.ok(START_FOLLOW_MS<=5000,'a start in flight is read at least every 5 s');
+  assert.ok(SETTLE_FOLLOW_MS<=3000&&SETTLE_FOLLOW_MS<START_FOLLOW_MS,'bots not seen up yet are read faster');
+  assert.ok(FOLLOW_MS>START_FOLLOW_MS,'the slow follow stays for planning and project changes');
+  const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
+  assert.deepEqual(followTimers(l).map(x=>x.ms),[START_FOLLOW_MS]);
+  const {l:other}=await claudePage(t,settledAnswer('sampling'),{mode:'workspace'});
+  assert.deepEqual(followTimers(other).map(x=>x.ms),[SETTLE_FOLLOW_MS]);
+  const {l:planning}=await claudePage(t,linkedStart({state:'planning'}),{mode:'workspace'});
+  assert.deepEqual(followTimers(planning).map(x=>x.ms),[FOLLOW_MS],'planning is not read faster');
+});
+test('team start status: the page is told once when a start reaches running, so its chat and rooms read again at once',async t=>{
+  const started=[];
+  const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace',teamStarted:key=>started.push(key)});
+  assert.deepEqual(started,[],'a first read of a start under way tells nothing');
+  holder.answer=settledAnswer('sampling');
+  l.h.timer(START_FOLLOW_MS);await flush();
+  assert.equal(started.length,1,'the start finished: the goal is recorded and the team has rooms');
+  holder.answer=runningAnswer();
+  l.h.timer(SETTLE_FOLLOW_MS);await flush();
+  assert.equal(started.length,1,'bots seen up are the same finished start: no second call');
+  l.frame.view.listeners.get('focus')();await flush();
+  assert.equal(started.length,1,'a read that changes nothing tells nothing');
+});
+test('team start status: opening a page whose team already runs does not tell the page a start finished',async t=>{
+  const started=[];
+  await claudePage(t,runningAnswer(),{mode:'workspace',teamStarted:key=>started.push(key)});
+  assert.deepEqual(started,[]);
+});
 test('team start status: a hidden view reads nothing on the follow-up timer; shown again, it reads once and keeps following',async t=>{
   const {l}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   const reads=stateCalls(l.h).length;
   l.h.ui.document.visibilityState='hidden';
-  l.h.timer(FOLLOW_MS);await flush();
+  l.h.timer(START_FOLLOW_MS);await flush();
   assert.equal(stateCalls(l.h).length,reads,'nothing read while hidden');
   l.h.ui.document.visibilityState='visible';l.h.ui.listeners.get('visibilitychange')();await flush();
   assert.equal(stateCalls(l.h).length,reads+1,'one read once shown');
@@ -6842,19 +6871,19 @@ test('team start status: Running only while the computer sees the team\'s bots u
 test('team start status: a started team whose bots are not seen up yet is followed until they are, with no reload',async t=>{
   const {l,holder}=await claudePage(t,launchingAnswer(),{mode:'workspace'});
   holder.answer=settledAnswer('sampling');
-  l.h.timer(FOLLOW_MS);await flush();
+  l.h.timer(START_FOLLOW_MS);await flush();
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up'],'not Running before its bots are seen');
   assert.equal(visibleLeaves(partsOf(l.host)).includes(STARTING),false,'the starting line is gone');
   assert.equal(followTimers(l).length,1,'read again');
   holder.answer=runningAnswer();
-  l.h.timer(FOLLOW_MS);await flush();
+  l.h.timer(SETTLE_FOLLOW_MS);await flush();
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
   assert.equal(followTimers(l).length,0,'a running team is not read on a timer');
 });
 test('team start status: a started team whose bots stay down is read again SETTLE_READS times, then only on a focus or a new connection',async t=>{
   const {l}=await claudePage(t,settledAnswer('down'),{mode:'workspace'});
   const reads=stateCalls(l.h).length;
-  for(let i=0;i<SETTLE_READS;i++){assert.equal(followTimers(l).length,1,String(i));l.h.timer(FOLLOW_MS);await flush();}
+  for(let i=0;i<SETTLE_READS;i++){assert.equal(followTimers(l).length,1,String(i));l.h.timer(SETTLE_FOLLOW_MS);await flush();}
   assert.equal(stateCalls(l.h).length,reads+SETTLE_READS);
   assert.equal(followTimers(l).length,0,'the follow-up reads end');
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','teams','Bots','1 team set up']);
@@ -6945,7 +6974,7 @@ test('team start ride-through: once the page started the team, a parts read lost
   assert.equal(visible(goalField(l)),false,'no second Start team');
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','launching','Bots','Starting']);
   l.h.overrides.set(setupURL+'state',()=>reply(200,holder.answer));holder.answer=runningAnswer();
-  l.h.timer(FOLLOW_MS);await flush();
+  l.h.timer(START_FOLLOW_MS);await flush();
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running'],'followed to running');
 });
 const rideTimers=l=>l.h.timers.filter(x=>x.active&&RIDE_CHECKS.includes(x.ms));

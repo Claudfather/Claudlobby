@@ -420,6 +420,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           onChange:() => { if (browserTransport && row.parts && !row.setup?.following()) void row.parts.release(); }});
         // On a bridged page the panel stays, and nothing is read for the parts, while it follows a launch this page sent.
         row.parts = createWorkspaceParts({client:row.client, key:row.key, names:partLabels, onChange:changed,
+          onStartFinished:() => invoke(mount?.onTeamStarted,row.key),
           mode:browserTransport ? mode : null, request:requestRun, now, setTimeout, clearTimeout,
           // The goal's draft, on this origin, for this account, workspace and computer: only the workspace page has one.
           teamKey:browserTransport && mode === 'workspace' ? `claudlobby:team-goal:${doc.user_id}:${doc.workspace_id}:${reference.reference_id}` : null,
@@ -1169,7 +1170,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       }
     }
   }
-  function mountSessionControls({document, element, onPause = () => {}, onResume = () => {}, onActionPause = () => {}, onActionSourceChange = () => {}, onTaskReturnChange = () => {}, onConnectionAttention = () => {}, onConnectionAttentionCleared = () => {}}) {
+  function mountSessionControls({document, element, onPause = () => {}, onResume = () => {}, onActionPause = () => {}, onActionSourceChange = () => {}, onTeamStarted = () => {}, onTaskReturnChange = () => {}, onConnectionAttention = () => {}, onConnectionAttentionCleared = () => {}}) {
     // While a computer is setup-only, its first-team panel takes the main area instead of the sidebar card.
     const rail = document.getElementById('rail-channel'), setupHost = rail ? document.createElement('section') : null;
     if (setupHost) { setupHost.id = 'setup-focus'; setupHost.className = 'setup-focus'; setupHost.hidden = true; rail.prepend(setupHost); }
@@ -1180,7 +1181,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (setupHost) { setupStatus = document.createElement('p'); setupStatus.className = 'setup-only-status';
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
-    mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
+    mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTeamStarted,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
     // Controls this view cannot offer are left out, not shown disabled. The workspace's pages (a tab with no view of
     // its own: Fleets, Hosts, Projects, Bots, Connectors) only show what this view draws, so they stay.
     const disable = () => {
