@@ -1257,7 +1257,7 @@ html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button:is(:hove
 .phone-menu-icon { position:relative; }
 .phone-menu-icon::before, .phone-menu-icon::after { content:""; position:absolute; left:0; }
 .phone-menu-icon::before { top:-6px; } .phone-menu-icon::after { top:6px; }
-.phone-menu-label { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; white-space:nowrap; }
+.phone-menu-label { position:absolute; width:1px; height:1px; margin:-1px; padding:0; border:0; overflow:hidden; white-space:nowrap; }
 html[data-phone-layout="messenger"] .plane-workspace #room-history-status { flex:none; margin:0; padding:6px 14px; border-bottom:1px solid var(--edge); }
 /* The request bar, pinned under it. */
 html[data-phone-layout="messenger"] .plane-workspace .room-pins:not([hidden]) { display:block; flex:none; padding:8px 10px; border-bottom:1px solid var(--edge); background:var(--bg); }
@@ -1313,7 +1313,7 @@ html[data-phone-layout="messenger"] #work-loop :is(#work-notice,#work-unavailabl
   width:min(360px,88vw); overflow:auto; overscroll-behavior:contain;
   padding:8px 14px 16px 14px;
   border-left:1px solid var(--edge); background:var(--bg); color:var(--ink); box-shadow:-10px 0 30px #1423192e; animation:phone-menu-in .18s ease-out; }
-@keyframes phone-menu-in { from { right:-100%; } }
+@keyframes phone-menu-in { from { right:calc(-1 * min(360px,88vw)); } }
 .phone-menu-head { position:sticky; top:-8px; z-index:1; display:flex; align-items:center; justify-content:space-between;
   gap:12px; margin:0 -14px; padding:6px 14px 10px; border-bottom:1px solid var(--edge); background:var(--bg); }
 .plane-workspace .phone-menu-title { padding:0; color:var(--ink); font-size:17px; font-weight:650; letter-spacing:0; text-transform:none; }
