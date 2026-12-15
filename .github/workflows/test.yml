@@ -365,8 +365,9 @@ jobs:
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true' &&
       needs.macos-scope.outputs.merged-pr-macos-passed != 'true')) }}
     runs-on: macos-latest
-    # A shard runs about half the suite, three tests at a time (xdist).
-    timeout-minutes: 40
+    # Each xdist shard runs half the suite. Both shards have reached the
+    # 40-minute limit at 98–99% (#3070).
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
