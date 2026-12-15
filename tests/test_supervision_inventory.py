@@ -114,6 +114,25 @@ def test_nonstandard_apple_xml_remains_raw_and_classifies_foreign(tmp_path, monk
     assert obs.collect().require_complete().foreign == (str(foreign),)
 
 
+def test_native_plist_conversion_uses_the_remaining_inspection_budget(tmp_path, monkeypatch):
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    (obs.installed / "com.apple.foreign.plist").write_bytes(_apple_xml())
+    normalized = plistlib.dumps({"Label": "com.apple.foreign", "Program": "/System/Library/foreign"})
+    timeouts = []
+
+    def convert(command, *, timeout, **kwargs):
+        assert command[0] == "/usr/bin/plutil"
+        timeouts.append(timeout)
+        return subprocess.CompletedProcess(command, 0, normalized, b"")
+
+    monkeypatch.setattr(inventory.sys, "platform", "darwin")
+    monkeypatch.setattr(inventory.subprocess, "run", convert)
+    adapter = inventory.Adapter(obs.package, runner=obs.runner, remaining=lambda: 0.25)
+    collect_enrollment(obs.root, (), adapter=adapter, bootstrap_empty=True).require_complete()
+    assert timeouts == [0.25]
+
+
 def test_native_plist_normalization_cannot_erase_duplicate_keys(monkeypatch):
     raw = _apple_xml(duplicate=True)
     if sys.platform != "darwin":

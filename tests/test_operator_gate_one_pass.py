@@ -11,6 +11,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -414,6 +415,29 @@ def test_incomplete_later_launchd_batch_refuses_the_entire_enrollment(tmp_path):
     obs.runner = runner
     with pytest.raises(inventory.InventoryError, match="incomplete launchd"):
         _inventory(obs, one_pass=True, batch_launchd=True)
+
+
+def test_user_job_lookup_can_finish_before_a_slow_unrelated_gui_batch():
+    user_read = threading.Event()
+
+    def runner(command, **kwargs):
+        assert command[5] == "svc_inventory_launchd_batch"
+        domain, label = command[6:]
+        if label == "slow":
+            assert domain == "gui/501" and user_read.wait(2)
+        elif domain == "gui/501":
+            return subprocess.CompletedProcess(command, 0, "\0" "113\0", "Could not find service\0")
+        else:
+            assert (domain, label) == ("user/501", "helper")
+            user_read.set()
+        return subprocess.CompletedProcess(command, 0, label + "\0" "0\0", "\0")
+
+    gate = Adapter(source_package(), runner=runner, batch_launchd=True).one_pass("")
+    gate.prefetch_launchd("gui/501", ["slow.plist", "helper.plist"], set())
+    assert gate.call("svc_inventory_properties", "gui/501/slow").stdout == "slow"
+    assert inventory._launchd_missing(gate.call("svc_inventory_properties", "gui/501/helper"))
+    assert gate.call("svc_inventory_properties", "user/501/helper").stdout == "helper"
+    assert not gate._launchd
 
 
 def test_forecast_consumes_launchd_batches_before_the_next_window():

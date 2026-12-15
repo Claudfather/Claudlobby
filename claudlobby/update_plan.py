@@ -174,11 +174,9 @@ def summarize(installation, head, requested, inputs, deadline):
         return {**header, "blockers": ["source_changed"]}
 
     def gate(until=deadline):
-        def run(command, *, timeout, **kwargs):
-            return Adapter._run(command, timeout=min(timeout, _remaining(until)), **kwargs)
-
         _remaining(until)
-        return _read_operator_context(root, adapter=Adapter(package, runner=run, batch_launchd=True))
+        adapter = Adapter(package, batch_launchd=True, remaining=lambda: _remaining(until))
+        return _read_operator_context(root, adapter=adapter)
 
     settle_end = min(deadline, time.monotonic() + 2.0)
     first = True

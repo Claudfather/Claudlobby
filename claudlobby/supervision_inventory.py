@@ -245,20 +245,27 @@ class Adapter:
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
-                 _selected_gui_uid: int | None = None, batch_launchd: bool = False):
+                 _selected_gui_uid: int | None = None, batch_launchd: bool = False, remaining=None):
         self.package = package if package is not None else get_resources()
-        self.runner = runner if runner is not None else self._run
+        self._runner = runner if runner is not None else self._run
         if _selected_gui_uid is not None and _selected_gui_uid != os.getuid():
             raise InventoryError("selected GUI domain belongs to another user")
         self._selected_gui_uid = _selected_gui_uid
         self.batch_launchd = batch_launchd
+        self.remaining = remaining
 
     def in_selected_gui(self, target: str):
         """Run the same native owner in this UID's reviewed GUI bootstrap."""
         if (not isinstance(target, str)
                 or not re.fullmatch(rf"gui/{os.getuid()}/[A-Za-z0-9_.-]+", target)):
             raise InventoryError("selected GUI target is not owned by this user")
-        return Adapter(self.package, runner=self.runner, _selected_gui_uid=os.getuid())
+        return Adapter(self.package, runner=self._runner, _selected_gui_uid=os.getuid(), remaining=self.remaining)
+
+    def runner(self, command, *, timeout, **kwargs):
+        """Keep the inspection bound even for callers using the runner directly."""
+        if self.remaining is not None:
+            timeout = min(timeout, self.remaining())
+        return self._runner(command, timeout=timeout, **kwargs)
 
     @staticmethod
     def _run(command, *, timeout, env, capture_output, text):
@@ -475,8 +482,7 @@ class OnePassAdapter:
             return
         from concurrent.futures import ThreadPoolExecutor
 
-        def query(args):
-            selected, group = args
+        def query(selected, group):
             response = self._adapter.call("svc_inventory_launchd_batch", selected, *group)
             fields, errors = response.stdout.split("\0"), response.stderr.split("\0")
             if (response.returncode or len(fields) != 2 * len(group) + 1 or fields[-1]
@@ -486,20 +492,23 @@ class OnePassAdapter:
             return {selected + "/" + name: subprocess.CompletedProcess(name, int(code), output, error)
                     for name, output, code, error in zip(group, fields[::2], fields[1::2], errors)}
 
-        def read(selected, names):
-            size = min(96, (len(names) + 7) // 8)
-            if size:
-                groups = ((selected, names[i:i + size]) for i in range(0, len(names), size))
-                for batch in pool.map(query, groups):
-                    self._launchd.update(batch)
+        def read(group):
+            # Only a proved GUI miss for a foreign job can enter the user domain.
+            # Do not wait for unrelated GUI batches before resolving those misses.
+            results = query(domain, group)
+            missing = [name for name in group if _user_job(
+                domain, name + ".plist", expected, results[domain + "/" + name])]
+            if missing:
+                results.update(query(domain.replace("gui/", "user/", 1), missing))
+            return results
 
         labels = [name.removesuffix(".plist") for name in loaded]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            read(domain, labels)
-            missing = [name for name in labels if _user_job(domain, name + ".plist", expected,
-                                                          self._launchd[domain + "/" + name])]
-            if missing:
-                read(domain.replace("gui/", "user/", 1), missing)
+        # Stripe the sorted window so related labels do not all fall to one worker.
+        count = min(8, len(labels))
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            batches = list(pool.map(read, (labels[i::count] for i in range(count))))
+        for batch in batches:
+            self._launchd.update(batch)
 
     def prefetch_properties(self, names) -> None:
         """Read the properties of every unit in ``names`` with one native call (Linux)."""
@@ -1145,7 +1154,7 @@ class _PlistKeys(dict):
         super().__setitem__(key, value)
 
 
-def _darwin_source(content: bytes, *, strict: bool = True) -> dict:
+def _darwin_source(content: bytes, *, strict: bool = True, remaining=None) -> dict:
     """Read launch identity/policy, not the shared WorkingDirectory predicate."""
     try:
         source = plistlib.loads(content, dict_type=_PlistKeys)
@@ -1158,7 +1167,8 @@ def _darwin_source(content: bytes, *, strict: bool = True) -> dict:
             raise InventoryError("unreadable plist launch definition") from exc
         try:
             converted = subprocess.run(("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-"),
-                                       input=content, capture_output=True, timeout=5)
+                                       input=content, capture_output=True,
+                                       timeout=5 if remaining is None else min(5, remaining()))
             if converted.returncode or not converted.stdout:
                 raise InventoryError("native plist normalization failed")
             # plutil silently keeps the last duplicate dictionary key. Refuse
@@ -1199,8 +1209,8 @@ def _darwin_source(content: bytes, *, strict: bool = True) -> dict:
             "directory": source.get("WorkingDirectory"), "strings": strings(source) if not strict else ()}
 
 
-def _darwin_binding(name, content, installed_path, directory, environment, props, loaded, disabled):
-    source = _darwin_source(content)
+def _darwin_binding(name, content, installed_path, directory, environment, props, loaded, disabled, *, remaining=None):
+    source = _darwin_source(content, remaining=remaining)
     if source["label"] != name.removesuffix(".plist") or any(source["environment"].get(key) != value for key, value in environment.items()):
         raise InventoryError("reviewed plist label or release identity differs")
     override = disabled.get(source["label"], "unset")
@@ -1593,7 +1603,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     issues.append(f"{name}: installed/effective ownership is unknown")
             if manager == "Darwin":
                 try:
-                    source = _darwin_source(saved.content, strict=False)
+                    source = _darwin_source(saved.content, strict=False, remaining=getattr(adapter, "remaining", None))
                     if source["has_directory"]:
                         # The shared ownership reader validates the raw plist
                         # directory once before local comparisons to every
@@ -1739,7 +1749,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 reviewed_content = sources[0].content if legacy_source and sources else generated.content
                 props = _darwin_binding(name, reviewed_content, sources[0].path if sources else None,
                                         str(declaration.working_directory), dict(declaration.environment),
-                                        props, name in loaded, disabled)
+                                        props, name in loaded, disabled, remaining=getattr(adapter, "remaining", None))
         except (OSError, RuntimeError, InventoryError) as exc:
             issues.append(_ExitingIssue(f"{name}: {exc}", unit=name, processes=exc.processes)
                           if isinstance(exc, _StillExiting) else f"{name}: {exc}")
