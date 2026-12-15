@@ -1841,7 +1841,8 @@ def test_projected_and_full_records_report_the_same_progress(name, monkeypatch):
         assert args[-3:] == ("status", "--browser-status", "--json")
         return subprocess.CompletedProcess(args, 0, browser_status(record).encode())
     monkeypatch.setattr(module, "launch", read)
-    assert module.read_record(None, None, None, None, confirm=True) == module.summary(record, now=NOW)
+    runner = types.SimpleNamespace(remaining=lambda: 11)
+    assert module.read_record(runner, None, None, None, confirm=True) == module.summary(record, now=NOW)
     # Only a refused edit's shape is read again, whole.
     assert reads[1:] == ([("status", "--full", "--json")] if name == "refused_edit" else [])
 
@@ -1871,12 +1872,27 @@ def test_a_refused_edit_is_confirmed_from_the_whole_record(code, whole, expected
             return subprocess.CompletedProcess(args, code, json.dumps({"read_only": True, "update": whole}).encode())
         return subprocess.CompletedProcess(args, 0, browser_status(REFUSED).encode())
     monkeypatch.setattr(module, "launch", read)
-    update = module.read_record(None, None, None, None, confirm=True)
+    update = module.read_record(types.SimpleNamespace(remaining=lambda: 11), None, None, None, confirm=True)
     assert update["refused_edit"] is expected
     assert update["kind"] == "update" and update["failed"] and not update["dispatched"]
     # Nothing is left to continue, and an update to another revision is admitted.
     assert not module.unfinished(update) and module.continue_refusal(update, REQUEST_ID) == "nothing_to_continue"
     assert module.update_refusal(update, "a" * 40, "a" * 40, "c" * 40, True) is None
+
+
+def test_a_refused_edit_is_not_read_again_when_time_is_short(monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    reads = []
+    def read(*args, **kwargs):
+        reads.append(args[-3:])
+        return subprocess.CompletedProcess(args, 0, browser_status(REFUSED).encode())
+    monkeypatch.setattr(module, "launch", read)
+    update = module.read_record(types.SimpleNamespace(remaining=lambda: 8), None, None, None, confirm=True)
+    assert update["refused_edit"] is False and reads == [("status", "--browser-status", "--json")]
+    # Only update-status asks: update and continue read once.
+    reads.clear()
+    assert module.read_record(None, None, None, None)["refused_edit"] is False and len(reads) == 1
 
 
 @pytest.mark.parametrize("code,reply", [(6, b""), (0, b"{}"), (0, b'{"read_only":true,"update":null}'),

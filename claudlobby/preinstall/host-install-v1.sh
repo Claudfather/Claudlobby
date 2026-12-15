@@ -1475,11 +1475,12 @@ def read_record(runner, env, python, found, confirm=False):
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
     if (confirm and projected and update is not None and update["phase"] == "done" and update["failed"]
-            and not update["dispatched"] and not update["health_errors"]):
+            and not update["dispatched"] and not update["health_errors"] and runner.remaining() > 8):
         # A refused edit ends so, and the projection leaves mission_refused out: the
         # whole record, read briefly, says; a read that cannot say leaves it false.
+        # At least 4 s stay for the rest of the answer.
         try:
-            result = launch(runner, env, python, found, "status", "--full", "--json", timeout=5)
+            result = launch(runner, env, python, found, "status", "--full", "--json", timeout=4)
             whole = summary(json.loads(result.stdout, object_pairs_hook=unique)["update"])
             update["refused_edit"] = (not result.returncode and whole["request_id"] == update["request_id"]
                                       and whole["refused_edit"])
