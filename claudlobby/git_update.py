@@ -580,13 +580,14 @@ def _unique_update_fields(pairs):
     return fields
 
 
-def read_update(installation):
+def read_update(installation, *, reader=None):
     """Source/environment-independent metadata read; creates no files or locks."""
     state = _plain(installation.data_root / "state")
     path = state / "update.json"
     try:
         _plain(path)
-        return _validate(installation, json.loads(path.read_bytes(), object_pairs_hook=_unique_update_fields))
+        raw = path.read_bytes() if reader is None else reader(path)
+        return _validate(installation, json.loads(raw, object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError) as exc:
@@ -2975,7 +2976,38 @@ def _elapsed(point, now, *predecessors):
     return int(elapsed)
 
 
-def _coverage_view(record, frame, now):
+def closed_update_pauses(record, now):
+    """Historical UTC intervals only. No native observation, worker or recovery verdict.
+
+    Require one completed entry for the entire observation chain. A retry
+    resolving an older hold does not supply the missing pause or commit.
+    """
+    if not (healthy_done(record) and record.get("git_complete") is True and record.get("finalized") is True
+            and _canonical_request_id(record["request_id"])):
+        return {}
+    facts, dispatch = record["runner_progress"], record["job_dispatch"]
+    clock, outcome = record["job_clock"], record["job_outcome"]
+    entered, done = facts["entered"], facts["stage_started"]
+    if (facts["request_id"] != record["request_id"] or facts["phase"] != "done"
+            or type(facts["attempt"]) is not int or type(facts["entry_seq"]) is not int
+            or facts["entry_seq"] < 1 or facts["attempt"] != dispatch["attempt"]
+            or dispatch["state"] != "finished" or outcome["result"] != "finished"
+            or outcome["attempt"] != dispatch["attempt"] or facts["outcome"] != outcome
+            or facts.get("wait") or facts.get("error") or facts["advanced"] != done
+            or entered["at"] != clock["entered_at"]
+            or not record["coverage"]["fenced"]["at"] <= clock["pending_at"] <= entered["at"]
+            or not entered["at"] <= done["at"] <= outcome["at"] <= now["at"]):
+        return {}
+    _elapsed(entered, now)
+    _elapsed(done, now, entered)
+    _frozen_consumers(record)
+    _require_quiet(record)
+    closed = {}
+    _coverage_view(record, facts, now, entered=entered, closed=closed)
+    return closed
+
+
+def _coverage_view(record, frame, now, *, entered, closed=None):
     """Report only observed boundaries. An open interval never ends at the read clock."""
     coverage = record.get("coverage")
     if not coverage or coverage["request_id"] != record["request_id"]:
@@ -2983,9 +3015,6 @@ def _coverage_view(record, frame, now):
     view = {"fenced_at": None, "committed_at": None, "schedules": None, "recorders": None}
     # A reboot can separate the pre-dispatch fence from a new runner's
     # observations. Keep the old clock unknown without hiding a new hold.
-    entered = None
-    if frame["entry_elapsed_s"] is not None and frame["worker"] != "unknown":
-        entered = record["runner_progress"]["entered"]
     fence = coverage["fenced"]
     try:
         _elapsed(fence, now)
@@ -3066,8 +3095,17 @@ def _coverage_view(record, frame, now):
         if resume:
             elapsed = _elapsed(quiet, resume)
             counts["longest_quiet_s"] = max(counts["longest_quiet_s"] or 0, elapsed)
-        if verified and point(events, "restored", verified) and _unit_done(item, "restore"):
+        restored = verified and point(events, "restored", verified)
+        if restored and _unit_done(item, "restore"):
             counts["restored"] += 1
+            if closed is not None and view["fenced_at"] and resume:
+                _elapsed(committing, now, quiet)
+                _elapsed(restored, frame["stage_started"])
+                # Epochs are truncated. Exclude the second of the quiet
+                # observation and stop before any attempt to resume.
+                start = quiet["at"] + 1
+                if 0 < resume["at"] - start <= elapsed:
+                    closed[key] = (start, resume["at"])
         else:
             counts["uncertain"] += 1
     return view
@@ -3220,7 +3258,10 @@ def progress_view(record, observation, now, *, summary=None):
         except _READ_ERRORS:
             frame["worker"] = "unknown"
         try:
-            frame["coverage"] = _coverage_view(record, frame, now)
+            entered = None
+            if frame["entry_elapsed_s"] is not None and frame["worker"] != "unknown":
+                entered = record["runner_progress"]["entered"]
+            frame["coverage"] = _coverage_view(record, frame, now, entered=entered)
         except _READ_ERRORS:
             pass  # Incomplete optional observations cannot change the worker verdict.
     return frame

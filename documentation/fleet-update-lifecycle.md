@@ -194,6 +194,27 @@ Once an update is prepared, its fence turns new native starts away, and the upda
 
 The update that installs these changes still behaves as before: a job run keeps the coordinator it started with, its stop runs from the previous checkout, and its fenced jobs run the old launcher until its publish stage installs the new one. If its restore is cut at 900 s, `host update continue` finishes it under the new coordinator. The next update is the first to skip ticks, wait for readers, name what clears a drift, stop a bot whose session is gone, and count units.
 
+### Read an uptime gap
+
+Run `claudlobby --fleet sample fleet uptime --window 24h --json` for a
+published fleet. Each bot and window includes `update_overlap_seconds`. This
+is a lower bound on unobserved time that coincided with verified monitor
+pauses in the current update. It adds no samples and leaves every uptime,
+coverage and restart calculation unchanged. Overlap alone cannot establish
+why a heartbeat is missing or whether the next job succeeded.
+
+The read uses the fleet’s keepalive schedule and, for operators, the host
+Plane recorder. Only unchanged, published definitions with a verified pause
+and restore in one completed runner entry qualify. A Linux timer also needs
+a confirmed hold release. Counting starts in the second after quiet was
+observed and ends before the resume request. Overlapping pauses count once.
+Time already credited to a heartbeat or an observed down session is excluded.
+
+Zero means less than a whole second of overlap within the verified pauses.
+Null means there is no verified interval for this window. This includes
+older records, inconsistent clocks, an unverified caller fleet, or turnover
+to another request. Earlier requests have no retained history in this view.
+
 ### Converting an existing sealed host
 
 Conversion is a one-time mode of the same updater, not a second activation service. It requires a separately prepared managed installation bound to the existing data root; do not run first-fleet initialization against that root. From its stable CLI, prepare the exact conversion without stopping consumers:

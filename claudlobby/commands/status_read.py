@@ -30,7 +30,7 @@ def dispatch(args) -> CommandOutput:
     release_id = stamp.release_id if stamp else None
     if args.public_command in {"fleet.utilization", "fleet.uptime"}:
         result = (_utilization(context, release_id) if args.public_command == "fleet.utilization"
-                  else _uptime(args, context, release_id))
+                  else _uptime(args, context, stamp))
         if stamp is not None:
             stamp.check(context.paths.root, package=context.paths.package)
             result.data.update(stamp.provenance)
@@ -94,7 +94,42 @@ def _coverage_line(plane, window_s, family=None) -> str:
         return f"coverage: unknown — {exc}"
 
 
-def _uptime(args, context, release_id: str | None) -> CommandOutput:
+def _uptime_update_stamp(root):
+    from ..git_update import _record_stamp
+    try:
+        return _record_stamp(root / "state/update.json")
+    except OSError:
+        return None
+
+
+def _uptime_pauses(context, stamp):
+    """Optional history only. A refused or incomplete read leaves uptime alone."""
+    from ..directory import MAX_DIRECTORY_BYTES, published_directory
+    from ..git_update import read_update
+    from ..operation_context import is_generated_caller
+    from ..supervision_inventory import read_bounded_regular
+    from ..uptime import fleet_update_pauses
+
+    paths, fleet = context.paths, context.fleet.name
+    token = _uptime_update_stamp(paths.root)
+    if not token or not stamp or stamp.kind != "git":
+        return None, {}
+    try:
+        generated = is_generated_caller()
+        if generated and published_directory(paths.root, fleet).stamp != stamp:
+            return None, {}
+        installation = paths.package.installation
+        record = read_update(installation, reader=lambda path: read_bounded_regular(path, MAX_DIRECTORY_BYTES)[1])
+        pauses = fleet_update_pauses(record, installation, stamp, fleet, include_recorder=not generated)
+        if pauses:
+            return token, dict.fromkeys(context.fleet.bots, pauses)
+    except (CommandFailure, OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError,
+            IndexError, OverflowError):
+        pass
+    return None, {}
+
+
+def _uptime(args, context, stamp) -> CommandOutput:
     from ..brief import plane_session
     from ..source_state import scan_dir, unreachable_line
     from ..uptime import WINDOWS, aggregate_fleet, entries_from_plane, format_table
@@ -111,8 +146,10 @@ def _uptime(args, context, release_id: str | None) -> CommandOutput:
         raise CommandFailure("unavailable", f"uptime Plane source is unavailable: {note}")
     since = (datetime.now(timezone.utc) - max(WINDOWS.values())).isoformat()
     try:
+        token, pauses = _uptime_pauses(context, stamp)
         results = aggregate_fleet(
             bots_dir, windows=windows, bot_filter=args.bot, bot_dirs=bot_dirs,
+            update_pauses=pauses,
             entries_for=lambda bot_dir: entries_from_plane(
                 plane.pr, plane.conn, plane.fleet, bot_dir.name, since))
         coverage = {w: _coverage_line(plane, WINDOWS[w].total_seconds()) for w in windows}
@@ -120,15 +157,22 @@ def _uptime(args, context, release_id: str | None) -> CommandOutput:
         raise CommandFailure("unavailable", "uptime Plane source could not answer") from exc
     finally:
         plane.close()
+    if token and _uptime_update_stamp(context.paths.root) != token:
+        # A new request can retain the very same configuration fingerprint.
+        for windows_for_bot in results.values():
+            for metrics in windows_for_bot.values():
+                metrics["update_overlap_seconds"] = None
     display_window = args.window or "24h"
     meaning = ("uptime_pct is the share of observed time the session was up, observed_pct the share"
                " of the window observed; unobserved time is neither up nor down. restart_count counts"
                " restart episodes the bot was seen up just before; restarts_after_silence followed a"
-               " longer stretch with no up sample. mtbr_seconds is the mean gap between counted restarts.")
+               " longer stretch with no up sample. mtbr_seconds is the mean gap between counted restarts."
+               " update_overlap_seconds counts only unobserved time overlapping verified monitor pauses"
+               " in the current update. Null means unknown. Overlap establishes neither cause nor job success.")
     data = {"fleet": context.fleet.name, "bots": results, "coverage": coverage,
             "source": "Plane keepalive samples and restart transitions", "meaning": meaning}
     lines = (format_table(results, window=display_window), coverage[display_window])
-    return CommandOutput(data, release_id=release_id, lines=lines)
+    return CommandOutput(data, release_id=stamp.release_id if stamp else None, lines=lines)
 
 
 def _utilization(context, release_id: str | None) -> CommandOutput:

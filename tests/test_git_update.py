@@ -3835,6 +3835,82 @@ def test_progress_coverage_rejects_foreign_or_broken_clocks_without_changing_act
         assert (frame["state"], frame["next"]) == ("waiting", "wait")
 
 
+def _completed_coverage(record, consumers):
+    """Synthetic single-entry receipts, seconds 94–140, reused by the uptime route."""
+    from claudlobby.update_services import consumer_scope
+
+    def point(at):
+        return {"at": at, "monotonic": at - 90}
+
+    def event(at):
+        return dict(point(at), attempt=2, entry_seq=3)
+
+    scope = consumer_scope([item["intent"] for item in consumers.values()])
+    outcome = {"attempt": 2, "result": "finished", "at": 140}
+    facts = dict(request_id=record["request_id"], phase="done", attempt=2, entry_seq=3,
+                 entered=point(100), stage_started=point(135), advanced=point(135), outcome=outcome)
+    coverage = dict(request_id=record["request_id"], fenced=point(94), committing=event(110),
+                    committed=event(115), units={})
+    for name, item in consumers.items():
+        item.update(stop="done", restore="done")
+        if name.endswith(".timer"):
+            edges = dict(pausing=101, quiet=105, installing_hold=120, hold_loaded=121,
+                         resuming=125, hold_marked=126, releasing=127, released=128, restored=129)
+        elif item["intent"].get("phase") == "ingest":
+            edges = dict(pausing=107, quiet=108, resuming=119, restored=120)
+        elif item["intent"]["manager"] == "Darwin" and item["intent"]["scheduled"]:
+            edges = dict(pausing=101, quiet=105, resuming=125, restored=129)
+        else:
+            continue
+        coverage["units"][name] = {edge: event(at) for edge, at in edges.items()}
+    quiet = {key: {"identity": value, "evidence_sha256": SHA} for key, value in scope.items()}
+    return dict(record, phase="done", git_complete=True, config_committed=True, health_errors={},
+                job_clock=dict(pending_at=95, entered_at=100), job_dispatch=dict(state="finished", attempt=2),
+                runner_progress=facts, job_outcome=outcome, consumers=consumers, scope=scope, quiet=quiet,
+                coverage=coverage)
+
+
+def test_historical_pause_requires_one_closed_attempt_and_checks_both_clocks(monkeypatch):
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    record = _completed_coverage(record, record["consumers"])
+    now = {"at": 150, "monotonic": 60}
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: pytest.fail("native observation"))
+    assert updater.closed_update_pauses(record, now) == {"sample.timer": (106, 125)}
+    frame = updater.progress_view(record, None, now)
+    assert frame["worker"] == "unknown" and frame["next"] == "inspect"
+    assert frame["coverage"]["schedules"] is None
+    for edge in ("pausing", "quiet", "resuming", "hold_marked", "released", "restored"):
+        changed = deepcopy(record)
+        del changed["coverage"]["units"]["sample.timer"][edge]
+        assert updater.closed_update_pauses(changed, now) == {}
+    for path, value in (
+        (("coverage", "request_id"), "another"),
+        (("runner_progress", "entry_seq"), 4),
+        (("job_clock", "pending_at"), 90),
+        (("coverage", "committed", "attempt"), 1),
+        (("coverage", "units", "sample.timer", "quiet", "entry_seq"), 2),
+        (("coverage", "units", "sample.timer", "quiet", "monotonic"), 17),
+        (("job_clock", "entered_at"), 99),
+        (("consumers", "sample.timer", "restore_error"), "private"),
+        (("job_outcome", "result"), "unfinished"),
+    ):
+        changed = deepcopy(record)
+        cursor = changed
+        for name in path[:-1]:
+            cursor = cursor[name]
+        cursor[path[-1]] = value
+        assert updater.closed_update_pauses(changed, now) == {}
+    for change in ({"monotonic": 200}, {"at": 130}, {"monotonic": 8}):
+        changed = deepcopy(record)
+        changed["coverage"]["units"]["sample.timer"]["quiet"].update(change)
+        with pytest.raises(UpdateError):
+            updater.closed_update_pauses(changed, now)
+    with pytest.raises(UpdateError):
+        updater.closed_update_pauses(record, {"at": 150, "monotonic": 3})
+
+
 def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_done(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()

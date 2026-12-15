@@ -39,6 +39,84 @@ _MAX_INTERVAL_SECS = 600
 _UP_STATES = frozenset({"BUSY", "IDLE", "UNKNOWN", "SKIP", "HELD", "LIMIT"})
 
 
+def fleet_update_pauses(record, installation, stamp, fleet, *, include_recorder):
+    """Select only unchanged, published monitors with complete pause observations."""
+    from .active_config import _fingerprint
+    from .git_update import closed_update_pauses, _point
+    from .supervision_inventory import _target
+
+    if not record or not record.get("coverage"):
+        return ()
+    snapshot = record["candidate_config"]
+    # The record's top-level fingerprint describes the render, not config.json.
+    if (record["target"] != stamp.source_revision or snapshot["revision"] != stamp.source_revision
+            or snapshot["fingerprint"] != stamp.config_fingerprint
+            or _fingerprint(snapshot) != stamp.config_fingerprint or fleet not in snapshot["fleets"]):
+        return ()
+    closed = closed_update_pauses(record, _point())
+    if not closed:
+        return ()
+    placement = snapshot["supervision"]
+    linux = placement["manager"] == "Linux"
+
+    def unchanged(unit):
+        source = Path(unit["source"])
+        key = _target(placement["manager"], placement["domain"], source)
+        progress = record["consumers"][key]
+        intent = progress["intent"]
+        # A replacement job can occupy the same path. Verify the frozen
+        # before-image as well as the published command and restored bytes.
+        if (intent["manager"] == placement["manager"] and intent["phase"] == unit["phase"]
+                and unit["enroll"] and len(intent["installed"]) == 1
+                and intent["installed"][0]["path"] == str(Path(placement["directory"]) / source.name)
+                and progress.get("restore") == "done" and "restore_error" not in progress
+                and all(intent["declaration"][field] == unit[field]
+                        for field in ("source", "scope", "fleet", "bot", "service", "working_directory"))
+                and progress.get("publication_complete") is True
+                and intent["generated"]["sha256"] == intent["installed"][0]["sha256"]
+                == unit["sha256"] == progress["publication"]):
+            return key
+
+    units = {item["source"]: item for item in snapshot["units"] if item["platform"] == placement["manager"]}
+    intervals = []
+    for unit in units.values():
+        admission = unit["admission"]
+        if not admission:
+            continue
+        if (unit["scope"] == "fleet" and unit["fleet"] == fleet and unit["phase"] == "producers"
+                and admission["mode"] == "oneshot"
+                and admission["command"] == [str(installation.native / "keepalive-all.sh"), fleet]):
+            if linux:
+                timer = units.get(str(Path(unit["source"]).with_suffix(".timer")))
+                if not timer or timer["service"] != Path(unit["source"]).name or not unchanged(unit):
+                    continue
+                unit = timer
+        elif not (include_recorder and unit["scope"] == "host" and unit["phase"] == "ingest"
+                  and admission["mode"] == "exec" and "PLANE_SOCKET" not in unit["environment"]
+                  and admission["command"] == [str(installation.cli), "--root", str(installation.data_root),
+                                               "plane", "serve"]):
+            continue
+        key = unchanged(unit)
+        if key in closed:
+            start, end = closed[key]
+            intervals.append((datetime.fromtimestamp(start, timezone.utc), datetime.fromtimestamp(end, timezone.utc)))
+    return tuple(intervals)
+
+
+def _pause_union(pauses, cutoff, now):
+    """Disjoint half-open intervals intersecting this window."""
+    spans = []
+    for start, end in sorted(pauses):
+        start, end = max(start, cutoff), min(end, now)
+        if start >= end:
+            continue
+        if spans and start <= spans[-1][1]:
+            previous, stop = spans.pop()
+            start, end = previous, max(stop, end)
+        spans.append((start, end))
+    return spans
+
+
 def _restart_episodes(entries: list[tuple[datetime, str]]) -> list[tuple[datetime, bool]]:
     """``[(start, seen_up)]`` for each restart episode in time-ordered *entries*.
 
@@ -80,6 +158,8 @@ def compute_metrics(
     entries: list[tuple[datetime, str]],
     window: timedelta,
     now: datetime | None = None,
+    *,
+    update_pauses=(),
 ) -> dict:
     """Compute uptime metrics for a time window.
 
@@ -94,6 +174,8 @@ def compute_metrics(
                           UNKNOWN/SKIP/HELD/LIMIT); None when nothing was observed
         observed_pct    - % of the window observed
         observed_seconds - seconds observed, up or down
+        update_overlap_seconds - unobserved seconds overlapping verified pauses
+                          of the current update, None without evidence in the window
         restart_count   - restart episodes in window the bot was seen up just
                           before (see ``_restart_episodes``)
         restarts_after_silence - episodes in window that followed over
@@ -127,6 +209,8 @@ def compute_metrics(
     down_secs = 0.0
 
     samples = [(ts, state) for ts, state in windowed if state != "RESTART"]
+    pauses = _pause_union(update_pauses, cutoff, now)
+    overlap = sum((end - start for start, end in pauses), timedelta())
     for i, (ts, state) in enumerate(samples):
         if i + 1 < len(samples):
             duration = (samples[i + 1][0] - ts).total_seconds()
@@ -143,6 +227,16 @@ def compute_metrics(
             unknown_secs += duration
         elif state == "DOWN":
             down_secs += duration
+        else:
+            continue
+
+        # Subtract the very intervals credited above. A restart is not
+        # a sample and the uncredited tail past the cap stays a gap.
+        if pauses and duration:
+            stop = ts + timedelta(seconds=duration)
+            for start, end in pauses:
+                if ts < end and stop > start:
+                    overlap -= min(stop, end) - max(ts, start)
 
     up_secs = busy_secs + idle_secs + unknown_secs
     observed_secs = up_secs + down_secs
@@ -166,6 +260,7 @@ def compute_metrics(
         "uptime_pct": uptime_pct,
         "observed_pct": observed_pct,
         "observed_seconds": round(observed_secs),
+        "update_overlap_seconds": int(overlap.total_seconds()) if pauses else None,
         "restart_count": sum(1 for start in counted if start >= cutoff),
         "restarts_after_silence": sum(1 for start, seen_up in episodes if not seen_up and start >= cutoff),
         "restart_events": sum(1 for _, state in windowed if state == "RESTART"),
@@ -202,6 +297,7 @@ def aggregate_fleet(
     bot_dirs: list[Path] | None = None,
     *,
     entries_for,
+    update_pauses=None,
 ) -> dict:
     """Aggregate metrics for all bots (or one) in a fleet's runtime dir.
 
@@ -241,7 +337,8 @@ def aggregate_fleet(
         entries = entries_for(bot_dir)
         results[bot_name] = {}
         for w in windows:
-            results[bot_name][w] = compute_metrics(entries, WINDOWS[w], now=now)
+            results[bot_name][w] = compute_metrics(entries, WINDOWS[w], now=now,
+                                                   update_pauses=(update_pauses or {}).get(bot_name, ()))
 
     return results
 
@@ -264,6 +361,9 @@ def format_table(results: dict, window: str = "24h") -> str:
 
     for bot_name, win_data in sorted(results.items()):
         m = win_data.get(window, {})
+        overlap = m.get("update_overlap_seconds")
+        if overlap is not None:
+            notes.append(f"{bot_name}: {overlap}s of unobserved time overlapped verified update pauses.")
         if not m or m.get("entries_in_window", 0) == 0:
             lines.append(
                 f"{bot_name:<15} {em:>8} {em:>8} {em:>9} {em:>10} {em:>8} {em:>8} {em:<20}"
@@ -299,6 +399,8 @@ def format_table(results: dict, window: str = "24h") -> str:
         " the window with a keepalive sample on record. Unobserved time is neither up nor down."
     )
     lines.extend(notes)
+    if not any(data.get(window, {}).get("update_overlap_seconds") is not None for data in results.values()):
+        lines.append("Overlap with pauses in the current update is unknown.")
     return "\n".join(lines)
 
 
