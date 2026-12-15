@@ -493,15 +493,27 @@ def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture,
               "updater_job": {"target": target, "source": str(job.source), "manager": job.manager,
                               "installed": str(job.installed), "sha256": updater._digest(job.content)}}
     updater._begin_progress(record, entering=True)
-    store = SimpleNamespace(load=lambda: record)
+    store = SimpleNamespace(load=lambda: record, work=directory, installation=installation)
     native.active = "active"
     def read_only(function, *args):
+        if function == "svc_activation_assert_external":
+            assert args == (job.installed, target, str(os.getpid()))
+            return SimpleNamespace(returncode=1)
         assert function == "svc_activation_assert_external_each"
         assert args[1:] == (str(job.installed), target)
         return SimpleNamespace(returncode=0, stdout="0\n")
     monkeypatch.setattr(native, "call", read_only)
     monkeypatch.setattr(updater, "_retained_job", lambda *a, **kw: (jobs, installation, native))
     assert updater._observe_progress(store, record)["state"] == "running"
+    def expired(*args, **kwargs):
+        raise subprocess.TimeoutExpired("ps", 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.subprocess, "run", expired)
+        updater._begin_progress(record, entering=True)
+    assert record["runner_progress"]["birth"] is None
+    with pytest.raises(UpdateError, match="recorded runner"):
+        updater._observe_progress(store, record)
+    updater._begin_progress(record, entering=True)
     native.foreign_override = True
     with pytest.raises(UpdateError):
         updater._observe_progress(store, record)

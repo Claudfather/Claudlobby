@@ -88,9 +88,13 @@ def test_checkpoint_opens_and_clears_the_wait_in_the_checkpoint_saves(monkeypatc
     updater._begin_progress(current, entering=True)
     store = Store(current)
     def checkpoint(*args, **kwargs):
+        assert "wait" not in store.load()["runner_progress"]
+        assert "checkpoint_state" not in store.load()["consumers"]["bot"]
+        kwargs["on_busy"](100, 12.5, bot_operations._HANDOFF_CAPTURE_WAIT_S)
         wait = store.load()["runner_progress"]["wait"]
         assert wait["reason"] == "native_idle" and wait["unit"] == "bot"
         assert wait["limit_s"] == bot_operations._HANDOFF_CAPTURE_WAIT_S
+        assert wait["started"] == {"at": 100, "monotonic": 12.5}
         assert store.load()["consumers"]["bot"]["checkpoint_state"] == "waiting_for_native_idle"
         return {"verified": True}
     monkeypatch.setattr(bot_operations, "save_planned_checkpoint", checkpoint)
@@ -203,6 +207,34 @@ def test_a_bot_whose_socket_is_missing_is_marked_and_stopped_without_a_checkpoin
     assert store.load()["consumers"]["bot"]["session_gone"] is True
     assert events == ["timer", "job", "bot", "owner", "recorder"]
     assert [call[1] for call in adapter.calls] == _bot_binding(private_dir)
+
+
+@pytest.mark.parametrize("redispatch", [True, False])
+def test_new_entry_drops_an_old_wait_even_when_a_vanished_session_skips_checkpoint(
+        private_dir, monkeypatch, redispatch):
+    from claudlobby import git_update as updater
+    current = _bound_record(private_dir)
+    current["job_dispatch"] = {"state": "entered", "attempt": 1}
+    updater._begin_progress(current, entering=True)
+    current["consumers"]["bot"].update(checkpoint_operation="original", checkpoint={"proof": True},
+                                       checkpoint_state="waiting_for_native_idle")
+    updater.record_progress_wait(current, "native_idle", unit="bot", limit=900)
+    if redispatch:
+        current["job_dispatch"].update(state="pending", attempt=2)
+        updater._begin_progress(current, entering=False)
+        assert "checkpoint_state" not in current["consumers"]["bot"]
+        current["job_dispatch"]["state"] = "entered"
+    updater._begin_progress(current, entering=True)
+    store = Store(current)
+    _, run = _quiesce_with(monkeypatch, store, SessionAdapter("absent"), _no_checkpoint)
+    run()
+    done = store.load()
+    done.update(phase="done", health_errors={})
+    bot = done["consumers"]["bot"]
+    assert bot["session_gone"] and "wait" not in done["runner_progress"]
+    assert bot["checkpoint_operation"] == "original" and bot["checkpoint"] == {"proof": True}
+    counts = updater.status_view(done)["omitted"]["consumers"]
+    assert counts["session_gone"] == 1 and counts["checkpoint_state"] == {}
 
 
 def test_a_frozen_running_bot_with_a_ready_session_is_checkpointed_not_marked(monkeypatch, private_dir):

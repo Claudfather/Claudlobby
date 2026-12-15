@@ -1058,13 +1058,16 @@ def _finished_units(store, stage):
     return progress["done"] if progress else 0
 
 
+def _unit_done(row, field):
+    return isinstance(row, dict) and row.get(field) == "done" and "restore_error" not in row
+
+
 def _unit_progress(record, stage):
     consumers = record.get("consumers") if record is not None else None
     field = _STAGE_UNITS.get(stage)
     if not field or not isinstance(consumers, dict) or not consumers:
         return None
-    done = sum(isinstance(row, dict) and row.get(field) == "done" and "restore_error" not in row
-               for row in consumers.values())
+    done = sum(_unit_done(row, field) for row in consumers.values())
     return {"done": done, "total": len(consumers)}
 
 
@@ -1087,6 +1090,22 @@ def _completed(record):
     return (_unit_progress(record, _progress_stage(record)) or {}).get("done", 0)
 
 
+def _runner_birth(pid, timeout):
+    """Same-user process start, without reading argv or environment. Never gate the update on telemetry."""
+    if type(pid) is not int or not 1 < pid < 2**31 or timeout <= 0:
+        return None
+    try:
+        result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "pid=,uid=,lstart="],
+                                capture_output=True, check=True, timeout=timeout, env={"LC_ALL": "C", "TZ": "UTC"})
+        seen, uid, started = result.stdout.strip().split(None, 2)
+        if (int(seen) == pid and int(uid) == os.getuid()
+                and re.fullmatch(rb"[A-Za-z]{3} [A-Za-z]{3} +[0-9]{1,2} [0-9:]{8} [0-9]{4}", started)):
+            return _digest(started)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def _begin_progress(record, *, entering):
     """Replace the current facts in the dispatch/entry save, retaining one error in history.
 
@@ -1101,6 +1120,11 @@ def _begin_progress(record, *, entering):
         prior["stage"] = error.get("stage") if isinstance(error, dict) else None
     record.pop("runtime_wait", None)
     record.pop("job_outcome", None)
+    # A vanished session can skip the checkpoint altogether on re-entry.
+    # Its old wait is over even then. Preserve the operation and any proof.
+    for item in record.get("consumers", {}).values():
+        if item.get("checkpoint_state") == "waiting_for_native_idle":
+            item.pop("checkpoint_state")
     phase = record["phase"]
     facts = record["runner_progress"] = {
         "request_id": record["request_id"], "attempt": record["job_dispatch"]["attempt"],
@@ -1108,6 +1132,8 @@ def _begin_progress(record, *, entering):
         "phase": phase, "prior_error": prior,
     }
     if entering:
+        facts["pid"] = os.getpid()
+        facts["birth"] = _runner_birth(facts["pid"], timeout=1)
         facts["entered"] = facts["stage_started"] = _point()
         facts["best"] = _completed(record)
 
@@ -1121,8 +1147,12 @@ def _save_progress(current, record, runner_entry):
     if new is None or old != new:
         return
     facts = record["runner_progress"]
-    if current["phase"] != facts["phase"]:
+    if current["runner_progress"]["phase"] != facts["phase"]:
         raise UpdateError("update runner phase changed")
+    if current["phase"] != facts["phase"]:
+        # A predecessor can still save a later phase without publishing
+        # entry evidence. Do not invent its clocks or impede its recovery.
+        return
     if "entered" in facts:
         phase = record["phase"]
         done = _completed(record)
@@ -1142,7 +1172,7 @@ def _save_progress(current, record, runner_entry):
         facts["outcome"] = record["job_outcome"]
 
 
-def record_progress_wait(record, reason=None, *, unit=None, limit=None):
+def record_progress_wait(record, reason=None, *, unit=None, limit=None, started=None):
     """Only the current runner can report a wait. Older coordinators have no entry proof."""
     facts = record.get("runner_progress")
     if not facts or "entered" not in facts:
@@ -1150,7 +1180,7 @@ def record_progress_wait(record, reason=None, *, unit=None, limit=None):
     if reason is None:
         facts.pop("wait", None)
     else:
-        facts["wait"] = {"reason": reason, "unit": unit, "started": _point(), "limit_s": limit}
+        facts["wait"] = {"reason": reason, "unit": unit, "started": started or _point(), "limit_s": limit}
 
 
 def _run_stage(store, stage, command, **options):
@@ -1435,7 +1465,7 @@ def _independent_quiet(store):
                 '_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3; . "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"',
                 "update-quiet", str(directory), function, *(str(arg) for arg in args)],
                 env=environment, capture_output=True, text=True, timeout=timeout)
-    for key, progress in record["consumers"].items():
+    for key, progress in consumers.items():
         row = progress["intent"]
         binding = row["bot_binding"]
         socket = Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1] if binding else None
@@ -1483,6 +1513,9 @@ def run_prepared_update(store):
         return _run_prepared_update(store)
 
 
+_READER_PHASES = {"drain": {"quiesce"}, "cutover": {"quiesce", "git", "environment", "publish", "commit"}}
+
+
 def _run_prepared_update(store):
     store._assert_locked()
     record = store.load()
@@ -1496,7 +1529,7 @@ def _run_prepared_update(store):
         _application_stage(store, "restore")
         return cleanup_candidate(store)
     actual = _head(store.installation)
-    if record["phase"] == "quiesce":
+    if record["phase"] in _READER_PHASES["drain"]:
         if actual != record["before"]:
             raise UpdateError("quiescence requires the exact previous checkout")
         # Phase=quiesce fences new native starts. Drain those admitted before
@@ -1507,7 +1540,7 @@ def _run_prepared_update(store):
         _prepare_quiet_support(store)
         _application_stage(store, "quiesce")
     record = store.load()
-    if record["phase"] in {"quiesce", "git", "environment", "publish", "commit"}:
+    if record["phase"] in _READER_PHASES["cutover"]:
         with _exclusive_runtime(store, "cutover") as fd:
             record = store.load()
             actual = _head(store.installation)
@@ -2822,18 +2855,22 @@ def _utc(seconds):
 
 
 def _observation_key(record):
+    facts = record.get("runner_progress", {})
     return (record["request_id"], record["phase"], record["job_dispatch"]["state"],
-            record["job_dispatch"]["attempt"], _entry_identity(record), record["updater_job"]["target"])
+            record["job_dispatch"]["attempt"], _entry_identity(record), record["updater_job"]["target"],
+            facts.get("pid"), facts.get("birth"))
 
 
 def _observe_progress(store, record):
-    """Only read the exact enrolled job, within a shared deadline. Never attach."""
+    """Read the exact job after validating the frozen roster. Never attach."""
     deadline = time.monotonic() + _PROGRESS_DEADLINE
     key = _observation_key(record)
-    _frozen_consumers(record)
-    jobs, installation, adapter = _retained_job(store, deadline=deadline)
-    job = _check_bound_job(store, jobs, installation, adapter)
-    _authorize_retained_operator(store, adapter, batch=True)
+    # Each helper sees the same input. Only this read path gets the snapshot.
+    # The real store is read again after the native probe to detect turnover.
+    snapshot = types.SimpleNamespace(work=store.work, installation=store.installation, load=lambda: record)
+    jobs, installation, adapter = _retained_job(snapshot, deadline=deadline)
+    job = _check_bound_job(snapshot, jobs, installation, adapter)
+    _authorize_retained_operator(snapshot, adapter, batch=True)
 
     def observe():
         result = jobs.observe_update_job(installation, adapter, Path(record["native_install_directory"]),
@@ -2843,6 +2880,15 @@ def _observe_progress(store, record):
         return result["state"]
 
     state = observe()
+    if state in _LIVE and record["job_dispatch"]["state"] != "pending":
+        # A replacement can already own the same native target while waiting
+        # to enter. Only the recorded process can speak for that entry.
+        facts = record["runner_progress"]
+        pid, birth = facts.get("pid"), facts.get("birth")
+        if (not birth or type(pid) is not int or not 1 < pid < 2**31
+                or adapter.call("svc_activation_assert_external", job.installed, job.target, str(pid)).returncode != 1
+                or _runner_birth(pid, deadline - time.monotonic()) != birth):
+            raise UpdateError("updater job no longer proves the recorded runner")
     # A pending launch may still enter. Re-observe an apparently lost runner
     # with no outcome before offering any recovery action.
     repeated = False
@@ -2863,7 +2909,7 @@ def _unit_summary(record):
     for key, item in rows.items():
         intent = item["intent"]
         bot = bool(intent["bot_binding"])
-        done = field and item.get(field) == "done" and "restore_error" not in item
+        done = field and _unit_done(item, field)
         bots += bot
         bots_done += bool(bot and done)
         other_done += bool(not bot and done)
@@ -2883,7 +2929,11 @@ def _unit_summary(record):
     return units, {"held": held, "restored": restored, "success_after_restore": None}
 
 
-def _elapsed(point, now):
+def _elapsed(point, now, *predecessors):
+    # Check both unrounded clocks: a later event can fall in the same UTC second.
+    for earlier in predecessors:
+        if earlier is not None and (point["at"] < earlier["at"] or point["monotonic"] < earlier["monotonic"]):
+            raise UpdateError("update clocks are out of order")
     seconds = now["at"] - point["at"]
     elapsed = now["monotonic"] - point["monotonic"]
     if (type(seconds) is not int or seconds < 0 or not 0 <= elapsed
@@ -2894,7 +2944,8 @@ def _elapsed(point, now):
 
 def _wait_view(record, wait, now):
     reason = wait["reason"]
-    elapsed = _elapsed(wait["started"], now)
+    facts = record["runner_progress"]
+    elapsed = _elapsed(wait["started"], now, facts["stage_started"], facts.get("unit"), facts.get("advanced"))
     result = {"reason": reason, "seconds": elapsed, "limit_s": wait["limit_s"]}
     if reason == "native_idle":
         item = record["consumers"][wait["unit"]]
@@ -2907,7 +2958,7 @@ def _wait_view(record, wait, now):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
                 raise UpdateError("checkpoint identity is unavailable")
             result[name] = value
-    elif reason not in ("drain", "cutover") or wait["unit"] is not None:
+    elif record["phase"] not in _READER_PHASES.get(reason, ()) or wait["unit"] is not None:
         raise UpdateError("unknown runtime wait")
     if type(wait["limit_s"]) is not int or not 0 < wait["limit_s"] <= _RUNTIME_STOP:
         raise UpdateError("unknown wait limit")
@@ -2938,7 +2989,8 @@ def _progress_state(frame, record, observation, now):
         raise UpdateError("updater dispatch is inconsistent")
     frame["entry_seq"] = facts["entry_seq"]
     frame["prior_error"] = bool(facts.get("prior_error"))
-    frame["units"], frame["schedules"] = _unit_summary(record)
+    if frame["units"] is None:
+        frame["units"], frame["schedules"] = _unit_summary(record)
     frame["omitted"]["consumers"] = frame["units"]["total"]
     errors = record.get("health_errors")
     if isinstance(errors, dict):
@@ -2968,14 +3020,14 @@ def _progress_state(frame, record, observation, now):
                 or outcome and not clock["entered_at"] <= outcome["at"] <= now["at"]):
             raise UpdateError("updater entry clock is inconsistent")
         elapsed = _elapsed(facts["entered"], now)
-        inactive = _elapsed(facts.get("unit", facts["stage_started"]), now)
-        if inactive > elapsed:
-            raise UpdateError("updater stage clock is inconsistent")
+        inactive = _elapsed(facts["stage_started"], now, facts["entered"])
+        if facts.get("unit"):
+            inactive = _elapsed(facts["unit"], now, facts["stage_started"])
         frame["entry_elapsed_s"] = elapsed
         frame["stage_inactive_s"] = inactive
         if facts.get("advanced"):
-            if (_elapsed(facts["advanced"], now) > elapsed
-                    or outcome and facts["advanced"]["at"] > outcome["at"]):
+            _elapsed(facts["advanced"], now, facts["entered"])
+            if outcome and facts["advanced"]["at"] > outcome["at"]:
                 raise UpdateError("updater progress clock is inconsistent")
             frame["last_progress_at"] = _utc(facts["advanced"]["at"])
         if facts.get("unit"):
@@ -2989,8 +3041,6 @@ def _progress_state(frame, record, observation, now):
         wait = facts.get("wait")
         if wait:
             active = _wait_view(record, wait, now)
-            if active["seconds"] > frame["entry_elapsed_s"]:
-                raise UpdateError("updater wait clock is inconsistent")
             frame["wait"] = active
             near = active["seconds"] >= min(_RUNTIME_TELL, active["limit_s"] * 0.8)
             expired = active["seconds"] >= active["limit_s"]
@@ -3022,7 +3072,7 @@ def _progress_state(frame, record, observation, now):
     return ("refused" if outcome and outcome["result"] == "refused" else "interrupted"), "continue"
 
 
-def progress_view(record, observation, now):
+def progress_view(record, observation, now, *, summary=None):
     """One public frame. Raw record values, command output and errors stay local."""
     frame = {"progress_version": 1, "observed_at": _utc(now["at"]), "record_written_at": None,
              "request_id": None, "attempt": None, "entry_seq": None, "phase": None,
@@ -3033,31 +3083,43 @@ def progress_view(record, observation, now):
     if record and _canonical_request_id(record.get("request_id")) and record.get("phase") in PHASES:
         frame.update(request_id=record["request_id"], phase=record["phase"], maintenance=record["maintenance"])
         try:
+            if summary is not None:
+                frame["units"], frame["schedules"] = summary
             frame["state"], frame["next"] = _progress_state(frame, record, observation, now)
         except _READ_ERRORS:
             frame["worker"] = "unknown"
     return frame
 
 
-def _read_progress(installation, expected):
+def _read_progress(installation, expected, bind=None):
     store = UpdateStore(installation)  # Never entered: no directories, locks, dispatch or attachment.
+
+    def read():
+        nonlocal expected
+        current = store.load()
+        if expected and (current is None or current["request_id"] != expected):
+            raise NotContinuable("the requested update is no longer current")
+        if not expected and current and _canonical_request_id(current["request_id"]):
+            # Bind before the deadline can interrupt the native read, including
+            # when the first tick never manages to return a complete frame.
+            expected = current["request_id"]
+            if bind is not None:
+                bind(expected)
+        return current
+
     path = store.state / "update.json"
     stamp = _record_stamp(path)
-    record = store.load()
-    if expected and (record is None or record["request_id"] != expected):
-        raise NotContinuable("the requested update is no longer current")
-    observation = None
+    record = read()
+    observation = summary = None
     if record and record.get("job_dispatch") and record.get("runner_progress"):
         try:
+            summary = _unit_summary(record)  # Verify intent hashes before using native paths.
             observation = _observe_progress(store, record)
         except _READ_ERRORS:
             pass
     if stamp != _record_stamp(path):
-        latest = store.load()
-        if record and (latest is None or latest["request_id"] != record["request_id"]):
-            raise NotContinuable("the requested update is no longer current")
-        record, observation, stamp = latest, None, None
-    frame = progress_view(record, observation, _point())
+        record, observation, summary, stamp = read(), None, None, None
+    frame = progress_view(record, observation, _point(), summary=summary)
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     return frame
@@ -3142,6 +3204,10 @@ def _progress_deadline():
 
 def _follow_progress(installation, args):
     expected = args.expected_request
+    def bind(request_id):
+        nonlocal expected
+        expected = request_id
+
     tty = args.watch and not args.json and sys.stdout.isatty()
     lines = 0
     failures, previous, printed = 0, None, 0
@@ -3149,14 +3215,13 @@ def _follow_progress(installation, args):
         while True:
             try:
                 with _progress_deadline():
-                    frame = _read_progress(installation, expected)
+                    frame = _read_progress(installation, expected, bind)
             except NotContinuable:
                 frame = progress_view(None, None, _point())
                 frame.update(request_id=expected, state="request_changed", next="reconnect")
             except (*_READ_ERRORS, _ObservationExpired):
                 frame = progress_view(None, None, _point())
                 frame["request_id"] = expected
-            expected = expected or frame["request_id"]
             state = frame["state"]
             failures = failures + 1 if state == "unknown" else 0
             active = state in ("starting", "waiting", "running", "resolving")

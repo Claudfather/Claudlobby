@@ -3584,12 +3584,12 @@ def _progress_record():
                       "bot_binding": ["/private/lead", "lead", "/private"] if bot else None}}
         if not bot:
             rows[name]["stop"] = "done"
-    rows["lead.service"].update(checkpoint_state="waiting_for_native_idle", checkpoint_operation=REQUEST)
     record = {**deepcopy(STATUS_RECORD), "phase": "quiesce", "request_id": REQUEST, "consumers": rows,
               "job_clock": {"pending_at": 95, "entered_at": 100},
               "updater_job": {"target": "example.service"},
               "scope": consumer_scope([item["intent"] for item in rows.values()])}
     updater._begin_progress(record, entering=True)
+    rows["lead.service"].update(checkpoint_state="waiting_for_native_idle", checkpoint_operation=REQUEST)
     facts = record["runner_progress"]
     facts["entered"] = facts["stage_started"] = {"at": 100, "monotonic": 10}
     updater.record_progress_wait(record, "native_idle", unit="lead.service", limit=900)
@@ -3652,6 +3652,20 @@ def test_progress_reentry_and_save_without_progress(update, monkeypatch):
     assert [row["job_clock"]["entered_at"] for row in entries] == [100, 100]
 
 
+def test_progress_keeps_uninstrumented_phases_unknown_and_refuses_a_late_stage():
+    from claudlobby import git_update as updater
+    current = _progress_record()
+    stale = deepcopy(current)
+    current["phase"] = "restore"
+    # A previous version has moved the actual phase without emitting clocks.
+    updater._save_progress(current, deepcopy(current), updater._entry_identity(current))
+    assert _frame(current)["state"] == "unknown"
+    # A fresh writer which did see the transition owns that new stage.
+    updater._save_progress(stale, current, updater._entry_identity(current))
+    with pytest.raises(UpdateError, match="runner phase changed"):
+        updater._save_progress(current, stale, updater._entry_identity(stale))
+
+
 def test_progress_only_reports_a_current_proved_wait():
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -3676,6 +3690,25 @@ def test_progress_only_reports_a_current_proved_wait():
     assert _frame(record)["state"] == "unknown"
     record.pop("runner_progress")
     assert _frame(record)["state"] == "unknown"
+
+
+@pytest.mark.parametrize("newer", ["stage_started", "unit", "advanced"])
+def test_progress_refuses_a_wait_older_than_the_stage_or_its_progress(newer):
+    record = _progress_record()
+    # The UTC second can be identical even when monotonic ordering contradicts it.
+    record["runner_progress"][newer] = {"at": 115, "monotonic": 25.25}
+    frame = _frame(record)
+    assert (frame["state"], frame["wait"], frame["automatic"]) == ("unknown", None, False)
+
+
+@pytest.mark.parametrize("reason, phase", [("drain", "restore"), ("drain", "git"),
+                                          ("cutover", "restore"), ("cutover", "done")])
+def test_progress_refuses_a_reader_gate_outside_its_phase(reason, phase):
+    record = _progress_record()
+    record["phase"] = record["runner_progress"]["phase"] = phase
+    record["runner_progress"]["wait"].update(reason=reason, unit=None)
+    frame = _frame(record)
+    assert (frame["state"], frame["wait"], frame["automatic"]) == ("unknown", None, False)
 
 
 def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
@@ -3746,6 +3779,7 @@ def test_progress_undispatched_preparations_have_no_continue_action():
 
 
 def test_progress_read_checks_native_binding_deadline_and_record_again(update, monkeypatch):
+    from types import SimpleNamespace
     from claudlobby import git_update as updater
     installation, _, target, _ = update
     with UpdateStore(installation) as store:
@@ -3755,15 +3789,35 @@ def test_progress_read_checks_native_binding_deadline_and_record_again(update, m
         record["job_clock"] = {"entered_at": record["runner_progress"]["entered"]["at"]}
         store.save(record)
         jobs, job = _bound_native_job(store, "running")
+        membership = SimpleNamespace(returncode=1)
+        adapter = SimpleNamespace(call=lambda *_: membership)
 
         def support(_store, *, deadline):
             assert 0 < deadline - time.monotonic() <= 5
-            return jobs, installation, None
+            _store.load()
+            return jobs, installation, adapter
         monkeypatch.setattr(updater, "_retained_job", support)
-        monkeypatch.setattr(updater, "_authorize_retained_operator", lambda *_a, **_kw: None)
+        monkeypatch.setattr(updater, "_authorize_retained_operator", lambda snapshot, *_a, **_kw: snapshot.load())
         def read():
             return updater._read_progress(installation, REQUEST)
-        assert read()["state"] == "running"
+        with monkeypatch.context() as patch:
+            reads, verifications = [], []
+            load, validate = updater.read_update, updater._frozen_consumers
+            patch.setattr(updater, "read_update", lambda *a: reads.append(1) or load(*a))
+            patch.setattr(updater, "_frozen_consumers", lambda *a: verifications.append(1) or validate(*a))
+            assert read()["state"] == "running"
+            assert len(reads) == 2 and len(verifications) == 1
+        # Previous entry died without an outcome and a replacement has started
+        # on the exact same target. The record is stable until its entry save.
+        for code in (0, 3):
+            membership.returncode = code
+            frame = read()
+            assert (frame["state"], frame["worker"], frame["automatic"]) == ("unknown", "unknown", False)
+        membership.returncode = 1
+        with monkeypatch.context() as patch:
+            for birth in (None, "different process using the same pid"):
+                patch.setattr(updater, "_runner_birth", lambda *_, birth=birth: birth)
+                assert read()["state"] == "unknown"
         jobs.observe_update_job = lambda *_a, **_kw: {"target": "elsewhere", "state": "running"}
         assert read()["state"] == "unknown"
         jobs.observe_update_job = lambda *_a, **_kw: {"target": job.target, "state": "unloaded"}
@@ -3827,10 +3881,12 @@ def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch
     from claudlobby import git_update as updater
     args = SimpleNamespace(expected_request=None, watch=True, json=mode not in ("pipe", "broken"))
     ticks, waits = [], []
-    def read(_, expected):
+    def read(_, expected, bind):
         ticks.append(expected)
         if mode == "unavailable":
             raise TimeoutError("PRIVATE")
+        if expected is None:
+            bind(REQUEST)
         if len(ticks) == 4:
             raise NotContinuable("replacement") if mode == "lost" else KeyboardInterrupt()
         frame = _frame(_progress_record(), second=150 + len(ticks))
@@ -3858,6 +3914,39 @@ def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch
         else:
             assert len(out.splitlines()) == (4 if mode == "lost" else 3)
             assert all(json.loads(line)["progress_version"] == 1 for line in out.splitlines())
+
+
+@pytest.mark.parametrize("another_error", [False, True])
+def test_progress_watch_binds_before_first_timeout_and_never_observes_replacement(
+        tmp_path, monkeypatch, capsys, another_error):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    first = _progress_record()
+    other = "00000000-0000-4000-8000-000000000099"
+    replacement = {**first, "request_id": other}
+    reads = iter([first, *([OSError()] if another_error else []), replacement])
+    observed = []
+
+    def load(_):
+        result = next(reads)
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    def expire(_, record):
+        observed.append(record["request_id"])
+        raise updater._ObservationExpired()
+
+    monkeypatch.setattr(updater.UpdateStore, "load", load)
+    monkeypatch.setattr(updater, "_observe_progress", expire)
+    monkeypatch.setattr(updater.time, "sleep", lambda *_: None)
+    args = SimpleNamespace(expected_request=None, watch=True, json=True)
+    assert updater._follow_progress(SimpleNamespace(data_root=tmp_path), args) == 7
+    out = capsys.readouterr().out
+    frames = [json.loads(line) for line in out.splitlines()]
+    assert all(frame["request_id"] == REQUEST for frame in frames)
+    assert [f["state"] for f in frames] == ["unknown"] * (1 + another_error) + ["request_changed"]
+    assert observed == [REQUEST] and other not in out and not (tmp_path / "state").exists()
 
 
 @pytest.mark.parametrize("gate", ["drain", "cutover"])

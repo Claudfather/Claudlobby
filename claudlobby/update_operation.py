@@ -327,7 +327,7 @@ def _recorder(row):
 
 
 def _checkpoint(store, key, adapter):
-    from .bot_operations import _HANDOFF_CAPTURE_WAIT_S, save_planned_checkpoint
+    from .bot_operations import save_planned_checkpoint
     record = store.load()
     progress = record["consumers"][key]
     row = progress["intent"]
@@ -337,10 +337,18 @@ def _checkpoint(store, key, adapter):
     if progress.get("checkpoint_operation") is None:
         progress["checkpoint_operation"] = record["request_id"]
         store.save(record)
+    elif progress.get("checkpoint_state") == "waiting_for_native_idle":
+        progress.pop("checkpoint_state", None)
+        record_progress_wait(record)
+        store.save(record)
     directory, label, tmpdir = row["bot_binding"]
-    progress["checkpoint_state"] = "waiting_for_native_idle"
-    record_progress_wait(record, "native_idle", unit=key, limit=_HANDOFF_CAPTURE_WAIT_S)
-    store.save(record)
+
+    def on_busy(started_at, started, limit_s):
+        progress["checkpoint_state"] = "waiting_for_native_idle"
+        record_progress_wait(record, "native_idle", unit=key, limit=limit_s,
+                             started={"at": started_at, "monotonic": started})
+        store.save(record)
+
     options = {}
     if record.get("conversion_scope") is not None:
         from .active_config import context_from_plan
@@ -349,7 +357,7 @@ def _checkpoint(store, key, adapter):
         options["context"] = context_from_plan(baseline.plan, declaration["fleet"],
                                                bot=declaration["bot"], package=adapter.package)
     proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
-                                    operation_id=progress["checkpoint_operation"], **options)
+                                    operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
     # Interrupted observation resumes the same operation without model sends.
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof

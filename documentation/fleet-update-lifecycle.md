@@ -65,7 +65,9 @@ preparation, sends a message or attempts recovery.
   recorded an error or outcome and may still be exiting.
 - **Unknown** includes an old coordinator without runner entry evidence,
   changed records, unavailable retained support and inconclusive native
-  state. Recheck the original request and inspect local `status --full`
+  state. A replacement worker can use the same job name. Live entries
+  require matching process start and native membership evidence.
+  Recheck the original request and inspect local `status --full`
   and the native job privately. Record age alone never proves interruption.
 - **Interrupted** or **refused** can offer continuation after the exact job
   is inactive and the original request passes the continuation check.

@@ -942,7 +942,8 @@ def test_the_launch_after_a_missed_capture_continues_the_id_its_session_used(bou
     assert native.confirm(b.bot, expected=pending)["session_id"] == pending["session_id"]
 
 
-def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monkeypatch):
+@pytest.mark.parametrize("busy", [False, True])
+def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monkeypatch, busy):
     from claudlobby import git_update as updater, update_operation
     from tests.test_update_operation import Store, record
     b = older
@@ -952,15 +953,32 @@ def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monke
     current["consumers"]["bot"]["intent"]["bot_binding"] = [str(b.bot), b.label, str(b.tmpdir)]
     updater._begin_progress(current, entering=True)
     store = Store(current)
-    b.adapter.idle = False
+    b.adapter.idle = not busy
     waits = []
+    setup = native.checkpoint_account
+    clock = 1
+    def slow_setup(*args, **kwargs):
+        nonlocal clock
+        assert "wait" not in store.record["runner_progress"]
+        assert "checkpoint_state" not in store.record["consumers"]["bot"]
+        clock += 200
+        return setup(*args, **kwargs)
     def finish(seconds):
+        nonlocal clock
+        clock += seconds
         waits.append(seconds)
-        assert store.record["runner_progress"]["wait"]["reason"] == "native_idle"
+        wait = store.record["runner_progress"]["wait"]
+        assert wait["reason"] == "native_idle"
+        assert wait["started"] == {"at": 1201, "monotonic": 201}
+        assert wait["limit_s"] == 7
         assert native.read(b.bot) is None
-        b.adapter.idle = True
-    monkeypatch.setattr(bot_operations.time, "sleep", finish)
+        b.adapter.idle = len(waits) == 2
+    monkeypatch.setattr(native, "checkpoint_account", slow_setup)
+    monkeypatch.setattr(bot_operations, "_HANDOFF_CAPTURE_WAIT_S", 7)
+    monkeypatch.setattr(bot_operations, "time", SimpleNamespace(
+        time=lambda: 1000 + clock, monotonic=lambda: clock, sleep=finish))
     update_operation._checkpoint(store, "bot", b.adapter)
-    assert len(waits) == 1 and "wait" not in store.record["runner_progress"]
+    assert len(waits) == (2 if busy else 0) and "wait" not in store.record["runner_progress"]
+    assert sum("wait" in row["runner_progress"] for row in store.history) == int(busy)
     assert store.record["consumers"]["bot"]["checkpoint"]["operation_id"] == SID
     assert all(name == "svc_bot_native_session" for name, _args in b.adapter.calls)
