@@ -23,19 +23,21 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick", "servers"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
         canary.exercise(fixture.id, action)
 
 
-def test_server_crash_refuses_recurring_fault(fixture, monkeypatch):
+@pytest.mark.parametrize("action, options", [("crash", {"server": True}), ("clear", {"activity": True})])
+def test_server_crash_and_idle_refuse_recurring_fault(fixture, monkeypatch, action, options):
     fixture.mark("a" * 64)
     (fixture.base / "repeat-exit").touch()
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     with pytest.raises(canary.CanaryError, match="recurring fault"):
-        canary.exercise(fixture.id, "crash", server=True)
+        canary.exercise(fixture.id, action, **options)
+    assert (fixture.base / "repeat-exit").exists()
 
 
 @pytest.mark.parametrize("bad, reason", [
@@ -133,20 +135,29 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         pass  # released after the single effect
 
 
-def test_crash_requires_a_live_reader_on_the_private_fifo(fixture):
-    path = fixture.base / "worker-exit"
+def test_activity_reset_refuses_a_fixture_without_the_idle_pipe(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="held or stalled"):
+        canary.exercise(fixture.id, "clear", activity=True)
+
+
+@pytest.mark.parametrize("control, name, token", [
+    (canary.WORKER_EXIT, "worker-exit", b"x"), (canary.WORKER_IDLE, "worker-idle", b"i")])
+def test_worker_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
+    path = fixture.base / name
     path.write_text("untouched")
     with pytest.raises(canary.CanaryError, match="control"):
-        canary._crash_worker(fixture)
+        canary._request_worker(fixture, control)
     assert path.read_text() == "untouched"
     path.unlink()
     os.mkfifo(path)
     with pytest.raises(OSError):
-        canary._crash_worker(fixture)
+        canary._request_worker(fixture, control)
     reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        canary._crash_worker(fixture)
-        assert os.read(reader, 2) == b"x"
+        canary._request_worker(fixture, control)
+        assert os.read(reader, 2) == token
     finally:
         os.close(reader)
 

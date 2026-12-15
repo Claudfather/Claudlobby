@@ -14,6 +14,7 @@ from tests.conftest import constructed_env
     ("up",), ("up", "--with-undeclared-dir"), ("up", "--worker-activity", "tool"),
     ("up", "--with-legacy-pulse"), ("down", "a" * 20),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
+    ("clear", "a" * 20, "--activity"),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):
     sentinel = tmp_path / "operator"
