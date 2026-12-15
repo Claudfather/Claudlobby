@@ -160,9 +160,10 @@ export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row
 // the workspace page can run what the view asks (pageRuns), the only places Link Claude can be asked. request(run) asks
 // that page, with run 'link', 'update' or 'team' (with the goal, or none to send the goal of a team that runs), and says
 // whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
-// The Bots step (team-start.js) offers Link Claude, then the goal and Start team, only on the workspace page, and only
-// for a computer whose core can start a team there: its link marker and its team.start. teamKey: where the step keeps
-// the goal's draft in this browser's storage for this computer (null: nowhere).
+// The Bots step (team-start.js) offers the goal and Start team, once Claude is linked, only on the workspace page, and
+// only for a computer whose core can start a team there: its link marker and its team.start. Link Claude is always the
+// Claude part's own (the Connectors tab). teamKey: where the step keeps the goal's draft in this browser's storage for
+// this computer (null: nowhere).
 export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {},
   mode = null, request = () => false, teamKey = null, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
@@ -517,8 +518,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   }
   const canLink = () => pageRuns && !linkNotHere;
   // The Bots step (team-start.js): a started computer with no team and no Launch or team approval, on the workspace
-  // page, for a core that can start a team there. It offers Link Claude itself (the Claude part then offers none) and,
-  // once Claude is linked, the goal and Start team.
+  // page, for a core that can start a team there. Once Claude is linked it offers the goal and Start team.
   const botsStep = () => current.teams === 0 && current.team === 'none' && stateKind(current.start) === 'none';
   const startsHere = () => workspacePage && current.link === 'available' && !!current.start;
   function pressLink() {
@@ -552,7 +552,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     chart?.dispose(); team?.dispose();
     chart = createTeamChart({document, client, variant:'parts', accepts:acceptsParts, enabled:wantsTeam, onChange:() => { if (!disposed) onChange(); }});
     chart.root.className += ' part-team';
-    team = createTeamStart({storageKey:teamKey, request:goal => request('team', goal), onLink:pressLink, copyText, now,
+    team = createTeamStart({storageKey:teamKey, request:goal => request('team', goal), copyText, now,
       stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
     rows.bots.row.append(team.build(document, chart.root));
     projects?.dispose(); projectsFor = null;
@@ -596,7 +596,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     const linked = current.provider === 'linked' || sg?.module.state() === 'connected'; // the step's own answer counts before a read says it
     set('provider', names?.provider ?? PART_TEXT.provider, linked ? 'linked' : current.provider, linked ? PART_TEXT.linked : PART_TEXT.notLinked);
     // The Bots step shows even where the starter team read is refused.
-    const step = botsStep(), here = startsHere(), claude = claudeView();
+    const step = botsStep(), here = startsHere();
     const kind = stateKind(current.start);
     const starting = kind !== 'none' && (kind !== 'running' || seenRunning(current.start)) ? TEAM_STATUS[kind] : null;
     const starter = wantsTeam() && !!chart?.shown(), named = starter || step && here;
@@ -606,9 +606,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // Once Claude is linked the starter team folds to one line (Show opens it), so the goal sits near the top.
     chart?.collapse(linked && step && here);
     root.dataset.teams = String(current.teams);
-    team?.render({start:current.start, teams:current.teams, step, offerLink:!!claude.bots, linked, canRun:here, live:ready(),
-      chart:starter, linkDisabled:busy || waiting || !!settling});
-    renderClaude(claude);
+    team?.render({start:current.start, teams:current.teams, step, linked, canRun:here, live:ready(), chart:starter});
+    renderClaude(claudeView());
     renderRequests();
     projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing',
       failed:current.projectsChange?.state === 'failed'});
@@ -703,7 +702,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (!pageRuns) return {line:CLAUDE_TEXT.elsewhere};
     if (linkNotHere) return {};
     if (waiting || settling) return waitingView;
-    return botsStep() && startsHere() ? {bots:true} : {button:'link'}; // bots: the Bots step offers Link Claude instead
+    return {button:'link'};
   }
   // view: claudeView()'s answer for this render.
   function renderClaude(view) {
