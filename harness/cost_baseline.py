@@ -93,9 +93,9 @@ def hook_sets(settings, directory, recordings):
 
 def prime_recipient(cli, env, root):
     """Wait for the first real receiver proof without retrying the send."""
-    def call(*args):
+    def call(*args, timeout=60):
         run = subprocess.run([*cli, "message", *args], env=env, cwd=root,
-                             text=True, capture_output=True, timeout=60)
+                             text=True, capture_output=True, timeout=timeout)
         return json.loads(run.stdout)
 
     response = call("send", "--to", "manager", "--text", "Canary receipt control",
@@ -109,15 +109,22 @@ def prime_recipient(cli, env, root):
     deadline = time.monotonic() + 15
     # No history returns immediately. Once the hook stages its proof,
     # let the public read wait for ingest within the same observation window.
-    reason = "receipt_unobservable"
+    reason = "timeout"
     while (remaining := deadline - time.monotonic()) > 0:
-        observed = call("receipt", data["message_id"], "--wait", str(remaining))
+        try:
+            observed = call("receipt", data["message_id"], "--wait", str(remaining), timeout=remaining)
+        except subprocess.TimeoutExpired:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         if observed["ok"] and observed["data"]["integrity_verdict"] == "delivered":
             return
-        reason = (observed["error"] or {}).get("code", "unverified")
-        if reason != "receipt_unobservable":
+        code = (observed["error"] or {}).get("code", "unverified")
+        if code != "receipt_unobservable":
+            reason = code
             break
-        time.sleep(0.25)
+        time.sleep(min(0.25, left))
     raise RuntimeError(f"canary control lacks a verified receipt ({reason})")
 
 

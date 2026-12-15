@@ -70,7 +70,7 @@ def test_count_execve_calls_with_or_without_errors(errors):
         execves(summary.replace("execve", "write"))
 
 
-def control_cli(monkeypatch, *receipts):
+def control_cli(monkeypatch, *receipts, elapsed=2.0):
     from harness import cost_baseline
 
     calls = []
@@ -80,11 +80,16 @@ def control_cli(monkeypatch, *receipts):
         *receipts,
     ])
 
-    def run(command, **kwargs):
+    def run(command, *, timeout, **kwargs):
         calls.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(next(replies)))
+        reply = next(replies)
+        if command[2] == "receipt":
+            assert timeout == float(command[-1])
+        if isinstance(reply, subprocess.TimeoutExpired):
+            raise reply
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(reply))
 
-    clock = iter([0.0, 1.0, 3.0])
+    clock = iter([0.0, 1.0, elapsed, 3.0, 4.0])
     monkeypatch.setattr(cost_baseline, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
     monkeypatch.setattr(cost_baseline.subprocess, "run", run)
     return calls
@@ -102,6 +107,17 @@ def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monk
 def test_control_stops_on_an_unverified_receipt(tmp_path, monkeypatch, code):
     calls = control_cli(monkeypatch, {"ok": False, "error": {"code": code}})
     with pytest.raises(RuntimeError, match=rf"lacks a verified receipt \({code}\)"):
+        prime_recipient(["cli"], {}, tmp_path)
+    assert [args[2] for args in calls] == ["send", "receipt"]
+
+
+@pytest.mark.parametrize("reply", [
+    subprocess.TimeoutExpired(["cli"], 14),
+    {"ok": True, "data": {"integrity_verdict": "delivered"}},
+])
+def test_control_rejects_a_late_receipt(tmp_path, monkeypatch, reply):
+    calls = control_cli(monkeypatch, reply, elapsed=16.0)
+    with pytest.raises(RuntimeError, match="timeout"):
         prime_recipient(["cli"], {}, tmp_path)
     assert [args[2] for args in calls] == ["send", "receipt"]
 
