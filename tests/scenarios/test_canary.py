@@ -73,6 +73,7 @@ def fleet(test_cli, request):
 
         call.prime_manager = prime_manager
         call.exercise = exercise
+        call.fixture_id = identifier
         yield call
     finally:
         removed = result(test_cli, outer, "canary", "down", identifier)
@@ -92,6 +93,67 @@ def bot_log(fleet, bot, filename):
     _, header, tail = item["text"].partition(f"=== [canary] {bot}/{filename} — ")
     assert header, (bot, filename)
     return tail.partition("\n")[2].partition("\n=== [")[0]
+
+
+def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
+    from claudlobby.canary import Canary
+    from claudlobby.git_update import UpdateStore
+    from claudlobby.installation import install_updater
+
+    fixture = Canary(fleet.fixture_id)
+    fixture.check()
+    install = fixture.install
+    install_updater(install, interpreter=Path(sys.executable).resolve())
+    with UpdateStore(install) as store:
+        assert store.load() is None
+    root = install.data_root
+    manifest = root / "local/canary/fleet.yaml"
+    revision = install.preflight()
+
+    def observe():
+        git = install.source / ".git"
+        tracked = (manifest, root / "state/config.json", root / "state/update.lock",
+                   root / "state/runtime-use.lock", root / "state/update.json",
+                   manifest.parent / "runtime/bots/worker/data/.stopped",
+                   git / "HEAD", git / "index", git / "FETCH_HEAD", git / "packed-refs",
+                   *sorted(p for p in (git / "refs").rglob("*") if p.is_file()))
+        return {f: (f.stat().st_ino, f.stat().st_mtime_ns, f.read_bytes()) if f.exists() else None
+                for f in tracked}
+
+    def forecast(*, stopped):
+        before = observe()
+        read = subprocess.run([install.cli, "--root", root, "host", "update", "plan", revision,
+                               "--inputs", "published", "--json"], cwd=fixture.base, env=fixture.environment(),
+                              capture_output=True, text=True, timeout=10)
+        assert read.returncode == 6 and not read.stderr
+        frame = json.loads(read.stdout)
+        assert frame["read_only"] and "plan_id" not in frame
+        assert observe() == before
+        # This fixture has no preparation receipt. Neither target admission nor
+        # inherited settings are knowable, even with complete current evidence.
+        assert {"effective_settings_unknown", "preparation_unverified"} <= set(frame["blockers"])
+        assert frame["current"] == revision and frame["scope"] == "current_only"
+        row, = frame["fleets"]
+        assert row["name"] == "canary"
+        assert row["fleet"] == ("changed" if stopped else "unchanged")
+        assert ("pending_edits" in frame["blockers"]) == stopped
+        services = frame["services"]
+        assert services["resume_candidates"] == (1 if stopped else 2)
+        assert services["verified_stops"] == int(stopped)
+        assert services["unknown_bots"] == 0
+
+    bots = roster(fleet)
+    assert bots.keys() == {"manager", "worker"}
+    assert all(bot["session"] == "ready" for bot in bots.values())
+    before = fleet.exercise("servers")["servers"]
+    assert before["manager"] and before["worker"]
+    forecast(stopped=False)
+    assert fleet.exercise("servers")["servers"] == before
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    with manifest.open("a") as f:
+        f.write("\n# pending author edit\n")
+    forecast(stopped=True)
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
 
 
 def test_full_fleet_boots_cold_ready(fleet):
