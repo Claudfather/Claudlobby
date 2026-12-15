@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { taskPermissionSummary } from '../claudlobby/plane/ui/permission-panel.js';
+import { permissionDecisionLine } from '../claudlobby/plane/ui/workspace-display.js';
 
 const source = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
 
@@ -143,9 +144,9 @@ const roomDocument = {
     createDocumentFragment() { return { children: [], appendChild(node) { this.children.push(node); } }; },
 };
 const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
-  openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
+  renderSafeMarkdown, openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
   syncRoomProof, view(value) { currentView=value; }, focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
-  rosterIdentities: recipients, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
+  rosterIdentities: recipients, permissionDecisionLine, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
   URL, ResizeObserver: class { constructor(resized) { resizeChannel=resized; } observe() {} },
   ...panel, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
   currentFleet: 'example', currentView:'channel', document: roomDocument,
@@ -173,6 +174,18 @@ function thread(reason = 'Any update?') {
 }
 const html = t => api.threadArticle(t).innerHTML;
 const visible = text => text.replace(/<details>[\s\S]*?<\/details>/g, '');
+const decisionNotice = (extra = {}) => ({ ...thread().messages[0], emitter: 'claudlobby.permission.notice.v1', message_class: 'notice',
+  command_type: null, recipient_short: 'lead <i>x</i>', body: '[Claudlobby permission decision]\nDecision: approve\nPermission: perm_x', body_words: 'x', ...extra });
+test('the task panel draws a decision notice as one escaped sentence, not its body', () => {
+  const out = visible(html({ ...thread(), messages: [decisionNotice()] }));
+  assert.match(out, /You allowed lead &lt;i&gt;x&lt;\/i&gt;&#39;s request\./);
+  assert.doesNotMatch(out, /perm_x|Decision: approve|<i>x<\/i>/);
+});
+test('the task panel leaves an ordinary or bot-sent message as it was', () => {
+  const ordinary = html({ ...thread(), messages: [decisionNotice({ emitter: 'claudlobby.message.v1' })] });
+  const bot = html({ ...thread(), messages: [decisionNotice({ sender_alias: 'bot:example/lead' })] });
+  for (const out of [ordinary, bot]) assert.doesNotMatch(out, /You allowed/);
+});
 
 for (const outcome of ['healthy','unavailable','mixed','room','session','input','inflight','scheduled','stale','stale-epoch','partial-denied','partial-not_connected'])
 test(`explicit activity recovery reuses guarded reads and preserves keyboard focus: ${outcome}`,async()=>{
@@ -199,7 +212,7 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   const channel=new Node(),focusedInput={};
   document.getElementById=()=>channel;document.createElement=tag=>new Node(tag);document.createDocumentFragment=()=>new Node('fragment');
   let resolve;const held=new Promise(r=>{resolve=r;}),reads=[],queued=[];
-  const state={...panel,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
+  const state={...panel,permissionDecisionLine,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
     refreshInFlight:false,refreshPending:false,refreshTimer:null,fleetsSeen:true,clearTimeout(){},
     syncWorkRoom(){},fleetQuery:()=>'?fleet='+encodeURIComponent(state.currentFleet),channelUrl(){return '/api/channel?limit=120';},refreshOverview(){},
     agentDirectoryVisible:()=>false,activeRoom:()=>state.currentFleet,
@@ -1458,4 +1471,59 @@ test('an empty team chat says what will appear there, and no panel shows the mac
   for(const html of [el.innerHTML,channelNode.innerHTML,panel.stateBlock('idle')])
     assert.doesNotMatch(html,/quiet|legitimately|source is healthy/);
   assert.equal(panel.renderState(el,{state:'ok',data:[1]},{idleWhenEmpty:d=>!d.length,idleCopy:{label:'x',detail:'y'}}),false);
+});
+
+test('check-ins name the team only, never a computer id', () => {
+  const row = {action:'nothing', actor_short:'team/lead', fleet:'c-0k3m9q2x7v5b1n8z4w6y2r0t / web-app', occurred_at:'2026-01-01T00:00:00Z', reason:'r'};
+  const html = api.checkinArticle({checkins:[row]}).innerHTML;
+  assert.match(html, /<span>web-app<\/span>/);
+  assert.doesNotMatch(html, /c-0k3m9q2x/);
+});
+
+test('consecutive check-ins with the same title fold into the newest, with a count', () => {
+  const at = n => `2026-01-01T0${n}:00:00Z`;
+  const rows = [1, 2, 3, 4, 5].map(n => ({action:'nothing', actor_short:'lead', fleet:'web-app', occurred_at:at(n), reason:`reason ${n}`}));
+  rows.push({action:'dispatch', actor_short:'lead', fleet:'web-app', occurred_at:'2026-01-01T06:00:00Z', reason:'dispatching'});
+  const html = api.checkinArticle({checkins:rows}).innerHTML;
+  assert.equal(html.match(/Chose not to start more work/g).length, 1);
+  assert.match(html, /reason 5/);
+  assert.doesNotMatch(html, /reason 4|reason 1/);
+  assert.match(html, /Same as 4 earlier check-ins/);
+  assert.match(html, /Selected work to dispatch/);
+  assert.equal(html.match(/Same as/g).length, 1);
+  const two = api.checkinArticle({checkins:rows.slice(0, 2)}).innerHTML;
+  assert.match(two, /Same as 1 earlier check-in</);
+});
+
+test('check-ins from another bot or team never fold together', () => {
+  const row = (uid, fleet, hour) => ({action:'nothing', actor_uid:uid, actor_short:uid, fleet, occurred_at:`2026-01-01T0${hour}:00:00Z`, reason:`${uid} ${fleet} ${hour}`});
+  const html = api.checkinArticle({checkins:[row('lead', 'web-app', 1), row('reviewer', 'web-app', 2), row('lead', 'docs', 3)]}).innerHTML;
+  assert.equal(html.match(/Chose not to start more work/g).length, 3);
+  assert.doesNotMatch(html, /Same as/);
+});
+
+test('a request for input is never folded into another', () => {
+  const rows = [1, 2].map(n => ({action:'ask', actor_short:'lead', fleet:'web-app', occurred_at:`2026-01-01T0${n}:00:00Z`, reason:`question ${n}`}));
+  const html = api.checkinArticle({checkins:rows}).innerHTML;
+  assert.match(html, /question 1/); assert.match(html, /question 2/); assert.doesNotMatch(html, /Same as/);
+});
+
+// A small DOM that records what is built, to prove message text becomes nodes and never markup.
+function mdDocument() {
+  class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; } append(...n) { this.children.push(...n); }
+    replaceChildren(...n) { this.children = n; } removeAttribute(k) { delete this.attrs[k]; }
+    set textContent(v) { this.children = [{text:String(v)}]; } get textContent() { return this.children.map(c => c.text ?? c.textContent).join(''); } }
+  return {createElement: tag => new Node(tag), createTextNode: text => ({text})};
+}
+const mdShape = node => node.children.map(c => c.text !== undefined ? c.text : c.tag === 'br' ? '<br>' : `<${c.tag}>${c.children.length === 1 && c.children[0].text !== undefined ? c.children[0].text : mdShape(c).join('|')}`);
+test('message bodies render bold, inline code, bullets and line breaks as nodes, and nothing else', () => {
+  const doc = mdDocument(), el = doc.createElement('div');
+  el.textContent = 'Done **fast** and `ok`\nnext <b>raw</b> **\n- one\n* two **b**';
+  api.renderSafeMarkdown(doc, el);
+  const lines = el.children;
+  assert.deepEqual(lines.map(c => c.tag), ['span', 'br', 'span', 'ul']);
+  assert.deepEqual(mdShape(lines[0]), ['Done ', '<strong>fast', ' and ', '<code>ok']);
+  assert.equal(lines[2].textContent, 'next <b>raw</b> **', 'other markup and stray markers stay literal text');
+  assert.deepEqual(lines[3].children.map(li => li.textContent), ['one', 'two b']);
+  assert.deepEqual(lines[3].children[1].children.map(c => c.tag ?? 'text'), ['text', 'strong']);
 });

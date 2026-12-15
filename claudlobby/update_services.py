@@ -18,7 +18,7 @@ import tempfile
 from .config_units import current_git_declarations, staged_git_declarations
 from .git_update import UpdateError, _sync, healthy_done
 from .supervision_inventory import (
-    FileSnapshot, collect_enrollment, is_unit_template, validate_darwin_unit,
+    FileSnapshot, collect_enrollment, is_unit_template, read_settled, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
 )
 from .supervision_runtime import (_call, assert_quiescent, assert_native_absent, unit_start_budget,
@@ -125,8 +125,9 @@ def freeze_service_intent(current_snapshot, adapter, install_directory, *, candi
         rows = []
     else:
         declarations = current_git_declarations(current_snapshot, manager)
-        inventory = collect_enrollment(Path(current_snapshot["data_root"]), declarations,
-                                       adapter=adapter).require_complete()
+        # Read again while only the unit catalog moves under the read, as the operator gate is.
+        inventory = read_settled(lambda: collect_enrollment(Path(current_snapshot["data_root"]), declarations,
+                                                            adapter=adapter).require_complete())
         rows = inventory.payload()["units"]
     scheduled = {row["declaration"]["service"] for row in rows
                  if row["target"].endswith(".timer")}

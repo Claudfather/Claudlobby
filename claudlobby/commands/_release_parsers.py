@@ -80,13 +80,19 @@ def _dispatch_host_supervision(args):
 
 
 def register_mission(commands):
-    mission = commands.add_parser("mission", help="Review and change the engineer's mission")
+    mission = commands.add_parser("mission", help="Review and change a team or member mission")
     actions = mission.add_subparsers(dest="action", required=True)
     for action, help_text in (("read", "Read the current authored mission"),
                               ("preview", "Preview a new mission and restart scope"),
                               ("recompose", "Apply the reviewed mission"),
                               ("status", "Read the original operation")):
         route = actions.add_parser(action, help=help_text)
+        if action != "status":
+            target = route.add_mutually_exclusive_group()
+            target.add_argument("--team", action="store_const", const="team", dest="target",
+                                help="Select the mission shared by every team member")
+            target.add_argument("--bot", dest="target", type="bot:{}".format, metavar="NAME",
+                                help="Select a team member by name")
         if action in ("preview", "recompose"):
             route.add_argument("--mission", required=True)
         if action in ("recompose", "status"):
@@ -121,9 +127,16 @@ def _route(sub, name, command, help):
     return parser
 
 
-def register_release_subparsers(sub):
-    host = sub.add_parser("host", help="Host release diagnosis and explicit first activation")
+def _register_operator_stdio(hosts):
+    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
+    adapter.set_defaults(func=lazy(".operator_stdio"))
+
+
+def register_release_subparsers(sub, *, stdio_only=False):
+    host = sub.add_parser("host", help="List known hosts, review SSH routes and manage this installation")
     hosts = host.add_subparsers(dest="host_command", required=True)
+    if stdio_only:
+        return _register_operator_stdio(hosts)
     listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")
     listing.set_defaults(func=lazy(".host_list"), public_command="host.list")
@@ -148,8 +161,7 @@ def register_release_subparsers(sub):
     add.add_argument("--ssh", action=SingleSelector, metavar="ALIAS", help="SSH alias or DNS name (default: host label)")
     add.add_argument("--cli", action=SingleSelector, metavar="PATH", help="Absolute path to the stable launcher on the destination")
     add.set_defaults(func=lazy("..remote_operator"))
-    adapter = _route(hosts, "operator-stdio", "host.operator-stdio", "Serve one typed operator SSH request")
-    adapter.set_defaults(func=lazy(".operator_stdio"))
+    _register_operator_stdio(hosts)
     spec = _route(hosts, "spec", "host.spec",
                   "Read this host's facts, each with its source, and what its OS can enforce; changes nothing")
     spec.set_defaults(func=_dispatch_host_spec)

@@ -377,3 +377,23 @@ def test_the_merge_verb_parses_both_forms():
         with pytest.raises(CommandFailure):
             _arguments(argparse.Namespace(**wrong))
     assert _PUBLIC[("project", "merge")] == "project.merge" and "project.merge" in _OPERATIONS
+
+
+@pytest.mark.parametrize(("project", "branch", "commit"), [
+    ("shop", "task/wi_1-page", "a" * 40), ("my-app-2", "task/x.y_z/q", "0123456789abcdef" * 4),
+    ("a", "feature", "f" * 40),
+])
+def test_the_merge_target_parses_back_to_what_merge_scope_wrote(project, branch, commit):
+    scope = gp.merge_scope(project, branch, commit)
+    assert gp.parse_merge_target(scope.target) == (project, branch, commit)
+    assert gp.merge_scope(*gp.parse_merge_target(scope.target)) == scope
+
+
+@pytest.mark.parametrize("target", [
+    "", "everything into main", "shop: branch main at " + "a" * 40, "shop: branch task/x at " + "a" * 39,
+    "shop: branch task/x at " + "A" * 40, "Shop: branch task/x at " + "a" * 40, "shop: branch task/x at " + "a" * 40 + " ",
+    " shop: branch task/x at " + "a" * 40, "shop:  branch task/x at " + "a" * 40, "shop: branch task/../x at " + "a" * 40,
+    "shop: branch task/x at " + "a" * 40 + "\nmore", "shop: branch task x at " + "a" * 40, None, 7,
+])
+def test_a_target_merge_scope_would_not_write_does_not_parse(target):
+    assert gp.parse_merge_target(target) is None

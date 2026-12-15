@@ -94,13 +94,21 @@ def _canonical_directory(value: str) -> Path:
 def main(unit_file: str, expected_bot_dir: str) -> int:
     try:
         unit = Path(unit_file)
+        return owner_status(unit, unit.read_bytes(), expected_bot_dir)
+    except Exception:
+        return 3
+
+
+def owner_status(unit: Path, data: bytes, expected_bot_dir: str) -> int:
+    """Use the same ownership rules for a bounded inventory snapshot."""
+    try:
         if unit.suffix == ".plist":
-            content = plistlib.loads(unit.read_bytes(), dict_type=_UniqueKeys)
+            content = plistlib.loads(data, dict_type=_UniqueKeys)
             if not isinstance(content, dict):
                 return 3
             directory = content.get("WorkingDirectory")
         elif unit.suffix == ".service":
-            directory = _systemd_directory(unit.read_text(encoding="utf-8"))
+            directory = _systemd_directory(data.decode("utf-8"))
         else:
             return 3
         return 0 if _canonical_directory(directory) == _canonical_directory(expected_bot_dir) else 1

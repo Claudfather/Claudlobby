@@ -5,8 +5,9 @@
 // (CLAUDE_TEXT and claude-signin.js's link endings) are final as of 2026-11-26: the owner delegated their words.
 import { createClaudeSignin, SIGNIN_PROGRESS, linkEnding, LINK_ENDING_BUTTONS, LINK_CLOSING } from "./claude-signin.js";
 import { createTeamChart, TEAM_TEXT } from "./team-chart.js";
-import { createTeamStart, stateKind, TEAM_STATUS, TEAM_RUN_REASONS } from "./team-start.js";
-export { TEAM_RUN_REASONS };
+import { createTeamStart, seenRunning, stateKind, TEAM_STATUS, TEAM_RUN_REASONS, TEAM_START_TEXT, withoutUncarried } from "./team-start.js";
+import { createTeamProjects, projectsChange, projectsRead, FLEET_NAME, PROJECT_INTENTS, PROJECT_NAME, PROJECT_RUN_REASONS } from "./team-projects.js";
+export { TEAM_RUN_REASONS, FLEET_NAME, PROJECT_INTENTS, PROJECT_NAME, PROJECT_RUN_REASONS };
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
 const has = (value, fields) => value && typeof value === 'object' && !Array.isArray(value) && fields.every(key => Object.hasOwn(value, key));
@@ -31,10 +32,27 @@ export const CLAUDE_TEXT = Object.freeze({
 // Stop waiting (B11) is offered only once a wait has lasted this long. The setup page answers every request, so it is
 // rarely needed, and until then nothing takes Link Claude's place: a double-click cannot press it.
 export const STOP_AFTER_MS = 10000;
+// A team start the computer moves on by itself (planning, launching) is read again this often while the view is visible.
+export const FOLLOW_MS = 15000;
+const MOVING = Object.freeze(['planning','launching']);
+// A started team whose bots the computer's live poll has not seen up yet (team.start.live sampling or down) is read again
+// as often, this many times per start: the poll looks for a new team's bots once a minute.
+export const SETTLE_READS = 8;
+const SETTLING = Object.freeze(['sampling','down']);
+// A change to the team's projects is read again as often, at most this many times (about 10 minutes) from a press, a
+// focus refresh or a new connection: a computer that never says the change ended, or whose reads keep failing, is not
+// read on a timer forever. Past that the view keeps what it shows and reads again on the next focus.
+export const PROJECT_READS = 40;
+// The start shown once the page answered this view's team run approved, until a read answers: the computer may be
+// restarting its services for it, so that read can be lost.
+const LAUNCHING = Object.freeze({state:'launching', request_id:null, line:null, goal:null});
 // A completed refusal is the computer's answer (core's setup door refuses with 403); a lost or unknown answer proves nothing.
 const refusal = error => [400,401,403,409].includes(error?.status);
 // The count is the saved configuration's, also true mid-Launch, after a failed Launch and after a stop, so it says
-// "set up", never "running". Only one team has a sentence: with more the bots part says nothing (no plural is approved).
+// "set up", never "running"; its ring says nothing runs for sure. A team start the read reports (team.start) knows more:
+// while there is one, the bots part says where it stands instead (TEAM_STATUS, with its own mark), Running only when
+// seenRunning: otherwise the count speaks again.
+// Only one team has a sentence: with more the bots part says nothing (no plural is approved).
 // The embedding page may name the provider, bots and helper parts (part_names in the connected document), never a
 // computer: each computer keeps its own saved name. A name is 1 to 40 ASCII letters and digits in words joined by
 // one space or one hyphen, so it cannot read like a status ("Claude - Linked", "Claude: Linked"). Anything else
@@ -67,7 +85,8 @@ function teamStart(team) {
   if (!has(s, ['state']) || !text(s.state, 60)) return Object.freeze({state:'unreadable', request_id:null, line:null, goal:null});
   return Object.freeze({state:s.state, request_id:uuid(s.request_id) ? s.request_id : null, line:text(s.line, 2000),
     goal:has(s.goal, ['state']) && text(s.goal.state, 60)
-      ? Object.freeze({state:s.goal.state, reason:text(s.goal.reason, 60)}) : null});
+      ? Object.freeze({state:s.goal.state, reason:text(s.goal.reason, 60)}) : null,
+    live:text(s.live, 60)}); // core's live poll (team_start.py team_state); null from a core that does not say
 }
 // The parts read's answer (owner_setup.py SetupEngine.state). Later versions add keys inside a part, so only the
 // keys read here are required; a state this view does not know makes the whole answer unusable, never half drawn.
@@ -83,15 +102,55 @@ function answer(value) {
   // approval's sign-in, null when there is none (provider.signin, owner_setup.py), copied to the keys read here.
   const signin = value.provider.signin;
   return Object.freeze({computer:value.computer, provider:value.provider.state, teams:value.teams, helper:value.helper.state,
-    team:value.team.state, start:teamStart(value.team), link:value.provider.link ?? null, signin:signin ? Object.freeze({generation:signin.generation,
+    team:value.team.state, start:teamStart(value.team),
+    // Where a change to a team's projects stands (team.projects_change), null when there is none or core has none.
+    projectsChange:projectsChange(value.team.projects_change),
+    waiting:Number.isSafeInteger(value.team.requests_waiting) && value.team.requests_waiting > 0 ? Math.min(value.team.requests_waiting, 99) : 0, link:value.provider.link ?? null, signin:signin ? Object.freeze({generation:signin.generation,
       phase:signin.phase, attempt_id:signin.attempt_id, state:signin.state, reason:signin.reason, code_sent:signin.code_sent,
       retryable:signin.retryable, unconfirmed:signin.unconfirmed}) : null});
 }
 
+// The requests a team has waiting for the person's answer. The banner is the only way in; its list is the
+// session-only setup-requests read, and each button only asks the page (request-run, run 'answer'): the page shows
+// the card, the computer decides and records. The banner, row and button words are the owner's approved wording.
+export const REQUEST_TEXT = Object.freeze({
+  one:'1 request waiting for you', many:count => `${count} requests waiting for you`,
+  review:'Review', notYet:'Not yet', more:'More requests are waiting. Answer these and the rest will appear here.',
+  loading:'Looking for your requests…', failed:'Your requests couldn’t be loaded. Close this list and open it again.',
+  none:'No requests are waiting for you.',
+  merge:(name, project) => `${name} asks to add work to ${project || 'your project'}`,
+  other:{deploy:'deploy', spend:'spend money', delete:'delete data'}});
+// Presses are ignored this long after the rows of an open list change.
+export const PRESS_LOCK_MS = 400;
+const REQUEST_KINDS = Object.freeze(['merge','deploy','spend','delete']);
+const PERMISSION_ID = /^perm_[0-9a-f]{32}$/;
+const ROW_KEYS = ['answerable','asked_at','asked_by','fleet','kind','permission_id','project','task_title'];
+// A bot's words are shown as text only, with hidden and direction-changing characters taken out and a bound on length.
+const plain = (value, max) => { const text = withoutUncarried(value).replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1) + '…' : text; };
+// The setup-requests answer (team_answer.py waiting): exact keys, or null (the list then says it couldn't load).
+export function requestList(value) {
+  if (!keys(value, ['version','requests','more']) || value.version !== 1 || typeof value.more !== 'boolean'
+    || !Array.isArray(value.requests) || value.requests.length > 20) return null;
+  const rows = [];
+  for (const r of value.requests) {
+    if (!keys(r, ROW_KEYS) || !PERMISSION_ID.test(r.permission_id) || !REQUEST_KINDS.includes(r.kind) || typeof r.answerable !== 'boolean'
+      || (r.project !== null && typeof r.project !== 'string') || typeof r.asked_by !== 'string' || typeof r.task_title !== 'string' || typeof r.fleet !== 'string') return null;
+    rows.push(Object.freeze({permission_id:r.permission_id, kind:r.kind, answerable:r.answerable,
+      asked_by:plain(r.asked_by, 40) || 'A bot', project:r.project === null ? null : plain(r.project, 60) || null, task_title:plain(r.task_title, 120)}));
+  }
+  return Object.freeze({rows:Object.freeze(rows), more:value.more});
+}
+export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row.asked_by, row.project)
+  : `${row.asked_by} asks to ${REQUEST_TEXT.other[row.kind]}`;
+
 // One computer's parts. client: its connected read client; name(): its saved name; names: partNames() or null;
 // hold(): true while the entry keeps today's panel for a launch this page sent or follows, when nothing is read.
+// riding(): true while the entry checks again, by itself, a connection whose answer was lost (connected-workspace.js):
+// the answer shown stays meanwhile, and is read again once the connection is ready.
 // The parts read is sent once for each new ready connection and on refresh() (the window regained focus), never
-// on a timer and never to retry. A read the hold kept back is sent once by release() when the hold ends. A read asked
+// to retry, and on a timer only while a team start is under way (FOLLOW_MS, visible only), which the computer moves on
+// by itself. A read the hold kept back is sent once by release() when the hold ends. A read asked
 // for while one is in flight is never answered by it (that read was sent before whatever asks now): one fresh read
 // follows it, shared by every request made meanwhile. A refusal, a lost answer or a computer whose core has no parts read leaves
 // started() false, so the view shows exactly what it showed before this read existed; once an answer is shown for this
@@ -104,7 +163,7 @@ function answer(value) {
 // The Bots step (team-start.js) offers Link Claude, then the goal and Start team, only on the workspace page, and only
 // for a computer whose core can start a team there: its link marker and its team.start. teamKey: where the step keeps
 // the goal's draft in this browser's storage for this computer (null: nowhere).
-export function createWorkspaceParts({client, name, names = null, key, hold = () => false, onChange = () => {},
+export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {},
   mode = null, request = () => false, teamKey = null, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
@@ -117,6 +176,20 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let chart = null, team = null;
   let queued = null, wake = null, forceQueued = false; // the one fresh read promised to requests made while a read is in flight, its resolver, and whether one of them was a focus refresh
   let held = false; // a read for a ready connection was kept back by hold()
+  // The request banner's list: open, the rows read (null: none read or unreadable), whether a read is under way, the
+  // press the page has not answered (one at a time), and the Stop waiting timer for it.
+  let listOpen = false, list = null, listFailed = false, listReading = false, answering = null, answerStop = false, answerTimer = null, listToken = 0, lockUntil = 0;
+  const rowNodes = new Map(); // permission_id -> {signature, item, buttons}: a row keeps its node (and focus) across reads
+  let stopNode = null;
+  // The team's projects (team-projects.js): its list is the session-only setup-projects read, read once for each
+  // connection, on a focus refresh, after a project run, and on each read while a change runs or once its state moved.
+  // approvedChange: the page answered this view's project run approved, until the computer confirms it (a parts read
+  // whose projects_change moved from approvedFrom, or a list read sent after the answer). projectReads: the timed
+  // reads left for following a change (PROJECT_READS).
+  let projects = null, projectsToken = 0, projectsFor = null, projectsSeen = null, approvedChange = false, approvedFrom = null, approvedToken = 0,
+    projectReads = PROJECT_READS;
+  let followTimer = null; // the next read of a team start under way
+  let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
   // line, a later answer still lands); stopShown: the wait has lasted STOP_AFTER_MS, so Stop waiting is offered (its
   // timer, stopTimer); settling: approvals this view waited for whose read has not answered yet. sg: the lifted sign-in
@@ -147,9 +220,18 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     const passing = value => value === 'renewing' || value === 'checking';
     const renewal = before.state === 'ready' && passing(state.state)
       || passing(before.state) && state.state === 'ready' && (state.read_profile?.host_uid ?? null) === current?.host;
-    if (current && renewal && current.epoch === before.epoch) { current = {...current, epoch:state.epoch}; readFor = state.epoch; }
+    if (current && renewal && current.epoch === before.epoch) {
+      current = {...current, epoch:state.epoch}; if (readFor !== null) readFor = state.epoch; if (projectsFor === before.epoch) projectsFor = state.epoch;
+    }
+    // The entry checks the same session again by itself: the answer stays, and is read again once it is ready.
+    else if (current && riding() && current.epoch === before.epoch && ['unavailable','checking'].includes(state.state)) {
+      current = {...current, epoch:state.epoch}; readFor = null;
+    }
     else {
-      if (state.epoch !== before.epoch) { noOffer = linkNotHere = false; team?.connectionChanged(); } // a new connection: the page is asked again
+      if (state.epoch !== before.epoch) { // a new connection: the page is asked again
+        noOffer = linkNotHere = false; team?.connectionChanged(); projects?.connectionChanged(); projectsFor = projectsSeen = null; approvedChange = false; ++projectsToken;
+        projectReads = PROJECT_READS;
+      }
       if (current && (current.epoch !== state.epoch || !acceptsParts(state.state))) { current = null; dropSignin(); }
     }
     if (!state.readOnly && acceptsParts(state.state) && readFor !== state.epoch) void read();
@@ -172,12 +254,23 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       try { value = answer(await client.setupState()); } catch { value = null; }
       if (disposed || !ready() || client.snapshot().epoch !== epoch) return false;
       // An unusable or lost refresh keeps an answer already shown for this connection.
-      if (value) current = {...value, epoch, host:client.snapshot().read_profile?.host_uid ?? null};
+      if (value) {
+        current = {...value, epoch, host:client.snapshot().read_profile?.host_uid ?? null};
+        if (approvedChange && JSON.stringify(value.projectsChange) !== approvedFrom) approvedChange = false;
+      }
+      if (value && force) projectReads = PROJECT_READS;
       else if (current?.epoch !== epoch) { current = null; dropSignin(); }
       if (value) { syncSignin(); if (value.link !== null) noOffer = false; }
       // No team and no Launch under way: read the starter team once for this connection (again on a focus refresh).
       if (value && wantsTeam()) void chart?.load({force});
       else if (value) chart?.clear();
+      follow();
+      if (value && listOpen && !listReading) void loadList();
+      if (value && wantsProjects()) {
+        const seen = JSON.stringify(value.projectsChange);
+        if (force || projectsFor !== epoch || seen !== projectsSeen || projectsChanging()) { projectsFor = epoch; void loadProjects(); }
+        projectsSeen = seen;
+      }
       return !!value;
     })();
     try { return await reading; }
@@ -186,6 +279,25 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       if (queued) { const resolve = wake, again = forceQueued; queued = wake = null; forceQueued = false; resolve(disposed ? false : read(again)); }
       if (!disposed) onChange();
     }
+  }
+  // A team start under way is read again after FOLLOW_MS, while the view is visible: hidden, it is read once it is shown
+  // again (refresh), and followed on from there. So is a started team whose bots are not seen up yet, SETTLE_READS times.
+  // A change to the team's projects is followed the same way while it runs: its bots restart, and the list shows each
+  // bot's copy as it is made.
+  function follow() {
+    clearTimeout(followTimer); followTimer = null;
+    if (disposed || !current) return;
+    const start = current.start, kind = stateKind(start), starting = MOVING.includes(kind);
+    const change = !starting && projectsChanging() && projectReads > 0, moving = starting || change;
+    if (!moving && kind === 'running' && SETTLING.includes(start.live)) {
+      if (settle.id !== start.request_id) settle = {id:start.request_id, left:SETTLE_READS};
+      if (settle.left === 0) return;
+      settle.left -= 1;
+    } else if (!moving) return;
+    followTimer = setTimeout(() => {
+      followTimer = null;
+      if (!disposed && visible()) { if (change) projectReads -= 1; void read(); }
+    }, FOLLOW_MS);
   }
   const signinKey = () => current?.signin ? `${current.signin.generation}/${current.signin.phase}/${current.signin.attempt_id}` : null;
   function dropSignin() {
@@ -277,6 +389,63 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     }
     return ok;
   }
+  // The team's projects are shown on the workspace page for a started computer with one team (with more, nothing is
+  // drawn: no words for several teams are approved).
+  const wantsProjects = () => workspacePage && !!current && current.computer === 'started' && current.teams === 1;
+  const projectsChanging = () => !!current && (approvedChange || current.projectsChange?.state === 'changing' || !!projects?.changing);
+  // A stale answer never replaces a newer one; a lost or unusable one keeps the list already shown for this connection.
+  async function loadProjects() {
+    if (disposed || !ready() || typeof client.setupProjects !== 'function') return;
+    const token = ++projectsToken, epoch = client.snapshot().epoch;
+    let value = null;
+    try { value = projectsRead(await client.setupProjects()); } catch { value = null; }
+    if (disposed || token !== projectsToken || client.snapshot().epoch !== epoch) return;
+    if (!value) { projects?.readFailed(); onChange(); return; } // no list yet: the view says so; a list already shown stays
+    const was = projectsChanging();
+    projects?.set(value);
+    if (token > approvedToken) approvedChange = false; // read after the answer: the list says where the change stands
+    // The list may say a change runs that the parts read has not seen yet, or that it ended: follow it, or stop.
+    if (projectsChanging() !== was) follow();
+    onChange();
+  }
+  // The list is read when the banner is opened and again after each answer; a stale answer never replaces a newer one.
+  async function loadList() {
+    if (disposed || !ready() || typeof client.setupRequests !== 'function') return;
+    const token = ++listToken, epoch = client.snapshot().epoch;
+    listReading = true; onChange();
+    let value = null;
+    try { value = requestList(await client.setupRequests()); } catch { value = null; }
+    if (disposed || token !== listToken || client.snapshot().epoch !== epoch) return;
+    listReading = false; listFailed = !value;
+    if (value) {
+      // A stable order while the list is open: rows already shown keep their place (with their fresh words), new ones go
+      // at the end, answered ones go. When the rows change, presses are ignored for a moment, so a tap meant for one
+      // request can never land on another.
+      const prev = list?.rows ?? [], fresh = new Map(value.rows.map(r => [r.permission_id, r]));
+      const rows = [...prev.filter(r => fresh.has(r.permission_id)).map(r => fresh.get(r.permission_id)),
+        ...value.rows.filter(r => !prev.some(p => p.permission_id === r.permission_id))];
+      if (list && (rows.length !== prev.length || rows.some((r, i) => r.permission_id !== prev[i].permission_id))) lockUntil = now() * 1000 + PRESS_LOCK_MS;
+      list = Object.freeze({rows, more:value.more});
+    }
+    onChange();
+  }
+  function toggleList() {
+    if (!workspacePage || !current?.waiting) return;
+    listOpen = !listOpen;
+    if (listOpen) { list = null; listFailed = false; rowNodes.clear(); void loadList(); } else { ++listToken; listReading = false; }
+    onChange();
+  }
+  function endAnswering() {
+    clearTimeout(answerTimer); answerTimer = null; answerStop = false; answering = null;
+  }
+  // Review and Not yet only ask the page; the page shows the card for Review, and the computer records.
+  function pressAnswer(row, decision) {
+    if (!workspacePage || answering || !ready() || !['approve','decline'].includes(decision) || decision === 'approve' && !row.answerable) return;
+    if (request('answer', {permission_id:row.permission_id, decision}) !== true) return;
+    answering = {permission_id:row.permission_id, decision};
+    answerTimer = setTimeout(() => { answerTimer = null; if (!disposed && answering) { answerStop = true; onChange(); } }, STOP_AFTER_MS);
+    onChange();
+  }
   function beginSignin(mode) {
     const signin = current?.signin;
     // Only Try again starts one by this road's own press: the last read says the sign-in ended, or the step's own
@@ -290,9 +459,31 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   // The page's answer to this view's request (the entry checked who sent it and its exact keys).
   async function runEnded(message) {
     if (disposed || !message) return false;
+    if (message.run === 'answer') {
+      // The page's answer to a press: whatever happened, the state and the list are read again (the page draws the
+      // card and the ending; the view only repaints what is still waiting).
+      endAnswering(); onChange();
+      await read(); // a good read also reads the open list again
+      return true;
+    }
+    if (message.run === 'project') {
+      // A project run: the page drew the card and its ending. Approved: the computer runs the change, so the view says
+      // so until a read answers, then follows it. Refused (other): nothing ran, and the page cannot run one, so the
+      // buttons go until a new connection and nothing is read again.
+      projects?.runEnded(message);
+      if (message.outcome === 'approved') {
+        approvedChange = true; approvedFrom = JSON.stringify(current?.projectsChange ?? null); approvedToken = projectsToken;
+        projectReads = PROJECT_READS;
+      }
+      onChange();
+      if (!(message.outcome === 'refused' && message.reason === 'other')) await read(true);
+      return true;
+    }
     if (message.run === 'team') {
       // A team run: its line, then one fresh read, which says where the start stands. Refused (other): nothing ran.
+      // Approved: the computer has the start (or the goal), so the view says it is under way until a read answers.
       team?.runEnded(message);
+      if (message.outcome === 'approved' && current?.start) { current = {...current, start:LAUNCHING}; onChange(); }
       if (!(message.outcome === 'refused' && message.reason === 'other')) await read();
       return true;
     }
@@ -335,17 +526,27 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     notice = null;
     if (request('link') === true) { wait(true); onChange(); }
   }
-  // An answer kept through a renewal or a session check stays shown while it lasts.
-  const live = () => !!current && (ready() || ['renewing','checking'].includes(client.snapshot().state)) && client.snapshot().epoch === current.epoch;
+  // An answer kept through a renewal or a session check stays shown while it lasts, and one kept through a ride while
+  // the entry checks the connection again.
+  const live = () => { const {state, epoch} = client.snapshot();
+    return !!current && (ready() || ['renewing','checking'].includes(state) || state === 'unavailable' && riding()) && epoch === current.epoch; };
   const started = () => live() && current.computer === 'started';
   function mountView(document) {
     const make = (tag, className, text) => { const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node; };
     const root = make('section','workspace-parts'); root.hidden = true; root.tabIndex = -1;
-    const list = make('ul','parts-list'); list.setAttribute('role','list'); root.append(list);
+    const rowsList = make('ul','parts-list'); rowsList.setAttribute('role','list');
+    // The request banner, in the header of the strip: one button, and under it the list it opens.
+    const asks = make('div','part-requests'); asks.hidden = true;
+    const banner = make('button','pill setup-primary part-requests-banner'); banner.type = 'button'; banner.id = 'part-requests-banner';
+    banner.setAttribute('aria-expanded','false'); banner.setAttribute('aria-controls','part-requests-list');
+    banner.addEventListener('click', () => { if (!banner.disabled) toggleList(); });
+    const asksList = make('div','part-requests-list'); asksList.id = 'part-requests-list'; asksList.hidden = true;
+    asks.append(banner, asksList);
+    root.append(asks, rowsList);
     const rows = {};
     for (const part of PARTS) {
       const row = make('li','part'), mark = make('span','part-mark'), label = make('strong','part-name'), status = make('span','part-status');
-      row.dataset.part = part; mark.setAttribute('aria-hidden','true'); row.append(mark,label,status); list.append(row);
+      row.dataset.part = part; mark.setAttribute('aria-hidden','true'); row.append(mark,label,status); rowsList.append(row);
       rows[part] = {row,label,status};
     }
     chart?.dispose(); team?.dispose();
@@ -354,6 +555,10 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     team = createTeamStart({storageKey:teamKey, request:goal => request('team', goal), onLink:pressLink, copyText, now,
       stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
     rows.bots.row.append(team.build(document, chart.root));
+    projects?.dispose(); projectsFor = null;
+    projects = createTeamProjects({request:ask => request('project', ask), words:{waiting:TEAM_START_TEXT.waiting, stop:CLAUDE_TEXT.stop},
+      stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
+    root.append(projects.build(document)); // its own full-width block below the status rows, not inside the Bots row
     // The Claude part, inside the provider row: one line, at most one button, and the lifted sign-in step.
     const claudeBox = make('div','part-claude'), line = make('p','part-claude-line'), actions = make('div','setup-actions'),
       button = make('button','pill setup-primary part-claude-button'), stop = make('button','pill ghost part-claude-button',CLAUDE_TEXT.stop),
@@ -369,7 +574,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       else if (operation === 'check_again') void read();
     });
     stop.addEventListener('click', () => { wait(false); onChange(); });
-    mount = {root,rows,make,claude:{box:claudeBox,line,button,stop,step}};
+    mount = {root,rows,make,asks,banner,asksList,claude:{box:claudeBox,line,button,stop,step}};
     return root;
   }
   // visible: whether the entry shows the view at all (it keeps today's panel while that panel follows its own launch).
@@ -391,7 +596,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     set('provider', names?.provider ?? PART_TEXT.provider, linked ? 'linked' : current.provider, linked ? PART_TEXT.linked : PART_TEXT.notLinked);
     // The Bots step shows even where the starter team read is refused.
     const step = botsStep(), here = startsHere(), claude = claudeView();
-    const kind = stateKind(current.start), starting = current.teams === 0 && kind !== 'none' ? TEAM_STATUS[kind] : null;
+    const kind = stateKind(current.start);
+    const starting = kind !== 'none' && (kind !== 'running' || seenRunning(current.start)) ? TEAM_STATUS[kind] : null;
     const starter = wantsTeam() && !!chart?.shown(), named = starter || step && here;
     set('bots', names?.bots ?? PART_TEXT.bots, starting ? kind : current.teams ? 'teams' : named ? 'starter' : 'none',
       starting ?? (current.teams === 1 ? PART_TEXT.oneTeam : current.teams ? '' : named ? PART_TEXT.starter : PART_TEXT.none));
@@ -402,9 +608,60 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     team?.render({start:current.start, teams:current.teams, step, offerLink:!!claude.bots, linked, canRun:here, live:ready(),
       chart:starter, linkDisabled:busy || waiting || !!settling});
     renderClaude(claude);
+    renderRequests();
+    projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing',
+      failed:current.projectsChange?.state === 'failed'});
     // The helper has no name in core: drawn only when the embedding page names it.
     rows.helper.row.hidden = !names?.helper;
     if (names?.helper) set('helper', names.helper, current.helper, current.helper === 'later' ? PART_TEXT.later : PART_TEXT.asleep);
+  }
+  // The banner (count from the read's team.requests_waiting) and, once opened, the list from setup-requests. Hidden at 0.
+  function renderRequests() {
+    const {asks,banner,asksList,make} = mount, count = workspacePage ? current.waiting : 0;
+    asks.hidden = !count;
+    if (!count) { if (listOpen) { listOpen = false; ++listToken; listReading = false; } asksList.hidden = true; asksList.replaceChildren(); return; }
+    const text = count === 1 ? REQUEST_TEXT.one : REQUEST_TEXT.many(count);
+    if (banner.textContent !== text) banner.textContent = text;
+    banner.setAttribute('aria-expanded', String(listOpen));
+    asksList.hidden = !listOpen;
+    if (!listOpen) return;
+    const nodes = [];
+    if (listFailed) nodes.push(make('p','part-requests-line', REQUEST_TEXT.failed));
+    else if (!list) nodes.push(make('p','part-requests-line', REQUEST_TEXT.loading));
+    else if (!list.rows.length) nodes.push(make('p','part-requests-line', REQUEST_TEXT.none));
+    const locked = () => now() * 1000 < lockUntil, seen = new Set();
+    for (const row of list?.rows ?? []) {
+      seen.add(row.permission_id);
+      const signature = [row.kind, row.answerable, row.asked_by, row.project, row.task_title].join('|');
+      let entry = rowNodes.get(row.permission_id);
+      if (entry?.signature !== signature) {
+        const item = make('div','part-request'), buttons = [];
+        item.dataset.kind = row.kind; item.append(make('p','part-request-words', requestWords(row)));
+        if (row.task_title) item.append(make('p','part-request-task', row.task_title));
+        const actions = make('div','setup-actions');
+        const choose = (label, className, decision) => { const b = make('button', 'pill ' + className, label); b.type = 'button';
+          b.addEventListener('click', () => { if (!b.disabled && !locked()) pressAnswer(row, decision); }); buttons.push(b); return b; };
+        if (row.answerable) actions.append(choose(REQUEST_TEXT.review, 'setup-primary', 'approve'));
+        actions.append(choose(REQUEST_TEXT.notYet, 'ghost', 'decline'));
+        item.append(actions);
+        entry = {signature, item, buttons}; rowNodes.set(row.permission_id, entry);
+      }
+      for (const b of entry.buttons) b.disabled = !!answering || !ready();
+      nodes.push(entry.item);
+    }
+    for (const id of [...rowNodes.keys()]) if (!seen.has(id)) rowNodes.delete(id);
+    if (list?.more) nodes.push(make('p','part-requests-line', REQUEST_TEXT.more));
+    if (answering) {
+      const wait = make('p','part-requests-line', TEAM_START_TEXT.waiting); wait.setAttribute('role','status'); nodes.push(wait);
+      if (answerStop) {
+        if (!stopNode) { stopNode = make('button','pill ghost', CLAUDE_TEXT.stop); stopNode.type = 'button';
+          stopNode.addEventListener('click', () => { endAnswering(); onChange(); }); }
+        nodes.push(stopNode);
+      }
+    } else stopNode = null;
+    // Patch in place: a node already in its place is not touched, so keyboard focus stays where it is.
+    nodes.forEach((node, i) => { if (asksList.children[i] !== node) asksList.insertBefore(node, asksList.children[i] ?? null); });
+    for (const extra of [...asksList.children].slice(nodes.length)) extra.remove();
   }
   // What the Claude part shows for this read (the table in the plan's section on the Claude part): a line, at most one
   // button, or the lifted sign-in step.
@@ -485,6 +742,6 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // A team start the computer reports (team.start) is not such a Launch: the parts show it.
     launchUnfinished:() => live() && current.team === 'launch_unfinished' && stateKind(current.start) === 'none',
     get root() { return mount?.root ?? null; },
-    dispose() { dropSignin(); clearTimeout(stopTimer); stopTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
+    dispose() { projects?.dispose(); projects = null; dropSignin(); clearTimeout(answerTimer); clearTimeout(stopTimer); clearTimeout(followTimer); stopTimer = followTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
       team?.dispose(); team = null; mount = null; }});
 }

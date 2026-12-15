@@ -76,6 +76,24 @@ def test_interactive_confirmation_precedes_id_and_success_clears_reference(machi
     assert "Request " in capsys.readouterr().out and len(sent) == 2
 
 
+@pytest.mark.parametrize("recipient", ["worker", "example/worker"])
+def test_remote_text_confirmation_gives_a_working_inspection_command(machines, capsys, recipient):
+    root, frames, sent = machines
+    request_id = str(uuid4())
+    args = _send(root, True, request_id)
+    args[args.index("--to") + 1] = recipient
+    assert main(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    command, = [line.removeprefix("Verify with ") for line in lines if line.startswith("Verify with ")]
+    argv = shlex.split(command)
+    assert argv == [
+        "claudlobby", "--host", "mini", "--fleet", "example", "request", "show", request_id]
+    inspected = _run(capsys, argv[1:])
+    assert inspected["data"]["message"]["confirmed"]
+    assert len(sent) == 1 and not pending_requests._all()
+    assert [frame["operation"] for frame in frames] == ["identity", "message.send", "request.show"]
+
+
 def test_lost_reply_recovers_by_fresh_command_without_retransmission(machines, capsys, monkeypatch, tmp_path):
     root, frames, sent = machines
     exchange = remote_operator._ssh
@@ -163,6 +181,7 @@ def test_confirmation_reads_only_a_controlling_terminal(answer, approved, monkey
     import os
     import pty
     import select
+    from time import monotonic
 
     master, slave = pty.openpty()
     real_file = io.FileIO
@@ -177,8 +196,15 @@ def test_confirmation_reads_only_a_controlling_terminal(answer, approved, monkey
         os.write(master, answer)
         assert select.select([slave], [], [], 2)[0]
         assert remote_operator.confirm("Review fixture") is approved
-        assert select.select([master], [], [], 2)[0]
-        assert b"Review fixture" in os.read(master, 1000)
+        # A PTY can deliver the echoed answer before the prompt, in separate reads.
+        deadline = monotonic() + 2
+        output = bytearray()
+        while b"Review fixture" not in output:
+            remaining = deadline - monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], output
+            chunk = os.read(master, 8)  # Exercise a split prompt on every platform.
+            assert chunk
+            output.extend(chunk)
     finally:
         os.close(slave)
         os.close(master)

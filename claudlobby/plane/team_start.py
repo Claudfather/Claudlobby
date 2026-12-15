@@ -21,7 +21,6 @@ tables live in the owner's access database, created by the first write.
 import json
 import os
 from pathlib import Path
-import stat
 import unicodedata
 from uuid import uuid4
 
@@ -36,8 +35,18 @@ _STARTS = ("CREATE TABLE IF NOT EXISTS team_starts(request_id TEXT PRIMARY KEY,p
            "payload TEXT NOT NULL)")
 
 
+#: The most a plan or start waits for one git command: both run while another entry may be waiting.
+GIT_SECONDS = 20
+#: How many names the plan tries (``first-project``, ``first-project-2``, ...) before it gives up.
+MAX_NAMES = 20
+
+
 class ProjectTaken(Exception):
-    """The plan's project folder was taken between the plan and the start."""
+    """The plan's project repository was taken between the plan and the start."""
+
+
+class ProjectUnavailable(Exception):
+    """The computer could not make the plan's project repository (git or the folder failed)."""
 
 
 def _starts(conn):
@@ -118,52 +127,91 @@ def _admitted(access, package, record):
     return owner.revision, OwnerConnected._snapshot(binding)
 
 
-def _empty_folder(path):
-    info = path.lstat()
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and next(path.iterdir(), None) is None
-
-
-def _project():
-    """The plan's project folder: absent, or a plain empty folder of this user (as the computer run's
-    folders card leaves it). A name taken by anything else refuses ``project_exists``."""
+def _project(name):
+    """The plan's project repository, ``~/claudfather-projects/<name>.git``: absent, or exactly a fresh
+    starter project (what an earlier start that stopped left). A name taken by anything else, or a
+    projects folder that is not a plain folder, refuses ``project_exists``. A git that cannot run or
+    times out is not a taken name: it refuses ``project_unavailable``."""
     from ..command_result import CommandFailure
     from ..commands.setup import _local_project
-    from .starter_team import first_team_source
-    path = Path.home() / first_team_source()["project"]
+    from ..git_projects import PROJECTS_FOLDER, ProjectGitError, is_fresh_project, git_timeout
+    path = Path.home().resolve() / PROJECTS_FOLDER / f"{name}.git"
     try:
         _local_project(str(path), present=False)
     except CommandFailure:
         raise AccessDenied("project_exists") from None
-    if os.path.lexists(path) and not _empty_folder(path):
-        raise AccessDenied("project_exists")
+    try:
+        with git_timeout(GIT_SECONDS):
+            if os.path.lexists(path) and not is_fresh_project(path, name):
+                raise AccessDenied("project_exists")
+    except ProjectGitError:
+        raise AccessDenied("project_unavailable") from None
     return path
 
 
-def _make_project(path):
-    """The plan's project folder, once the render matched the plan: made now, or reused while it is still a plain empty
-    folder of this user. Clearing never removes it."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+def _free_project():
+    """The first free project name: ``first-project``, then ``first-project-2`` and so on, and its path.
+    ``project_exists`` when none of the first ``MAX_NAMES`` is free, or the projects folder is no plain
+    folder. Only a taken name moves on: git trouble (``project_unavailable``) stops at the first name.
+    Read-only: nothing is created."""
+    from .starter_team import DEFAULT_PROJECT
+    for number in range(1, MAX_NAMES + 1):
+        name = DEFAULT_PROJECT if number == 1 else f"{DEFAULT_PROJECT}-{number}"
+        try:
+            return name, _project(name)
+        except AccessDenied as exc:
+            if exc.code != "project_exists":
+                raise
+    raise AccessDenied("project_exists")
+
+
+def free_project_name():
+    """The name the next team start would use, for the owner's reads: ``_free_project``'s, read-only.
+    When no name can be settled (none free, or git trouble) the first name, which the start then
+    refuses or replaces as it does today."""
+    from .starter_team import DEFAULT_PROJECT
     try:
-        path.mkdir(mode=0o700)
-    except FileExistsError:
-        if not _empty_folder(path):
+        return _free_project()[0]
+    except AccessDenied:
+        return DEFAULT_PROJECT
+
+
+def _make_project(path, name):
+    """The plan's project repository, once the render matched the plan: made now, or reused while it still
+    holds exactly its starting commit. A name taken since the plan is ``ProjectTaken``; git or the folder
+    failing is ``ProjectUnavailable``. Clearing never removes it."""
+    from ..git_projects import ProjectGitError, ensure_local_project, git_timeout
+    try:
+        with git_timeout(GIT_SECONDS):
+            ensure_local_project(path, name)
+    except ProjectGitError as exc:
+        if exc.reason == "project_exists":
             raise ProjectTaken() from None
+        raise ProjectUnavailable() from None
+    except OSError:
+        raise ProjectUnavailable() from None
 
 
-def _inputs(access, package, goal, project):
+def _shown_path(name):
+    """The project as the card and the start's row write it: the home folder as ``~``."""
+    from ..git_projects import PROJECTS_FOLDER
+    return f"~/{PROJECTS_FOLDER}/{name}.git"
+
+
+def _inputs(access, package, goal, name, project):
     """The team file's exact bytes, and everything a plan binds: those bytes' digest and every input
     they were made from (the goal, the folders, the revision, the committed configuration, the settings)."""
     from ..active_config import read_current_config
     from ..config import host_override_path
     from .starter_team import compose, first_team_source
-    content = compose(goal, package)
+    content = compose(goal, package, name)
     try:
         settings = _digest(host_override_path().read_bytes())
     except FileNotFoundError:
         settings = None
     path = access.root / "local" / first_team_source()["fleet"] / "fleet.yaml"
-    return content, {"goal": goal, "project": str(project), "path": str(path), "sha256": _digest(content),
-                     "revision": package.source_revision,
+    return content, {"goal": goal, "project": {"name": name, "path": str(project)}, "path": str(path),
+                     "sha256": _digest(content), "revision": package.source_revision,
                      "config": read_current_config(access.root, installation=package.installation)["fingerprint"],
                      "settings": settings}
 
@@ -188,15 +236,18 @@ def _one_paragraph(goal):
 
 def plan_team(access, goal):
     """The plan for ``goal``: the operator gate, then clearing, then the refusals, then the plan row
-    and the card. The project folder is ``first_team_source()``'s. After ``_admitted``'s refusals, a
-    goal the team file cannot carry as one paragraph refuses ``goal_format``.
+    and the card. The team is ``first_team_source()``'s, over a new git project the plan names: the
+    first free of ``first-project``, ``first-project-2`` and so on (``project_exists`` when none is).
+    After ``_admitted``'s refusals, a goal the team file cannot carry as one paragraph refuses
+    ``goal_format``.
 
     The card is composed from the kept bytes in memory: the goal exactly as the team file carries it,
-    the bots, what they can do and ask first, and the project folder. Writes only the plan row.
+    the bots, what they can do and ask first, and the project's repository. Writes only the plan row.
+    The answer carries the project's name too, which the start is given back.
     """
     from ..commands import operator_context
     from .owner_setup import PLAN_SECONDS, managed_setup
-    from .starter_team import _plain_home, composed_team, first_team_source, written_goal
+    from .starter_team import composed_team, first_team_source, written_goal
     root = access.root
     operator_context.require_operator_context(root)
     source = first_team_source()
@@ -205,10 +256,10 @@ def plan_team(access, goal):
         _admitted(access, package, _clear(access, package.installation))
         if not _one_paragraph(goal):
             raise AccessDenied("goal_format")
-        folder = _project()
-        content, inputs = _inputs(access, package, goal, folder)
+        name, folder = _free_project()
+        content, inputs = _inputs(access, package, goal, name, folder)
         team = composed_team(root, package, content)
-        card = {"goal": written_goal(content, package), "fleet": source["fleet"], "project": _plain_home(str(folder)),
+        card = {"goal": written_goal(content, package), "fleet": source["fleet"], "project": _shown_path(name),
                 "team": {key: team[key] for key in ("owner", "can", "asks_first", "members")}}
         if card["goal"] != goal:
             raise AccessDenied("setup_denied")
@@ -219,7 +270,8 @@ def plan_team(access, goal):
             conn.execute("DELETE FROM team_plans")
             conn.execute("INSERT INTO team_plans VALUES(?,?,?,?)", (plan_id, now, now + PLAN_SECONDS, json.dumps(
                 {**inputs, "fingerprint": fingerprint, "content": content.decode("utf-8")})))
-    return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card}
+    return {"plan_id": plan_id, "fingerprint": fingerprint, "expires_at": now + PLAN_SECONDS, "card": card,
+            "project": name}
 
 
 def discard_plan(access, plan_id):
@@ -233,25 +285,29 @@ def discard_plan(access, plan_id):
         pass
 
 
-def start_team(access, plan_id, plan_fingerprint, goal, name):
+def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     """The start, after the card's yes under ``name`` (the messages mark): the kept plan, unexpired,
-    with that fingerprint, that goal and unchanged inputs; then the addition's order (the update
-    record, this start's row, the team file, the render checked against the plan, the project folder,
+    with that fingerprint, that goal and ``project`` (the plan's project name) and unchanged inputs; then
+    the addition's order (the update record, this start's row, the team file, the render checked against the plan, the project repository,
     dispatch, the row marked dispatched); then the computer's own finish. Returns the ids at once and
     never waits for the updater. Once dispatched, the start happened: nothing after it is a refusal.
 
-    A plan that lapsed or changed refuses ``preview_lapsed``, as does a render that differs from it; a
-    project folder taken since the plan, ``project_exists``. Either clears the addition, so nothing is
-    left but the cleared start's row.
+    A plan that lapsed or changed refuses ``preview_lapsed``, as does a render that differs from it, a
+    project name that is not the plan's and a project repository taken since the plan. A computer that
+    cannot make the repository (git or the folder failing) refuses ``project_unavailable``. Either clears
+    the addition, so nothing is left but the cleared start's row.
     """
     from ..commands import operator_context
     from ..commands.host_owner_setup import start_finish
     from ..git_update import AdditionLapsed, UpdateBusyError, UpdateError, start_addition
     from ..paths import Paths
     from .owner_setup import _uuid, managed_setup, messages_shape
+    from ..config import PROJECT_NAME_RE
     from .starter_team import first_team_source
     root = access.root
     operator_context.require_operator_context(root)
+    if not isinstance(project, str) or not PROJECT_NAME_RE.fullmatch(project):
+        raise AccessDenied("setup_denied")
     if not messages_shape({"alias": name}) or not _uuid(plan_id):
         raise AccessDenied("setup_denied")
     package = managed_setup(root)
@@ -262,13 +318,20 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
     plan = json.loads(row["payload"]) if row is not None and row["created_at"] <= now < row["expires_at"] else None
     if plan is None or plan["fingerprint"] != plan_fingerprint or plan["goal"] != goal:
         raise AccessDenied("preview_lapsed")
+    planned = plan.get("project")  # read only after the fingerprint check: a plan from before has no name
+    if not isinstance(planned, dict) or planned.get("name") != project:
+        raise AccessDenied("preview_lapsed")
     owner_revision, binding = _admitted(access, package, _clear(access, package.installation))
-    project = _project()
-    content, inputs = _inputs(access, package, goal, project)
+    try:
+        folder = _project(project)
+    except AccessDenied as exc:  # taken since the plan: the plan no longer holds
+        raise AccessDenied("preview_lapsed" if exc.code == "project_exists" else exc.code) from None
+    content, inputs = _inputs(access, package, goal, project, folder)
     if _fingerprint(inputs) != plan["fingerprint"]:  # the inputs bind the team file's sha256 too
         raise AccessDenied("preview_lapsed")
     start = {"plan_fingerprint": plan_fingerprint, "fleet": first_team_source()["fleet"], "path": inputs["path"],
-             "sha256": inputs["sha256"], "goal": goal, "alias": name, "binding_snapshot": binding,
+             "sha256": inputs["sha256"], "goal": goal, "alias": name,
+             "project": {"name": project, "path": _shown_path(project)}, "binding_snapshot": binding,
              "owner_revision": owner_revision}
     request = []
 
@@ -284,14 +347,14 @@ def start_team(access, plan_id, plan_fingerprint, goal, name):
     try:
         dispatched = start_addition(package.installation, files={inputs["path"]: content},
                                     previous_config=inputs["config"], settings=inputs["settings"],
-                                    recorded=recorded, checked=lambda: _make_project(project))
+                                    recorded=recorded, checked=lambda: _make_project(folder, project))
     except BaseException as exc:
         if request:
             _cleared(access, package.installation, request[0])
         # Any other refusal of the addition (a pending update lost to another device, a team file
         # already there) is an update in the way: ``busy``. Listed last, so the specific ones win.
-        refusal = {ProjectTaken: "project_exists", AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy",
-                   UpdateError: "busy"}
+        refusal = {ProjectTaken: "preview_lapsed", ProjectUnavailable: "project_unavailable",
+                   AdditionLapsed: "preview_lapsed", UpdateBusyError: "busy", UpdateError: "busy"}
         code = next((code for kind, code in refusal.items() if isinstance(exc, kind)), None)
         if code is not None:
             raise AccessDenied(code) from None
@@ -412,14 +475,14 @@ def _handed(start, record, fleets):
     return start["state"] == "dispatched" or start["state"] == "prepared" and start["payload"]["fleet"] in fleets
 
 
-def _committed(root, installation):
-    """The committed configuration's teams; none when it cannot be read."""
+def _committed(root, installation, unread=frozenset()):
+    """The committed configuration's teams; ``unread`` when it cannot be read."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
     try:
         return set(read_current_config(root, installation=installation)["fleets"])
     except (PlanError, OSError, ValueError, KeyError, TypeError):
-        return set()
+        return unread
 
 
 def team_added(root, installation, record):
@@ -452,7 +515,7 @@ def team_added(root, installation, record):
         return False
 
 
-def team_state(access, installation):
+def team_state(access, installation, live=None):
     """The parts read's ``team.start``: where a team start on this computer stands. Reads only.
 
     ``none``; ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept and
@@ -460,7 +523,12 @@ def team_state(access, installation):
     update in flight, or the finish running); ``goal_unsent`` when the team runs and no finish is
     running or settled (the team run's finish sends it); ``failed`` with core's line and the request
     id; ``running`` once the finish settled, with its goal's state. A start cleared before it was
-    handed to the updater reads as nothing started.
+    handed to the updater reads as nothing started, and so does a handed start whose team is no longer
+    in the committed configuration (removed or replaced since): it is over, and an older start is read.
+
+    ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
+    by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
+    ``unknown`` (no live poll); the parts view says Running only for ``up``.
     """
     from ..git_update import _unfinished_text, healthy_done, read_update, set_aside_path, unfinalized_addition
     from ..commands.host_owner_setup import _unsettled, card_answer, finish_running
@@ -475,7 +543,8 @@ def team_state(access, installation):
         plans = (conn.execute("SELECT expires_at FROM team_plans").fetchall()
                  if "team_plans" in _names(conn) else [])
         now = access._now()
-    fleets = _committed(root, installation)
+    configured = _committed(root, installation, unread=None)
+    fleets = configured or frozenset()
     for start in starts:
         request_id, value = start["request_id"], start["payload"]
         aside = set_aside_path(Path(value["path"]), request_id)
@@ -495,10 +564,13 @@ def team_state(access, installation):
                 return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
         elif not _handed(start, record, fleets):
             continue
+        if configured is not None and value["fleet"] not in configured:
+            continue  # its team left the committed configuration: this start is over
         messages = value.get("messages")
         if messages is not None and not _unsettled(messages):
             answer = card_answer(access, StartCard(access, start["plan_id"], request_id, value), messages)
-            return {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
+            running = {"state": "running", "request_id": request_id, "goal": answer.get("goal", {})}
+            return running if live is None else {**running, "live": live(value["fleet"]) or "unknown"}
         if finish_running(root, request_id) or finish_running(root, request_id, "alive"):
             return {"state": "launching", "request_id": request_id}
         return {"state": "goal_unsent", "request_id": request_id}

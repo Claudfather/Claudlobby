@@ -74,6 +74,8 @@ GATES = {
     UBUNTU_SHARDS: ("supported-ubuntu", "supported (ubuntu-latest, py3.10)"),
     MACOS_SHARDS: ("supported-macos", "supported (macos-latest, py3.11)"),
 }
+# The env var holding each lane's shard count: macOS has fewer shards than Linux.
+SPLITS_ENV = {UBUNTU_SHARDS: "TEST_SPLITS", MACOS_SHARDS: "MACOS_TEST_SPLITS"}
 # The tests side of each run: the full-suite lane, the harness lane and the
 # quarantine lane that one event runs for one platform when the lane runs.
 SIDES = {
@@ -686,15 +688,16 @@ def test_a_run_needs_no_more_macos_jobs_than_the_account_runs_at_once():
 def test_each_shard_job_runs_every_group_once(lane):
     doc = _workflow(lane[0])
     job = doc["jobs"][lane[1]]
-    splits = int(doc["env"]["TEST_SPLITS"])
+    splits_env = SPLITS_ENV[lane]
+    splits = int(doc["env"][splits_env])
     assert job["strategy"] == {"fail-fast": False, "matrix": {"group": list(range(1, splits + 1))}}
     assert job["env"]["TEST_GROUP"] == "${{ matrix.group }}"
-    # The first step refuses a matrix that does not match TEST_SPLITS.
+    # The first step refuses a matrix that does not match the lane's shard count.
     check = job["steps"][0]["run"]
     for total, ok in ((splits, True), (splits - 1, False), (splits + 1, False)):
         proc = subprocess.run(
             ["bash", "-e", "-c", check.replace("${{ strategy.job-total }}", str(total))],
-            env={"PATH": "/usr/bin:/bin", "TEST_SPLITS": str(splits)},
+            env={"PATH": "/usr/bin:/bin", splits_env: str(splits)},
             capture_output=True,
         )
         assert (proc.returncode == 0) is ok, (total, proc.returncode)
@@ -705,7 +708,7 @@ def test_each_shard_lists_its_suite_with_the_selection_it_runs(lane):
     step = _shard_step(lane)
     listing, run = _run_argvs(step["run"])
     assert listing[:2] == ["--collect-only", "--verbosity=-1"], listing
-    assert run[run.index("--splits") + 1] == "$TEST_SPLITS", run
+    assert run[run.index("--splits") + 1] == f"${SPLITS_ENV[lane]}", run
     assert run[run.index("--group") + 1] == "$TEST_GROUP", run
     assert run[run.index("--splitting-algorithm") + 1] == "least_duration", run
     assert "--junitxml=pytest-results.xml" in run, run
@@ -758,7 +761,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
     (tmp_path / ".test_durations").write_text("{}\n")
     log = tmp_path / "invocations.jsonl"
     env = {
-        "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "TEST_SPLITS": "4", "TEST_GROUP": "2",
+        "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "TEST_SPLITS": "4", "MACOS_TEST_SPLITS": "4", "TEST_GROUP": "2",
         "STAND_IN_LOG": str(log), "STAND_IN_LISTING": listing,
         "STAND_IN_LISTING_RC": str(listing_rc), "STAND_IN_RC": str(run_rc or 0),
     }
@@ -789,11 +792,34 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert listed["env"] == ran["env"]
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
+        if run_rc is not None and lane == MACOS_SHARDS:
+            base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
+            if base.parent == Path("/tmp") and base.name.startswith("pt."):
+                shutil.rmtree(base, ignore_errors=True)
         made = ["cache", "config", "data", "home", "state", "tmp"]
         if (scratch.is_dir() and not scratch.is_relative_to(tmp_path)
                 and scratch.name.startswith("tmp.")
                 and sorted(child.name for child in scratch.iterdir()) == made):
             shutil.rmtree(scratch)
+
+
+def test_only_the_macos_shards_run_tests_in_parallel_under_a_short_base():
+    """macOS shards run three tests at a time (pytest-xdist). Its worker temp
+    dirs nest one level deeper, past macOS's 104-byte Unix socket path limit
+    unless --basetemp is short. pytest-split cannot store durations then, so
+    the Linux shards, which stay serial, measure the times that refresh
+    .test_durations."""
+    macos = _run_argvs(_shard_step(MACOS_SHARDS)["run"])[1]
+    assert macos[macos.index("-n") + 1] == "3", macos
+    assert "/tmp/pt." in macos[macos.index("--basetemp") + 1], macos
+    assert "--store-durations" not in macos, macos
+    linux = _run_argvs(_shard_step(UBUNTU_SHARDS)["run"])[1]
+    assert "-n" not in linux and "--store-durations" in linux, linux
+    addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
+    assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
+    for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):
+        runs = " ".join(s.get("run", "") for s in _workflow("test.yml")["jobs"][gate]["steps"])
+        assert ("ci_shards.py durations" in runs) is (lane == UBUNTU_SHARDS), gate
 
 
 @pytest.mark.parametrize("lane", GATES, ids=lambda lane: lane[1])
@@ -857,7 +883,7 @@ def test_each_gate_checks_its_own_shards_against_its_own_ceiling(lane):
     check = shlex.split(runs.replace("\\\n", " "))
     assert check[check.index("tests/ci_shards.py") + 1] == "check"
     assert check[check.index("--lane") + 1] == check_name
-    assert check[check.index("--splits") + 1] == "$TEST_SPLITS"
+    assert check[check.index("--splits") + 1] == f"${SPLITS_ENV[lane]}"
 
 
 def test_every_skip_ceiling_belongs_to_a_gate():

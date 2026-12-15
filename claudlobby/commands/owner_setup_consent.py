@@ -81,6 +81,17 @@ def admitted_update(installation, receipt_revision, revision, named):
     return record
 
 
+def own_update(installation):
+    """The intent-first run's name for the update record on disk, which no page read: its request id and
+    target, or None. ``admitted_update`` then reads that record as strictly as one a page named."""
+    from ..git_update import UpdateError, read_update
+    try:
+        record = read_update(installation)
+    except (UpdateError, OSError, ValueError):
+        return None
+    return None if not isinstance(record, dict) else [record.get("request_id"), record.get("target")]
+
+
 class FixedOwnerProfile:
     """One account-database profile; a preparation receipt never licenses repair."""
     def __init__(self, paths, request, *, updated_source=False, computer=False):
@@ -90,7 +101,10 @@ class FixedOwnerProfile:
         ``computer`` is the computer run. It carries no finish tuple. At the
         receipt's revision it is admitted as today's guide is; at a later
         installed revision only when its ``update_record`` names the finished
-        update that moved the computer there (``admitted_update``)."""
+        update that moved the computer there (``admitted_update``). An
+        intent-first computer run sends a null binding and no record: the
+        receipt is read the same way, and a later revision is admitted by the
+        record on disk (``own_update``)."""
         self._computer = computer  # prepare_provider checks the profile again the same way
         try:
             uid = os.getuid()
@@ -134,7 +148,10 @@ class FixedOwnerProfile:
                     or re.fullmatch(r"[0-9a-f]{64}", receipt["lock_sha256"]) is None):
                 raise StdioRefused("installation_changed")
             binding = {key: receipt[key] for key in fields}
-            if hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest() != request["binding_sha256"]:
+            self.binding_sha256 = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+            # Intent-first (the computer run only) sends no binding: the receipt read above is this computer's own.
+            if request["binding_sha256"] is None and not computer or (
+                    request["binding_sha256"] is not None and self.binding_sha256 != request["binding_sha256"]):
                 raise StdioRefused("installation_changed")
             interpreter = Path(receipt["interpreter"])
             if (not interpreter.is_absolute() or interpreter.resolve() != interpreter
@@ -153,8 +170,9 @@ class FixedOwnerProfile:
                     and receipt["ref"] != request["source_revision"]):
                 raise StdioRefused("installation_changed")
             self.receipt_revision = receipt["ref"]
-            from ..plane.starter_team import first_team_source
-            self.project = self.home / first_team_source()["project"]
+            from ..plane.starter_team import first_team_source, guide_team_source
+            self.projects = self.home / first_team_source()["projects"]
+            self.project = self.home / guide_team_source()["project"]
             self.account = self.family / PROVIDER_PROFILE
             self.policy = self.family / "host-policy/system.yaml"
             self.provider = self.family / "provider-bin/claude"
@@ -164,7 +182,9 @@ class FixedOwnerProfile:
                 if installation.preflight(expected_revision=request["source_revision"]) != request["source_revision"]:
                     raise StdioRefused("installation_changed")
                 if computer and receipt["ref"] != request["source_revision"]:
-                    admitted_update(installation, receipt["ref"], request["source_revision"], request["update_record"])
+                    admitted_update(installation, receipt["ref"], request["source_revision"],
+                                    own_update(installation) if request["binding_sha256"] is None
+                                    else request["update_record"])
         except (OSError, ValueError, KeyError, TypeError):
             raise StdioRefused("installation_changed") from None
 
@@ -255,7 +275,11 @@ class FixedOwnerProfile:
         from .host_owner_setup import _native_directories
         if self.units not in _native_directories(paths):
             raise StdioRefused("native_manager_prerequisite_missing")
-        directories = (self.project.parent, self.project, self.account, self.policy.parent, self.provider.parent,
+        # The computer run makes only the projects folder (its team's project is made at the team start);
+        # today's typed guide also makes its one project folder.
+        computer = getattr(self, "_computer", False)
+        projects = (self.projects,) if computer else (self.project.parent, self.project)
+        directories = (*projects, self.account, self.policy.parent, self.provider.parent,
                        self.units.parent.parent, self.units.parent, self.units)
         missing, retained = [], {}
         for path in dict.fromkeys(directories):
@@ -263,7 +287,7 @@ class FixedOwnerProfile:
                 retained[path] = _directory(path, private=path not in (self.units.parent.parent, self.units.parent, self.units))
             else:
                 missing.append(path)
-        if self.project.exists() and any(self.project.iterdir()):
+        if not computer and self.project.exists() and any(self.project.iterdir()):
             raise StdioRefused("project_prerequisite_changed")
         env = self.data / ".env"
         make_env = not os.path.lexists(env)
@@ -363,6 +387,11 @@ class StdioGuideConsent(TrustedWorkspacePresenter):
 
     def approve(self, action, scope, *, original=True, expires_at=None):
         return self.channel.approve(action, scope, original=original, expires_at=expires_at)
+
+    def approved_proposal(self):
+        """The digest and expiry of the card the last yes approved, as the channel computed and showed
+        them; ``(None, None)`` before any yes."""
+        return getattr(self.channel, "approved", None), getattr(self.channel, "approved_expires_at", None)
 
     def approve_workspace(self, proposal):
         return self.approve("bind_workspace", workspace_card_scope(proposal),

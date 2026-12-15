@@ -36,6 +36,8 @@ _WORKSPACE_ORIGINS = ("https://claudfather.ai", "https://plane.claudfather.ai")
 LINUX_TAILSCALE = Path("/usr/bin/tailscale")
 #: How long a started computer's lasting service has to answer; it is already running.
 READY_SECONDS = 15
+# An intent-first run only confirms a service that is already up; the page's full sequence covers the rest.
+INTENT_FIRST_READY_SECONDS = 3
 #: Core's existing line for an owner listener that did not answer.
 _NOT_READY = "local owner server did not become ready; inspect serving configuration and private socket"
 
@@ -957,13 +959,11 @@ _STARTER_REFUSED = ("CLAUDLOBBY_RELEASE_ID", "CLAUDLOBBY_ARTIFACT_ID")
 #: it starts. What it waits for is bounded, and the longest is the goal's send (``deliver_bound_message``):
 #: the box read (5 s), the native send (30 s, then up to 3 s to stop it), the receipt wait (10 s) and at
 #: most two Enter repairs (15 s press, 12 s recheck each): about 110 s, plus 5 s for each busy Plane
-#: connection on the way. Twice that, rounded up, plus the operator gate's settle time (below). The page's
-#: and a terminal's finish have no deadline.
+#: connection on the way. Twice that, rounded up, plus the settle time of its one operator gate, in
+#: ``_unattended_finish`` (``supervision_inventory.SETTLE_S``, 120 s: the Launch's services and timers may
+#: still be loading when the waiter sees the update DONE); nothing later in the finish reads the gate again.
+#: The page's and a terminal's finish have no deadline.
 UNATTENDED_FINISH_DEADLINE_S = 360
-#: How long the computer's own finish reads its operator gate again while the unit catalog is still
-#: changing under it (``require_settled_operator_context``): the Launch's services and timers may still
-#: be loading when the waiter sees the update DONE. Part of the deadline above.
-UNATTENDED_GATE_SETTLE_S = 120
 _DEADLINE_EXIT = 124
 
 
@@ -1391,8 +1391,8 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
             args.tailscale, args.tailscale_socket = LINUX_TAILSCALE, ""
         args.workspace_issuer, args.workspace_origin = _WORKSPACE_ORIGINS
         args.socket = paths.root / "state/owner/owner.sock"
-        from ..plane.starter_team import first_team_source
-        source = first_team_source()
+        from ..plane.starter_team import guide_team_source
+        source = guide_team_source()
         args.template, args.target_fleet, args.repository = source["template"], source["fleet"], None
         args.project_directory, args.account_directory = str(profile.project), str(profile.account)
         args.install_directory, args.provider_signin, args.managed_owner = profile.units, profile.provider, ssh is None
@@ -1518,13 +1518,13 @@ def _computer_handoff(outcome, ids):
     raise StdioRefused("unavailable")
 
 
-def _computer_ready(paths, installation, profile, ssh, carrier, consent):
+def _computer_ready(paths, installation, profile, ssh, carrier, consent, *, wait=None):
     """``computer_ready`` once the started computer answers, never from a guide's own child.
 
     Over SSH nothing listens: the address is the server's own logical key. On
     Linux the lasting service must answer ``/owner`` on the socket its settings
     name, for the origin native Tailscale reads for this computer now, within
-    ``READY_SECONDS``; otherwise ``start_failed``.
+    ``wait`` seconds (``READY_SECONDS`` unless given); otherwise ``start_failed``.
     """
     from ..config import load_host_jobs
     from ..git_update import read_update
@@ -1535,7 +1535,7 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent):
     owner = load_host_jobs()["plane-owner"]
     socket = owner.get("socket")
     if owner.get("enroll") is True and owner.get("origin") == origin and isinstance(socket, str):
-        deadline = time.monotonic() + READY_SECONDS
+        deadline = time.monotonic() + (READY_SECONDS if wait is None else wait)
         while True:
             consent.check_cancel()
             if _ready(Path(socket), origin):
@@ -1546,6 +1546,38 @@ def _computer_ready(paths, installation, profile, ssh, carrier, consent):
     record = read_update(installation)
     raise StdioRefused("start_failed", data={"line": _NOT_READY,
                                              "request_id": record["request_id"] if record else None})
+
+
+def _intent_first(paths, installation, profile, state, *, consent, ssh):
+    """The intent-first run's own reads: what a page's status read and plain computer run checked first.
+
+    A team or answer intent may be the first guide on a started computer, with ``binding_sha256`` null
+    and no ``update_record``: the page read nothing before it. The prelude and the profile have checked
+    the account against the page's account id, the installed source exactly at the page's revision
+    (``revision_differs``), and the whole preparation receipt, whose binding the computer reads itself;
+    a revision past the receipt's is admitted only by the clean finished record on disk. A retained
+    setup approval or an unrecognised state has already refused ``use_full_guide``. Then here, in
+    this order, before any card and writing nothing: ``not_here`` (not Linux, or over SSH),
+    ``not_started``, ``use_full_guide`` while the update record is anything but a clean finish (an
+    update or a team launch under way, or one that stopped), and ``start_failed`` when the lasting
+    service does not answer within ``INTENT_FIRST_READY_SECONDS`` as the plain run's ``computer_ready``
+    requires. A page may answer any of
+    these once with its full sequence."""
+    from ..git_update import UpdateError, healthy_done, read_update
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    from .owner_stdio import StdioRefused
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    try:
+        record = read_update(installation)
+    except (UpdateError, OSError, ValueError):
+        raise StdioRefused("use_full_guide") from None
+    if record is not None and not healthy_done(record):
+        raise StdioRefused("use_full_guide")
+    _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
 
 def _link_claude(paths, store, package, state, *, consent, profile, ssh):
@@ -1645,10 +1677,11 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     ``failed``: that start needs help this run cannot give. With a goal, a start launching refuses
     ``busy`` and a team already added or running ``team_exists``, before any plan (whose clearing writes);
     then ``plan_team``'s refusals follow in its order (``not_started``, ``not_linked``, ``team_exists``,
-    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``); then the
+    ``busy``, ``use_full_guide``, ``setup_denied``, ``goal_format``, ``project_exists``: no free project
+    name); then the
     ``start_team`` card, which is the plan's whole card with its plan id and expiry, and whose answer
-    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, ``project_exists``
-    and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
+    carries the name the team will see; then ``start_team``'s (``preview_lapsed``, also for a project name taken since the plan,
+    ``project_unavailable`` and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
     yes leaves the plan cleared.
     Without a goal: ``_finish_team``."""
     from .owner_stdio import StdioRefused
@@ -1675,7 +1708,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
                                                    "expires_at": plan["expires_at"]}, expires_at=plan["expires_at"])
             consent.check_cancel()
-            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias)
+            ids = team_start.start_team(store, plan["plan_id"], plan["fingerprint"], goal, alias, plan["project"])
         except BaseException:  # no yes, or a start that refused: nothing started, so no plan is kept
             team_start.discard_plan(store, plan["plan_id"])
             raise
@@ -1721,10 +1754,97 @@ def _finish_team(paths, store, package, current, *, consent):
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 
-def _installed_ending(exc):
+def _answer_run(paths, store, package, state, answer, *, consent, ssh):
+    """The computer run with the answer intent (``answer``: ``{"permission_id", "decision"}``): one team
+    request, answered from the workspace on one confirmation.
+
+    Reached only after the run's own admission, as the team intent is. Refused first ``not_here`` (not
+    Linux, or over SSH) and ``not_started``; then, before any card and in this order, ``no_team``,
+    ``request_gone``, ``not_waiting``, ``no_alias``, ``request_unreadable``, ``branch_moved`` (a merge
+    asked a yes) and ``busy``. A yes shows one card, built only from this computer's records
+    (``plane/team_answer.py``); on its yes the answer is recorded under the team's name and the lead is
+    told. A "Not yet" shows no card and records a decline. The run never does the approved work, and
+    reads or writes no standing grant."""
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_answer
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    permission_id, decision = answer["permission_id"], answer["decision"]
+    try:
+        plan = team_answer.plan_answer(store, package, permission_id, decision)
+        if plan.card is not None:
+            alias = consent.approve("answer_request", plan.card, expires_at=plan.expires_at)
+            if alias != plan.alias:
+                raise StdioRefused("invalid_request")
+            consent.check_cancel()
+            plan.stands()
+        recorded = team_answer.answer(store, package, plan)
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
+    return CommandOutput({"state": "answered", **recorded})
+
+
+def _project_run(paths, store, package, state, project, *, consent, ssh):
+    """The computer run with the project intent (``project``: ``{"intent", "fleet", "name"}``): one change
+    to one team's projects, on one card of the intent's name (``add_project``, ``new_project`` or
+    ``remove_project``), through ``plane/team_projects.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here``
+    (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
+    ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
+    its origin, the team's projects after the change and every bot that restarts, this team's first;
+    it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
+    the change still stands (``preview_lapsed``, ``copy_differs``, or ``unreadable``);
+    a New makes its guarded repository and an Add guards its own (``project_unavailable``), before the
+    update lock; then the reviewed updater dispatches the change and answers ``projects_changing`` with
+    its request id, without waiting for the restart. ``project_in_use`` carries the open work's task
+    title. Once a repository was made or guarded, any later ending is that ending's code prefixed
+    ``ready_``: the project is ready, but the team's projects did not change. No grant is read or
+    written: the card's yes is the only authority.
+    """
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_projects
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    ready = False
+    try:
+        change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
+        consent.approve(project["intent"], change.card, expires_at=change.expires_at)
+        approved = getattr(consent, "approved_proposal", None)
+        change.approved(*(approved() if callable(approved) else (None, None)))
+        consent.check_cancel()
+        change.stands()
+        ready = change.prepare()
+        return CommandOutput(change.apply())
+    except team_projects.ProjectInUse as exc:
+        raise StdioRefused(exc.code, data={"task_title": exc.title}) from None
+    except BaseException as exc:
+        if isinstance(exc, AccessDenied):
+            if not ready or exc.code == "change_unconfirmed":
+                raise StdioRefused(exc.code) from None
+            exc = StdioRefused(exc.code)
+        if not ready:
+            raise
+        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
+
+
+def _installed_ending(exc, prefix="installed_"):
     """A link run's ending after it installed Claude and wrote no approval: ``installed_`` and the word
     the run would have ended with otherwise (``owner_stdio.dispatch``'s mapping), within the client's
-    code pattern; ``installed_internal_error`` for anything else."""
+    code pattern; ``installed_internal_error`` for anything else. A project run's ending after it made
+    or guarded a repository is the same with ``prefix`` ``ready_``."""
     import re
     from .owner_stdio import StdioRefused
     from ..plane.owner_access import AccessDenied, AccessUnavailable
@@ -1738,7 +1858,7 @@ def _installed_ending(exc):
         code = "cancelled"  # a signal: interrupted() turns SIGTERM and SIGHUP into KeyboardInterrupt
     else:
         code = "internal_error"
-    return "installed_" + (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,86}", code) else "internal_error")
+    return prefix + (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,86}", code) else "internal_error")
 
 
 def run_computer(args, paths, store, *, consent, profile, ssh=None):
@@ -1757,11 +1877,15 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     ``computer_ready`` in the process that dispatched a start. No Claude card is
     asked without the link intent (``args.link_claude``, only ever ``True``),
     which goes to ``_link_claude`` instead, and no team card without the team
-    intent (``args.start_team``, a dict), which goes to ``_team_run``. A start
-    carries at most one. ``ssh`` is as for ``run``.
+    intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
+    answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
+    without the project intent (``args.project``, a dict), which goes to ``_project_run``. A start
+    carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
+    start with no binding: only with the team, answer or project intent, after ``_intent_first``'s
+    checks.
     """
     from . import host_owner as console
-    from .owner_setup_consent import admitted_update
+    from .owner_setup_consent import admitted_update, own_update
     from .owner_stdio import StdioRefused
     from ..config import load_host_jobs
     from ..plane import owner_start
@@ -1774,10 +1898,11 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         raise CommandFailure("invalid_argument", "SSH-controlled setup requires the managed Mac runtime profile")
     package = managed_setup(paths.root)
     installation = package.installation
+    first = getattr(args, "intent_first", False) is True
     # Admission at the installed revision: the profile checked it; the run checks it again.
     if profile.receipt_revision != package.source_revision:
         admitted_update(installation, profile.receipt_revision, package.source_revision,
-                        getattr(args, "update_record", None))
+                        own_update(installation) if first else getattr(args, "update_record", None))
     retained = OwnerSetup(store).retained_state() if os.path.lexists(store.path) else None
     if retained is not None and (retained.state != "absent" or retained.launch_id is not None):
         raise StdioRefused("use_full_guide")
@@ -1786,12 +1911,24 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         raise StdioRefused("use_full_guide")
     team = getattr(args, "start_team", None)
     team = team if type(team) is dict else None  # anything else is no intent, as for the link
-    if getattr(args, "link_claude", False) is True:
-        if team is not None:
+    answer = getattr(args, "answer", None)
+    answer = answer if type(answer) is dict else None
+    project = getattr(args, "project", None)
+    project = project if type(project) is dict else None
+    if sum(intent is not None for intent in (team, answer, project)) + (getattr(args, "link_claude", False) is True) > 1:
+        raise StdioRefused("invalid_request")
+    if first:
+        if team is None and answer is None and project is None:
             raise StdioRefused("invalid_request")
+        _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
+    if getattr(args, "link_claude", False) is True:
         return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh)
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
+    if answer is not None:
+        return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
+    if project is not None:
+        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

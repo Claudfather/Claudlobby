@@ -125,7 +125,8 @@ def test_the_start_card_is_the_plans_whole_card(started, monkeypatch):
     [plan], [scope] = plans, channel.scopes
     assert set(scope) == CARD and scope == {**plan["card"], "plan_id": plan["plan_id"], "expires_at": plan["expires_at"]}
     assert scope["goal"] == goal and scope["fleet"] == first_team_source()["fleet"]
-    assert scope["project"] == "~/" + first_team_source()["project"]
+    assert scope["project"] == "~/claudfather-projects/first-project.git" and plan["project"] == "first-project"
+    assert first_team_source()["projects"] == "claudfather-projects"
     assert set(scope["team"]) == {"owner", "can", "asks_first", "members"}
     assert [member["id"] for member in scope["team"]["members"]] == ["lead", "engineer", "reviewer"]
     assert scope["team"]["can"] and scope["team"]["asks_first"]
@@ -148,7 +149,7 @@ def test_no_yes_clears_the_plan_and_starts_nothing(started, ending):
     assert refused.value.code == ending and seen == [1], "the plan was kept while its card was open"
     assert _plans(computer) == [] and computer.rows() == []
     assert read_update(computer.case.installation) == record
-    assert not (computer.root / "local/web-app").exists() and not computer.project.exists()
+    assert not (computer.root / "local/web-app").exists() and not (computer.projects / 'first-project.git').exists()
     assert computer.team() == {"state": "none"} and computer.state() == "started"
 
 
@@ -180,9 +181,11 @@ def _refusal_setup(computer, refusal, monkeypatch):
         monkeypatch.setattr(owner_access.OwnerAccess, "_grant", lambda self, conn: None)
     elif refusal == "goal_format":
         goal = "One paragraph,\tthen a tab"
-    elif refusal == "project_exists":
-        computer.project.mkdir(parents=True)
-        (computer.project / "notes.txt").write_text("mine\n")
+    elif refusal == "project_exists":  # no project name can be free: the projects folder is not a plain folder
+        elsewhere = computer.home.parent / "elsewhere"
+        elsewhere.mkdir()
+        computer.projects.rmdir()  # the folders card made it
+        computer.projects.symlink_to(elsewhere)
     elif refusal == "team_start_failed":
         _stopped(computer, monkeypatch, "after finalizing")
         assert computer.team()["state"] == "failed"
@@ -251,7 +254,7 @@ def test_the_card_s_lines_rest_on_the_template_s_own_mission(started, monkeypatc
     from claudlobby.plane import team_words
     monkeypatch.setattr(team_words, "CAN", (*team_words.CAN,
         ("Follows the zebra rule.", (("mission", "follow the zebra rule"),)),
-        ("Uses version control.", (("mission", "use local version control"),))))
+        ("Uses version control.", (("mission", "commit each change separately"),))))
     channel = Channel(decline=True)
     with pytest.raises(StdioRefused, match="^declined$"):
         _run(started, {"goal": "Always follow the zebra rule"}, channel)
@@ -347,19 +350,19 @@ def test_not_here_over_ssh(started):
     assert channel.cards == []
 
 
-@pytest.mark.parametrize("refusal", ["preview_lapsed", "project_exists"])
-def test_after_the_yes_a_changed_plan_starts_nothing(started, refusal):
+@pytest.mark.parametrize("change", ["settings", "project name taken"])
+def test_after_the_yes_a_changed_plan_starts_nothing(started, change):
     """Changed while the card was open: refused after the yes, the plan cleared, no addition left."""
+    refusal = "preview_lapsed"
     computer = started
     record = read_update(computer.case.installation)
 
     def change():
-        if refusal == "preview_lapsed":
+        if change == "settings":
             settings = computer.case.settings
             settings.write_text((settings.read_text() if settings.exists() else "") + "# changed\n")
         else:
-            computer.project.mkdir(parents=True)
-            (computer.project / "notes.txt").write_text("mine\n")
+            computer.take()
     channel = Channel(during=change)
     with pytest.raises(StdioRefused) as refused:
         _run(computer, {"goal": GOAL}, channel)
@@ -560,3 +563,309 @@ def test_today_s_guide_still_answers_use_team_run(started, monkeypatch):
             engine.launch(object(), *request)
         if state == "started":
             _run(computer, {"goal": GOAL})
+
+
+# The computer run's answer intent: one team request answered from the workspace. The card and the
+# recording are tests/test_team_answer.py's; here: the run's admission, its refusals and its one card.
+PERMISSION = "perm_" + "0123456789abcdef" * 2
+
+
+class FakePlan:
+    """What ``team_answer.plan_answer`` hands the run: a card (None for a "Not yet") and its checks."""
+
+    def __init__(self, decision, alias="human:ada-lovelace"):
+        self.decision, self.alias = decision, alias
+        self.card = {"permission_id": PERMISSION} if decision == "approve" else None
+        self.expires_at = 4102444800.0
+        self.stood = 0
+
+    def stands(self):
+        self.stood += 1
+
+
+def _answering(monkeypatch, plan, calls, recorded=None):
+    from claudlobby.plane import team_answer
+
+    def plan_answer(access, package, permission_id, decision):
+        calls.append(("plan", permission_id, decision))
+        return plan
+
+    def answer(access, package, given):
+        calls.append(("answer", given.decision))
+        return recorded or {"decision": given.decision, "notified": True}
+    monkeypatch.setattr(team_answer, "plan_answer", plan_answer)
+    monkeypatch.setattr(team_answer, "answer", answer)
+
+
+def _answer_run(computer, intent, channel, **kwargs):
+    computer.channel = channel
+    return guide.run_computer(SimpleNamespace(update_record=None, answer=intent, **kwargs),
+                              computer.computer.paths(), computer.access, consent=StdioGuideConsent(channel),
+                              profile=computer.computer.profile).data
+
+
+def test_a_yes_shows_one_card_checks_it_again_and_records_the_answer(started, monkeypatch):
+    calls, plan = [], FakePlan("approve")
+    _answering(monkeypatch, plan, calls)
+    channel = Channel(answer="human:ada-lovelace")
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert data == {"state": "answered", "decision": "approve", "notified": True}
+    assert channel.cards == ["answer_request"] and channel.scopes == [plan.card] and channel.expiries == [plan.expires_at]
+    assert calls == [("plan", PERMISSION, "approve"), ("answer", "approve")] and plan.stood == 1
+
+
+def test_not_yet_shows_no_card_and_records_a_decline(started, monkeypatch):
+    calls = []
+    _answering(monkeypatch, FakePlan("decline"), calls, {"decision": "decline", "notified": False})
+    channel = Channel()
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "decline"}, channel)
+    assert data == {"state": "answered", "decision": "decline", "notified": False}
+    assert channel.cards == [] and calls == [("plan", PERMISSION, "decline"), ("answer", "decline")]
+
+
+@pytest.mark.parametrize("ending", ["declined", "expired", "cancelled"])
+def test_no_yes_records_nothing(started, monkeypatch, ending):
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+
+    def ended():
+        raise StdioRefused(ending)
+    with pytest.raises(StdioRefused) as refused:
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(during=ended))
+    assert refused.value.code == ending and calls == [("plan", PERMISSION, "approve")]
+
+
+def test_a_yes_under_another_name_records_nothing(started, monkeypatch):
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    with pytest.raises(StdioRefused, match="^invalid_request$"):
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(answer="human:someone-else"))
+    assert calls == [("plan", PERMISSION, "approve")]
+
+
+@pytest.mark.parametrize("code", ["no_team", "request_gone", "not_waiting", "no_alias", "request_unreadable",
+                                  "branch_moved", "busy", "preview_lapsed"])
+def test_a_refusal_of_the_plan_or_the_yes_is_the_runs_own_code(started, monkeypatch, code):
+    from claudlobby.plane import team_answer
+    from claudlobby.plane.owner_access import AccessDenied
+
+    def refuse(*_args, **_kwargs):
+        raise AccessDenied(code)
+    monkeypatch.setattr(team_answer, "plan_answer", refuse)
+    channel = Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert refused.value.code == code and channel.cards == []
+    plan = FakePlan("approve")
+    plan.stands = refuse
+    monkeypatch.setattr(team_answer, "plan_answer", lambda *args: plan)
+    with pytest.raises(StdioRefused) as refused:
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel())
+    assert refused.value.code == code
+
+
+def test_the_answer_run_asks_the_operator_gate_before_anything(started, monkeypatch):
+    from claudlobby.commands import operator_context
+    from claudlobby.command_result import CommandFailure
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+
+    def gate(*_args, **_kwargs):
+        raise CommandFailure("conflict", "operation requires an operator shell")
+    monkeypatch.setattr(operator_context, "require_operator_context", gate)
+    with pytest.raises(CommandFailure):
+        _answer_run(started, {"permission_id": PERMISSION, "decision": "decline"}, Channel())
+    assert calls == []
+
+
+@pytest.mark.parametrize("state, refusal", [("fresh", "not_started"), ("starting", "not_started"),
+                                            ("other", "use_full_guide")])
+def test_an_answer_on_a_computer_not_started_refuses_before_any_card(tmp_path, monkeypatch, state, refusal):
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    if state == "starting":
+        computer.run()
+    elif state == "other":
+        (computer.case.root / "state/config.json").write_text("{}")
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    channel = Channel()
+    with pytest.raises(StdioRefused, match=f"^{refusal}$"):
+        _answer_run(view, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+    assert channel.cards == []
+
+
+def test_an_answer_is_not_here_over_ssh_or_off_linux(started, monkeypatch):
+    computer = started
+    channel = Channel()
+    with pytest.raises(StdioRefused, match="^not_here$"):
+        guide._answer_run(computer.computer.paths(), computer.access,
+                          computer.case.package(computer.computer.revision), "started",
+                          {"permission_id": PERMISSION, "decision": "approve"},
+                          consent=StdioGuideConsent(channel), ssh=object())
+    assert channel.cards == []
+    from claudlobby.plane import owner_setup
+    monkeypatch.setattr(owner_setup, "_linux", lambda: False)
+    with pytest.raises(StdioRefused, match="^not_here$"):
+        _answer_run(computer, {"permission_id": PERMISSION, "decision": "approve"}, channel)
+
+
+def test_the_answer_intent_never_goes_with_another_intent(started):
+    channel = Channel()
+    for extra in ({"start_team": {}}, {"link_claude": True}):
+        with pytest.raises(StdioRefused, match="^invalid_request$"):
+            _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, channel, **extra)
+    assert channel.cards == []
+
+
+def test_an_answered_result_is_no_launch_hand_off(started):
+    """R8: the computer's own finish starts only after a Launch's hand-off, never after an answer."""
+    from claudlobby.commands.host_owner_setup import start_computer_finish
+    assert start_computer_finish(started.computer.paths(), started.access,
+                                 {"state": "answered", "decision": "approve", "notified": True}) is None
+    assert started.waiters == []
+
+
+def test_a_computer_that_cannot_make_the_project_refuses_after_the_yes_and_a_second_press_starts(started, monkeypatch):
+    """git failing at the start: the run refuses project_unavailable, the plan is cleared and nothing is
+    left but the cleared start's row; pressing Start team again plans a new card and starts the team."""
+    from claudlobby import git_projects
+    computer = started
+    real = git_projects._run
+
+    def no_git(*args, **kwargs):
+        raise git_projects.ProjectGitError("unavailable", "git could not run on the shared repository")
+    monkeypatch.setattr(git_projects, "_run", no_git)
+    channel = Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _run(computer, {"goal": GOAL}, channel)
+    assert refused.value.code == "project_unavailable" and channel.cards == ["start_team"]
+    assert _plans(computer) == [] and [state for _rid, state in computer.rows()] == ["cleared"] and computer.waiters == []
+    assert not (computer.root / "local/web-app/fleet.yaml").exists() and computer.team() == {"state": "none"}
+    monkeypatch.setattr(git_projects, "_run", real)
+    assert _run(computer, {"goal": GOAL})["state"] == "team_starting"
+
+
+# Intent-first: the team or answer intent as the first guide on a started computer, with no binding and no
+# record. The computer checks what the page's status read and plain computer run did, before any card.
+def _first(computer, channel, **intent):
+    computer.channel = channel
+    return guide.run_computer(SimpleNamespace(update_record=None, intent_first=True, **intent),
+                              computer.computer.paths(), computer.access, consent=StdioGuideConsent(channel),
+                              profile=computer.computer.profile).data
+
+
+def _first_refused(computer, code, monkeypatch, intent=None):
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    channel = Channel()
+    with pytest.raises(StdioRefused) as refused:
+        _first(computer, channel, **({"answer": {"permission_id": PERMISSION, "decision": "approve"}}
+                                     if intent is None else intent))
+    assert refused.value.code == code and channel.cards == [] and calls == []
+    return refused.value
+
+
+def test_intent_first_answers_on_a_started_computer(started, monkeypatch):
+    from tests.test_owner_computer_run import lasting_service
+    calls, plan = [], FakePlan("approve")
+    _answering(monkeypatch, plan, calls)
+    channel = Channel(answer="human:ada-lovelace")
+    with lasting_service(started.computer) as requests:
+        data = _first(started, channel, answer={"permission_id": PERMISSION, "decision": "approve"})
+    assert data == {"state": "answered", "decision": "approve", "notified": True}
+    assert channel.cards == ["answer_request"] and calls == [("plan", PERMISSION, "approve"), ("answer", "approve")]
+    assert requests == [("/owner", "host.example.test")]  # the lasting service answered, as computer_ready reads it
+    # "Not yet": no card, and the decline is recorded.
+    calls.clear()
+    _answering(monkeypatch, FakePlan("decline"), calls, {"decision": "decline", "notified": False})
+    with lasting_service(started.computer):
+        assert _first(started, Channel(), answer={"permission_id": PERMISSION, "decision": "decline"})["decision"] == "decline"
+
+
+def test_intent_first_starts_a_team_on_one_card(started):
+    from tests.test_owner_computer_run import lasting_service
+    channel = Channel()
+    with lasting_service(started.computer):
+        data = _first(started, channel, start_team={"goal": GOAL})
+    record = read_update(started.case.installation)
+    assert data == {"state": "team_starting", "request_id": record["request_id"]} and channel.cards == ["start_team"]
+
+
+@pytest.mark.parametrize("state", ["fresh", "starting"])
+def test_intent_first_on_a_computer_not_started_is_not_started(tmp_path, monkeypatch, state):
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    if state == "starting":
+        computer.run()
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    for intent in ({"answer": {"permission_id": PERMISSION, "decision": "approve"}}, {"start_team": {"goal": GOAL}}):
+        _first_refused(view, "not_started", monkeypatch, intent)
+
+
+def test_intent_first_while_a_team_launch_is_under_way_is_use_full_guide(started, monkeypatch):
+    """A record that is not a clean finish: the page's status read would not have run either."""
+    _run(started, {"goal": GOAL})
+    assert started.team()["state"] == "launching" and started.state() == "team_added"
+    before = read_update(started.case.installation)
+    _first_refused(started, "use_full_guide", monkeypatch)
+    assert read_update(started.case.installation) == before
+
+
+def test_intent_first_whose_service_does_not_answer_is_start_failed(started, monkeypatch):
+    assert guide.INTENT_FIRST_READY_SECONDS <= 3 < guide.READY_SECONDS
+    monkeypatch.setattr(guide, "INTENT_FIRST_READY_SECONDS", 0)
+    refused = _first_refused(started, "start_failed", monkeypatch)
+    assert refused.data["line"] == guide._NOT_READY
+    _first_refused(started, "start_failed", monkeypatch, {"start_team": {"goal": GOAL}})
+    assert _plans(started) == [] and started.rows() == []
+
+
+def test_intent_first_not_here_off_linux(started, monkeypatch):
+    from claudlobby.plane import owner_setup
+    monkeypatch.setattr(owner_setup, "_linux", lambda: False)
+    _first_refused(started, "not_here", monkeypatch)
+
+
+@pytest.mark.parametrize("intent", [{}, {"link_claude": True}, {"start_team": {}, "answer": {}}])
+def test_intent_first_takes_only_the_team_or_answer_intent(started, monkeypatch, intent):
+    _first_refused(started, "invalid_request", monkeypatch, intent)
+
+
+def test_intent_first_at_a_later_revision_is_admitted_by_the_record_on_disk(tmp_path, monkeypatch):
+    """Moved by a finished update: the run with a binding must name the record; the intent-first run reads it."""
+    from claudlobby.git_update import UpdateStore
+    from tests.test_owner_computer_run import _moved, lasting_service
+    computer = Computer(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    _request_id, later = _moved(computer)
+    view = SimpleNamespace(computer=computer, access=computer.access)
+    calls = []
+    _answering(monkeypatch, FakePlan("decline"), calls, {"decision": "decline", "notified": False})
+    intent = {"permission_id": PERMISSION, "decision": "decline"}
+    with pytest.raises(StdioRefused, match="^installation_changed$"):
+        _answer_run(view, intent, Channel())
+    assert calls == []
+    with lasting_service(computer):
+        assert _first(view, Channel(), answer=intent) == {"state": "answered", "decision": "decline", "notified": False}
+    # A record that is no clean finish admits nothing.
+    with UpdateStore(computer.case.installation) as store:
+        record = store.load()
+        record["health_errors"] = {"claudlobby-plane-daemon.service": "unit failed to start"}
+        store.save(record)
+    calls.clear()
+    with lasting_service(computer), pytest.raises(StdioRefused, match="^installation_changed$"):
+        _first(view, Channel(), answer=intent)
+    assert calls == [] and later == computer.revision
+
+
+def test_without_intent_first_the_runs_read_nothing_more(started, monkeypatch):
+    """The full sequence is unchanged: its plain run already reached computer_ready."""
+    def fail(*_args, **_kwargs):
+        raise AssertionError("checked again")
+    monkeypatch.setattr(guide, "_intent_first", fail)
+    monkeypatch.setattr(guide, "_computer_ready", fail)
+    calls = []
+    _answering(monkeypatch, FakePlan("approve"), calls)
+    data = _answer_run(started, {"permission_id": PERMISSION, "decision": "approve"}, Channel(answer="human:ada-lovelace"))
+    assert data["state"] == "answered"
+    assert _run(started, {"goal": GOAL})["state"] == "team_starting"

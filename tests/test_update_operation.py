@@ -404,6 +404,82 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     assert result["config_committed"] and not result["maintenance"]
 
 
+def test_publication_takes_back_the_shared_access_an_older_job_gave_the_installed_tree(tmp_path, monkeypatch):
+    """An older updater's job wrote its cutover under umask 002. Publication, the target's
+    first code in the update, repairs it before the update is done: bits only go, none is
+    added, and no symbolic link is followed."""
+    import stat
+    from claudlobby import installation as locations
+
+    data = record()
+    data.update(phase="environment", maintenance=True, git_complete=True,
+                dependencies={"environment_complete": True}, host_interpreter="/python")
+    store, events = Store(data), []
+    store.installation = locations.Installation(tmp_path / "installation", tmp_path / "data")
+    store.root = store.installation.data_root
+    source, environment = store.installation.source, store.installation.environment
+    outside = {"file": tmp_path / "outside.txt", "directory": tmp_path / "outside", "python": tmp_path / "python"}
+    outside["file"].write_text("not the installation's\n")
+    outside["directory"].mkdir()
+    outside["python"].write_text("not the installation's interpreter\n")
+    for path in outside.values():
+        path.chmod(0o777 if path.is_dir() else 0o666)
+    # Each path's mode as the older job left it, and as publication must leave it.
+    modes = {
+        source: (0o700, 0o700),
+        source / ".git": (0o700, 0o700),
+        source / ".git/config": (0o664, 0o644),
+        source / ".git/objects": (0o775, 0o755),
+        source / "claudlobby": (0o775, 0o755),
+        source / "claudlobby/installation.py": (0o664, 0o644),
+        source / "claudlobby/unchanged.py": (0o600, 0o600),
+        source / "claudlobby/group_read.py": (0o640, 0o640),
+        source / "claudlobby/read_only.py": (0o444, 0o444),
+        source / "claudlobby/other_write.py": (0o606, 0o604),
+        source / "claudlobby/write_only.py": (0o266, 0o266),  # Its owner cannot read it: left alone.
+        source / "claudlobby/added": (0o777, 0o755),
+        source / "claudlobby/added/run.sh": (0o775, 0o755),
+        environment: (0o700, 0o700),
+        environment / "bin": (0o775, 0o700),
+        environment / "bin/pip": (0o775, 0o700),
+        environment / "pyvenv.cfg": (0o664, 0o600),
+        environment / "lib": (0o755, 0o700),
+        environment / "lib/module.py": (0o644, 0o600),
+        environment / "share": (0o1775, 0o700),
+    }
+    files = {"config", "installation.py", "unchanged.py", "group_read.py", "read_only.py",
+             "other_write.py", "write_only.py", "run.sh", "pip", "pyvenv.cfg", "module.py"}
+    for path in modes:
+        if path.name in files:
+            path.write_text("fixture\n")
+        else:
+            path.mkdir(parents=True)
+    (source / "claudlobby/link.py").symlink_to(outside["file"])
+    (source / "claudlobby/linked").symlink_to(outside["directory"], target_is_directory=True)
+    (environment / "bin/python").symlink_to(outside["python"])
+    for path, (before, _) in modes.items():
+        path.chmod(before)
+    monkeypatch.setattr(operation, "_schema", lambda *_: 14)
+    monkeypatch.setattr(operation, "_head", lambda *_: "target")
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: "render")
+    monkeypatch.setattr(operation, "apply_publication", lambda *_: events.append("files"))
+    def entry(*_args, **_kwargs):
+        assert {path: stat.S_IMODE(path.lstat().st_mode) for path in modes} == {
+            path: after for path, (_, after) in modes.items()}
+        events.append("entry")
+    monkeypatch.setattr(operation, "install_launcher", entry)
+    monkeypatch.setattr(operation, "install_updater", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(operation, "publish_current_config", lambda *_args, **_kwargs: events.append("config"))
+    result = operation.publish_operation(store)
+    assert events == ["files", "entry", "config"] and result["phase"] == "restore"
+    assert {name: stat.S_IMODE(path.stat().st_mode) for name, path in outside.items()} == {
+        "file": 0o666, "directory": 0o777, "python": 0o666}
+    # An absent tree has nothing to repair.
+    shutil.rmtree(environment)
+    operation.restore_private_modes(store.installation)
+    assert stat.S_IMODE(source.stat().st_mode) == 0o700
+
+
 @pytest.mark.parametrize("snapshot_committed", [False, True])
 def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeypatch, snapshot_committed):
     import sys
@@ -435,6 +511,7 @@ def test_mission_resume_preserves_a_new_edit_after_publication(tmp_path, monkeyp
     monkeypatch.setattr(operation, "_head", lambda *_: plan.revision)
     monkeypatch.setattr(operation, "install_launcher", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(operation, "install_updater", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(operation, "restore_private_modes", lambda *_: None)  # No installed tree here.
     active_config.publish_current_config(previous, installation=store.installation, expected_previous=None)
     config_install.prepare_publication(plan, store)
 

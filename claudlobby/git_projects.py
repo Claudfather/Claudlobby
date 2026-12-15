@@ -12,13 +12,17 @@ so these are accident guards, not a wall.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
+import time
 
 #: The home folder holding the shared repositories of new local projects.
 PROJECTS_FOLDER = "claudfather-projects"
@@ -56,6 +60,22 @@ BRANCH_RE = re.compile(r"(?!main$)(?!.*(?:\.\.|//|/\.))[A-Za-z0-9][A-Za-z0-9._/-
 MERGE_CONSTRAINTS = "into main on this computer; history kept"
 
 
+#: Seconds one git command may take. A caller holding a lock raises it down with ``git_timeout``.
+_TIMEOUT = ContextVar("git_projects_timeout", default=120)
+
+
+@contextmanager
+def git_timeout(seconds: float):
+    """Every git command run inside the block gets at most *seconds*, and never more than an enclosing
+    block allows: a hung git then ends as ``unavailable`` rather than holding the caller's lock (or a
+    bounded read) for minutes."""
+    token = _TIMEOUT.set(min(seconds, _TIMEOUT.get()))
+    try:
+        yield
+    finally:
+        _TIMEOUT.reset(token)
+
+
 class ProjectGitError(Exception):
     """A refusal with a stable reason; the shared repository is unchanged."""
 
@@ -75,7 +95,7 @@ def _run(git_dir: Path, *args: str, input: str | None = None,
                    GIT_COMMITTER_NAME=identity[0], GIT_COMMITTER_EMAIL=identity[1])
     try:
         return subprocess.run(["git", f"--git-dir={git_dir}", *args], input=input, env=env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=_TIMEOUT.get())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProjectGitError("unavailable", "git could not run on the shared repository") from exc
 
@@ -126,23 +146,44 @@ def _guard(path: Path) -> None:
         _git(path, "config", key, value)
     hook = path / "hooks" / "pre-receive"
     hook.parent.mkdir(mode=0o700, exist_ok=True)
+    # Never written through a link: the hooks folder must be a real folder, checked right before the write.
+    if not _real_folder(hook.parent):
+        raise ProjectGitError("unavailable", "the shared repository's hooks folder is not a plain folder")
     _write_atomic(hook, _PRE_RECEIVE)  # replaced, never written through a link
     hook.chmod(0o700)
 
 
 def is_fresh_project(path: Path, name: str) -> bool:
-    """Whether *path* is exactly what create_local_project made: `main` alone, at its starting commit."""
+    """Whether *path* is exactly what create_local_project made: `main` alone, at its starting commit,
+    owned by this account.
+
+    False means "not that repository" (a plain folder, another owner, other refs or commits). A git
+    that cannot run or times out is not an answer: that raises ``ProjectGitError("unavailable")``.
+    """
     if path.is_symlink() or not path.is_dir():
         return False
     try:
-        if (_git(path, "rev-parse", "--is-bare-repository") != "true"
-                or _git(path, "for-each-ref", "--format=%(refname)") != _MAIN):
+        if path.lstat().st_uid != os.getuid():
             return False
-        parents, subject, tree = _git(path, "log", "-1", "--format=%P%x00%s%x00%T", _MAIN).split("\0")
-        blob = _git(path, "hash-object", "--stdin", input=STARTING_GITIGNORE)
-        return (parents, subject) == ("", f"Start {name}") and _git(path, "ls-tree", tree) == f"100644 blob {blob}\t.gitignore"
-    except (ProjectGitError, ValueError):
+    except OSError:
+        raise ProjectGitError("unavailable", "the shared repository could not be read") from None
+
+    def read(*args: str, **kwargs) -> str | None:
+        result = _run(path, *args, **kwargs)  # a timeout or OS failure raises: git is unavailable
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    if read("rev-parse", "--is-bare-repository") != "true" or read("for-each-ref", "--format=%(refname)") != _MAIN:
         return False
+    head = read("log", "-1", "--format=%P%x00%s%x00%T", _MAIN)
+    blob = read("hash-object", "--stdin", input=STARTING_GITIGNORE)
+    if head is None or blob is None:
+        return False
+    try:
+        parents, subject, tree = head.split("\0")
+    except ValueError:
+        return False
+    return ((parents, subject) == ("", f"Start {name}")
+            and read("ls-tree", tree) == f"100644 blob {blob}\t.gitignore")
 
 
 def ensure_local_project(path: Path, name: str) -> str:
@@ -222,6 +263,243 @@ def merge_scope(project: str, branch: str, commit: str):
     from .task_permissions import PermissionScope
 
     return PermissionScope("merge", f"{project}: branch {branch} at {commit}", MERGE_CONSTRAINTS)
+
+
+_MERGE_TARGET = re.compile(r"([a-z][a-z0-9-]{0,39}): branch (\S+) at ([0-9a-f]{40}|[0-9a-f]{64})")
+
+
+def parse_merge_target(target: str):
+    """The (project, branch, commit) a merge request's scope names, or None.
+
+    The inverse of ``merge_scope``'s target: a target only counts when it is written exactly
+    as ``merge_scope`` writes it, so what is read back is what the request recorded.
+    """
+    found = _MERGE_TARGET.fullmatch(target) if isinstance(target, str) else None
+    if found is None or not BRANCH_RE.fullmatch(found[2]):
+        return None
+    project, branch, commit = found.groups()
+    return (project, branch, commit) if merge_scope(project, branch, commit).target == target else None
+
+
+#: The longest one read of a bot's copy may take.
+COPY_READ_SECONDS = 1.0
+
+
+def copy_state(bot_dir: Path, project, *, changing: bool = False, deadline: float | None = None) -> str:
+    """Where one bot's copy of a git project stands, as ``clone_project_copies`` would find it. Reads only.
+
+    ``made``: a clone whose ``remote.origin.url`` is the project's origin. ``waiting``: no copy yet while
+    the team's projects change is in progress (*changing*); ``missing``: no copy at any other time.
+    ``other``: a link, something that is not a clone, or a clone of another URL. ``unknown``: the read
+    did not finish, because *deadline* (a ``time.monotonic()`` value) has passed or git timed out or
+    could not run.
+
+    A bot can write its own copy, so nothing in it is trusted: git runs with no system or global
+    configuration, and only ``git config --file <copy>/.git/config`` reads it (never a command that
+    would read the copy's own hooks or filters), without following includes, for at most
+    ``COPY_READ_SECONDS`` and never past *deadline*.
+    """
+    projects = Path(bot_dir) / "projects"
+    copy = projects / project.name
+    git = copy / ".git"
+    config = git / "config"
+    try:
+        if projects.is_symlink() or copy.is_symlink():
+            return "other"
+        if not os.path.lexists(copy):
+            return "waiting" if changing else "missing"
+        if not copy.is_dir() or git.is_symlink() or not git.is_dir() or config.is_symlink() or not config.is_file():
+            return "other"
+    except OSError:
+        return "unknown"
+    limit = COPY_READ_SECONDS
+    if deadline is not None:
+        limit = min(limit, deadline - time.monotonic())
+        if limit <= 0:
+            return "unknown"
+    try:
+        result = subprocess.run(["git", "config", "--file", str(config), "--no-includes", "--get", "remote.origin.url"],
+                                env=_copy_env(), cwd="/", capture_output=True, text=True, timeout=limit)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    if result.returncode not in (0, 1):
+        return "unknown"
+    return "made" if result.returncode == 0 and result.stdout.strip() == project.clone_url else "other"
+
+
+def _real_folder(path: Path) -> bool:
+    """Whether *path* is a real folder (not a link to one) owned by this account; False when absent."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
+def _redirected(git: Path) -> bool:
+    """Whether a copy's ``.git`` borrows objects from elsewhere: a linked ``objects`` or ``objects/info``,
+    an ``objects/info/alternates`` file or a ``commondir`` file. Such a copy could hold a root commit
+    it never cloned, so it never matches. An unreadable entry counts as redirected."""
+    try:
+        if os.path.lexists(git / "commondir") or os.path.lexists(git / "objects" / "info" / "alternates"):
+            return True
+        objects = os.lstat(git / "objects")
+        if not stat.S_ISDIR(objects.st_mode):
+            return True
+        info = git / "objects" / "info"
+        return os.path.lexists(info) and not stat.S_ISDIR(os.lstat(info).st_mode)
+    except OSError:
+        return True
+
+
+#: The largest copy configuration ``plain_origin_url`` reads.
+CONFIG_LIMIT = 65536
+_SECTION = re.compile(r'\[([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\]')  # no dotted ``[remote.origin]`` form
+_ENTRY = re.compile(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*?))?\s*")
+
+
+def plain_origin_url(git: Path) -> str | None:
+    """A copy's ``remote.origin.url`` read from its ``config`` as text, with no git run (for a check
+    under a lock). None when the file is a link, not a plain file, too large, or holds anything this
+    plain reading cannot be sure of: a quote, a backslash or a comment character in a value, more than
+    one url, a header with text after it or in the old dotted form, or a line that is neither a header, an entry nor a comment.
+    Includes are not followed, as ``copy_state`` reads with ``--no-includes``."""
+    config = Path(git) / "config"
+    try:
+        info = os.lstat(config)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CONFIG_LIMIT:
+            return None
+        fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            text = handle.read(CONFIG_LIMIT + 1).decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if len(text) > CONFIG_LIMIT:
+        return None
+    section, urls = None, []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            header = _SECTION.fullmatch(line)
+            if header is None:
+                return None
+            section = (header[1].lower(), header[2])
+            continue
+        entry = _ENTRY.fullmatch(line)
+        if entry is None or section is None:
+            return None
+        if section == ("remote", "origin") and entry[1].lower() == "url":
+            value = entry[2]
+            if value is None or any(char in value for char in '"\\#;'):
+                return None
+            urls.append(value)
+    return urls[0] if len(urls) == 1 else None
+
+
+def _copy_env() -> dict:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def root_commits(git_dir: Path) -> tuple[str, ...]:
+    """The root commits of the shared repository's `main`, sorted; empty when it has no `main`.
+    A git that cannot run or times out raises ``ProjectGitError("unavailable")``."""
+    result = _run(git_dir, "rev-list", "--max-parents=0", _MAIN)
+    if result.returncode:
+        return ()
+    return tuple(sorted(line for line in result.stdout.split() if COMMIT_RE.fullmatch(line)))
+
+
+def copy_matches(bot_dir: Path, project, roots, *, deadline: float | None = None) -> bool:
+    """Whether a bot's copy of *project* is one its start would reuse as that project's copy: a clone
+    (not a link) whose ``remote.origin.url`` is the project's origin and that holds every one of
+    *roots*, the origin's root commits. Reads only. False for no copy, for no *roots*, or for a copy
+    whose objects come from elsewhere (``_redirected``).
+
+    A repository deleted and made again at the same path keeps its URL but not its root commit, so
+    an old copy of it never matches. The copy is bot-writable, so git reads it as ``copy_state``
+    does, with no system or global configuration, and only ``git cat-file -e`` looks inside it.
+    A read that does not finish raises ``ProjectGitError("unavailable")``.
+    """
+    state = copy_state(bot_dir, project, deadline=deadline)
+    if state == "unknown":
+        raise ProjectGitError("unavailable", "a bot's copy could not be read")
+    if state != "made" or not roots:
+        return False
+    git = Path(bot_dir) / "projects" / project.name / ".git"
+    if _redirected(git):
+        return False
+    for commit in roots:
+        limit = COPY_READ_SECONDS if deadline is None else min(COPY_READ_SECONDS, deadline - time.monotonic())
+        if limit <= 0:
+            raise ProjectGitError("unavailable", "a bot's copy could not be read in time")
+        try:
+            result = subprocess.run(["git", f"--git-dir={git}", "cat-file", "-e", f"{commit}^{{commit}}"],
+                                    env=_copy_env(), cwd="/", capture_output=True, text=True, timeout=limit)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ProjectGitError("unavailable", "a bot's copy could not be read") from None
+        if result.returncode:
+            return False
+    return True
+
+
+def usable_local_project(path: Path, data_root: Path) -> bool:
+    """Whether the repository at *path* can become a team's project: a real bare repository (no link
+    anywhere in its path) owned by this account, outside *data_root*, with `main`, and whose pushes
+    core's own guard may take over: a ``hooks`` folder that is absent or a real folder, no
+    ``hooks/pre-receive`` that core did not write, no other hook git would run (any executable or link
+    in ``hooks`` but a ``.sample``), and no ``core.hooksPath`` pointing anywhere but its own ``hooks``
+    folder. Reads only.
+
+    A git that cannot run or times out is not an answer: it raises ``ProjectGitError("unavailable")``.
+    """
+    path = Path(path)
+    try:
+        if (path.is_symlink() or path.resolve() != path or not path.is_dir()
+                or path.lstat().st_uid != os.getuid() or path.is_relative_to(Path(data_root).resolve())):
+            return False
+    except OSError:
+        return False
+    if _run(path, "rev-parse", "--is-bare-repository").stdout.strip() != "true" or branch_tip(path, "main") is None:
+        return False
+    hooks = _run(path, "config", "--get", "core.hooksPath")
+    if hooks.returncode not in (0, 1) or hooks.returncode == 0 and hooks.stdout.strip() != "hooks":
+        return False
+    return _hooks_usable(path / "hooks")
+
+
+#: The most entries a hand-made repository's hooks folder may hold.
+HOOKS_LIMIT = 64
+
+
+def _hooks_usable(hooks: Path) -> bool:
+    """Whether a hooks folder leaves the repository's pushes to core's guard: absent, or a real folder
+    whose only hook git would run is core's own ``pre-receive``."""
+    try:
+        if not os.path.lexists(hooks):
+            return True
+        if not _real_folder(hooks):
+            return False
+        with os.scandir(hooks) as entries:
+            listed = [entry for _, entry in zip(range(HOOKS_LIMIT + 1), entries)]
+        if len(listed) > HOOKS_LIMIT:
+            return False
+        for entry in listed:
+            if entry.name.endswith(".sample") and not entry.is_symlink():
+                continue
+            if entry.name == "pre-receive":
+                hook = Path(entry.path)
+                if entry.is_symlink() or not entry.is_file(follow_symlinks=False) or hook.read_text() != _PRE_RECEIVE:
+                    return False
+            elif entry.is_symlink() or (entry.is_file(follow_symlinks=False)
+                                        and entry.stat(follow_symlinks=False).st_mode & 0o111):
+                return False
+    except (OSError, UnicodeError):
+        return False
+    return True
 
 
 def _shared(project) -> Path:

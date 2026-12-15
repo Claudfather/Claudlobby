@@ -36,7 +36,7 @@ _ACTION_LABELS = {
     "message": ("ordinary messages", "ordinary-message", "ALLOW", "REVOKE-MESSAGES"),
     "nudge": ("task nudges", "task-nudge", "ALLOW-NUDGES", "REVOKE-NUDGES"),
     "feedback": ("task feedback", "task-feedback", "ALLOW-FEEDBACK", "REVOKE-FEEDBACK"),
-    "mission": ("engineer mission edits", "mission-edit", "ALLOW-MISSION", "REVOKE-MISSION"),
+    "mission": ("mission edits", "mission-edit", "ALLOW-MISSION", "REVOKE-MISSION"),
     "permission": ("permission decisions", "permission-decision", "ALLOW-PERMISSIONS", "REVOKE-PERMISSIONS"),
 }
 
@@ -111,13 +111,13 @@ def _unattended_finish(root):
     waiter, after a marked Launch or a team start). The same operator gate as a terminal, on the
     selected root; no terminal is opened. ``run`` then refuses anything but a card-approved Launch's
     finish (``_completed``) or a team start's (``_team_finished``). The whole of it, gate included,
-    runs under ``unattended_deadline``. The gate is read again while only the unit catalog changes
-    under it (the Launch's or the team's units still loading), for at most
-    ``UNATTENDED_GATE_SETTLE_S``; any other refusal stands at once."""
-    from .operator_context import require_settled_operator_context
-    from .host_owner_setup import UNATTENDED_GATE_SETTLE_S, unattended_deadline
+    runs under ``unattended_deadline``. The gate reads itself again while only the unit catalog
+    changes under it (the Launch's or the team's units still loading), for at most
+    ``supervision_inventory.SETTLE_S``; any other refusal stands at once."""
+    from .operator_context import require_operator_context
+    from .host_owner_setup import unattended_deadline
     with unattended_deadline():
-        require_settled_operator_context(root, settle_s=UNATTENDED_GATE_SETTLE_S)
+        require_operator_context(root)
         yield None
 
 
@@ -371,7 +371,7 @@ def _allow_action(args, paths, store, terminal, action):
                        "Comments may concern open or completed work.\n"
                        "This grants no ordinary messages, nudges, task state changes or permission decisions.\n")
     elif action == "mission":
-        terminal.write("Allow this actor to edit the engineer mission and recompose through the host updater.\n"
+        terminal.write("Allow this actor to edit the team mission and any member mission through the host updater.\n"
                        "Recomposition can pause and restore enrolled bots across this host.\n")
     else:
         terminal.write("Allow this actor to approve, decline and revoke exact task permission requests.\n"
@@ -387,7 +387,7 @@ def _allow_action(args, paths, store, terminal, action):
         allow = {"message": store.allow_messages, "nudge": store.allow_nudges,
                  "feedback": store.allow_feedback, "permission": store.allow_permissions, "mission": store.allow_mission}[action]
         grant = allow(expected_owner=preview["owner"], fleet_uid=ctx.fleet_uid,
-                                    actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
+                      actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     return CommandOutput({"state": "allowed", "grant": asdict(grant)},
                          lines=(f"Owner {label} allowed for this actor and fleet.",))
 

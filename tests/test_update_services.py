@@ -1734,3 +1734,32 @@ def test_ordinary_update_preserves_existing_job_absence_with_enroll_true(tmp_pat
     assert result["restore"] == "done"
     assert native.calls == []
     assert Path(row["generated"]["path"]).exists()
+
+
+@pytest.mark.parametrize("changes", [1, None], ids=["settles", "never_settles"])
+def test_the_prepare_inventory_is_read_again_while_only_the_catalog_moves(tmp_path, monkeypatch, changes):
+    """The prepare stage's inventory of the current units meets the same moving catalog as the update's
+    gate: read again, whole, on the same schedule, for at most 120 s; then the refusal stands."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    from tests.settle_clock import settle_clock
+    waits, reads = settle_clock(monkeypatch), []
+    monkeypatch.setattr(services.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(services, "current_git_declarations", lambda *a: ())
+
+    def collect(*_args, **_kwargs):
+        reads.append(1)
+
+        def complete():
+            if changes is None or len(reads) <= changes:
+                raise CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed "
+                                     "during inventory: appeared loaded example.service")
+            return SimpleNamespace(payload=lambda: {"units": []})
+        return SimpleNamespace(require_complete=complete)
+    monkeypatch.setattr(services, "collect_enrollment", collect)
+    if changes is None:
+        with pytest.raises(CatalogChanged, match="appeared loaded example.service"):
+            services.freeze_service_intent({"data_root": str(tmp_path)}, Native(), tmp_path)
+        assert sum(waits) == 120 and len(reads) == len(waits) + 1
+    else:
+        assert services.freeze_service_intent({"data_root": str(tmp_path)}, Native(), tmp_path) == []
+        assert len(reads) == 2 and waits == [1.0]

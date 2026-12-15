@@ -12,7 +12,8 @@ from pathlib import Path
 import sys
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
-                         _initialization_scope, _check_initialization_intent, _plain, unconsented_candidate)
+                         _initialization_scope, _check_initialization_intent, _pending, _plain,
+                         unconsented_candidate)
 from .installation import read_installation
 
 
@@ -200,6 +201,32 @@ def _authorize_conversion(store, package):
                                  'evidence': baseline.evidence}}
 
 
+def _authorize_current(store, installation, package, *, mission_owner=False):
+    """The current application's operator gate, then its committed native placement.
+
+    The gate reads itself again while its only refusal is the unit catalog changing
+    during its inventory, for at most ``supervision_inventory.SETTLE_S`` (120 s), well
+    within the 1,200 s the updater gives this stage (``git_update._STAGE_TIMEOUT``).
+    """
+    from .active_config import read_current_config
+    if mission_owner:
+        # The same verified foreground caller or enrolled owner process as the other
+        # owner actions. The parent separately binds the exact grant before reservation.
+        from types import SimpleNamespace
+        from .plane.owner_service import admitted_action, check_action_process
+        def check(caller):
+            check_action_process(caller.root, caller.package)
+        admitted_action(check)(SimpleNamespace(root=store.root, package=package))
+    else:
+        from .commands.operator_context import require_operator_context
+        require_operator_context(store.root)
+    snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
+    placement = snapshot.get("supervision")
+    if placement is None:
+        raise UpdateError("current configuration has no committed native placement")
+    return {"directory": placement["directory"], "revision": snapshot["revision"]}
+
+
 def _render_paths(store, record, package):
     """Select original manifest paths with candidate resources, without a second composer."""
     from .active_config import read_current_config
@@ -234,7 +261,10 @@ def _render_candidate(store, record, package):
     from .config_staging import render_git_configuration
     options = {}
     if record.get("mission_edit"):
-        from .mission_edit import reviewed_declaration
+        if record["mission_edit"].get("kind") == "projects":
+            from .projects_edit import reviewed_declaration
+        else:
+            from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
     paths = _render_paths(store, record, package)
     try:
@@ -303,12 +333,10 @@ def main(argv=None):
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
         from .resources import get_resources
         if args.stage == "authorize":
-            from .commands.operator_context import require_operator_context
-            from .active_config import read_current_config
             package = get_resources(installation=installation)
             if record is not None:
                 _check_initialization_intent(record, proposed)
-            pending = record is not None and (record["phase"] != "done" or record.get("health_errors"))
+            pending = _pending(record)
             scope = proposed if proposed is not None else (record.get('initialization_scope') if pending else None)
             if args.convert_sealed or pending and record.get('conversion_scope') is not None:
                 print(json.dumps(_authorize_conversion(store, package)))
@@ -316,21 +344,7 @@ def main(argv=None):
             if scope is not None:
                 print(json.dumps(_authorize_initialization(store, scope, package)))
                 return 0
-            if args.mission_owner:
-                # The same verified foreground caller or enrolled owner process as the other
-                # owner actions. The parent separately binds the exact grant before reservation.
-                from types import SimpleNamespace
-                from .plane.owner_service import admitted_action, check_action_process
-                def check(caller):
-                    check_action_process(caller.root, caller.package)
-                admitted_action(check)(SimpleNamespace(root=store.root, package=package))
-            else:
-                require_operator_context(store.root)
-            snapshot = read_current_config(store.root, installation=installation, revision=package.source_revision)
-            placement = snapshot.get("supervision")
-            if placement is None:
-                raise UpdateError("current configuration has no committed native placement")
-            print(json.dumps({"directory": placement["directory"], "revision": snapshot["revision"]}))
+            print(json.dumps(_authorize_current(store, installation, package, mission_owner=args.mission_owner)))
             return 0
         if args.stage == "retire-render" and record["phase"] == "prepare":
             _retire_unconsented_render(store)

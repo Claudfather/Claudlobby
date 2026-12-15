@@ -9,12 +9,31 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import time
 
 from ..command_result import CommandFailure
 
 
-def require_operator_context(root: str | Path | None = None) -> None:
+def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
+    """The operator gate: refuse a caller inside generated bot context or a managed unit.
+
+    A read refused while the installed/loaded catalog changed under its inventory
+    (``CatalogChanged``: services and timers a Launch or a services restart just started
+    are still loading, perhaps with per-unit issues that are the same movement) proves
+    nothing either way, so it is read again, whole, after a growing wait, for up to
+    ``settle_s`` seconds (``None``: ``supervision_inventory.SETTLE_S``, 120 s); the last
+    refusal, which names the units that appeared or went, then stands (``read_settled``).
+    A caller whose page gives up sooner passes less, so the refusal comes first. Only a
+    later complete read passes. Every other answer is final at once: a bot ancestry, an
+    unverifiable unit, any inventory refusal in a read whose catalog held still. Nothing
+    is skipped or trusted from an earlier read.
+    """
+    from ..supervision_inventory import SETTLE_S, read_settled
+
+    read_settled(lambda: _read_operator_context(root), settle_s=SETTLE_S if settle_s is None else settle_s)
+
+
+def _read_operator_context(root):
+    """One whole read of the gate."""
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
     if root is None:
@@ -35,21 +54,21 @@ def require_operator_context(root: str | Path | None = None) -> None:
         from ..active_config import read_current_config
         snapshot = read_current_config(root_path, installation=installation, revision=package.source_revision)
         adapter = Adapter(package)
-        manager, _, _, _, _ = _catalog(adapter.read("svc_inventory_catalog"))
+        catalog = adapter.read("svc_inventory_catalog")
+        manager, _, _, _, _ = _catalog(catalog)
+        one_pass = getattr(adapter, "one_pass", None)
+        if one_pass is not None:
+            adapter = one_pass(catalog)  # the same reads, in a few processes
         declarations = current_git_declarations(snapshot, manager)
         inventory = collect_enrollment(root_path, declarations, adapter=adapter).require_complete()
-        checked = 0
-        for unit in inventory.units:
-            if not unit.installed or is_unit_template(unit.target):
-                continue  # a template runs nothing, so it can host no caller
-            checked += 1
-            verdict = adapter.call("svc_activation_assert_external", unit.installed[0].path,
-                                   unit.target, str(os.getpid()))
-            if verdict.returncode == 1:
+        # a template runs nothing, so it can host no caller
+        units = [unit for unit in inventory.units if unit.installed and not is_unit_template(unit.target)]
+        for status in _external_statuses(adapter, units, str(os.getpid())):
+            if status == 1:
                 raise CommandFailure("conflict", "operation requires an operator shell outside a managed unit")
-            if verdict.returncode != 0:
+            if status != 0:
                 raise CommandFailure("unavailable", "operator ancestry could not be verified")
-        if not checked:
+        if not units:
             raise CommandFailure("unavailable", "selected host has no native unit ancestry evidence")
     except CommandFailure:
         raise
@@ -58,37 +77,32 @@ def require_operator_context(root: str | Path | None = None) -> None:
         # or a foreign launchd job otherwise reached `host update apply` as this line
         # alone (#2945). The kind, and what is refused, are unchanged.
         from .bot_runtime import failure_cause
+        from ..supervision_inventory import UnobservableLoadedJobs
         cause = failure_cause(exc)
+        data = {"cause": cause}
+        # The displayed cause can lose whole issues at its length limit.
+        if isinstance(exc, UnobservableLoadedJobs):
+            data["loaded_ownership_unobservable"] = True
         raise CommandFailure("unavailable", f"operator ancestry could not be verified: {cause}",
-                             data={"cause": cause}) from exc
+                             data=data) from exc
 
 
-#: Waits between reads while the unit catalog keeps changing: 1, 2, 4, 8, then 15 s each.
-_SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
-_clock, _sleep = time.monotonic, time.sleep
+def _external_statuses(adapter, units, caller):
+    """Each unit's ``svc_activation_assert_external`` status, in order: 0 external, 1 it hosts the caller.
 
-
-def require_settled_operator_context(root: str | Path, *, settle_s: float) -> None:
-    """``require_operator_context``, read again while the unit catalog moves under it.
-
-    A read refused while the installed/loaded catalog changed under it
-    (``CatalogChanged``: services and timers a Launch just started are still loading,
-    perhaps with per-unit issues that are the same movement) proves nothing either way,
-    so it is read again, whole, after a growing wait, for up to ``settle_s`` seconds; the
-    last refusal then stands. Only a later complete read passes. Every other answer is
-    final at once: a bot ancestry, an unverifiable unit, any inventory refusal in a read
-    whose catalog held still. Nothing is skipped or trusted from an earlier read.
+    One ``svc_activation_assert_external_each`` asks about every unit, as that verb asks about
+    one; an answer other than one 0, 1 or 3 per unit is set aside, and each unit is then asked
+    alone, in order, until one is not external.
     """
-    from ..supervision_inventory import CatalogChanged
-
-    deadline = _clock() + settle_s
-    wait = _SETTLE_FIRST_S
-    while True:
-        try:
-            return require_operator_context(root)
-        except CommandFailure as failure:
-            left = deadline - _clock()
-            if not isinstance(failure.__cause__, CatalogChanged) or left <= 0:
-                raise
-        _sleep(min(wait, left))
-        wait = min(wait * 2, _SETTLE_MOST_S)
+    if not units:
+        return
+    pairs = [(str(unit.installed[0].path), unit.target) for unit in units]
+    batch = adapter.call("svc_activation_assert_external_each", caller,
+                         *(part for pair in pairs for part in pair), timeout=30 * len(pairs))
+    lines = (getattr(batch, "stdout", None) or "").split("\n")
+    if (getattr(batch, "returncode", None) == 0 and len(lines) == len(pairs) + 1 and lines[-1] == ""
+            and all(line in ("0", "1", "3") for line in lines[:-1])):
+        yield from (int(line) for line in lines[:-1])
+        return
+    for path, target in pairs:
+        yield adapter.call("svc_activation_assert_external", path, target, caller).returncode

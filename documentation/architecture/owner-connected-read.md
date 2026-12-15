@@ -346,9 +346,11 @@ With a message grant the person has approved on that computer (today the guide's
 "Allow messages from you to this team" step), the composer and the "Message"
 buttons beside bots send through the calls the carrier already admits
 (`action-context`, `action-send`, `action-receipt`). Without one the composer says
-"Messages: not authorized." and sends nothing. Nudges, task feedback and
-permission decisions cannot be sent over this connection: their preparation is
-refused locally. The form adds no request names, grants or server routes.
+"Messages: not authorized." and sends nothing. Over the SSH carrier only messages are
+carried; nudges and task feedback are not offered there. The HTTPS connection also carries
+nudges and task feedback when the person has approved them. Instruction edits and permission
+answers are refused on this connection even with a grant, and stay on the local Plane and the
+command line. The form adds no request names, grants or server routes.
 
 **One team on one computer.** A connected view marks on `main` the computers it
 lists (`data-computers`, from `connected-workspace.js`), and `app.js` marks how
@@ -945,7 +947,7 @@ Launch's services and timers may still be loading then, so the gate's unit
 inventory can find the installed/loaded catalog changed while it read
 (`CatalogChanged`). That read proves nothing either way: only in that case the
 gate is read again, whole, after 1, 2, 4, 8 and then 15 s waits, for at most
-`UNATTENDED_GATE_SETTLE_S` (120 s); the last refusal then stands. Any other
+`SETTLE_S` (120 s); the last refusal then stands. Any other
 refusal stands at once, and so does any inventory refusal in a read whose
 catalog held still. A read whose catalog changed is read again even when it
 also found per-unit issues (they may be the same movement); only a later

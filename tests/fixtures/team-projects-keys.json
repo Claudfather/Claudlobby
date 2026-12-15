@@ -1,0 +1,61 @@
+{
+  "about": "The exact key sets of the project run (add, start or remove one of a team's projects from the workspace), one file for every side that must agree: core's start frame, card, refusals and result, the browser carrier (tsconnect) and the page (lib/). Synthetic values only. Core keeps its own copy of this JSON and tests it against its own code (tests/test_team_projects_keys.py); the website keeps a copy tested against its code. The two copies are kept equal by hand, so a change to one copy only fails on that side.",
+  "start": {
+    "prelude": { "key": "project", "value": true, "exclusiveWith": ["link_claude", "start_team", "answer"], "intentFirst": true },
+    "frame": { "key": "project", "keys": ["fleet", "intent", "name"] },
+    "intents": ["add_project", "new_project", "remove_project"],
+    "fleet": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+    "name": "^[a-z][a-z0-9-]{0,39}$"
+  },
+  "page_request": {
+    "type": "claudfather.workspace.request-run",
+    "version": 1,
+    "run": "project",
+    "keys": ["fleet", "intent", "name", "run", "type", "version"]
+  },
+  "card": {
+    "actions": { "add_project": "add_project", "new_project": "new_project", "remove_project": "remove_project" },
+    "keys": ["expires_at", "fleet", "name", "origin", "projects", "request_id", "restart"],
+    "originKeys": ["local"],
+    "addedOrigin": "^~/claudfather-projects/[a-z][a-z0-9-]{0,39}\\.git$",
+    "projectsMax": 20,
+    "projectsHoldName": { "add_project": true, "new_project": true, "remove_project": false },
+    "restartMax": 64,
+    "restartEntry": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}/[^/]+$",
+    "restartTeamFirst": true,
+    "request_id": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    "planSeconds": 600,
+    "named": false,
+    "decisionKeys": ["approve", "digest", "proposal_id", "type"]
+  },
+  "result": {
+    "state": "projects_changing",
+    "keys": ["request_id", "state"]
+  },
+  "refusals": {
+    "beforeCard": ["not_here", "not_started", "setup_denied", "no_team", "busy", "goal_unsent", "team_file_edited", "bot_projects", "not_a_project_team", "already_added", "name_taken", "too_many_projects", "not_added", "github_project", "project_has_bar", "last_project", "too_many_bots", "not_a_project", "project_exists", "project_unavailable", "copy_differs", "project_in_use", "unreadable"],
+    "admission": ["use_full_guide", "start_failed", "invalid_request"],
+    "afterYes": ["declined", "expired", "invalid_request", "preview_lapsed", "unreadable", "project_unavailable", "busy", "goal_unsent", "copy_differs", "project_in_use", "needs_update", "change_unconfirmed"],
+    "teamFile": ["bot_projects", "not_a_project_team", "team_file_edited"],
+    "data": { "project_in_use": ["task_title"] },
+    "readyPrefix": "ready_",
+    "readyAfter": ["add_project", "new_project"],
+    "notPrefixed": ["change_unconfirmed"]
+  },
+  "read": {
+    "operation": "setup-projects",
+    "input": [],
+    "answer": ["local", "more", "teams", "version"],
+    "team": ["change", "editable", "fleet", "projects"],
+    "project": ["copies", "merge", "name", "origin", "removable", "tier", "why"],
+    "change": ["line", "request_id", "state"],
+    "local": ["name", "path", "teams"],
+    "editable": [null, "bot_projects", "not_a_project_team", "team_file_edited"],
+    "why": [null, "github_project", "project_has_bar"],
+    "copyStates": ["made", "waiting", "missing", "other", "unknown"],
+    "changeStates": ["none", "changing", "done", "failed", "refused"],
+    "projectsMax": 20,
+    "localMax": 50,
+    "state": { "path": ["team", "projects_change"], "keys": ["request_id", "state"], "states": ["changing", "done", "failed", "refused"] }
+  }
+}

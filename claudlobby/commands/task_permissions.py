@@ -46,11 +46,33 @@ def dispatch(args):
     try:
         if args.seed:
             raise CommandFailure("conflict", "seed configuration has no task permissions")
-        if verb not in {"show", "check"}:
+        if verb not in {"show", "check", "list"}:
             canonical_request_id(args.request_id)
         scope = _scope(args.scope_file) if verb in {"request", "check"} else None
         selected, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
         root = selected.paths.root
+        if verb == "list":
+            # Read-only like show, so a bot may run it too: it reads only its own fleet's requests.
+            selection = runtime_read_stamp(root, package=selected.paths.package)
+            if selection is None:
+                raise CommandFailure("conflict", "no active host selection")
+            release_id = selection.release_id
+            provenance = selection.provenance
+            from ..plane.team_answer import cli_rows
+            bindings = read_current_identity_bindings(root, selected.fleet.name, package=selected.paths.package)
+            with closing(connect_ro(db_file(root))) as conn:
+                conn.execute("BEGIN")
+                require_current_schema(conn)
+                rows, more = cli_rows(conn, root, selected.fleet, bindings)
+            selection.check(root, package=selected.paths.package,
+                            message="host selection changed during permission read")
+            lines = ["No requests waiting."] if not rows else [
+                f"{row['permission_id']}\t{row['kind']}\t{row['asked_by']}\t{row['task_id']}\t{row['task_title']}"
+                f"\t{row['target']}" for row in rows]
+            if more:
+                lines.append("More requests are waiting than are listed.")
+            data = {"requests": rows, "more": more, **provenance}
+            return CommandOutput(data, release_id=release_id, lines=tuple(lines))
         if verb == "show":
             selection = runtime_read_stamp(root, package=selected.paths.package)
             if selection is None:

@@ -626,7 +626,7 @@ with sync_playwright() as playwright:
 
 In Node, use `chromium.connectOverCDP(process.env.HEAVY_SLOT_CDP_ENDPOINT)` with Playwright or `puppeteer.connect({browserWSEndpoint: process.env.HEAVY_SLOT_CDP_ENDPOINT})` with Puppeteer. Playwright Test needs a fixture that connects over CDP. Its built-in `connectOptions` takes a Playwright protocol endpoint.
 
-The host needs a systemd user session, Chromium at `/usr/bin/chromium`, system Python 3, bubblewrap, libseccomp, Landlock TCP rules (ABI 4 or later) and permission to create user and network namespaces. Chromium must also be able to start its own sandbox inside that namespace with the kernel’s no-new-privileges flag set. The script gets a private home and temporary directory, system executables and a writable project directory. Install client dependencies in that project or the system runtime. Setup failure releases the slot with exit 80. A started script that misses the CDP connection ends on the `reach` line with exit 79.
+The host needs a systemd user session, Chromium at `/usr/bin/chromium`, system Python 3, bubblewrap, libseccomp (`libseccomp.so.2`), Landlock TCP rules (ABI 4 or later) and permission to create user and network namespaces. Install bubblewrap with `sudo apt install bubblewrap`. Ubuntu 24.04 restricts unprivileged user namespaces by default, so an installed `bwrap` can still be refused ("setting up uid map: Permission denied"); an administrator must allow it for bwrap, either with an AppArmor profile that grants `userns` to `/usr/bin/bwrap` or with the `kernel.apparmor_restrict_unprivileged_userns` sysctl, which affects the whole machine, and the render stops with a message saying so. Chromium must also be able to start its own sandbox inside that namespace with the kernel’s no-new-privileges flag set. The script gets a private home and temporary directory, system executables and a writable project directory. Install client dependencies in that project or the system runtime. Setup failure releases the slot with exit 80. A started script that misses the CDP connection ends on the `reach` line with exit 79.
 
 Before requiring a page on an existing installation, inventory the scripts that use the render profile, migrate each to the managed endpoint and run it with a representative page. The `heavy_slot_acquired` events identify legacy runs by `reach: open`. Their command shape omits arguments, so counting distinct scripts also requires checking the owning project or job definitions. After migration, create `state/heavy-slot/require-script-page` under the installation's data root to refuse undeclared script renders before a slot or queue ticket is taken. Removing that file permits legacy script renders again. Explicit `--page` runs always use the managed browser.
 
@@ -910,7 +910,20 @@ against mistakes, not a wall between bots: every bot runs as the same account
 ([task permissions](architecture/task-permissions.md#merging-into-a-local-git-project)).
 Each project is also a derived registry project at tier `review`
 ([projects-yaml-schema.md](projects-yaml-schema.md#it-is-the-override-not-the-prerequisite)).
-Fleets without `projects` compose as before.
+A declared `projects.yaml` does not drop them: each stays in the registry at tier `review`, unless projects.yaml declares the same key, whose entry adds its bar to that project. Fleets without `projects` compose as before.
+
+A team whose bots all keep `defaults.projects` (no bot has its own list) can add
+or remove one local project at a time through the managed updater
+(`claudlobby.projects_edit`), in the same reviewed slot as a mission edit. The
+change splices one item into the list, or takes one out, leaving every other
+byte of the team file; it is refused when a bot has its own `projects`, when
+the list is flow style or carries an anchor or alias, when the team's published
+files are no longer what its declaration renders, or when another update is
+pending. A GitHub project, a project `projects.yaml` gives its own bar and a
+team's last project cannot be removed this way. The update restarts every
+enrolled bot on the computer. An added project's copies are cloned as each bot
+starts; a removed project's copies stay where they are, and its key leaves the
+registry, so `--project` refuses it from then on.
 
 ### `bots.<name>.mounts`
 

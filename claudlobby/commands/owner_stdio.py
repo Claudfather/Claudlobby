@@ -28,10 +28,16 @@ MAX_FRAMES = 128
 TOTAL_BYTES = 262144
 IDLE_SECONDS = 300
 ADMISSION_SECONDS = 1800
+#: How long a guide run's admission reads a started computer's operator gate again while the unit catalog
+#: still moves under it. The website's connector sign-in run stops waiting 120 s after it starts, before its
+#: first card, and connecting and the guide's prelude (up to 15 s each) come first: the gate's refusal comes
+#: well before that. Other guide runs have no deadline, and their own later gates read for the full time.
+ADMISSION_GATE_SETTLE_S = 60
 _ACTIONS = frozenset(("prepare_directories", "initialize_owner", "pair_owner",
     "initialize_workspace", "initialize_connected", "bind_workspace", "provider_signin",
     "allow_setup", "actor_alias", "register_actor", "allow_messages", "install_provider",
-    "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team",
+    "start_workspace", "initialize_link_storage", "link_provider", "start_team", "finish_team", "answer_request",
+    "add_project", "new_project", "remove_project",
     "start_workspace_attachment_login", "seal_workspace_attachment", "enable_workspace_target_enrollment",
     "withdraw_workspace_attachment", "clear_ungranted_workspace_connector", "start_workspace_connector_login", "enable_workspace_connector_enrollment", "revoke_workspace_connector", "stage_workspace_connector_enrollment"))
 _BASE = {"version", "type", "seq", "session_id"}
@@ -45,8 +51,9 @@ _FIELDS = {
 class StdioRefused(Exception):
     """Finite redacted refusal, never raw input, configuration or child output.
 
-    ``data`` is the computer run's ``start_failed`` only: core's line and the
-    record's request id, sent in the error frame beside the code."""
+    ``data`` is the computer run's ``start_failed`` (core's line and the record's
+    request id) and its project run's ``project_in_use`` (the open work's task
+    title) only, sent in the error frame beside the code."""
     def __init__(self, code="invalid_request", *, data=None):
         self.code = code
         self.data = dict(data or {})
@@ -86,6 +93,8 @@ class OwnerStdio:
         self._extra = {}
         self._attachment_login = False
         self._target_status = False
+        #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
+        self.approved = self.approved_expires_at = None
 
     def emit(self, kind, **body):
         if kind not in {"hello", "proposal", "state", "result", "error"}:
@@ -153,8 +162,8 @@ class OwnerStdio:
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
             if kind == "start" and "update_record" in self._extra.get("start", ()):
-                # The computer run's intents, each sent only when asked: link and team.
-                fields |= {"link_claude", "start_team"} & value.keys()
+                # The computer run's intents, each sent only when asked: link, team, answer and project.
+                fields |= {"link_claude", "start_team", "answer", "project"} & value.keys()
             if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
@@ -181,9 +190,13 @@ class OwnerStdio:
         """``computer``: the computer run's start, which also carries ``update_record``:
         null, or the request id and target of the update record the client read; and at
         most one intent: the link intent, ``link_claude``, which is only ever ``true``, or
-        the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
-        formed, no NUL) to start a team, or ``{}`` to send the goal of one that runs.
-        That start alone may be ``START_BYTES`` long."""
+        the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
+        or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
+        formed, no NUL) to start a team, or ``{}`` to send the goal of one that runs; or the
+        project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
+        projects. That start alone may be ``START_BYTES`` long. With the answer, team or project
+        intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
+        run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
         if computer:
             self._extra = {"start": {"update_record"}}
         elif connector:
@@ -194,12 +207,14 @@ class OwnerStdio:
         value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
         if "target_inspect" in value and value["target_inspect"] is not True:
             raise StdioRefused()
+        # Intent-first: the computer run's start with no binding; its conditions are checked below.
+        first = computer and value["binding_sha256"] is None
         if (value["profile"] != "owner-setup-v1" or type(value["expected_uid"]) is not int
                 or not 0 < value["expected_uid"] < 2**32 - 1
                 or not isinstance(value["source_revision"], str)
                 or re.fullmatch(r"[0-9a-f]{40}", value["source_revision"]) is None
-                or not isinstance(value["binding_sha256"], str)
-                or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None):
+                or not first and (not isinstance(value["binding_sha256"], str)
+                                  or re.fullmatch(r"[0-9a-f]{64}", value["binding_sha256"]) is None)):
             raise StdioRefused()
         if connector:
             from ..plane.workspace_assertion import _canonical_uuid, _origin
@@ -255,8 +270,14 @@ class OwnerStdio:
                 raise StdioRefused() from None
         if computer:
             known = value["update_record"]
+            intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
             if (value["finish_setup"] is not None or value.get("link_claude", True) is not True
-                    or "start_team" in value and ("link_claude" in value or not _team_intent(value["start_team"]))
+                    or len(intents) > 1
+                    or "start_team" in value and not _team_intent(value["start_team"])
+                    or "answer" in value and not _answer_intent(value["answer"])
+                    or "project" in value and not _project_intent(value["project"])
+                    # Intent-first carries the answer, team or project intent and names no record: the page read nothing.
+                    or first and (known is not None or not intents - {"link_claude"})
                     or known is not None and (
                     type(known) is not list or len(known) != 2 or not all(isinstance(v, str) for v in known)
                     or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
@@ -274,10 +295,11 @@ class OwnerStdio:
         proposal = {"action": action, "scope": scope, "expires_at": expiry}
         digest = hashlib.sha256(wire(proposal).rstrip(b"\n")).hexdigest()
         identifier = uuid4().hex
+        self.approved = self.approved_expires_at = None
         self._pending = action
         # The team card with the messages mark, and the team run's two cards: the answer carries the
         # name the team will see.
-        self._named = action in ("start_team", "finish_team") or (
+        self._named = action in ("start_team", "finish_team", "answer_request") or (
             action == "allow_setup" and isinstance(scope, dict) and isinstance(scope.get("grant"), dict)
             and scope["grant"].get("messages") == {"sender": "card"})
         try:
@@ -288,7 +310,8 @@ class OwnerStdio:
                 raise StdioRefused()
             if not value["approve"]:
                 raise StdioRefused("declined")
-            if action in ("actor_alias", "finish_team"):  # finish_team: its caller compares the start's name
+            self.approved, self.approved_expires_at = digest, expiry
+            if action in ("actor_alias", "finish_team", "answer_request"):  # these callers compare the start's name
                 from ..operation_context import _valid_human_alias
                 if not isinstance(value["actor_alias"], str) or not _valid_human_alias(value["actor_alias"]):
                     raise StdioRefused()
@@ -384,6 +407,31 @@ def _team_intent(value):
             and not any(0xD800 <= ord(char) <= 0xDFFF for char in goal))
 
 
+def _answer_intent(value):
+    """The start's answer intent: exactly ``{"permission_id", "decision"}``, a permission id and
+    ``approve`` or ``decline``. One request per run."""
+    return (type(value) is dict and set(value) == {"permission_id", "decision"}
+            and isinstance(value["permission_id"], str)
+            and re.fullmatch(r"perm_[0-9a-f]{32}", value["permission_id"]) is not None
+            and value["decision"] in ("approve", "decline"))
+
+
+#: The project intent's three changes: each is one card of its own name.
+PROJECT_INTENTS = ("add_project", "new_project", "remove_project")
+#: A team's name on the project intent: setup's rule, capped.
+_FLEET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def _project_intent(value):
+    """The start's project intent: exactly ``{"intent", "fleet", "name"}``: ``add_project``, ``new_project``
+    or ``remove_project``, a team's name and a project's name. One change per run."""
+    from ..config import PROJECT_NAME_RE
+    return (type(value) is dict and set(value) == {"intent", "fleet", "name"}
+            and value["intent"] in PROJECT_INTENTS
+            and isinstance(value["fleet"], str) and _FLEET.fullmatch(value["fleet"]) is not None
+            and isinstance(value["name"], str) and PROJECT_NAME_RE.fullmatch(value["name"]) is not None)
+
+
 def _selectors(args):
     """Reject inherited selectors before input, environment scrubbing or reads."""
     from .host_owner import _GENERATED
@@ -419,7 +467,7 @@ def _admit(args, request):
         fresh_owner_setup(paths.root, allow_absent=True)
         require_operator_context()
     else:
-        require_operator_context(paths.root)
+        require_operator_context(paths.root, settle_s=ADMISSION_GATE_SETTLE_S)
     return paths
 
 
@@ -658,8 +706,11 @@ def dispatch(args):
             consent = StdioGuideConsent(channel)
             if computer:
                 configured.update_record = request["update_record"]
+                configured.intent_first = request["binding_sha256"] is None
                 configured.link_claude = request.get("link_claude") is True
                 configured.start_team = request.get("start_team")
+                configured.answer = request.get("answer")
+                configured.project = request.get("project")
                 result = run_computer(configured, paths, store, consent=consent, profile=profile,
                                       **({"ssh": ssh} if ssh is not None else {}))
             else:

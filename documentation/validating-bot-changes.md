@@ -21,18 +21,129 @@ From a prepared disposable export with private HOME and TMPDIR, run
 `.venv/bin/python -m pytest -m harness tests/scenarios`. This needs tmux and a real
 user manager (a graphical launchd login or a running systemd user manager).
 The scenarios exercise an offline provider, the real supervisor and a private
-Plane recorder. They cover cold readiness, the first and second pulse of a
-static worker, a deliberate stop across a pulse and watchdog sweep, worker
-loss and a recurring failure that clears before the next eligible sweep. Keep using the existing
+Plane recorder. The first pulse is quiet. The second raises `pane_stuck` for
+both static panes. After a watchdog sweep, the manager reads `IDLE` and
+only the worker raises it again. Other scenarios check cold readiness, a
+deliberate stop across a pulse and watchdog sweep, worker loss and a
+recurring failure that clears before the next eligible sweep. Keep using the existing
 instruments for all other cases, including real provider and bridge checks.
+
+The concurrent-send scenario starts two public sends to the same manager
+after a separate control receipt. Each send carries 300 numbered tokens.
+The private tmux servers use the original check’s 250×60 terminal to keep
+the offline agent’s prompt visible as it echoes long input. Require both
+send calls to overlap and both message IDs to have delivered byte integrity.
+With `--worker-activity turn`, verify a fresh control receipt after both sends.
+In `bot logs manager`, expect exactly three new `other` lines in
+`canary-input.log` after the first control, including the closing control.
+Keep the shell control that deliberately splits the lock.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
 The result names the private CLI, data root, HOME, TMPDIR, fleet and ID.
-Run the returned CLI with that HOME and TMPDIR and `--json --root ROOT --fleet
-canary fleet reconcile` in a clean environment. Both sessions should be
+Start **every** private CLI command, including reload and pulse, from an
+empty environment. Supply only a trusted PATH, a UTF-8 locale, the returned
+HOME and TMPDIR, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`
+and on Linux the user manager's XDG_RUNTIME_DIR. Host Git settings can hide
+untracked files. Inherited escalation settings can route alerts outside the fixture.
+Run `--json --root ROOT --fleet canary fleet reconcile`. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
+
+For the roster check, start a fresh fixture with
+`claudlobby --json canary up --with-undeclared-dir`. The fixture has an
+inert directory named `retired` with no account, unit or process.
+Before the sweep, confirm that `fleet uptime --window 24h` includes
+`retired` and `fleet reconcile` lists only `manager` and `worker`.
+After the worker exits, run `fleet pulse` once before recovery. Expect
+one worker `session_missing` in `event list --source pulse` and no
+`retired` row in the summary or the events. Use a normal fixture without
+this option for cost and uptime measurements.
+
+To check delivery across a manager restart (#831), add `--worker-activity turn`
+when creating the roster fixture. After the first pulse, keep the worker down
+and run two more pulses. In `bot logs manager`, the offline agent's
+`canary-input.log` should show one `[FLEET-PULSE] worker session_missing`
+submission across the three pulses. Run `bot restart manager`, verify a new
+manager pane with `canary servers ID`, then pulse again. Expect one more
+submission after the new `listening` line and four worker events in total.
+Recover the worker with `canary tick ID` before teardown.
+
+The offline agent keeps hook diagnostics off the input line. If a hook
+writes to stderr or exits nonzero, look for `canary-hooks.log` in
+`bot logs`. It records the event, exit code and whether stderr had output.
+It omits the output itself because hooks can echo prompt text.
+
+For the unreadable manager check (#997), use `canary up --manager-dialog`.
+Request `fleet reload`, wait two seconds and run `canary tick ID`.
+The idle manager displays an error after receiving the reload. Wait for
+`dialog shown` in `bot logs manager` before running the second tick.
+Its two `bot.heartbeat` samples should show IDLE then UNKNOWN. Run
+`fleet pulse` twice, waiting one second before each sweep. Expect two
+manager `pane_unknown` events with the same `unknown_since_epoch`
+and no manager `activity_stuck`. Keep the existing channel
+check for one page per episode. This offline canary has no channels.
+
+For the uncommitted work check (#1728), use `canary up --with-projects`.
+It creates four local Git repositories in the private worker's projects
+directory. Run `fleet pulse` twice at least one second apart. Read
+`event list --type wip_uncommitted` after each sweep. Expect no event for
+`clean`, an edit and an untracked directory for `mixed`, only an untracked
+directory for `untracked` and ten of eleven paths for `capped`. Each
+reported checkout should age from zero to at least one second.
+
+To check the busy worker exemption (#611), start a fresh canary with
+`--worker-activity turn` for a static interrupt hint or `--worker-activity tool`
+for a simulated Read that runs the composed PreToolUse hooks. In the latter
+case confirm a single worker `tool_call` in `event list`. Run `fleet pulse`
+twice at least one second apart before the first watchdog tick. For the tool
+case, finish both pulses, the reload and the tick within 180 seconds of
+the Read. Expect one
+`pane_stuck` for the manager and none for the worker. Without either option
+both panes should trigger the alert.
+
+All worker activity fixtures omit MCP packages and plugins. Run
+`fleet reload` after the pulses above or in a fresh canary with
+`--worker-activity held` or `--worker-activity stalled`. Expect both bots
+to be marked. Run `canary tick ID`, waiting two seconds first only for
+held and stalled workers so the simulated Reads age past their one-second
+activity window. Only the idle manager should receive both reload commands.
+The turn and tool workers must stay BUSY on an interrupt hint alone or
+a recent Read at an empty prompt, respectively.
+
+For a held or stalled worker, wait another second after the tick.
+Then `fleet pulse` should report `input_held` or
+`activity_stuck` for the worker respectively. In `bot logs manager`,
+`canary-input.log` records input arrivals and a fixed set of received
+command and alert phrases. The worker should receive no keystrokes.
+The manager keeps the last command visible above its prompt and a footer
+below. Expect only the two reload submissions before the alert. Ignore
+`input` lines, which count reads. An extra Enter adds an `other` line.
+
+Run `canary clear ID --activity` to have that offline worker discard its
+simulated draft or end its simulated turn. The offline provider resets its
+input buffer and display, leaving the real activity and reload markers alone.
+Wait for a new `prompt reset` receipt in `bot logs worker` before running
+`canary tick ID` again without requesting another reload. Expect one reload
+per bot across both sweeps and two IDLE bots on the second sweep.
+Only these two profiles support this operation. Disarm recurring exits
+separately with `canary clear ID`.
+
+For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
+It refuses other fixture options.
+This adds a second roster called `legacy` inside the disposable installation.
+Only `canary` owns the sessions. The second roster observes those same private
+sockets with no manager service name and a different, absent worker service.
+For both pulses, use the clean environment above. Run
+`--json --root ROOT --fleet legacy fleet pulse`. Expect `manager up ok`
+and `worker up unit-missing`. Save `canary servers ID` for comparison.
+After `canary crash ID`, expect the worker
+session to change to `DOWN` while the manager stays up. The extra roster
+has no units, channels or timers. **Pulse only the legacy roster in this
+installation.** The original pulse stores pane clocks and alert history by
+bot name across fleets. Run `canary tick ID` to recover the real worker
+before teardown. Verify a new worker pane and the original manager with
+`canary servers ID`. Remove the fixture and start fresh for other checks.
 
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
@@ -43,9 +154,19 @@ active and reconciliation can return `indeterminate`. Require the tick's
 The existing watchdog requests the
 restart from the native supervisor. Check the worker's `keepalive_restart`
 event and the manager's `fleet uptime` samples. The fixture never enrolls a
-recurring job. On Linux the private HOME contains registration links to
-the two exact runtime units for the shipped watchdog. Teardown removes the
+recurring job. On Linux, startup links the two runtime units into the
+private HOME so the first pulse and the watchdog both see registration. Teardown removes the
 links along with the fixture. Leave one minute between sweeps when checking the normal cadence.
+
+To check server isolation, run `claudlobby --json canary servers ID` before
+and after `claudlobby canary crash ID --server`. This fault requires the
+confirmed offline worker and two distinct private servers. It uses the
+existing supervisor adapter to stop only the worker server. The read
+reports opaque fingerprints for the socket and its live pane process.
+Wait for the worker to report `null` (endpoint absent or refusing connections).
+After one watchdog sweep expect a new worker pane and the original manager
+socket and pane at all three observations. A refused read leaves the observation unknown.
+The legacy harness still checks caller-side `send_miss` recording.
 
 With `canary crash ID --repeat`, the current worker exits on request. Each
 replacement exits 15 seconds after launch.

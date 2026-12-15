@@ -22,6 +22,8 @@ other bot edits it, and you never edit another bot's. Your bot start clones it
 when it is missing. If it is still missing, or your brief shows
 `project_clone_failed`, record a blocker; never make a copy anywhere else.
 
+When a request doesn't say which of your projects it means and you have more than one, ask.
+
 Before you start a branch:
 
 1. `git fetch origin`.
@@ -69,8 +71,9 @@ branch, and reports `assignment progress` naming the branch and full commit.
 `git diff origin/main...<commit>`. To run the tests, it exports the commit
 instead of checking it out:
 `mkdir -p "$TMPDIR/review-<task-id>" && git archive <commit> | tar -x -C "$TMPDIR/review-<task-id>"`.
-It never commits or pushes. Its verdict, in `assignment progress`, names the
-commit and gives a one-line summary of the change.
+It never commits or pushes. Its verdict, in `assignment progress`, starts with
+`APPROVE <full commit>` or `CHANGES <full commit>` (the full commit id, then a
+one-line summary of the change).
 
 **The lead**, after an approving verdict:
 

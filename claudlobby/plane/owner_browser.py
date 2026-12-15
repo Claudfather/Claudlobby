@@ -30,7 +30,7 @@ from .owner_view import VerifiedReader, create_owner_app
 from .owner_source import inspect_source, SourceDenied, SourceUnavailable
 from .owner_observation import owner_pairing_state, owner_read_profile, source_refusal
 
-from .owner_mission import FIELDS as MISSION_ACTIONS
+from .mission_request import FIELDS as MISSION_ACTIONS
 from ..mission_edit import MissionError, MissionReceiptMissing
 
 COOKIE_NAME = "__Host-claudlobby-owner"
@@ -224,9 +224,12 @@ class _OwnerBrowser:
             from .owner_connected_actions_http import ConnectedActionsHTTP
             self.connected_actions = ConnectedActionsHTTP(self.access, config=workspace_bootstrap,
                 authority=self.authority, verify_principal=self.verify_principal, package=package)
+            from functools import partial
             from .owner_setup_http import SetupHTTP
+            from .sampler import team_live
             self.connected_setup = SetupHTTP(self.access, config=workspace_bootstrap,
-                authority=self.authority, verify_principal=self.verify_principal)
+                authority=self.authority, verify_principal=self.verify_principal,
+                live=partial(team_live, self.read_app.app.state.sampler))
 
     async def _principal(self, scope: Scope) -> PrincipalRef:
         principal = await self.verify_principal(scope)

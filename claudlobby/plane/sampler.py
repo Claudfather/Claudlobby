@@ -82,6 +82,22 @@ def discover_panes(root: Path) -> list[dict]:
     return out
 
 
+def team_live(sampler, fleet: str) -> str | None:
+    """The parts read's ``team.start.live``, from the live poll's cache (no tmux call): ``up`` when one of the
+    team's panes is up, ``down`` when the poll found every one down, ``sampling`` until it has reached them
+    (discovery looks again every DISCOVER_INTERVAL), None when no live poll runs here."""
+    try:
+        snap = sampler.snapshot() if sampler.available else {}
+    except Exception:  # noqa: BLE001 - liveness is a fact or nothing, never a failed read
+        return None
+    if not snap.get("sampler_running"):
+        return None
+    states = [pane.get("status") for pane in snap.get("panes", []) if pane.get("fleet") == fleet]
+    if "up" in states:
+        return "up"
+    return "down" if states and all(state == "down" for state in states) else "sampling"
+
+
 @dataclass
 class PaneSample:
     alive: bool = False

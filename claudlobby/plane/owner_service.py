@@ -75,6 +75,10 @@ _ACTION_SELECTORS = ('BOT_ID', 'BOT_NAME', 'BOT_DIR', 'BOT_SERVICE', 'FLEET_ROOT
 _GIT_ACTION_IDENTITY = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_INSTALLATION', 'CLAUDLOBBY_CLI',
                         'CLAUDLOBBY_NATIVE_DIR', 'CLAUDLOBBY_LIBRARY_DIR')
 _ACTION_MARKERS = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_RELEASE_ID', 'CLAUDLOBBY_INSTALLATION')
+#: How long a foreground action reads the operator gate again while the unit catalog still moves. Over the
+#: owner API on SSH its page gives up after 15 s (45 s for a send, whose own work needs most of that), so the
+#: gate's refusal comes first.
+ACTION_GATE_SETTLE_S = 5
 
 
 def _action_context(root, package):
@@ -170,7 +174,7 @@ def admitted_action(method):
             # local owner approvals do; matching launcher markers do not grant it.
             try:
                 action_runtime_identity(self.package)
-                require_operator_context(self.root)
+                require_operator_context(self.root, settle_s=ACTION_GATE_SETTLE_S)
             except (ActivationError, CommandFailure, OSError) as exc:
                 raise AccessDenied('generated_context_refused') from exc
             token = _ACTION_PROCESS.set(context)

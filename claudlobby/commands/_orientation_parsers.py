@@ -90,21 +90,28 @@ def _fleet_move_dispatch(args):
                    json_output=args.json)
 
 
-def register_orientation_subparsers(sub):
-    for domain, verbs in (("context", ("show",)),
-                          ("bot", ("show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
-                          ("fleet", ("show",)),
-                          ("project", ("list", "show"))):
-        group = sub.add_parser(domain, help=f"Read {domain} declarations and available evidence")
+def register_orientation_subparsers(sub, *, list_only=None):
+    for domain, description, verbs in (
+        ("context", "Read context declarations and available evidence", ("show",)),
+        ("bot", "List live sessions and manage individual bots",
+         ("show", "capabilities", "start", "stop", "restart", "handoff", "interrupt", "compact")),
+        ("fleet", "List deployed fleets and inspect their work", ("show",)),
+        ("project", "Read project declarations and available evidence", ("list", "show")),
+    ):
+        if list_only and domain != list_only:
+            continue
+        group = sub.add_parser(domain, help=description)
         children = group.add_subparsers(dest=f"{domain}_command", required=True)
         if domain in {"fleet", "bot"}:
             help_text = ("List fleets published on this host" if domain == "fleet" else
                          "List published bots and current sessions. For authored bots use config bots.")
-            listing = children.add_parser("list", help=help_text)
+            listing = children.add_parser("list", help=help_text, description=help_text)
             listing.add_argument("--json", action="store_true")
             if domain == "bot":
                 listing.add_argument("--running", action="store_true", help="Show ready sessions only")
             listing.set_defaults(func=lazy(".directory_read"), public_command=f"{domain}.list", running=False)
+            if list_only:
+                return
         if domain == "fleet":
             notify = children.add_parser("notify", help="Notify this fleet through configured alert channels")
             notify.add_argument("--level", required=True, choices=("alert", "notice"))

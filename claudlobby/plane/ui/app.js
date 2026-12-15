@@ -16,7 +16,7 @@ import * as interactionApi from "./api-client.js";
 import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
-import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel } from "./workspace-display.js";
+import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
 
 const $ = (id) => document.getElementById(id);
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
@@ -396,7 +396,7 @@ function bodyBlock(m, prose = null) {
   if (words) {
     const long = words.split("\n").length > CLAMP_LINES || words.length > CLAMP_CHARS;
     const open = long && openBodies.has(m.msg_id);
-    return status + `<div class="body${long ? " clamp" : ""}${open ? " open" : ""}">`
+    return status + `<div class="body${long ? " clamp" : ""}${open ? " open" : ""}" data-md>`
       + `${esc(words)}</div>`
       + (long ? `<button class="more" type="button">`
                 + `${open ? "show less" : "show more"}</button>` : "") + reportEvidence(report);
@@ -480,6 +480,47 @@ function channelReceiptKey(t) {
   return JSON.stringify([t.messages.map(m => [m.msg_id, m.delivery, m.delivery_state, m.tx]), t.task_link || null]);
 }
 
+// A safe subset of Markdown for message text: **bold**, `inline code`, bullet lines ("- ", "* " or "• ") and line
+// breaks. It reads the literal text of an element marked data-md and rebuilds that element's children from
+// createElement and textContent only, so no message text is ever parsed as HTML. Everything else stays literal text.
+const MD_INLINE = /\*\*([^*\n]+?)\*\*|`([^`\n]+)`/g;
+const MD_BULLET = /^\s{0,3}(?:[-*•])\s+(.*)$/;
+function mdInline(document, parent, text) {
+  let last = 0;
+  for (const match of text.matchAll(MD_INLINE)) {
+    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+    const node = document.createElement(match[1] !== undefined ? 'strong' : 'code');
+    node.textContent = match[1] ?? match[2];
+    parent.append(node);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+function renderSafeMarkdown(document, el) {
+  const text = el.textContent ?? '';
+  const out = [];
+  let list = null, needBreak = false;
+  for (const line of text.split('\n')) {
+    const bullet = MD_BULLET.exec(line);
+    if (bullet) {
+      if (!list) { list = document.createElement('ul'); list.className = 'md-list'; out.push(list); }
+      const item = document.createElement('li'); mdInline(document, item, bullet[1]); list.append(item);
+      needBreak = false;
+      continue;
+    }
+    list = null;
+    const holder = document.createElement('span'); holder.className = 'md-line';
+    mdInline(document, holder, line);
+    if (needBreak) out.push(document.createElement('br'));
+    out.push(holder); needBreak = true;
+  }
+  el.replaceChildren(...out);
+  el.removeAttribute('data-md');
+}
+function renderSafeMarkdownIn(document, root) {
+  for (const el of [...(root.querySelectorAll?.('[data-md]') ?? [])]) renderSafeMarkdown(document, el);
+}
+
 function threadArticle(t, taskOpener = true) {
   const first = t.messages[0];
   const attribution = first
@@ -505,6 +546,7 @@ function threadArticle(t, taskOpener = true) {
   const taskButton = taskOpener ? roomTaskButton(t, title) : "";
   const msgs = t.messages.map((m, i) => {
     const reason = reasons[i];
+    const decisionLine = permissionDecisionLine(m);
     return `
     <div class="msg" data-msg-id="${esc(m.msg_id)}">
       <div class="who"><b>${esc(m.sender_short)}</b>
@@ -513,7 +555,7 @@ function threadArticle(t, taskOpener = true) {
           ? `<span class="tag ${esc(m.message_class)}">`
             + `${reason !== null ? "task update request" : esc(m.message_class.replace("_", " "))}</span>` : ""}
         <time>${esc(ago(m.occurred_at))}</time></div>
-      ${bodyBlock(m, reason)}
+      ${decisionLine ? `<div class="body">${esc(decisionLine)}</div>` : bodyBlock(m, reason)}
       ${deliveryLine(m, reason !== null)}
       ${machineryBlock(m, reason)}
     </div>`;
@@ -530,6 +572,7 @@ function threadArticle(t, taskOpener = true) {
       ${taskButton}${xfleet}<span class="t-meta">${esc(attribution)}</span></div>
     ${ladder(t, conversation)}
     ${msgs}`;
+  renderSafeMarkdownIn(document, el);
   return el;
 }
 
@@ -595,6 +638,19 @@ function roomRow(entry, proof) {
       <span>${esc(threadTitle(thread, null))}</span><time>${esc(ago(event.occurred_at))}</time>`;
     return row;
   }
+  const decisionLine = permissionDecisionLine(m);
+  if (decisionLine) {
+    // An event, not a chat bubble. The ids stay in message info.
+    row.className = "room-task-event room-decision-event room-message";
+    row.dataset.msgId = m.msg_id;
+    const text = document.createElement("span"); text.textContent = decisionLine;
+    const time = document.createElement("time"); time.textContent = ago(m.occurred_at);
+    const info = document.createElement("button");
+    info.className = "room-message-info-button"; info.type = "button"; info.dataset.messageInfo = "";
+    info.setAttribute("aria-label", `Message info for: ${decisionLine}`); info.textContent = "ⓘ";
+    row.append(text, time, info);
+    return row;
+  }
   const reason = nudgeReason(m, thread);
   const human = humanSender(m);
   row.className = "msg room-message";
@@ -607,6 +663,7 @@ function roomRow(entry, proof) {
         aria-label="Message info from ${esc(roomAddress(m, "sender"))} to ${esc(roomAddress(m, "recipient"))}">ⓘ</button></div>
     ${bodyBlock(m, reason)}
     ${deliveryLine(m, reason !== null)}`;
+  renderSafeMarkdownIn(document, row);
   return row;
 }
 let roomInfo = null, roomMessages = new Map();
@@ -749,6 +806,25 @@ function placeRoomRows(el, rows) {
 // Keyed render: unchanged threads keep their existing DOM node (open
 // machinery <details>, text selection, layout) — a full innerHTML rebuild
 // collapsed all of it every refresh (gauntlet; §16 preserved-focus).
+const CHECKIN_TITLES = {ask:'Asked for your input', dispatch:'Selected work to dispatch', nothing:'Chose not to start more work'};
+const checkinTitle = row => CHECKIN_TITLES[row.action] || 'Decision unavailable';
+// The header names the team only: a computer's internal id before the team name ("c-1a2b3c4d / web-app") is dropped.
+// A connected view keys each computer as 'c-' plus its reference id in base 36 (connected-workspace.js); people see the team.
+const checkinTeam = fleet => String(fleet ?? '').replace(/^c-[0-9a-z]{20,25}\s*\/\s*/, '');
+// Consecutive check-ins with the same title become one entry: the newest, with how many earlier ones it repeats. A
+// request for input is never folded away, and only the same bot on the same team folds.
+function foldCheckins(rows) {
+  const sorted = rows.map((row, index) => ({row, index}))
+    .sort((a, b) => (Date.parse(b.row.occurred_at) || 0) - (Date.parse(a.row.occurred_at) || 0) || a.index - b.index).map(x => x.row);
+  const out = [];
+  for (const row of sorted) {
+    const last = out.at(-1);
+    if (last && row.action !== 'ask' && last.row.action === row.action && checkinTitle(last.row) === checkinTitle(row)
+        && last.row.actor_uid === row.actor_uid && checkinTeam(last.row.fleet) === checkinTeam(row.fleet)) last.earlier++;
+    else out.push({row, earlier:0});
+  }
+  return out;
+}
 function checkinArticle(data) {
   const rows = data.checkins || [], asks = rows.filter(row => row.action === 'ask').length;
   const el = document.createElement('article'); el.className = 'thread';
@@ -756,9 +832,9 @@ function checkinArticle(data) {
   el.innerHTML = `<details${asks ? ' open' : ''}><summary>Recent check-ins${asks ? ` · ${asks} asked for input` : ''}</summary>
     <p>Recorded decisions, not a list of unanswered requests. Message the lead to follow up.</p>
     ${data.checkins_state === 'unavailable' ? '<p>Some check-in history is unavailable. Other activity may still be available.</p>' : ''}
-    ${rows.map(row => `<div class="msg"><div class="who"><b>${esc(row.actor_short)}</b><span>${esc(row.fleet)}</span>
+    ${foldCheckins(rows).map(({row, earlier}) => `<div class="msg"><div class="who"><b>${esc(row.actor_short)}</b><span>${esc(checkinTeam(row.fleet))}</span>
       <time>${esc(ago(row.occurred_at))}</time></div>
-      <strong>${esc(({ask:'Asked for your input', dispatch:'Selected work to dispatch', nothing:'Chose not to start more work'})[row.action] || 'Decision unavailable')}</strong>
+      <strong>${esc(checkinTitle(row))}</strong>${earlier ? `<p class="note">Same as ${earlier} earlier check-in${earlier === 1 ? '' : 's'}</p>` : ''}
       <pre class="task-record-body">${esc(row.reason || 'The reason was not captured.')}</pre>
       ${row.rationale && row.rationale !== row.reason ? `<p>${esc(row.rationale)}</p>` : ''}
       ${row.truncated ? '<p>The recorded detail was cut short.</p>' : ''}

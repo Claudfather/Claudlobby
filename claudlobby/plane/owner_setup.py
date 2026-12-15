@@ -693,7 +693,9 @@ class OwnerSetup:
 
 
 class SetupEngine:
-    def __init__(self, access):
+    # live: sampler.team_live over this process's live poll, for team_state; None where there is none.
+    def __init__(self, access, live=None):
+        self.live=live
         self.store=OwnerSetup(access)
         self.root=access.root
         from threading import Lock
@@ -803,7 +805,8 @@ class SetupEngine:
         now (``allowed``: not withdrawn, expired, not yet valid or bound to a changed setup), and the committed
         configuration was read and does not list that approval's team (nothing it set up runs; a ``teams`` of
         0 alone, which an unreadable or absent configuration also gives, never says so); otherwise ``none``.
-        So a computer with no committed configuration yet reads ``none`` even with an approval. Later
+        So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
+        is ``team_state``'s answer, with liveness from this process's live poll. Later
         versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import read_current_config
@@ -838,12 +841,47 @@ class SetupEngine:
                                   and retained.grant.fleet not in fleets)
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
         team="launch_unfinished" if unfinished else "approved" if approved else "none"
-        try: start=team_state(self.store.access,installation)
+        try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
             "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
-            "team":{"state":team,"start":start},
+            "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
+                    "projects_change":self._projects_change(package)},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
+
+    def _projects_change(self,package):
+        """``team.projects_change``: where the team projects edit in the update record stands, as
+        ``{"state","request_id"}`` (``changing``, ``done``, ``failed`` or ``refused``), or None when the
+        record is not one or cannot be read."""
+        from .projects_read import change_record
+        found=change_record(package.installation,self.root)
+        return None if found is None else {"state":found[1],"request_id":found[2]}
+
+    def _requests_waiting(self,package):
+        """``team.requests_waiting``: the team requests waiting for an answer, up to 99 (0 when unreadable)."""
+        from .team_answer import waiting_count
+        return waiting_count(self.store.access,package)
+
+    def requests(self,reader):
+        """The requests read: what the teams on this computer wait to be answered. Reads only.
+
+        Admitted by a connected session alone, like ``state``. At most 20 rows, newest first, each with its
+        permission id, team, kind, who asked, the task's title (the bot's own words), when, and whether this
+        computer can show it on a card. No scope, reason or review text: only a card carries those.
+        """
+        from .team_answer import waiting
+        self.store.session(reader)
+        return waiting(self.store.access,managed_setup(self.root))
+
+    def projects(self,reader):
+        """The projects read: each team's projects, each bot's copy, and the repositories on this computer.
+
+        Reads only; admitted by a connected session alone, like ``requests``. The shape, the caps and the
+        time budget are in ``projects_read``.
+        """
+        from .projects_read import read_projects
+        self.store.session(reader)
+        return read_projects(self.root,managed_setup(self.root))
 
     def _starter_shown(self, installation):
         """Whether the workspace may show the starter team: nothing configured, launching or launched. Reads only.
@@ -882,16 +920,17 @@ class SetupEngine:
         """The starter team read: the team the website will start, before Claude and before Launch. Reads only.
 
         Admitted by a connected session alone, like ``state``. ``team`` is null whenever anything is configured,
-        launching or launched (``_starter_shown``); otherwise it describes the installed ``local-project``
-        template as the browser guide would start it (plane/starter_team.py), composed in memory: nothing is
-        written. ``revision`` names the installed source and the composed configuration, so a view can tell
+        launching or launched (``_starter_shown``); otherwise it describes the first team (plane/starter_team.py) over
+        the new project a start would name now (``team_start.free_project_name``), composed in memory:
+        nothing is written. ``revision`` names the installed source and the composed configuration, so a view can tell
         whether instructions it already holds are still current.
         """
         from .starter_team import starter_team
+        from .team_start import free_project_name
         self.store.session(reader)
         package=managed_setup(self.root)
         if not self._starter_shown(package.installation): return {"version":1,"team":None}
-        return {"version":1,"team":starter_team(self.root,package)}
+        return {"version":1,"team":starter_team(self.root,package,free_project_name())}
 
     def instructions(self,reader,bot):
         """One starter bot's full instructions (its composed CLAUDE.md), as this computer would compose them today.
@@ -901,10 +940,11 @@ class SetupEngine:
         body would pass ``starter_team.INSTRUCTIONS_MAX`` says ``too_long`` instead of carrying the text.
         """
         from .starter_team import StarterRefused, starter_instructions
+        from .team_start import free_project_name
         self.store.session(reader)
         package=managed_setup(self.root)
         if not self._starter_shown(package.installation): raise AccessDenied("starter_team_absent")
-        try: return starter_instructions(self.root,package,bot)
+        try: return starter_instructions(self.root,package,bot,free_project_name())
         except StarterRefused as refused: raise AccessDenied(refused.code) from None
 
     def _link_signin_part(self):

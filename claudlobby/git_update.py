@@ -38,8 +38,64 @@ class UpdateError(ValueError):
     """Current operation is unavailable, changed, or not admitted for cutover."""
 
 
+# Older mission records describe only the engineer. Keep their on-disk shape.
+ENGINEER = "bot:engineer"
+_MISSION_TARGET = re.compile(r"team|bot:[A-Za-z0-9_-]+")
+
+
+def valid_mission_target(target):
+    return isinstance(target, str) and _MISSION_TARGET.fullmatch(target) is not None
+
+
+def mission_target(record):
+    """Only an omitted selector means the original engineer operation."""
+    return record.get("target", ENGINEER)
+
+
+def mission_target_fields(target):
+    """Keep the original preview and receipt shape for engineer clients."""
+    return {} if target == ENGINEER else {"target": target}
+
+
 class MissionConflict(UpdateError):
     """The frozen mission cannot be prepared against current authored inputs."""
+
+
+# The record's `mission_edit` slot holds a reviewed one-team declaration edit: a mission
+# (no `kind`, the original shape) or a team's git projects (`kind: projects`).
+_MISSION_EDIT = {"fleet", "snapshot", "mission", "source", "proposed", "instructions", "authority", "review"}
+_PROJECTS_EDIT = {"kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
+# config.PROJECT_NAME_RE and _PROJECT_PATH_RE, written out: a stage may run another version.
+_PROJECT_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
+_PROJECT_PATH = re.compile(r"/[A-Za-z0-9._/@+-]+")
+
+
+def valid_projects_change(change):
+    """`{"op": "add" | "remove", "name", "origin": {"local": PATH}}`, exactly.
+
+    Only a project on this computer is ever added or removed: a GitHub project is shown, never changed.
+    """
+    if type(change) is not dict or set(change) != {"op", "name", "origin"} or change["op"] not in {"add", "remove"}:
+        return False
+    origin = change["origin"]
+    return (isinstance(change["name"], str) and _PROJECT_NAME.fullmatch(change["name"]) is not None
+            and type(origin) is dict and set(origin) == {"local"} and isinstance(origin["local"], str)
+            and _PROJECT_PATH.fullmatch(origin["local"]) is not None)
+
+
+def _valid_edit(edit):
+    if type(edit) is not dict:
+        return False
+    if edit.get("kind") == "projects":
+        shape = set(edit) == _PROJECTS_EDIT and valid_projects_change(edit["change"])
+        digests = ("source", "proposed", "snapshot", "review")
+        texts = ("fleet", "authority")
+    else:
+        shape = valid_mission_target(mission_target(edit)) and set(edit) - {"target"} == _MISSION_EDIT
+        digests = ("source", "proposed", "instructions", "snapshot", "review")
+        texts = ("fleet", "authority", "mission")
+    return (shape and all(isinstance(edit[key], str) and _SHA.fullmatch(edit[key]) for key in digests)
+            and all(isinstance(edit[key], str) and edit[key] for key in texts))
 
 
 class NotContinuable(UpdateError):
@@ -453,11 +509,7 @@ def _validate(installation, record):
         uuid.UUID(record["request_id"])
         mission = record.get("mission_edit")
         if mission is not None and (
-                type(mission) is not dict or set(mission) != {"fleet", "snapshot", "mission", "source",
-                    "proposed", "instructions", "authority", "review"}
-                or not all(_SHA.fullmatch(mission[key]) for key in ("source", "proposed", "instructions",
-                                                                     "snapshot", "review"))
-                or not all(isinstance(mission[key], str) and mission[key] for key in ("fleet", "authority", "mission"))
+                not _valid_edit(mission)
                 or record["before"] != record["target"] or record.get("conversion_scope") or record.get("initialization_scope")
                 or record.get("addition_scope") is not None):
             raise ValueError()
@@ -545,10 +597,16 @@ def read_update(installation):
 
 def mission_outcome(record):
     """Retained progress plus the digests used to recognize a retry."""
-    return {"request_id": record["request_id"], "fleet": record["mission_edit"]["fleet"],
-            "review": record["mission_edit"]["review"], "phase": "refused" if record.get("mission_refused") else record["phase"],
-            "mission_digest": _digest(record["mission_edit"]["mission"].encode()),
-            "config_committed": record.get("config_committed", False),
+    edit = record["mission_edit"]
+    projects = edit.get("kind") == "projects"
+    outcome = {"request_id": record["request_id"], "fleet": edit["fleet"],
+               **({"kind": "projects", "change": edit["change"]} if projects
+                  else mission_target_fields(mission_target(edit))),
+               "review": edit["review"], "phase": "refused" if record.get("mission_refused") else record["phase"]}
+    if not projects:
+        # A mission receipt keeps its original key order, so its archive is unchanged.
+        outcome["mission_digest"] = _digest(edit["mission"].encode())
+    return {**outcome, "config_committed": record.get("config_committed", False),
             "dispatch": (record.get("job_dispatch") or {}).get("state"),
             "failed_stage": (record.get("stage_error") or {}).get("stage"),
             "health_errors": len(record.get("health_errors", {}))}
@@ -570,8 +628,8 @@ def mission_receipt(installation, fleet, request_id):
 
 
 def public_mission_outcome(kept):
-    return {key: kept[key] for key in ("request_id", "fleet", "phase", "config_committed", "dispatch",
-                                      "failed_stage", "health_errors") if key in kept}
+    return {key: kept[key] for key in ("request_id", "fleet", "target", "kind", "change", "phase", "config_committed",
+                                      "dispatch", "failed_stage", "health_errors") if key in kept}
 
 
 def healthy_done(record):
@@ -1036,6 +1094,23 @@ def _run_stage(store, stage, command, **options):
             raise
 
 
+def _pending(record):
+    """An update that is not over: unfinished, or done with health errors. An entry continues it
+    rather than starting another."""
+    return record is not None and (record["phase"] != "done" or bool(record.get("health_errors")))
+
+
+def _stage_owns(record, stage):
+    """Whether ``stage``'s failure is kept on ``record``, the operation the stage works on.
+
+    Authorization comes before any new operation. Over no record, or a finished one, it decides
+    only whether a new update may start: its failure goes to its caller alone, and a finished
+    record stays as it ended, never read as a failed or unknown update. It continues a pending one,
+    whose record keeps it, as every other stage's record does.
+    """
+    return record is not None and (stage != "authorize" or _pending(record))
+
+
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
                        mission_owner=False):
     """One fixed private stage in a fresh verified application process."""
@@ -1084,7 +1159,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
                             cwd=store.root, env=clean, pass_fds=tuple(inherited))
     except (OSError, subprocess.SubprocessError) as exc:
         record = store.load()
-        if record is None:
+        if not _stage_owns(record, stage):
             raise UpdateError(f"application stage {stage} interrupted before an update operation was recorded") from exc
         # Keep why, as a refusal does: status shows it, and the job's notice names it (#2702).
         record["stage_error"] = {"stage": stage, "detail": _interruption(exc, stage)}
@@ -1092,7 +1167,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         raise UpdateError(f"application stage {stage} interrupted; continue the same operation") from exc
     if result.returncode:
         record = store.load()
-        if record is not None:
+        if _stage_owns(record, stage):
             record["stage_error"] = {"stage": stage, "detail": result.stderr[-2000:]}
             store.save(record)
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
@@ -1896,11 +1971,14 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     # A one-field approval cannot clear another operation or its authored files.
     record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(store)
     _require_expected_request(record, expected_request_id)
-    pending = record is not None and (record["phase"] != "done" or record.get("health_errors"))
+    pending = _pending(record)
     if record is not None and proposed is not None:
         _check_initialization_intent(record, proposed)
     if mission_owner and (pending or reserve_mission is None or proposed is not None or convert_sealed or from_prepared_remote):
         raise UpdateError("mission owner admission requires a new reviewed configuration edit")
+    if reserve_mission is not None and pending:
+        # A reviewed edit is its own new operation, whoever approved it.
+        raise UpdateError("a reviewed configuration edit requires a new operation; continue the pending one first")
     if not pending and proposed is not None and (record is not None or target is None):
         raise UpdateError("initialization requires a fresh operation and one frozen target")
     initial_scope = record.get('initialization_scope') if pending else proposed
@@ -2045,7 +2123,7 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
     with UpdateStore(installation) as store:
         authorized = _authorize_operator(store)
         record = clear_unfinalized_addition(store, admitted=True)
-        if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
         current = read_current_config(store.root, installation=installation)
         if current["fleets"]:
@@ -2622,7 +2700,7 @@ def _mission_status_cli(installation, argv):
     else:
         try:
             kept = mission_receipt(installation, args.fleet, args.request_id)
-            if kept is None:
+            if kept is None or kept.get("kind") is not None:
                 error = ("conflict", "The host has no mission operation with that identifier for this team.", 4)
             else:
                 data = public_mission_outcome(kept)
@@ -2647,6 +2725,12 @@ def main(argv=None):
     namespace = runpy.run_path(str(directory / "bin/claudlobby"), run_name="_stable_installation")
     installation = namespace["read_installation"](directory)
     if argv == ["_run"]:
+        # The job inherits its service manager's umask: 002 for an Ubuntu account in a
+        # group of its own. Its Git cutover and environment rebuild then left every file
+        # they wrote group-writable, and the owner guide refuses that source. Write as
+        # the installer does. The job's definition stays fixed: an installed one must
+        # match it exactly.
+        os.umask(0o077)
         _run_native_update(installation)
         return 0
     if namespace["_update_route"](argv) == "mission":

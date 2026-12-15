@@ -129,7 +129,7 @@ def test_finite_operation_map_cannot_become_http_or_shell_proxy():
             operation_request(operation, value, None, None)
 
 
-def test_mission_stdio_compiles_only_the_selected_operation():
+def test_mission_operations_are_not_compiled_for_the_ssh_carrier():
     from uuid import uuid4
     from claudlobby.commands.owner_api_stdio import operation_request
 
@@ -140,12 +140,9 @@ def test_mission_stdio_compiles_only_the_selected_operation():
         ("recompose", {"mission": "Review samples", "request_id": request_id, "review": "a" * 64}),
         ("status", {"request_id": request_id}),
     ):
-        fields = {"room": "sample", **payload}
-        method, path, query, body, _ = operation_request("action-mission-" + action, fields, "A" * 43, None)
-        assert method == "POST" and path == "/api/owner/connected/actions/mission-" + action
-        assert query == b"" and json.loads(body) == fields
-        with pytest.raises(ValueError):
-            operation_request("action-mission-" + action, {**fields, "actor": "sample"}, "A" * 43, None)
+        for extra in ({}, {"target": "team"}):
+            with pytest.raises(ValueError):
+                operation_request("action-mission-" + action, {"room": "sample", **payload, **extra}, "A" * 43, None)
 
 
 def test_api_body_requires_ack_and_end_follows_canonical_shutdown():

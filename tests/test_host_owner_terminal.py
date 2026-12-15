@@ -243,7 +243,8 @@ def test_nudge_registration_and_independent_grant_through_actual_terminal(active
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires a controlling terminal")
-@pytest.mark.parametrize("capability,kind", [("feedback", "feedback"), ("permissions", "permission")])
+@pytest.mark.parametrize("capability,kind", [("feedback", "feedback"), ("permissions", "permission"),
+                                             ("mission", "mission")])
 def test_action_registration_and_independent_grant_through_actual_terminal(active, capability, kind):
     from claudlobby.activation_identity import read_current_identity_bindings
     root, host = active
@@ -256,10 +257,13 @@ def test_action_registration_and_independent_grant_through_actual_terminal(activ
         args=("--target-fleet", "example", "--actor", "human:terminal-feedback", "--register-actor"),
         bootstrap=_RUNTIME_FIXTURE)
     assert code == 0, output
-    assert ("task-linked comments" if capability == "feedback" else "approve, decline and revoke") in output
+    assert {"feedback": "task-linked comments", "permissions": "approve, decline and revoke",
+            "mission": "team mission and any member mission"}[capability] in output
     fleet = read_current_identity_bindings(root, "example", package=host.package)["fleet_uid"]
     grant = getattr(store, "current_" + kind + "_grant")(expected_owner=owner, fleet_uid=fleet)
     assert grant.actor_alias == "human:terminal-feedback"
+    if kind == "mission":
+        assert grant.all_missions
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
         store.current_message_grant(expected_owner=owner, fleet_uid=fleet)
     assert not (root / "state/selected-release.json").exists()

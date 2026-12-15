@@ -16,8 +16,38 @@ def _command(module: str, name: str):
     return dispatch
 
 
-def register_subparsers(sub) -> None:
-    """Register all CLI subcommands on the given subparsers action."""
+def _inventory_route(argv):
+    """Recognize common inventory calls solely to limit parser construction.
+
+    Argparse still parses the original arguments. Help, abbreviations, unknown
+    options and all other commands use the complete command tree.
+    """
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--json":
+            i += 1
+        elif argv[i] in ("--root", "--host", "--fleet") and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+            i += 2
+        else:
+            break
+    tail = argv[i:]
+    if tail == ["host", "operator-stdio", "--json"]:
+        return "host"
+    if (len(tail) >= 2 and tail[0] in ("bot", "fleet") and tail[1] == "list"
+            and all(arg == "--json" or (tail[0] == "bot" and arg == "--running") for arg in tail[2:])):
+        return tail[0]
+    return None
+
+
+def register_subparsers(sub, argv=()) -> None:
+    """Build the full CLI unless this invocation needs just one inventory route."""
+    route = _inventory_route(argv)
+    if route == "host":
+        from ._release_parsers import register_release_subparsers
+        return register_release_subparsers(sub, stdio_only=True)
+    if route:
+        from ._orientation_parsers import register_orientation_subparsers
+        return register_orientation_subparsers(sub, list_only=route)
 
     from . import lazy
 
@@ -25,19 +55,36 @@ def register_subparsers(sub) -> None:
     actions = canary.add_subparsers(dest="canary_action", required=True)
     for action, help_text in (("up", "Create a new two-bot fixture with its own recorder"),
                               ("list", "List this user's marked disposable fixtures"),
+                              ("servers", "Observe both private canary servers"),
                               ("crash", "Make the offline worker exit once"),
-                              ("clear", "Disarm recurring offline worker exits"),
+                              ("clear", "Disarm recurring offline worker exits or clear simulated activity"),
                               ("tick", "Run one generated watchdog sweep on this fixture"),
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
-        if action in {"down", "crash", "clear", "tick"}:
+        if action == "up":
+            route.add_argument("--with-projects", action="store_true",
+                               help="Seed clean and dirty local Git repositories for the worker pulse check")
+            route.add_argument("--with-undeclared-dir", action="store_true",
+                               help="Include an inert leftover directory for the roster check")
+            route.add_argument("--worker-activity", choices=("turn", "tool", "held", "stalled"),
+                               help="Model an active turn, recent Read, held draft or stalled turn")
+            route.add_argument("--manager-dialog", action="store_true",
+                               help="Show an unrecognized manager pane after a live reload")
+            route.add_argument("--with-legacy-pulse", action="store_true",
+                               help="Standalone socket check. Pulse only --fleet legacy in this fixture")
+        if action in {"down", "servers", "crash", "clear", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
+        if action == "clear":
+            route.add_argument("--activity", action="store_true",
+                               help="Return a held or stalled offline worker to an empty prompt")
         if action == "crash":
-            route.add_argument("--repeat", action="store_true", help="Also exit after each launch until cleared")
+            fault = route.add_mutually_exclusive_group()
+            fault.add_argument("--server", action="store_true", help="Stop only the private tmux server of the offline worker")
+            fault.add_argument("--repeat", action="store_true", help="Also exit after each launch until cleared")
         route.add_argument("--json", action="store_true", help="One schema-1 result")
         route.set_defaults(func=lazy(".canary"), public_command=f"canary.{action}")
 
-    native_session = sub.add_parser("_native-session", help=argparse.SUPPRESS)
+    native_session = sub.add_parser("_native-session")
     native_session.add_argument("action", choices=("capture", "launch", "confirm"))
     native_session.add_argument("directory")
     native_session.add_argument("label")
@@ -48,7 +95,7 @@ def register_subparsers(sub) -> None:
     native_session.set_defaults(func=native_session_entry)
 
     # The runtime scripts' door to the handoff files a reader checks (#2924).
-    handoff_files = sub.add_parser("_handoff-files", help=argparse.SUPPRESS)
+    handoff_files = sub.add_parser("_handoff-files")
     handoff_files.add_argument("action", choices=("watch", "resume", "recent"))
     handoff_files.add_argument("directory")
     handoff_files.add_argument("session", nargs="?")
@@ -104,11 +151,11 @@ def register_subparsers(sub) -> None:
     from ._task_write_parsers import register_task_write_subparsers
     register_task_write_subparsers(t_sub, assignment_children)
 
-    tick = sub.add_parser("_task-recheck-tick", help=argparse.SUPPRESS)
+    tick = sub.add_parser("_task-recheck-tick")
     tick.add_argument("tick_fleet", metavar="FLEET")
     tick.set_defaults(func=_command("task_recheck", "tick"))
 
-    summary_tick = sub.add_parser("_session-export-tick", help=argparse.SUPPRESS)
+    summary_tick = sub.add_parser("_session-export-tick")
     summary_tick.add_argument("tick_fleet", metavar="FLEET")
     summary_tick.add_argument("--dry-run", action="store_true")
     summary_tick.add_argument("--json", action="store_true", help=argparse.SUPPRESS)

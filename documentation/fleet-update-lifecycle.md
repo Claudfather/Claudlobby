@@ -24,6 +24,8 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 
 `apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
 
+The operator gate (the `authorize` stage) comes first, before any new operation is recorded. When it refuses with no update pending (no record, or a finished one), the refusal and its reason go only to the command that asked: a finished record stays exactly as it ended, with no `stage_error`, and the next `apply` can start. When it refuses while continuing a pending update, that record keeps the `stage_error`, as with any stage. Wherever the operator gate runs (an update's `authorize` stage, a team start, Link Claude, the computer's own setup finish, an operator command), it is read again, whole, while its only refusal is the unit catalog changing during its inventory, as it does for a while after services are restarted; so is the `prepare` stage's inventory of the current units. The waits are 1, 2, 4, 8 and then 15 s, for at most 120 s (60 s for a guide run's admission and 5 s for a foreground owner action, whose pages give up sooner); any other refusal stands at once. While the `authorize` stage reads again it holds the update lock, so another update or team start in that time refuses as busy. That refusal names the service, timer, socket and path units that appeared or went between its two catalog reads. Scope, slice, mount, device and target units, which come and go with logins, terminal panes, mounts and devices, are not part of the comparison: the inventory never reads them.
+
 A refusal before consent stops nothing. When the candidate's `render` or `prepare` stage refuses before the operation is finalized, `status` shows `phase: prepare`, a `stage_error` naming that stage and no `job_dispatch`. Fix the cause, then run `host update continue`: the updater retires that unconsented candidate render and renders again from current inputs, for the same request and target. Another target still waits for this one. Once the operation is finalized, bound to its job or dispatched, its render is the operation's consent, and continuing never replaces it.
 
 A team start on a computer started with no team is an addition (`addition_scope` in the record). The operator gate admits it first. It checks the committed configuration against the plan the person approved, writes its record, then the team file (a hidden temporary file beside it, then linked into an empty place, never over a file already there), then an unfinalized render, which it checks against the plan: the team file's bytes, the installed revision and the host settings file as that render read it (the updater reads it itself). Only then is it finalized and dispatched. A start that stops before it is finalized never blocks the computer: the next `host update apply` or `continue`, start or team start, once the operator gate admits it, first clears it, retiring its render, removing its candidate checkout (by force when a hard stop left it part made), removing the team file when its bytes are still the approved ones, then dropping the record. A team file whose bytes changed is never deleted: it is renamed beside itself to `fleet.yaml.set-aside-REQUEST_ID`, so renders go on, and the entry prints where it was kept. A finalized addition is consented, because only an approved team start finalizes one, after its render matched its plan: its team start dispatches it by its request id, and a plain `continue` dispatches it too, while `continue --expected-request` and `apply` refuse it. Once dispatched, it is continued like any update.
@@ -40,25 +42,28 @@ New configuration commits before consumer startup. A failed consumer remains vis
 
 The sealed-release routes (`host activate`, its resume, rollback, adoption and repair/abort modes, `config plan --release` and `migration plan`) are retired as public execution paths; this guide does not describe them as instructions. Historical release/activation/migration evidence remains inspectable with `host releases`, `host status` and `migration status`. Do not delete pending historical evidence to bypass an existing-host conversion or restore requirement.
 
-### Change the engineer's mission
+### Change a team or member mission
 
-1. Open the enrolled owner Plane or an action-enabled connected Plane, select a launched team,
-   and open **Team settings**. The field shows the mission
-   in the engineer's host-owned declaration. On the host, the same read is
-   `claudlobby --fleet sample config mission read --json`. Substitute your team's name for
-   `sample` throughout.
+1. In the enrolled owner Plane or an action-enabled connected Plane, select a launched team
+   and open **Team settings**. Choose **Whole team** for the mission shared by every member,
+   or choose any member, including a manager. The list comes from the team's host declaration.
+   On the host, `claudlobby --fleet sample config mission read --team --json` shows the shared
+   mission and available targets. Use your team's name in place of `sample`. To edit one member,
+   replace `--team` with `--bot MEMBER_NAME` on read, preview and recompose. Older commands
+   without a selector still address the engineer when present. Otherwise a read lists the
+   available targets and the shared mission. Choose the target explicitly before writing.
 2. Enter the proposed mission and choose **Preview**. Check the old and new text, the bots
    whose instructions change on restart, and the enrolled bots the host update may pause
    and restore. Closing the preview leaves the declaration and the running fleet alone.
    For the same preview on the host, run
-   `claudlobby --fleet sample config mission preview --mission "Review sample results" --json`.
+   `claudlobby --fleet sample config mission preview --team --mission "Review sample results" --json`.
 3. Choose **Recompose** to accept that review. A persistent foreground `host owner serve`
    holds the runtime open. Stop that server before using the CLI to preview and recompose,
    or use the enrolled owner service. In the CLI, pass the same text and the two values
    returned in the preview’s `data` object.
 
    ```sh
-   claudlobby --fleet sample config mission recompose --mission "Review sample results" \
+   claudlobby --fleet sample config mission recompose --team --mission "Review sample results" \
      --request-id "$request_id" --review "$review" --json
    claudlobby --fleet sample config mission status --request-id "$request_id" --json
    ```
@@ -73,21 +78,34 @@ The sealed-release routes (`host activate`, its resume, rollback, adoption and r
    the same operation ID during cutover.
 4. After the host reports `done` and `config_committed` with no failed stage or health errors,
    reopen the field. In a canary, compare the authored declaration with its pre-edit copy
-   and inspect the engineer's published `CLAUDE.md` in the team's runtime directory. The
-   engineer's next session reads the new instructions.
+   and inspect the published `CLAUDE.md` for each member listed in the preview. A shared mission
+   reaches every member on their next session. A personal mission changes only that member's
+   instructions. The manager's longer charter in `mission_file` stays intact.
 
-For local and action-enabled connected Plane sessions, pair the owner and grant mission
-editing for the team at the host terminal:
+Mission editing is available on the local Plane served by the computer itself and on the
+command line (`claudlobby config mission ...`). The website's connections, both the HTTPS
+connection and the SSH carrier, accept messages and reads only: they refuse every
+`mission-*` operation with 403 even when a grant exists, until the workspace carries
+instruction edits as runs the person confirms one at a time.
+
+For the local Plane, pair the owner and grant mission editing for the team at the host terminal:
 
 ```sh
 claudlobby host owner allow-mission --target-fleet sample --actor human:sample
 ```
 
 Use an existing human actor, or add `--register-actor` to review first-contact registration.
-`host owner status` lists the grant and fleet UID. To withdraw it, run
+`host owner status` lists the grant and fleet UID. Renew an older engineer-only grant with
+the same approval command to enable all missions. This retires earlier previews. To withdraw it, run
 `claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
-Read-only workspace entries retain read-only access. A connected publisher must ship the
-matching Plane assets and support all four mission operations in its selected transport.
+
+The local Plane offers four operations: `mission-read`, `mission-preview`,
+`mission-recompose` and `mission-status`. Open the picker with a read targeting `team`. A full
+grant returns the shared mission and available `targets`. Send the same `target` (`team` or
+`bot:MEMBER_NAME`) on read, preview and recompose. A member named `team` is distinct from the
+shared mission. A read without a selector keeps the original engineer response. If initial
+discovery is denied, the form tries that legacy read for owners with an older grant. It never
+retries a write with a different target. Status takes only the room and original request ID.
 
 ### While an update runs
 
@@ -761,8 +779,10 @@ families, ambiguous ownership and unsupported native policy also refuse.
 
 Darwin also checks the loaded top-level native properties, rather than
 inferring child ownership from the installed plist. Only the captured
-non-abandoning GUI flag vocabulary is supported; missing, malformed, duplicate
-or unknown policy refuses. The true-policy token was captured from an
+non-abandoning flag vocabulary is supported. A user recorder may also
+report the exact hosted Mac combination `keepalive | runatload | inferred
+program | system service | tle system`. Neither extra flag is accepted
+alone. Missing, malformed, duplicate or unknown policy refuses. The true-policy token was captured from an
 OS-delivered system-domain job and the false policy from GUI jobs; this source
 check is not a native Mac teardown acceptance claim.
 

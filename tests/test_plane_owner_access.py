@@ -62,6 +62,16 @@ def test_action_batch_preserves_matching_grants_and_excludes_permissions(access)
     assert store.local_action_status().permission_grants == ()
 
 
+def legacy_mission_grant(store, owner, fleet_uid, actor_uid, actor_alias):
+    """Represent the original five-column database without running the new approval code."""
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS mission_grants (owner_revision INTEGER NOT NULL REFERENCES grants(revision), "
+                     "fleet_uid TEXT NOT NULL, actor_uid TEXT NOT NULL, actor_alias TEXT NOT NULL, "
+                     "generation TEXT NOT NULL, PRIMARY KEY(owner_revision, fleet_uid))")
+        conn.execute("INSERT INTO mission_grants VALUES (?, ?, ?, ?, ?)",
+                     (owner.revision, fleet_uid, actor_uid, actor_alias, "a" * 64))
+
+
 def test_mission_requires_its_own_revocable_fleet_grant(access):
     store, _ = access
     owner = pair(store)
@@ -71,12 +81,30 @@ def test_mission_requires_its_own_revocable_fleet_grant(access):
     allow_messages(store, owner)
     with pytest.raises(AccessDenied, match="mission_not_allowed"):
         store.authorize_mission(session.token, OWNER, **scope)
+    # The old five-column grant stays narrow until explicit local approval.
+    legacy_mission_grant(store, owner, FLEET, ACTOR, ALIAS)
+    before = store.path.read_bytes()
+    legacy = store.authorize_mission(session.token, OWNER, **scope)
+    assert not legacy.all_missions and store.path.read_bytes() == before
     grant = store.allow_mission(**binding)
+    assert grant.all_missions and grant.generation != legacy.generation
+    assert store.allow_mission(**binding) == grant
     assert store.authorize_mission(session.token, OWNER, **scope) == grant
     with pytest.raises(AccessDenied):
         store.authorize_mission(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=OTHER_FLEET)
     store.revoke_mission(expected_owner=owner, fleet_uid=FLEET, expected_grant=grant)
     assert store.allow_mission(**binding).generation != grant.generation
+
+
+def test_mission_renewal_preserves_other_fleet_scope_and_generation(access):
+    store, _ = access
+    owner = pair(store)
+    legacy_mission_grant(store, owner, FLEET, ACTOR, ALIAS)
+    legacy_mission_grant(store, owner, OTHER_FLEET, ACTOR, ALIAS)
+    other = store.current_mission_grant(expected_owner=owner, fleet_uid=OTHER_FLEET)
+    grant = store.allow_mission(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
+    assert grant.all_missions and not other.all_missions
+    assert store.current_mission_grant(expected_owner=owner, fleet_uid=OTHER_FLEET) == other
 
 
 def test_action_batch_conflicting_actor_rolls_back_entire_selection(access):

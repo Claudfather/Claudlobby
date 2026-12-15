@@ -7,7 +7,6 @@ runtime, proves native effects, and preserves stopped or disabled intent.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
@@ -17,7 +16,7 @@ from .bot_operations import (BotLifecycleError, BotLifecycleResult,
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from .stop_record import read_stop
-from .supervision_inventory import Adapter, InventoryError, collect_enrollment
+from .supervision_inventory import Adapter, InventoryError, collect_enrollment, private_socket_path
 
 
 class FleetLifecycleError(RuntimeError):
@@ -135,7 +134,26 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                 workers_only, tuple(completed), **runtime_provenance(selected))
 
 
-def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_deadline=None):
+def _plain_session(config: bytes, label: str, tmpdir: str) -> bool:
+    """Only the literal composer form can skip shell config and bridge reads."""
+    if b"\0" in config:
+        return False
+    expected = {b"BOT_SERVICE": label.encode(), b"TMUX_SOCKET": label.encode(),
+                b"TMUX_TMPDIR": tmpdir.encode()}
+    seen = set()
+    for line in config.split(b"\n"):
+        key, _, value = line.removeprefix(b"export ").partition(b"=")
+        if key == b"TELEGRAM_BOT_HANDLE":
+            return False
+        if key in expected:
+            if key in seen or value != expected[key]:
+                return False
+            seen.add(key)
+    # Older snapshots can omit TMUX_SOCKET and use BOT_SERVICE directly.
+    return b"BOT_SERVICE" in seen and b"TMUX_TMPDIR" in seen
+
+
+def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_deadline=None, verified_config=None):
     """Read one exact private session from complete enrollment evidence."""
     adapter = binding.adapter
     entry = binding.entry
@@ -150,15 +168,19 @@ def observe_bound_session(binding, inventory, fleet: str, bot: str, *, socket_de
     spec = binding.spec
     if spec.bot_dir != unit.declaration.working_directory:
         raise InventoryError("selected bot directory differs from native inventory")
-    observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
-                               spec.environment["TMUX_TMPDIR"], entry["installed"],
-                               entry["target"])
-    if observation.returncode or observation.stdout.strip() not in {"ready", "absent", "unknown"}:
-        raise InventoryError("private bot session observation is unavailable")
-    session = observation.stdout.strip()
-    if session != "ready":
-        socket = (Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}"
-                  / spec.label)
+    tmpdir = spec.environment["TMUX_TMPDIR"]
+    session = None
+    if verified_config and _plain_session(verified_config, spec.label, tmpdir):
+        session = adapter.plain_session(spec.bot_dir, spec.label, tmpdir)
+    if session is None:
+        observation = adapter.call("svc_bot_session_observe", spec.bot_dir, spec.label,
+                                   tmpdir, entry["installed"], entry["target"])
+        session = observation.stdout.strip()
+        if observation.returncode or session not in {"ready", "absent", "unknown"}:
+            raise InventoryError("private bot session observation is unavailable")
+    if session == "ready":
+        return unit, session
+    socket = private_socket_path(tmpdir, spec.label)
     if session == "absent":
         # A negative shell existence check also fails on inaccessible parents.
         try:

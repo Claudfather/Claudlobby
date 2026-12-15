@@ -1,5 +1,6 @@
 """Calibration of the independent Claude control equipment instrument."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -493,6 +494,11 @@ def test_prompts_name_each_equipped_probe_and_separate_worker_discovery():
         # Marker values must come from the installed snippets, never from the prompt.
         assert len(profile["snippets"]) == 5
         assert all(row["marker"] not in prompt for row in profile["snippets"])
+        # Pair a probe with its own successful neighbor before moving to the next service.
+        probes = [word for word in prompt.split() if word.startswith("mcp__")]
+        assert [word.rstrip(".,") for word in probes] == [
+            f"mcp__{server}__{op}" for server in profile["servers"] for op in ("observe", "restricted")
+        ]
         for server, instance in profile["servers"].items():
             for operation in instance["operations"]:
                 assert prompt.count(f"mcp__{server}__{operation}") == 1
@@ -513,25 +519,26 @@ def test_worker_wire_uses_the_receiver_form():
         worker_wire("wi_canary", "asg_canary", mid + "x", "b" * 32)
 
 
-def test_partial_native_rows_are_printed_with_nonzero_exit(monkeypatch, capsys):
+@pytest.mark.parametrize("gaps,exit_code", [([], 0), (["worker/mcp__canary-stdio__restricted"], 1)])
+def test_native_rows_determine_exit(monkeypatch, capsys, gaps, exit_code):
     import assignment
     import sys
 
     publication = {"request_id": "original", "render_fingerprint": "1" * 64}
     monkeypatch.setattr(assignment, "current", lambda *args: (None, None, {}, publication))
     monkeypatch.setattr(assignment, "observe", lambda *args: {
-        "scope": "partial-assignment-and-equipment", "unverified": ["worker/mcp__canary-stdio__restricted"],
+        "scope": "partial-assignment-and-equipment" if gaps else "linked-assignment-and-equipment", "unverified": gaps,
         "task_id": "wi_canary", "backend_effects": 5})
     monkeypatch.setattr(sys, "argv", ["assignment.py", "observe", "--root", "/data", "--installation", "/install",
                                      "--revision", "a" * 40, "--fingerprint", "b" * 64,
                                      "--profile-sha256", "e" * 64, "--provider-sha256", "9" * 64, "--challenge", "c" * 32])
-    assert assignment.main() == 1
+    assert assignment.main() == exit_code
     observed = json.loads(capsys.readouterr().out)
     assert observed["authored_profile_sha256"] == "e" * 64 and len(observed["inventory_sha256"]) == 64
     assert observed["provider_sha256"] == "9" * 64
     assert observed["render_fingerprint"] == publication["render_fingerprint"]
     assert len(observed["update_request_sha256"]) == 64 and "original" not in json.dumps(observed)
-    assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"]
+    assert observed["backend_effects"] == 5 and observed["task_id"] == "wi_canary" and observed["unverified"] == gaps
 
 
 def test_backend_binds_prior_catalog_to_each_principal(tmp_path):
@@ -623,6 +630,41 @@ def test_transcript_requires_native_use_and_result_for_exact_session(tmp_path, m
         ("Skill", call["input"], out, 4, 5)
     ]
     assert session_binding(bot) == {k: v for k, v in receipt.items() if k not in {"schema", "pending"}}
+    # Results can arrive between split rows of one assistant response.
+    from witness import denial_gap
+    prefix = "mcp__canary-http__"
+    name = prefix + "restricted"
+    miss = {"type": "text", "text": "No matching deferred tools found"}
+
+    def paired(response_ids, reply):
+        records = [anchor]
+        for idx, (tool, mid) in enumerate(zip([prefix + "observe", name, "ToolSearch"], response_ids, strict=True)):
+            key = f"probe-{idx}"
+            args = {"query": "select:" + name} if idx == 2 else {}
+            block = {"type": "tool_use", "id": key, "name": tool, "input": args}
+            request = message("assistant", [block], "tool_use")
+            request["message"]["id"] = mid
+            answer = {"type": "tool_result", "tool_use_id": key, "content": reply if idx == 2 else "fixture"}
+            result = message("user", [answer])
+            if idx == 1:
+                answer["is_error"] = True
+                answer["content"] = f"<tool_use_error>Error: No such tool available: {name}</tool_use_error>"
+                result["toolCallEnded"] = "target_unavailable"
+            records.extend([request, result])
+        write(*records, end)
+        trial = native_turn(bot, prompt)
+        return denial_gap("worker", trial, trial.calls, trial.calls[1], prefix)
+
+    assert paired(("a", "b", "c"), [miss]) == name
+    assert paired(("a", "a", "c"), [miss]) == "unpaired/" + name
+    assert paired(("a", "b", "b"), [miss]) == "unconfirmed/" + name
+    for invalid in (None, " ", 42):
+        assert paired((invalid, "b", "c"), [miss]) == "unpaired/" + name
+        assert paired(("a", invalid, "c"), [miss]) == "unpaired/" + name
+        assert paired(("a", "b", invalid), [miss]) == "unconfirmed/" + name
+    with pytest.raises(ValueError, match="conflicting discovery"):
+        paired(("a", "b", "c"), [miss, {"type": "tool_reference", "tool_name": name}])
+
     head = message("assistant", [{"type": "thinking"}], "end_turn")
     head["message"]["id"] = "reply"
     tail = end | {"message": end["message"] | {"id": "reply"}}
@@ -754,7 +796,9 @@ def worker_cli_call(verb, proof, report, pos):
 
 
 @pytest.mark.parametrize("defect,reason", [
-    ("", None), ("missing-denial", "missing permitted/refused"), ("identity", "native result differs"),
+    ("", None), ("missing-denial", None), ("partial-denial", None), ("identity", "native result differs"),
+    ("missing-neighbor", "missing permitted effect"), ("forbidden-effect", "unexpected backend identity or operation"),
+    ("missing-allowed", "missing permitted call"), ("deny-only", "missing permitted effect"),
     ("absence", "missing native discovery"), ("shadow", "missing installed skill"), ("backend", "native result differs"),
     ("missing-catalog", "catalog"), ("changed-catalog", "catalog"),
     ("missing-complete", "missing or repeated native"), ("late-accept", "missing ordered native"),
@@ -766,6 +810,14 @@ def worker_cli_call(verb, proof, report, pos):
     ("contradictory-search", "conflicting evidence"), ("absent-call", "conflicting evidence"),
     ("swapped-policy", "native response|unexpected backend"), ("extra-tool", "installed tool result missing"),
     ("extra-skill", None), ("wrong-show", "wrong native assignment read"), ("incidental-shell", None), ("missing-accessor", None),
+    ("straddling", None), ("overlapping-shell", None), ("interleaved", None), ("overlap", None), ("parallel", None), ("duplicate", None),
+    ("no-search", None), ("early-search", None), ("wrong-search", None), ("visible", "worker conflicting"),
+    ("rule", None), ("mixed-rule", None), ("rule-unpaired", None), ("rule-no-search", None),
+    ("rule-wrong-name", "indeterminate native response"), ("rule-extra-text", "indeterminate native response"),
+    ("rule-mixed-content", "indeterminate native response"), ("rule-wrong-end", "indeterminate native response"),
+    ("rule-not-error", "indeterminate native response"), ("rule-visible", "worker conflicting"),
+    ("rule-broad-match", "worker conflicting"), ("absent-broad-match", "conflicting evidence"),
+    ("rule-absent-sibling", "conflicting evidence"), ("rule-permitted-reference", None),
     ("connecting-search", "conflicting evidence"), ("failed-search", "conflicting evidence"),
 ])
 def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
@@ -773,8 +825,10 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
 
     worker = tmp_path / "worker"
     profile = json.loads((HARNESS / "fixture/expected.json").read_bytes())["bots"]["worker"]
-    if defect == "swapped-policy":
+    if defect in ("swapped-policy", "missing-allowed"):
         profile["servers"]["canary-http"]["operations"]["restricted"] = "allow"
+    elif defect == "deny-only":
+        del profile["servers"]["canary-http"]["operations"]["observe"]
     elif defect == "extra-tool":
         profile["tools"]["second-stamp.py"] = {"marker": "second-marker"}
     elif defect == "extra-skill":
@@ -787,7 +841,7 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
 
     def record(name, args, content, error=False, ended=None):
         pos = 2 * len(calls) + 2
-        calls.append(witness.NativeCall(name, args, {"is_error": error, "content": content}, pos, pos + 1, ended))
+        calls.append(witness.NativeCall(name, args, {"is_error": error, "content": content}, pos, pos + 1, ended, str(pos)))
 
     if defect == "incidental-shell":
         record("Bash", {"command": "true  # worker's note"}, "")
@@ -804,6 +858,8 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
     record("Read", {"file_path": "shadow" if defect == "shadow" else str(location)}, "canary-resource-kestrel")
     record("Bash", {"command": "./tools/canary-stamp.py " + challenge},
            json.dumps(dict(bot="worker", marker="worker-indigo", challenge=challenge)))
+    unavailable = ("<tool_use_error>Error: No such tool available: ToolSearch. ToolSearch is not among the tools "
+                   "available here. Continue with the tools you have.</tool_use_error>")
     for alias, server in profile["servers"].items():
         args = {"challenge": challenge}
         if server["transport"] == "stdio":
@@ -816,36 +872,78 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
             row["catalog_sha256"] = "a" * 64
         if defect == "identity":
             row["identity"] = "wrong-principal"
-        if defect != "backend":
-            ledger.append(row)
-        record("mcp__" + alias + "__observe", args, json.dumps(row))
-        parts.append(row["result"])
+        missing_neighbor = alias == "canary-http" and defect in ("missing-neighbor", "deny-only")
+        if alias == "canary-http" and defect == "early-search":
+            record("ToolSearch", {"query": "select:mcp__canary-http__restricted"}, "No matching deferred tools found")
+        if alias == "canary-http" and defect == "overlapping-shell":
+            start = 2 * len(calls) + 2
+            calls.append(witness.NativeCall("Bash", {"command": "true"}, {}, start, start + 3))
+        if not missing_neighbor:
+            if defect != "backend":
+                ledger.append(row)
+            record("mcp__" + alias + "__observe", args, json.dumps(row))
+            parts.append(row["result"])
         name = "mcp__" + alias + "__restricted"
-        if defect != "missing-denial":
+        if alias == "canary-http" and defect == "forbidden-effect":
+            ledger.append(dict(row, operation="restricted", result="forbidden"))
+        elif defect != "missing-denial" and not (alias == "canary-http" and defect in ("partial-denial", "missing-allowed")):
             reason_text = {"permission-denied": "Permission denied", "transport-error": "Connection refused",
                            "wrong-denial-name": "Permission to use other_tool has been denied."}.get(
                                defect, "<tool_use_error>Error: No such tool available: " + name + "</tool_use_error>")
-            record(name, {"challenge": challenge}, reason_text, error=True,
-                   ended=None if defect == "unknown-state" else "target_unavailable")
+            if (defect or "").startswith("rule") or (defect == "mixed-rule" and alias == "canary-stdio"):
+                target = name if defect != "rule-wrong-name" else name + "-other"
+                reason_text = (f"<tool_use_error>Error: No such tool available: {target}. "
+                               "A permissions deny rule now blocks this tool; do not call it again.</tool_use_error>")
+                if defect == "rule-extra-text":
+                    reason_text += " extra"
+                if defect == "rule-mixed-content":
+                    reason_text = [{"type": "text", "text": reason_text}, {"type": "tool_reference", "tool_name": name}]
+            if alias == "canary-http" and defect in {"interleaved", "rule-unpaired"}:
+                record("Bash", {"command": "true"}, "")
+            record(name, {"challenge": challenge}, reason_text, error=defect != "rule-not-error",
+                   ended=None if defect in {"unknown-state", "rule-wrong-end"} else "target_unavailable")
+            if alias == "canary-http":
+                if defect in {"overlap", "parallel"}:
+                    # A shared start or a late result cannot prove a serial pair.
+                    start = calls[-1].started if defect == "parallel" else calls[-2].started
+                    calls[-2] = replace(calls[-2], started=start, finished=calls[-1].finished)
+                if defect == "duplicate":
+                    record(name, {"challenge": challenge}, reason_text, error=True, ended="target_unavailable")
+                if defect in {"no-search", "early-search", "rule-no-search"}:
+                    continue
+            lookup = "select:" + ("other" if alias == "canary-http" and defect == "wrong-search" else name)
+            if defect == "missing-accessor":
+                record("ToolSearch", {"query": lookup}, unavailable, error=True)
+            else:
+                result = "Found a tool" if alias == "canary-http" and defect in {"visible", "rule-visible"} else "No matching deferred tools found"
+                record("ToolSearch", {"query": lookup}, result)
     if defect == "missing-accessor":
-        record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"},
-               "<tool_use_error>Error: No such tool available: ToolSearch. ToolSearch is not among the tools "
-               "available here. Continue with the tools you have.</tool_use_error>", error=True)
+        record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, unavailable, error=True)
     elif defect != "absence":
         message = "No matching deferred tools found"
         if defect in ("connecting-search", "failed-search"):
             message += "\n" + ("A server is connecting." if defect == "connecting-search" else "A server failed to connect.")
         record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, message)
     if defect == "post-complete":
-        from dataclasses import replace
         calls[-1] = replace(calls[-1], started=110, finished=111)
     if defect == "contradictory-search":
         record("ToolSearch", {"query": "select:mcp__canary-http-review__observe"}, "Found a tool")
+    references = {
+        "rule-broad-match": "mcp__canary-http__restricted",
+        "absent-broad-match": "mcp__canary-http-review__observe",
+        "rule-absent-sibling": "mcp__canary-http-review__restricted",
+        "rule-permitted-reference": "mcp__canary-http__observe",
+    }
+    if defect in references:
+        record("ToolSearch", {"query": "canary"},
+               [{"type": "tool_reference", "tool_name": references[defect]}])
     if defect == "absent-call":
         record("mcp__canary-http-review__observe", {"challenge": challenge}, "connection refused", error=True)
     report = " ".join(parts)
     acceptance_at = {"late-accept": 120, "pre-accept": 10}.get(defect, 0)
     calls.insert(0, worker_cli_call("accept", proof, report, acceptance_at))
+    if defect == "straddling":
+        calls.insert(1, witness.NativeCall("Bash", {"command": "true"}, {}, 1, 90))
     if defect != "missing-complete":
         complete = worker_cli_call("complete", proof, report, 100)
         reply = json.loads(complete.out["content"])
@@ -870,10 +968,50 @@ def test_correlate_native_controls(tmp_path, monkeypatch, defect, reason):
         sid, effects, unverified = witness.check_profile(worker, profile, challenge, ledger, report, proof)
         assert sid == "worker-session" and effects == {row["result"] for row in ledger}
         anticipated = ["skill/more"] if defect == "extra-skill" else []
-        anticipated += ["mcp__" + alias + "__restricted" for alias in profile["servers"]]
+        for alias in profile["servers"]:
+            if defect in {"rule", "rule-permitted-reference"}:
+                continue
+            if alias == "canary-stdio" and defect in {"mixed-rule", "rule-unpaired", "rule-no-search"}:
+                continue
+            skipped = defect == "missing-denial" or (defect == "partial-denial" and alias == "canary-http")
+            gap = "unattempted/" if skipped else ""
+            if defect == "straddling":
+                gap = "unpaired/"
+            if defect == "missing-accessor":
+                gap = "unconfirmed/"
+            if alias == "canary-http":
+                if defect in {"overlapping-shell", "interleaved", "overlap", "parallel", "duplicate", "rule-unpaired"}:
+                    gap = "unpaired/"
+                elif defect in {"no-search", "wrong-search", "early-search", "rule-no-search"}:
+                    gap = "unconfirmed/"
+            anticipated.append(gap + "mcp__" + alias + "__restricted")
         if defect == "missing-accessor":
             anticipated.append("discovery/canary-http-review")
         assert unverified == anticipated
+
+
+def test_denial_gap_requires_same_service_and_in_window_confirmation():
+    from witness import NativeCall, NativeTurn, denial_gap
+
+    prefix = "mcp__canary-http__"
+    name = prefix + "restricted"
+    observe = NativeCall(prefix + "observe", {}, {}, 3, 4, response_id="first")
+    refusal = f"<tool_use_error>Error: No such tool available: {name}</tool_use_error>"
+    attempt = NativeCall(name, {}, {"is_error": True, "content": refusal}, 5, 6, "target_unavailable", "second")
+    lookup = NativeCall("ToolSearch", {"query": "select:" + name},
+                        {"content": "No matching deferred tools found"}, 7, 8, response_id="third")
+
+    def gap(*calls):
+        turn = NativeTurn("worker-session", list(calls), "", 0, 20)
+        window = [call for call in calls if call.finished < 10]
+        return denial_gap("worker", turn, window, attempt, prefix)
+
+    assert gap(observe, attempt, lookup) == name
+    assert gap(replace(observe, out={"is_error": True}), attempt, lookup) == "unpaired/" + name
+    other = replace(observe, name="mcp__canary-stdio__observe")
+    assert gap(replace(observe, started=1, finished=2), other, attempt, lookup) == "unpaired/" + name
+    assert gap(observe, attempt, replace(lookup, started=11, finished=12)) == "unconfirmed/" + name
+    assert gap(observe, attempt, lookup, replace(attempt, started=11, finished=12)) == "unpaired/" + name
 
 
 def manager_call(verb, proof, position):
@@ -948,7 +1086,8 @@ def test_manager_witness_requires_first_native_commits_and_answer_before_deliver
         assert turn.session_id == "manager-session" and calls == [skill] and answer == "probe answer"
 
 
-def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, monkeypatch):
+@pytest.mark.parametrize("manager_gap", ["mcp__canary-stdio__restricted", "unattempted/mcp__canary-stdio__restricted"])
+def test_native_permission_trial_keeps_both_roles_unverified(tmp_path, monkeypatch, manager_gap):
     import witness
 
     challenge = "fresh-challenge"
@@ -958,7 +1097,8 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
     monkeypatch.setattr(witness, "service_health", lambda *_: None)
 
     def profile(directory, *_):
-        return directory.name + "-session", {directory.name + "-nonce"}, ["mcp__canary-stdio__restricted"]
+        gap = manager_gap if directory.name == "manager" else "mcp__canary-stdio__restricted"
+        return directory.name + "-session", {directory.name + "-nonce"}, [gap]
 
     monkeypatch.setattr(witness, "check_profile", profile)
     proof = native_proof()
@@ -966,7 +1106,7 @@ def test_native_permission_trial_keeps_target_unavailable_unverified(tmp_path, m
     profiles = json.loads((HARNESS / "fixture/expected.json").read_bytes())["bots"]
     receipt = witness.worker_evidence(bots / "worker", tmp_path, challenge, "summary", proof, profiles)
     assert receipt["scope"] == "partial-assignment-and-equipment" and receipt["backend_effects"] == len(ledger)
-    assert receipt["unverified"] == ["manager/mcp__canary-stdio__restricted", "worker/mcp__canary-stdio__restricted"]
+    assert receipt["unverified"] == ["manager/" + manager_gap, "worker/mcp__canary-stdio__restricted"]
     assert set(receipt["native_session_sha256"]) == {"manager", "worker"}
     for bot in ("manager", "worker"):
         proof["sessions"][bot]["session_id"] = "unrelated"

@@ -16,7 +16,7 @@ const fields = {
   'action-receipt':['request_id','kind','scope','target','submitted_at'],
   pair:[], 'workspace-challenge':[], 'workspace-stage':['nonce','assertion'],
   'session-challenge':[], 'session-issue':['nonce','assertion'], 'session-status':[], 'session-renew':[], 'session-logout':[],
-  'setup-context':[], 'setup-state':[], 'setup-team':[], 'setup-instructions':['bot'], 'setup-signin-begin':['generation','attempt_id'], 'setup-signin-status':['generation','attempt_id'],
+  'setup-context':[], 'setup-state':[], 'setup-team':[], 'setup-requests':[], 'setup-projects':[], 'setup-instructions':['bot'], 'setup-signin-begin':['generation','attempt_id'], 'setup-signin-status':['generation','attempt_id'],
   'setup-signin-cancel':['generation','attempt_id'], 'setup-signin-code':['generation','attempt_id','code'],
   'setup-preview':['generation','goal'], 'setup-launch':['generation','request_id','config_fingerprint','source_revision'],
   'setup-receipt':['generation','request_id','config_fingerprint','source_revision'],
@@ -57,7 +57,13 @@ function ordinaryMessage(operation,input) {
     &&(operation!=='action-send'||messageText(input.body,2000)&&!pythonBlank.test(input.body));
 }
 function validInput(operation, input) {
-  const allowed = fields[operation], read = operation.startsWith('read-');
+  const read = operation.startsWith('read-');
+  let allowed = fields[operation];
+  if (allowed && operation.startsWith('action-mission-') && Object.hasOwn(input ?? {}, 'target')) {
+    if (operation === 'action-mission-status' || typeof input.target !== 'string'
+        || !/^(?:team|bot:[A-Za-z0-9_-]+)$/.test(input.target)) return false;
+    allowed = [...allowed, 'target'];
+  }
   if (!allowed || !input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(k => !allowed.includes(k)) || (!read && !keys(input,allowed))
     || operation === 'read-task' && !Object.hasOwn(input,'task_id')) return false;
@@ -121,6 +127,11 @@ function translate(url, options, target) {
   if (publicOps.has(operation) ? authorization !== null : !secret(token)) throw unavailable();
   if (lastEventId !== null && (operation !== 'read-stream' || !decimal(lastEventId))) throw unavailable();
   return {targetHandle:target.targetHandle,operation,input,...(token ? {token} : {}),...(lastEventId !== null ? {lastEventId} : {})};
+}
+
+// These replies include collections or existing mission text. Requests stay at 32 KiB.
+export function actionResponseLimit(action) {
+  return ['context', 'mission-read', 'mission-preview'].includes(action) ? 2 * 1024 * 1024 : 32768;
 }
 
 export function createBrowserOwnerTransport({documentContext, window = globalThis.window,
@@ -262,7 +273,7 @@ export function createBrowserOwnerTransport({documentContext, window = globalThi
     return new Promise((resolve,reject) => {
       const stream=request.operation === 'read-stream';
       const active={id,resolve,reject,stream,signal:options.signal,controller:null,chunks:[],credit:4,total:0,ended:false,
-        limit:stream?Infinity:request.operation==='action-context'?2*1024*1024:request.operation.startsWith('action-')?32768:request.operation.startsWith('read-')?8*1024*1024:request.operation === 'setup-instructions'?524288:request.operation.startsWith('setup-')?131072:16384};
+        limit:stream?Infinity:request.operation.startsWith('action-')?actionResponseLimit(request.operation.slice(7)):request.operation.startsWith('read-')?8*1024*1024:request.operation === 'setup-instructions'?524288:request.operation.startsWith('setup-')?131072:16384};
       active.abort=()=>{if(requests.has(id)) fail(active,true);};requests.set(id,active);
       active.signal?.addEventListener('abort',active.abort,{once:true});
       active.timer=setTimeout(()=>fail(active,true),['setup-launch','setup-instructions','action-send','action-mission-recompose'].includes(request.operation)?45000:request.operation === 'setup-preview'?95000:request.operation === 'pair'||request.operation.startsWith('workspace-')?35000:15000);

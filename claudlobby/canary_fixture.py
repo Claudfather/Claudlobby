@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from importlib.util import find_spec
-import json
 import os
 from pathlib import Path
 import shutil
@@ -11,21 +10,33 @@ import sqlite3
 import subprocess
 import venv
 
+from .canary_agent import AGED_READ_CASES, worker_controls
 from .installation import Installation, install_launcher, write_installation
 from .resources import get_resources
 
 BOTS = ("manager", "worker")
 FLEET = "canary"
+LEGACY = "legacy"
 
 
-def install_fixture(installation: Installation, resources, package: Path, lock: Path):
+def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
     """Create a history-free fixture commit. Never clone a caller's checkout."""
     source = installation.source
     source.mkdir(parents=True)
+    ignored = shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json")
+
+    def exclude(directory, names):
+        # A reload preflights the entire library even with no MCPs selected.
+        # Provide an empty catalog so the offline checks never warm packages.
+        if empty_mcp and Path(directory) == resources.library / "mcp":
+            return names
+        return ignored(directory, names)
+
     for name, path in (("claudlobby", package), ("library", resources.library),
                        ("templates", resources.templates)):
-        shutil.copytree(path, source / name,
-                        ignore=shutil.ignore_patterns("__pycache__", "_resources", "_artifact.json"))
+        shutil.copytree(path, source / name, ignore=exclude)
+    if empty_mcp and any((source / "library/mcp").iterdir()):
+        raise ValueError("reload fixture needs an empty MCP catalog")
     for name in ("fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(resources.seeds / name, source / name)
     if lock.is_file():
@@ -54,17 +65,41 @@ def install_fixture(installation: Installation, resources, package: Path, lock: 
     install_launcher(installation, interpreter=(installation.environment / "bin/python").resolve())
 
 
-def commit_fixture(installation):
-    git = ["git", "-C", str(installation.source)]
+def _commit(directory):
+    git = ["git", "-C", str(directory)]
     subprocess.run([*git, "add", "--all"], check=True)
     if subprocess.run([*git, "diff", "--cached", "--quiet"]).returncode:
         subprocess.run([*git, "-c", "user.name=Example", "-c", "user.email=example@example.invalid",
                         "commit", "--quiet", "-m", "Private harness source"], check=True)
 
 
-def _manifest(base, prefix):
+def _projects(directory):
+    """Private worker checkouts for the pulse report. No remote or operator input."""
+    for name in ("clean", "mixed", "untracked", "capped"):
+        repo = directory / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "--quiet", "--template=", str(repo)], check=True)
+        (repo / "tracked.md").write_text("Original\n")
+        _commit(repo)
+
+    (directory / "mixed/tracked.md").write_text("Edited\n")
+    for path in ("mixed/.venv/pyvenv.cfg", "untracked/node_modules/x.js"):
+        (directory / path).parent.mkdir()
+        (directory / path).write_text("Fixture\n")
+    for i in range(11):
+        (directory / "capped" / f"draft-{i:02}.md").write_text("Draft\n")
+
+
+def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
+    env = {"CLAUDE_BIN": str(base / "claude"), "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1",
+           "CANARY_WORKER_ACTIVITY": worker_activity or "", "CANARY_MANAGER_DIALOG": "0"}
+    if worker_activity == "turn" or worker_activity in AGED_READ_CASES:
+        env["OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD"] = "1"
+    if worker_activity in AGED_READ_CASES:
+        env.update(KEEPALIVE_ACTIVE_WINDOW_S="1", OBSERVABILITY_INPUT_HELD_THRESHOLD="1")
+
     return {"fleet": {
-        "name": FLEET, "manager": "manager", "service_prefix": prefix,
+        "name": fleet_name, "manager": "manager", "service_prefix": prefix,
         # Use the shipped event hooks for baseline measurements. All
         # unrelated system defaults and channels remain off.
         "system_defaults": {"hooks": True, "timers": True, "observability": False,
@@ -74,8 +109,7 @@ def _manifest(base, prefix):
         "defaults": {"channels": [], "mcp": [], "model": "sonnet",
                      "external_paths": [{"path": str(base / "claude"), "purpose": "Offline fixture agent"}]},
         "bots": {name: {"account": name, "expertise": [expertise],
-                        "env": {"CLAUDE_BIN": str(base / "claude"),
-                                "OBSERVABILITY_PANE_STUCK_THRESHOLD": "1"},
+                        "env": dict(env),
                         **role}
                  for name, expertise, role in (
                      ("manager", "orchestration", {"manages": ["worker"]}),
@@ -83,7 +117,33 @@ def _manifest(base, prefix):
     }}
 
 
-def _render(paths, prefix, base):
+def _legacy_pulse(paths, prefix, base):
+    """A second pulse roster observes the same two private sessions (#611).
+
+    The compositor always binds each managed socket to its service name.
+    Supply the old layout as fixture input before publication. No unit,
+    timer or provider starts from this roster.
+    """
+    import yaml
+
+    legacy = replace(paths, fleet_dir=paths.root / "local" / LEGACY)
+    legacy_prefix = prefix + LEGACY
+    config = _manifest(base, legacy_prefix, fleet_name=LEGACY)
+    legacy.fleet_yaml.parent.mkdir(parents=True)
+    legacy.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
+    for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker")):
+        directory = legacy.bot_runtime(bot)
+        (directory / "data").mkdir(parents=True)
+        # No manager push destination. This roster only samples the real panes.
+        (directory / "bot.conf").write_text(
+            f"BOT_NAME={bot}\nBOT_ID={bot}\n"
+            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n")
+    return legacy
+
+
+def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False):
+    import yaml
+
     from . import composer
     from .config import load_fleet
     from .config_plan import ConfigPlanBuilder
@@ -92,13 +152,27 @@ def _render(paths, prefix, base):
 
     manifest = paths.fleet_yaml
     manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps(_manifest(base, prefix)))
+    # The original supervisor reads the documented block layout. A one-line
+    # JSON manifest makes it fall back to scanning every directory (#415).
+    config = _manifest(base, prefix, worker_activity=worker_activity)
+    if manager_dialog:
+        config["fleet"]["bots"]["manager"]["env"].update(
+            CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
+            OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
+    manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
-    builder = ConfigPlanBuilder(paths.root, fleets=(FLEET,), effects={
-        "fleet_manifests": {FLEET: str(manifest)}, "units": []})
-    builder.effects["fleet_sources"] = {FLEET: {
-        kind: {"path": str(path), "sha256": builder.input_content(path)}
-        for kind, path in (("fleet", manifest), ("projects", paths.projects_yaml))}}
+    if (worker_activity or manager_dialog) and fleet.plugins.required:
+        raise ValueError("activity fixture must be plugin-free")
+    rosters = {FLEET: paths}
+    if with_legacy_pulse:
+        rosters[LEGACY] = _legacy_pulse(paths, prefix, base)
+    builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
+        "fleet_manifests": {name: str(p.fleet_yaml) for name, p in rosters.items()}, "units": []})
+    builder.effects["fleet_sources"] = {}
+    for name, roster in rosters.items():
+        builder.effects["fleet_sources"][name] = {
+            kind: {"path": str(path), "sha256": builder.input_content(path)}
+            for kind, path in (("fleet", roster.fleet_yaml), ("projects", roster.projects_yaml))}
 
     def family(directory, label, *, scope, phase, bot=None):
         files = {}
@@ -146,7 +220,8 @@ def _render(paths, prefix, base):
     return builder.freeze(paths.package.source_revision)
 
 
-def prepare(base, prefix, resources, placement):
+def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
+            manager_dialog=False, with_legacy_pulse=False, with_projects=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -156,19 +231,33 @@ def prepare(base, prefix, resources, placement):
 
     installation = Installation(base / "install", base / "data")
     package = Path(__file__).resolve().parent
-    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock")
-    commit_fixture(installation)
+    install_fixture(installation, resources, package, package.parent / "requirements-runtime.lock",
+                    empty_mcp=bool(worker_activity or manager_dialog))
+    _commit(installation.source)
     selected = get_resources(installation=installation)
     agent = base / "claude"
     agent.write_bytes(f"#!{installation.environment}/bin/python -I\n".encode()
                       + (package / "canary_agent.py").read_bytes())
     agent.chmod(0o700)
-    os.mkfifo(base / "worker-exit", 0o600)
+    for control in worker_controls(worker_activity):
+        os.mkfifo(base / control.name, 0o600)
+    # Match the concurrent sender control's terminal. The offline agent
+    # echoes every byte, so the prompt must stay visible through the trailer.
+    (base / "home" / ".tmux.conf").write_text("set -g default-size 250x60\n")
     for bot in BOTS:
         (base / "home" / bot).mkdir()
     root = installation.data_root
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
-    rendered = _render(paths, prefix, base)
+    rendered = _render(paths, prefix, base, worker_activity=worker_activity,
+                       manager_dialog=manager_dialog, with_legacy_pulse=with_legacy_pulse)
+    if with_projects:
+        _projects(paths.bot_runtime("worker") / "projects")
+    if with_undeclared_dir:
+        # Model residue outside the plan before publication. No unit, account
+        # or server. Even an accidental probe names a private canary socket.
+        leftover = paths.bot_runtime("retired")
+        leftover.mkdir()
+        (leftover / "bot.conf").write_text(f"TMUX_SOCKET={prefix}.retired\n")
     with sqlite3.connect(db_path(root)) as conn:
         migrate(conn)
     ensure_host_uid(root / "state")

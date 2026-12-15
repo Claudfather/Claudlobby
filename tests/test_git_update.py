@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -1025,8 +1026,9 @@ def test_a_holders_arguments_and_environment_reach_no_text_or_record(update, hol
     installation, _, _, commit = update
     _, target = _runner_source(installation, commit)
     token = "ghp_" + "A1b2C3d4" * 4
-    monkeypatch.setattr(updater, "_RUNTIME_TELL", 0.05)
-    monkeypatch.setattr(updater, "_RUNTIME_STOP", 0.3)
+    # Exercise both messages even when the first holder scan is slow.
+    monkeypatch.setattr(updater, "_RUNTIME_TELL", 0)
+    polls.at[1] = lambda: monkeypatch.setattr(updater, "_RUNTIME_STOP", 0)
     with UpdateStore(installation) as store:
         _, lock = _quiesced(installation, store, target)
         reader = holders(lock, token, env={"EXAMPLE_API_TOKEN": token})
@@ -2129,12 +2131,12 @@ def test_public_continue_attaches_original_operation_without_mutable_application
     assert result["update"].get("initialization_scope") == scope
 
 
-def test_copied_native_runner_verifies_retained_binding_without_src_or_env(update):
-    """Fixture native observations only; no live native manager is called."""
+def _fixture_native_runner(installation):
+    """Put the job's support in the source and answer its native observations from a fixture.
+
+    Returns the native directory. No live native manager is called."""
     import hashlib
     import shlex
-    from claudlobby import git_update as updater
-    installation, _, _, commit = update
     root = Path(__file__).resolve().parents[1] / "claudlobby"
     for name in ("update_job.py", "supervision_inventory.py", "resources.py", "installation.py", "supervision_runtime.py"):
         shutil.copy2(root / name, installation.source / "claudlobby" / name)
@@ -2158,6 +2160,25 @@ def test_copied_native_runner_verifies_retained_binding_without_src_or_env(updat
         "svc_update_job_exec() { printf '%s' " + shlex.quote(typed) + "; }\n"
         "svc_activation_assert_external() { return 1; }\n")
     (installation.native / "supervisor.sh").write_text(fixture_native)
+    return directory
+
+
+def _bind_fixture_job(store, directory):
+    """Retain the job's support and bind its definition, as a dispatch does at quiesce."""
+    from claudlobby import git_update as updater
+    jobs, independent, adapter = updater._prepare_job_support(store)
+    job = jobs.update_job_definition(independent, manager="Linux", domain="", install_directory=directory)
+    for path in (job.source, job.installed):
+        path.write_bytes(job.content)
+        path.chmod(0o644)
+    assert type(independent) is not type(store.installation)
+    jobs.bind_update_job(store, adapter, directory)
+
+
+def test_copied_native_runner_verifies_retained_binding_without_src_or_env(update):
+    """Fixture native observations only; no live native manager is called."""
+    installation, _, _, commit = update
+    directory = _fixture_native_runner(installation)
     before = commit("Retained fixture native observation provider")
     (installation.source / "templates/candidate.txt").write_text("candidate fixture\n")
     target_commit = commit("Candidate fixture update")
@@ -2168,13 +2189,7 @@ def test_copied_native_runner_verifies_retained_binding_without_src_or_env(updat
         record = prepare(store, target_commit)
         record.update(phase="quiesce", consumers={})
         store.save(record)
-        jobs, independent, adapter = updater._prepare_job_support(store)
-        job = jobs.update_job_definition(independent, manager="Linux", domain="", install_directory=directory)
-        for path in (job.source, job.installed):
-            path.write_bytes(job.content)
-            path.chmod(0o644)
-        assert type(independent) is not type(store.installation)
-        jobs.bind_update_job(store, adapter, directory)
+        _bind_fixture_job(store, directory)
         record = store.load()
         # A mechanical recovery can positively admit its native job without
         # src/env. Missing Git source then refuses safely before publication.
@@ -2191,6 +2206,61 @@ def test_copied_native_runner_verifies_retained_binding_without_src_or_env(updat
     assert retained["request_id"] == record["request_id"]
     assert retained["job_dispatch"]["state"] == "finished"  # Membership gate was passed.
     assert retained["phase"] == "environment" and retained["maintenance"]
+
+
+def _shared_write(top):
+    """Each directory and regular file under top that group or other can write, with its mode."""
+    found = {}
+    for parent, directories, files in os.walk(top):
+        for path in [Path(parent)] + [Path(parent) / name for name in files]:
+            info = path.lstat()
+            if (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) and info.st_mode & 0o022:
+                found[str(path.relative_to(top))] = oct(stat.S_IMODE(info.st_mode))
+    return found
+
+
+def test_native_runner_writes_its_cutover_private_under_a_group_umask(update):
+    """The job inherits its manager's umask, 002 for an Ubuntu account in a group of its own.
+
+    Under it the Git cutover once wrote each changed file 664 and each new directory 775,
+    and the owner guide refused that source. Fixture native observations only."""
+    installation, _, _, commit = update
+    directory = _fixture_native_runner(installation)
+    before = commit("Retained fixture native observation provider")
+    (installation.source / "templates/candidate.txt").write_text("changed by the update\n")
+    (installation.source / "templates/added").mkdir()
+    (installation.source / "templates/added/new.txt").write_text("added by the update\n")
+    target_commit = commit("Candidate fixture update")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    install_updater(installation, interpreter=Path(sys.executable).resolve())
+    with UpdateStore(installation) as store:
+        record = prepare(store, target_commit, consumers={})
+        record["phase"] = "quiesce"
+        store.save(record)
+        _bind_fixture_job(store, directory)
+        record = store.load()
+        # Quiet holds for an empty roster: the job runs the cutover itself.
+        record.update(phase="git", maintenance=True, job_dispatch={"state": "pending", "attempt": 1},
+                      native_install_directory=str(directory))
+        store.save(record)
+    # The fixture's own modes follow the test's umask: start from a tree with no shared write.
+    for parent, _, files in os.walk(installation.source):
+        for path in [Path(parent)] + [Path(parent) / name for name in files]:
+            if not path.is_symlink():
+                path.chmod(stat.S_IMODE(path.lstat().st_mode) & ~0o022)
+    assert not installation.environment.exists()
+    result = subprocess.run([str(installation.bin / "claudlobby-update"), "_run"],
+        env=constructed_env(), capture_output=True, text=True, timeout=60, umask=0o002)
+    # With no environment, publication refuses after the cutover has run.
+    assert result.returncode == 6, result.stderr
+    assert "application stage interpreter is unavailable" in result.stderr
+    retained = read_update(installation)
+    assert retained["git_complete"] and retained["phase"] == "environment"
+    assert _run(["git", "-C", installation.source, "rev-parse", "HEAD"], installation.data_root).strip() == target_commit
+    assert (installation.source / "templates/candidate.txt").read_text() == "changed by the update\n"
+    assert (installation.source / "templates/added/new.txt").read_text() == "added by the update\n"
+    assert _shared_write(installation.source) == {}
 
 
 def test_public_continue_attaches_while_native_runner_holds_update_lock(update, monkeypatch):
@@ -3178,6 +3248,132 @@ def test_application_authorization_failure_without_record_reports_actual_boundar
     assert installation.preflight() == before
 
 
+_CATALOG_MOVED = "incomplete enrollment inventory: installed/loaded catalog changed during inventory"
+
+
+@pytest.mark.parametrize("gate", ["settles", "never_settles", "other_refusal"])
+def test_the_update_authorize_reads_its_gate_again_only_while_the_catalog_moves(update, monkeypatch, gate):
+    """The authorize stage's operator gate meets a unit catalog that changed during its inventory: read
+    again, whole, after 1, 2, 4, 8 and then 15 s, for at most 120 s, as the setup finish does; then
+    today's refusal stands. Any other refusal stands at once, read once."""
+    from types import SimpleNamespace
+    from claudlobby import active_config, update_entry
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import operator_context
+    from claudlobby.supervision_inventory import CatalogChanged, InventoryError
+    from tests.settle_clock import settle_clock
+    installation, before, _, _ = update
+    calls, waits = [], settle_clock(monkeypatch)
+
+    def gate_read(root=None):
+        calls.append(root)
+        if gate == "other_refusal":
+            cause = "incomplete enrollment inventory: worker.service: loaded data/fleet/release identity differs"
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + cause) \
+                from InventoryError(cause)
+        if gate == "never_settles" or len(calls) == 1:
+            raise CommandFailure("unavailable", "operator ancestry could not be verified: " + _CATALOG_MOVED) \
+                from CatalogChanged(_CATALOG_MOVED)
+    monkeypatch.setattr(operator_context, "_read_operator_context", gate_read)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *_a, **_k: {
+        "supervision": {"directory": "/native"}, "revision": before})
+    with UpdateStore(installation) as store:
+        package = SimpleNamespace(installation=installation, source_revision=before)
+        if gate == "settles":
+            assert update_entry._authorize_current(store, installation, package) == {
+                "directory": "/native", "revision": before}
+            assert len(calls) == 2 and waits == [1.0]
+        else:
+            with pytest.raises(CommandFailure) as refused:
+                update_entry._authorize_current(store, installation, package)
+            if gate == "never_settles":
+                assert refused.value.error.message.endswith(_CATALOG_MOVED)
+                assert sum(waits) == 120 and waits[:5] == [1.0, 2.0, 4.0, 8.0, 15.0]
+                assert len(calls) == len(waits) + 1
+            else:
+                assert "identity differs" in refused.value.error.message
+                assert len(calls) == 1 and waits == []
+        assert set(calls) == {store.root}
+        assert store.load() is None
+
+
+def _stage_python(installation):
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    environment_python = installation.environment / "bin/python"
+    environment_python.parent.mkdir(parents=True)
+    environment_python.symlink_to(interpreter)
+    return interpreter
+
+
+@pytest.mark.parametrize("failure", ["refusal", "interrupted"])
+def test_an_authorize_refusal_over_a_finished_update_leaves_it_a_plain_done_record(update, monkeypatch, failure):
+    """Authorization comes before any new operation. Over a finished record it decides only whether a new
+    one may start, so its refusal goes to the caller, reason and all, and the finished record stays as it
+    ended: healthy, its browser status a plain done record with no stage error. A later update starts."""
+    from claudlobby import git_update as updater
+    installation, before, target, _ = update
+    _stage_python(installation)
+    refusal = "operator ancestry could not be verified: " + _CATALOG_MOVED
+    stages = []
+
+    def run_stage(store, stage, command, **kwargs):
+        stages.append(stage)
+        if stages == ["authorize"]:
+            if failure == "interrupted":
+                raise subprocess.TimeoutExpired(command, 1200)
+            return subprocess.CompletedProcess(command, 6, "", refusal + "\n")
+        if stage == "authorize":
+            return subprocess.CompletedProcess(command, 0, json.dumps(
+                {"directory": str(installation.data_root), "revision": before}), "")
+        assert stage == "retire-render"
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def candidate(store, **_kwargs):
+        raise UpdateError("the test stops at the candidate render")
+    monkeypatch.setattr(updater, "_run_stage", run_stage)
+    monkeypatch.setattr(updater, "prepare_candidate_render", candidate)
+    with UpdateStore(installation) as store:
+        done = prepare(store, before)
+        done.update(phase="done", maintenance=False, config_committed=True, health_errors={})
+        store.save(done)
+        with pytest.raises(UpdateError) as refused:
+            updater._prepare_update_locked(store, target=target)
+        message = str(refused.value)
+        assert "update operation was recorded" in message and "continue" not in message
+        if failure == "refusal":
+            assert message.startswith(f"application stage authorize refused (exit 6): {refusal};")
+        assert store.load() == done and updater.healthy_done(store.load())
+        visible = json.loads(updater.browser_status(store.load()))["update"]
+        assert visible == {"phase": "done", "target": before, "request_id": done["request_id"],
+                           "maintenance": False, "health_errors": {}}
+        with pytest.raises(UpdateError, match="the test stops at the candidate render"):
+            updater._prepare_update_locked(store, target=target)
+        started = store.load()
+        assert started["phase"] == "prepare" and started["target"] == target
+        assert started["request_id"] != done["request_id"] and "stage_error" not in started
+    assert stages == ["authorize", "authorize", "retire-render"]
+
+
+@pytest.mark.parametrize("pending", ["prepare", "done_unhealthy"])
+def test_an_authorize_refusal_continuing_a_pending_update_stays_on_its_record(update, monkeypatch, pending):
+    """An update not over (unfinished, or done with health errors) is what authorize continues: the
+    refusal stays on its record, as every stage's does, until the same stage succeeds."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        if pending == "done_unhealthy":
+            record.update(phase="done", maintenance=False, health_errors={"example.service": "failed"})
+            store.save(record)
+        monkeypatch.setattr(updater, "_run_stage", lambda *_a, **_k: subprocess.CompletedProcess(
+            [], 6, "", "operator ancestry could not be verified\n"))
+        with pytest.raises(UpdateError, match="^application stage authorize refused; continue the retained operation$"):
+            updater._application_stage(store, "authorize", python=Path(sys.executable).resolve())
+        assert store.load() == {**record, "stage_error": {
+            "stage": "authorize", "detail": "operator ancestry could not be verified\n"}}
+
+
 def test_exact_darwin_browser_preflight_and_update_reestablish_verified_git_environment(tmp_path, monkeypatch):
     from claudlobby import installation as locations, git_update as updater, bootstrap
     from tests.test_host_install import _darwin_policy_fixture
@@ -3375,12 +3571,13 @@ def test_a_launch_still_dispatches_its_own_prepared_team(update, monkeypatch):
         updater.apply_or_continue(installation, expected_request_id=REQUEST)
 
 
-def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollover(update):
+@pytest.mark.parametrize("selector", [{}, {"target": "team"}, {"target": "bot:sample-lead"}])
+def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollover(update, selector):
     installation, revision, other, _ = update
     from uuid import uuid4
 
     request_id = str(uuid4())
-    mission = {"fleet": "example", "authority": "operator", "mission": "Example mission",
+    mission = {**selector, "fleet": "example", "authority": "operator", "mission": "Example mission",
                **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
     interpreter = Path(sys.executable).resolve()
     install_launcher(installation, interpreter=interpreter)
@@ -3402,7 +3599,7 @@ def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollov
         assert payload["command"] == "config.mission.status"
         assert payload["request_id"] == request_id
         assert payload["data"] == {
-            "request_id": request_id, "fleet": "example", "phase": "git",
+            **selector, "request_id": request_id, "fleet": "example", "phase": "git",
             "config_committed": False, "dispatch": None, "failed_stage": None, "health_errors": 0}
         for fleet, request in [("other-fleet", request_id), ("example", str(uuid4())), ("example", "invalid")]:
             result = status(fleet, request)
@@ -3418,6 +3615,7 @@ def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollov
     assert result.returncode == 0, result.stderr
     archived = json.loads(result.stdout)["data"]
     assert archived["phase"] == "done" and archived["config_committed"] is True
+    assert archived.get("target") == selector.get("target")
     assert "review" not in archived and "mission" not in archived
 
 
@@ -3430,11 +3628,7 @@ def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(upda
     from claudlobby.config_plan import ConfigPlanBuilder, read_rendered
 
     installation, revision, other, _ = update
-    interpreter = Path(sys.executable).resolve()
-    install_launcher(installation, interpreter=interpreter)
-    environment_python = installation.environment / "bin/python"
-    environment_python.parent.mkdir(parents=True)
-    environment_python.symlink_to(interpreter)
+    interpreter = _stage_python(installation)
     request_id = str(uuid4())
     mission = {"fleet": "example", "authority": "operator", "mission": "Example mission",
                **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
@@ -3510,3 +3704,103 @@ def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(upda
     expected_voice = "saved after the render\n" if drift_after_render else "unpublished manager change\n"
     assert manager_voice.read_text() == expected_voice
     assert manifest.read_text() == "original declaration\n"
+
+
+_PROJECTS_EDIT = {"kind": "projects", "fleet": "example", "authority": "workspace-card:" + "0" * 64,
+                  "change": {"op": "add", "name": "second-project",
+                             "origin": {"local": "/home/example/claudfather-projects/second-project.git"}},
+                  **dict.fromkeys(("snapshot", "source", "proposed", "review"), SHA)}
+_MISSION_EDIT = {"fleet": "example", "authority": "operator", "mission": "Example mission",
+                 **dict.fromkeys(("snapshot", "source", "proposed", "instructions", "review"), SHA)}
+
+
+@pytest.mark.parametrize("edit", [
+    {**_PROJECTS_EDIT, "mission": "Example mission"},
+    {**_PROJECTS_EDIT, "instructions": SHA},
+    {**_PROJECTS_EDIT, "target": "team"},
+    {key: value for key, value in _PROJECTS_EDIT.items() if key != "change"},
+    {**_PROJECTS_EDIT, "kind": "project"},
+    {**_PROJECTS_EDIT, "source": "not a digest"},
+    {**_PROJECTS_EDIT, "authority": ""},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "op": "rename"}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "name": "Second Project"}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "merge": "ask"}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"local": "relative.git"}}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"github": "not a repository"}}},
+    # A GitHub project is shown, never changed: no preview produces either.
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "origin": {"github": "example-org/site"}}},
+    {**_PROJECTS_EDIT, "change": {"op": "remove", "name": "site", "origin": {"github": "example-org/site"}}},
+    {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"],
+                                  "origin": {"local": "/home/example/a.git", "github": "example-org/a"}}},
+    {**_MISSION_EDIT, "kind": "projects"},
+    {**_MISSION_EDIT, "kind": "mission"},
+    {**_MISSION_EDIT, "change": _PROJECTS_EDIT["change"]},
+])
+def test_a_forged_reviewed_edit_is_never_recorded(update, edit):
+    from uuid import uuid4
+
+    installation, revision, _, _ = update
+    with UpdateStore(installation) as store:
+        with pytest.raises(UpdateError):
+            store.prepare_target(revision, request_id=str(uuid4()), mission_edit=edit)
+        assert store.load() is None
+
+
+@pytest.mark.parametrize("edit", [_MISSION_EDIT, _PROJECTS_EDIT,
+                                  {**_PROJECTS_EDIT, "change": {**_PROJECTS_EDIT["change"], "op": "remove"}}])
+def test_both_reviewed_edit_shapes_keep_their_receipts(update, edit):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    installation, revision, other, _ = update
+    interpreter = Path(sys.executable).resolve()
+    install_launcher(installation, interpreter=interpreter)
+    install_updater(installation, interpreter=interpreter)
+    request_id = str(uuid4())
+    projects = edit.get("kind") == "projects"
+    with UpdateStore(installation) as store:
+        store.prepare_target(revision, request_id=request_id, mission_edit=edit)
+        assert store.load()["mission_edit"] == edit
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+        done = store.load()
+        done.update(phase="done", config_committed=True)
+        store.save(done)
+        store.prepare(other, config_fingerprint=SHA, scope={}, request_id=str(uuid4()))
+    archived = updater.mission_receipt(installation, "example", request_id)
+    public = updater.public_mission_outcome(archived)
+    assert archived["phase"] == "done" and public["config_committed"] is True
+    if projects:
+        assert public["kind"] == "projects" and public["change"] == edit["change"]
+        assert "mission_digest" not in archived and "target" not in public
+    else:
+        # The archived mission receipt keeps its original keys, in their original order.
+        assert list(archived) == ["request_id", "fleet", "review", "phase", "mission_digest", "config_committed",
+                                  "dispatch", "failed_stage", "health_errors"]
+    # The mission status command shows mission operations only.
+    result = subprocess.run(
+        [str(installation.cli), "--fleet", "example", "config", "mission", "status", "--request-id", request_id,
+         "--json"], env=constructed_env(), cwd=installation.data_root, capture_output=True, text=True, timeout=10)
+    assert result.returncode == (4 if projects else 0), result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is not projects
+
+
+def test_a_reviewed_edit_never_reserves_over_a_pending_update(update):
+    from uuid import uuid4
+    from claudlobby import git_update as updater
+
+    installation, revision, _, _ = update
+    with UpdateStore(installation) as store:
+        store.prepare_target(revision, request_id=str(uuid4()))
+        pending = store.load()
+        with pytest.raises(UpdateError, match="requires a new operation"):
+            updater._prepare_update_locked(store, target=revision, reserve_mission=lambda: pytest.fail(
+                "a pending update reached a reviewed edit's reservation"))
+        assert store.load() == pending
+
+
+def test_the_written_out_project_patterns_are_configs():
+    from claudlobby import config, git_update
+
+    assert git_update._PROJECT_NAME.pattern == config.PROJECT_NAME_RE.pattern
+    assert git_update._PROJECT_PATH.pattern == config._PROJECT_PATH_RE.pattern

@@ -1,4 +1,5 @@
 import { createOwnerTransport, ReadRequestUnavailable, MAX_SAVED_COMPUTERS } from "./owner-api-client.js";
+import { actionResponseLimit } from "./browser-owner-transport.js";
 import { createSourceActionInterface } from "./connected-actions.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -228,6 +229,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       // For a view's own reconnect: the computer refused this session (only an explicit Connect may try again), a Claude
       // sign-in holds the session, and where the last Connect stopped ('challenge': the computer was not reached).
       refused: accessRejected, held: signinHeld(), connectFailedAt,
+      // The computer answered for another host or a release this page cannot verify (owner-api-client.js).
+      mismatch: handle.mismatch?.() ?? null,
       // No input for IDLE_CAP: renewal stopped, and only the next input or a tab shown again reconnects it.
       idle: lastNow !== null && idle(lastNow) }); // the last good clock reading: presentation never stops the session
   }
@@ -420,7 +423,7 @@ export function createConnectedReadClient({ reference, documentContext, currentC
       actionRequests++;
       try {
         const result = await http(ref.endpoint_origin + '/api/owner/connected/actions/' + actionPath[1],
-          {method:'POST',body:JSON.parse(options.body),signal:options.signal,timeout:['send','mission-recompose'].includes(actionPath[1]) ? 45000 : 15000,limit:actionPath[1] === 'context' ? 2097152 : 32768});
+          {method:'POST',body:JSON.parse(options.body),signal:options.signal,timeout:['send','mission-recompose'].includes(actionPath[1]) ? 45000 : 15000,limit:actionResponseLimit(actionPath[1])});
         return {status:result.status,json:async () => result.data};
       } finally { actionRequests--; scheduleContinuity(); }
     }
@@ -879,6 +882,10 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     // one bot's full instructions. Reads only. The instructions answer has its own 512 KiB bound and 45 s wait on every
     // hop (core caps its serialized body at 256 KiB); every other setup answer keeps 128 KiB.
     setupTeam: () => setupRequest('team',{},{limit:32768}),
+    // The team's waiting requests (team_answer.py waiting): at most 20 rows, session only. Reads only.
+    setupRequests: () => setupRequest('requests',{}),
+    // Each team's projects, each bot's copy and the repositories on the computer (projects_read.py): session only. Reads only.
+    setupProjects: () => setupRequest('projects',{}),
     setupInstructions: bot => setupRequest('instructions',{bot},{limit:524288,timeout:45000}),
     setupLaunch: input => setupRequest('launch',input), setupReceipt: input => setupRequest('receipt',input),
     setupSignin: (operation,input) => {

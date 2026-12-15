@@ -2,7 +2,7 @@
 import { createConnectedReadClient, isConnectedReadRoute } from "./connected-read-client.js";
 import { createWorkspaceEnrollment, jwt } from "./workspace-enrollment.js";
 import { createGuidedSetup } from "./guided-setup.js";
-import { createWorkspaceParts, partNames, TEAM_RUN_REASONS } from "./workspace-parts.js";
+import { createWorkspaceParts, partNames, FLEET_NAME, PROJECT_INTENTS, PROJECT_NAME, PROJECT_RUN_REASONS, TEAM_RUN_REASONS } from "./workspace-parts.js";
 import { createWorkspaceReadTransport, MAX_SAVED_COMPUTERS, MAX_WORKSPACE_CONTEXT_BYTES } from "./two-source-read.js";
 
 export { MAX_WORKSPACE_CONTEXT_BYTES };
@@ -37,14 +37,23 @@ const computerLabel = reference => {
 };
 // The setup page's answer to a request-run (plan N8): exactly these keys, and only these outcomes and reasons. An
 // update request is only ever answered stopped or refused/other. A team run is refused with core's names for the
-// team intent (team-start.js). Anything else is not a message to this view.
+// team intent (team-start.js), a project run with core's names for the project intent (PROJECT_RUN_REASONS,
+// team-projects.js). Anything else is not a message to this view.
 const RUN_OUTCOMES = ['approved','declined','timed_out','refused','stopped'];
+// An answer run's refusals (core's names for the answer intent, and the page's own).
+const ANSWER_RUN_REASONS = ['not_here','not_started','no_team','request_gone','not_waiting','no_alias','request_unreadable','branch_moved',
+  'busy','use_full_guide','setup_denied','preview_lapsed','revision_differs','installation_changed','other'];
 const RUN_REASONS = ['revision_differs','installation_changed','not_started','already_linked','signin_live','signin_unconfirmed',
   'busy','credential_present','environment_format','install_failed','use_full_guide','other'];
+const RUNS = ['link','update','team','answer','project'];
+// A project run's press (team-projects.js): exactly {intent, fleet, name}, in core's own forms.
+const projectAsk = value => keys(value, ['intent','fleet','name']) && PROJECT_INTENTS.includes(value.intent)
+  && typeof value.fleet === 'string' && FLEET_NAME.test(value.fleet) && typeof value.name === 'string' && PROJECT_NAME.test(value.name);
 function runEndedMessage(data) {
   if (!keys(data, ['type','version','run','outcome','reason']) || data.type !== 'claudfather.workspace.run-ended' || data.version !== 1
-    || !['link','update','team'].includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
-    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
+    || !RUNS.includes(data.run) || !RUN_OUTCOMES.includes(data.outcome)
+    || (data.outcome === 'refused' ? !(data.run === 'team' ? TEAM_RUN_REASONS : data.run === 'answer' ? ANSWER_RUN_REASONS
+      : data.run === 'project' ? PROJECT_RUN_REASONS : RUN_REASONS).includes(data.reason) : data.reason !== null)
     || data.run === 'update' && !(data.outcome === 'stopped' || data.outcome === 'refused' && data.reason === 'other')) return null;
   return Object.freeze({run:data.run, outcome:data.outcome, reason:data.reason});
 }
@@ -77,6 +86,13 @@ const RECONNECT_RETRY = 10000;
 // A reconnect that admits a session with at least this long left starts a new two-try budget (the read client's
 // shortest automatically refreshed lifetime).
 const SETTLED_SESSION = 40000;
+// A session that went unavailable by itself (a read lost its answer and the status check it asked for got none: the
+// computer restarting its owner and view services, as a team start does), or the workspace page's Connect on open that
+// could not reach the computer, is tried again after each of these waits, while the view is visible, saying it is
+// reconnecting or connecting. 45 s in all, since a team start's restart has been seen to last about 30 s: two quick
+// tries for a short blip, then one every 12 s, so a restart is seen within about 12 s of its end. Still unanswered
+// after the last, it offers Check connection (Connect for the page's first Connect).
+export const RIDE_CHECKS = Object.freeze([3000, 6000, 12000, 12000, 12000]);
 const sshOnlyNote = 'This view cannot open Mac computers over SSH. Choose Sign in again on the saved computer in your workspace.';
 
 export function createConnectedWorkspace({ documentContext, documentOrigin = globalThis.location?.origin,
@@ -128,11 +144,23 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // 'team', on the workspace page only: the computer run with the team intent, whose card the page shows. With a goal
   // (one paragraph, team-start.js teamGoal) it starts the first team; with none it sends the goal of a team that runs.
   // Exactly these keys: {type, version, run} and, for a team start, goal.
+  // 'answer', on the workspace page only: the person's press on a waiting request (workspace-parts.js). Its argument is
+  // exactly {permission_id, decision}; the page shows the card for approve, and the computer records. The message is
+  // {type, version, run, permission_id, decision} and nothing else.
+  // 'project', on the workspace page only: the person's press to add, start or remove one of the team's projects
+  // (team-projects.js). Its argument is exactly {intent, fleet, name}; the page shows the computer's card, and the
+  // computer decides. The message is {type, version, run, fleet, intent, name} and nothing else.
   function requestRun(run, goal = null) {
     const view = mount?.document.defaultView;
-    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !['link','update','team'].includes(run)
-      || run === 'team' && (mode !== 'workspace' || goal !== null && typeof goal !== 'string') || run !== 'team' && goal !== null) return false;
-    const message = {type:'claudfather.workspace.request-run',version:1,run,...(typeof goal === 'string' ? {goal} : {})};
+    const answer = run === 'answer' && keys(goal, ['permission_id','decision']) && /^perm_[0-9a-f]{32}$/.test(goal.permission_id)
+      && ['approve','decline'].includes(goal.decision);
+    if (!browserTransport || returning || !doc || disposed || !view || view.parent === view || !RUNS.includes(run)
+      || run === 'team' && (mode !== 'workspace' || goal !== null && typeof goal !== 'string')
+      || run === 'answer' && (mode !== 'workspace' || !answer) || run === 'project' && (mode !== 'workspace' || !projectAsk(goal))
+      || !['team','answer','project'].includes(run) && goal !== null) return false;
+    const message = {type:'claudfather.workspace.request-run',version:1,run,
+      ...(run === 'answer' ? {permission_id:goal.permission_id, decision:goal.decision}
+        : run === 'project' ? {fleet:goal.fleet, intent:goal.intent, name:goal.name} : typeof goal === 'string' ? {goal} : {})};
     try { view.parent.postMessage(message, doc.shell_origin); return true; }
     catch { return false; }
   }
@@ -149,7 +177,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // workspace, or loading that page, is their request to connect: the bound computer gets one Connect, sent as its
   // panel's Connect would be, once the account check admitted it and the carrier bound it. Core still decides the grant:
   // a refused Connect leaves the panel's Connect with its reason, and one that could not complete is tried again only by
-  // the quiet reconnect below (seen again, two tries per lapse), never by this open. A saved return (saved_workspace=1) keeps
+  // the quiet reconnect below (seen again, two tries per lapse), never by this open; except on the workspace page, where
+  // one that could not reach the computer rides (rideChanged): the person may have just come back from a team start
+  // that restarts the computer's services. A saved return (saved_workspace=1) keeps
   // its explicit Connect. The Connect belongs to the open: if the first account check does not
   // admit the saved computers, it is dropped, so a later recheck (every 30 s, or when the tab is shown again) never
   // sends it; the person then chooses Connect.
@@ -162,8 +192,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const send = () => {
       if (disposed || at !== sequence || phase !== 'ready' || clients[index] !== row || pending.has(index)
         || ['ready','setup_only'].includes(row.client.snapshot().state)) return;
-      if (row.setup?.followConnect) row.setup.followConnect(() => act(index,'connect'));
-      else void act(index,'connect');
+      // The setup frame keeps its explicit Connect with the reason: a computer being set up may simply not be ready.
+      const open = () => { row.opening = mode === 'workspace'; return act(index,'connect').finally(() => { row.opening = false; }); };
+      if (row.setup?.followConnect) row.setup.followConnect(open);
+      else void open();
     };
     // A read-only check of this computer, sent before the carrier bound it, ends first: the two never overlap.
     if (row.starting) void Promise.resolve(row.starting).catch(() => {}).then(send);
@@ -224,7 +256,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const stop of unsubscribes) stop(); unsubscribes = [];
     for (const row of clients) {
       const {client,enrollment,setup,parts} = row;
-      clearTimeout(row.lapse?.timer); parts?.dispose(); setup?.dispose(); enrollment?.dispose(); client.dispose();
+      clearTimeout(row.lapse?.timer); endRide(row); parts?.dispose(); setup?.dispose(); enrollment?.dispose(); client.dispose();
     }
     transport?.dispose(); transport = null;
     for (const stream of streams) stream.detach();
@@ -383,7 +415,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           // The goal's draft, on this origin, for this account, workspace and computer: only the workspace page has one.
           teamKey:browserTransport && mode === 'workspace' ? `claudlobby:team-goal:${doc.user_id}:${doc.workspace_id}:${reference.reference_id}` : null,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
-          hold:() => browserTransport && row.setup?.following(), name:() => row.label || computerLabel(reference)});
+          hold:() => browserTransport && row.setup?.following(), riding:() => !!row.ride, name:() => row.label || computerLabel(reference)});
         row.actions = row.client.createActions({key:row.key,
           onPause:(...args) => invoke(mount?.onActionPause,...args),
           onSourceChange:() => { row.actionRecoveryPending = {}; invoke(mount?.onActionSourceChange,row.key); }});
@@ -400,7 +432,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         const {client,actions,key,setup,parts,reference} = row;
         let previous = client.snapshot();
         nextSubscriptions.push(client.subscribe(state => {
-          lapseChanged(row);
+          lapseChanged(row); rideChanged(row, previous.state, state.state);
           if (!state.readOnly) setup?.connectionChanged(state);
           if (shown(reference)) parts?.connectionChanged(state); // a computer the carrier cannot reach is never read
           if (state.epoch !== previous.epoch || state.state !== previous.state) {
@@ -580,7 +612,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     // A Connect the person chose (or this view's own Connect on open) starts a new lapse budget; after Disconnect
     // nothing reconnects by itself until they choose Connect.
     if (operation === 'connect' && !row.reconnecting) { resetLapse(row); row.disconnected = false; }
-    if (operation === 'logout') row.disconnected = true;
+    if (operation === 'logout') { row.disconnected = true; endRide(row); }
     pending.set(index, operation); changed();
     try {
       if (operation === 'parts') return await row.parts.refresh();
@@ -610,7 +642,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // did not complete) connects again by itself: a fresh challenge and website statement, never a replay. One in flight
   // per computer, two tries per lapse (the second 10 s after a first that could not reach the computer), then the
   // Reconnect button. Never while hidden, after a refusal, an end, Disconnect, while a Claude sign-in holds the session,
-  // or while a renewal is still settling (its end tries instead).
+  // while a renewal is still settling (its end tries instead) or while a ride tries again (below).
+  // No quiet recovery for this session: it ended, was refused, a Claude sign-in holds it, or a renewal is settling.
+  const stuck = c => !c || c.ended || c.refused || c.held || c.renewing;
   function lapseOf(row) { return row.lapse ??= {tries:0, timer:null, gaveUp:false, lapsed:null}; }
   // After the current call stack, as a lapse seen during an operation or a client callback.
   const soon = row => void Promise.resolve().then(() => maybeReconnect(row, 'lapse'));
@@ -625,6 +659,52 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (edge && edge !== 'renewing' && edge !== lapse.lapsed) soon(row);
     lapse.lapsed = edge;
   }
+  // Ride-through. A session that goes unavailable by itself is checked again (RIDE_CHECKS) instead of asking for a press
+  // at once: a team start restarts the computer's owner and view services for half a minute or so. It starts at the first
+  // unavailable edge no operation of this view caused (an explicit check's answer is the one shown), for a session with
+  // time left that needs no new Connect (the quiet reconnect owns those). On the workspace page, the Connect sent on open
+  // rides too when it could not reach the computer (no answer to its challenge, a refusal excepted): that Connect is sent
+  // again, a fresh challenge each time. Like the quiet reconnect, never while hidden: a try due then waits until the view
+  // is seen again. It ends once the connection answers (ready, a refusal, a sign-out, another host or release), when no
+  // try can help, on Disconnect, or after the last try, which leaves Check connection (or Connect).
+  function rideChanged(row, before, state) {
+    if (state === 'checking') return;
+    const c = row.client.continuity?.();
+    // row.opening: set by connectOpened around its own Connect, so the ride starts inside that Connect's failure and the
+    // page never draws the error first.
+    const unreached = !!(c?.connectRequired && c.connectFailedAt === 'challenge' && (row.opening || row.ride?.connect));
+    if (state !== 'unavailable' || stuck(c) || c.mismatch || c.reconnectRequired || c.renewalUnknown || (c.connectRequired && !unreached)) {
+      endRide(row); return;
+    }
+    // A Connect ride has no session yet, so the session checks below are for the check ride only.
+    if (row.ride || !unreached && (before === 'unavailable' || pending.has(clients.indexOf(row)) || row.reconnecting
+        || !(c.remainingSeconds > 0))) return;
+    row.ride = {checks:0, timer:null, waiting:false, connect:unreached};
+    rideNext(row);
+  }
+  function rideNext(row) {
+    const ride = row.ride;
+    if (ride.checks >= RIDE_CHECKS.length) { row.ride = null; changed(); return; }
+    ride.timer = setTimeout(() => { ride.timer = null; void rideCheck(row, ride); }, RIDE_CHECKS[ride.checks]);
+  }
+  async function rideCheck(row, ride) {
+    const index = clients.indexOf(row);
+    if (row.ride !== ride || index === -1) return;
+    const before = ride.checks;
+    try {
+      ride.waiting = !mount || mount.document.visibilityState !== 'visible'; // seen again: resumeRides()
+      if (ride.waiting) return;
+      ride.checks++;
+      await act(index, ride.connect ? 'connect' : 'check');
+    } catch {
+      // A throw is a failed try: it counts, so the ride goes on to its next try or ends after the last, never stays set.
+      if (ride.checks === before) ride.checks++;
+      ride.waiting = false;
+    }
+    if (row.ride === ride) rideNext(row); // an answer ended it (rideChanged)
+  }
+  function resumeRides() { for (const row of clients) if (row.ride?.waiting) void rideCheck(row, row.ride); }
+  function endRide(row) { clearTimeout(row.ride?.timer); row.ride = null; }
   function reconnectAll(trigger = 'seen') { for (const row of clients) void maybeReconnect(row, trigger); }
   // trigger: 'seen' (shown, focused, restored, back online, or the second try): any lapse, an incomplete Connect too.
   // 'lapse' (the lapse itself as it happens, or as the operation that held it ends): a session that ran out or a
@@ -635,10 +715,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const index = clients.indexOf(row), lapse = lapseOf(row);
     if (index === -1 || disposed || phase !== 'ready' || accountUnavailable || !current || !mount
         || mount.document.visibilityState !== 'visible' || !shown(row.reference) || row.disconnected
-        || row.reconnecting || lapse.timer || lapse.gaveUp || lapse.tries >= 2 || pending.has(index)
+        || row.reconnecting || row.ride || lapse.timer || lapse.gaveUp || lapse.tries >= 2 || pending.has(index)
         || row.enrollment?.snapshot().busy || ['ready','setup_only'].includes(row.client.snapshot().state)) return false;
     let c = row.client.continuity?.();
-    if (!c || c.ended || c.refused || c.held || c.renewing || trigger !== 'input' && c.idle
+    if (stuck(c) || trigger !== 'input' && c.idle
         || !(c.reconnectRequired || trigger !== 'input' && c.renewalUnknown || trigger === 'seen' && c.connectRequired)) return false;
     const at = sequence;
     lapse.tries++; lapse.gaveUp = false; clearTimeout(lapse.timer); lapse.timer = null;
@@ -859,10 +939,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       const connection = client.connectionState?.() || status.state;
       // Ran out, or our own lost renewal's token was refused (the handle then says denied): either way a fresh Connect.
       const expired = ['unavailable','denied'].includes(status.state) && !!continuity?.reconnectRequired && !continuity?.refused;
-      const {reconnecting} = clients[index], gaveUp = !!clients[index].lapse?.gaveUp && !['ready','setup_only'].includes(status.state);
+      const riding = !!clients[index].ride, reconnecting = clients[index].reconnecting || riding, gaveUp = !!clients[index].lapse?.gaveUp && !['ready','setup_only'].includes(status.state);
       // Its Connect reads Reconnect. A read-only refresh lost while the session still reads leaves it Connected.
       const lapse = expired || !!continuity?.renewalUnknown && status.state !== 'ready' || gaveUp;
       const name = clients[index].label || computerLabel(reference);
+      // The workspace page's first Connect riding through: a calm line, not an error, until the ride ends.
+      const connectingLine = clients[index].ride?.connect ? `Connecting to ${name}…` : null;
       // A started computer shows its parts: the whole view with no team, a strip above its teams with one. Only a ready
       // session reads them, so a computer in first-team setup keeps today's panel. In the browser carrier the bridged
       // computer's panel is the view whenever the parts read has no answer or says not started, so Connect is its
@@ -885,7 +967,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // A refusal or a sign-out ends the lapse, even one whose follow-up check was lost. Other ends bring back the
       // setup form too: a check of a live session that does not end ready (its answer lost included), a Connect that
       // finds another computer or binding, and a parts answer with no team.
-      const lapsed = pending.has(index) || !['denied','disconnected','signed_out'].includes(connection)
+      const lapsed = pending.has(index) || riding || !['denied','disconnected','signed_out'].includes(connection)
         && (['renewing','checking'].includes(status.state)
           || !!(continuity?.renewing || continuity?.reconnectRequired || continuity?.renewalUnknown || continuity?.connectRequired)
           || status.state === 'ready' && !parts.answered());
@@ -918,7 +1000,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       setupHeading.textContent = neutralPanel ? name : focused ? `Boot up your team on ${name}` : 'First-team setup';
       goto.hidden = neutral || !focused;
       const labels = {ready:readOnly ? 'Connected · Read-only' : 'Connected',setup_only:neutral ? 'Setup access only' : 'First-team setup',not_connected:'Not connected',denied:'Access denied',disconnected:'Disconnected',signed_out:'Disconnected',checking:'Checking connection',unavailable:'Connection unavailable',renewing:'Keeping connected',logout:'Disconnecting'};
-      const pendingLabel = reconnecting ? 'Reconnecting…'
+      const pendingLabel = connectingLine ? 'Connecting…' : reconnecting ? 'Reconnecting…'
         : {connect:'Connecting',check:'Checking connection',renew:'Keeping connected'}[pending.get(index)]
         || (readOnly && continuity?.renewing ? 'Keeping connected' : null);
       label.textContent = `${name} · ${pendingLabel || (expired ? 'Connection ended' : labels[connection] || 'Connection unconfirmed')}`;
@@ -932,7 +1014,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // It renews by itself while visible, so no warning shows; only a failed renewal asks for Keep connected.
       const refreshFailed = !!continuity?.refreshFailure && status.state === 'ready';
       detail.textContent = refreshFailed ? continuity.refreshFailure
-        : reconnecting && continuity?.renewalUnknown ? 'Checking the connection…'
+        : connectingLine ? connectingLine
+        : reconnecting && continuity?.renewalUnknown || riding ? 'Checking the connection…'
         : gaveUp && !continuity?.refused ? 'Couldn’t reconnect. Check that the computer is on, then choose Reconnect.'
         : continuity?.renewalUnknown && status.state === 'unavailable' ? 'Couldn’t confirm the connection. Choose Reconnect.'
         : status.state === 'setup_only' ? focused ? toPanel
@@ -960,7 +1043,10 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       primary.dataset.operation = primaryOperation; primary.textContent = primaryTitle;
       primary.classList.toggle('connection-primary-quiet', focused && !neutral); // Go to setup leads instead
       primary.setAttribute('aria-label', primaryTitle + ' ' + new URL(reference.endpoint_origin).hostname);
+      // A ride still trying is the one connect in flight: Connect and Check connection wait until it ends and the view asks
+      // for a press. Disconnect stays (it ends the ride).
       const disabled = operation => row.hidden || pending.has(index)
+        || riding && ['connect','check'].includes(operation) // Disconnect and the rest stay as before
         || ['checking','renewing','logout'].includes(status.state)
         || approval.busy
         || ['connect','enroll'].includes(operation) && ['ready','setup_only'].includes(status.state)
@@ -980,7 +1066,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         const connected = status.state === 'ready' || status.state === 'setup_only';
         const reading = parts.checking();
         const operation = connected ? readOnly ? 'check' : 'parts' : primaryOperation === 'check' ? 'check' : 'connect';
-        const text = busy === 'connect' && !connected ? 'Connecting…'
+        const text = connectingLine ? connectingLine
+          : busy === 'connect' && !connected ? 'Connecting…'
+          : riding ? 'Reconnecting…'
           : busy === 'check' ? 'Checking connection…'
           : busy || reading ? 'Checking this computer’s workspace…'
           : connected && readOnly ? 'Connected for workspace reads.'
@@ -989,23 +1077,27 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           : connected ? 'This computer hasn’t reported a workspace ready to open.'
           : connectHint(status, connection, continuity, expired) || 'Connect to open the workspace on this computer.';
         if (line.textContent !== text) line.textContent = text;
+        if (riding || busy || reading) line.dataset.tone = 'working'; else delete line.dataset.tone; // a ring beside the words
         button.dataset.operation = operation;
         button.textContent = {parts:'Check workspace',check:'Check connection',connect:'Connect'}[operation];
         button.setAttribute('aria-disabled', String(operation === 'parts' ? !!busy || reading : disabled(operation)));
+        const hide = operation === 'parts' && (!!busy || reading); // nothing to press while the check runs
+        if (hide && !button.hidden && globalThis.document?.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
+        button.hidden = hide;
       } else if (browserTransport) {
         // The panel's Connect step mirrors this card's own Connect or Check connection; it adds no other operation.
         const operation = primaryOperation === 'check' ? 'check' : 'connect';
         controls.panelOperation = operation;
         clients[index].setup.showConnect?.({operation, disabled:disabled(operation),
-          busy:pending.get(index) || (status.state === 'checking' ? 'check' : null),
-          hint:connectHint(status, connection, continuity, expired)});
+          busy:pending.get(index) || (riding || status.state === 'checking' ? 'check' : null),
+          hint:riding ? '' : connectHint(status, connection, continuity, expired)});
       }
       // A computer that is not listed does not ask for attention. One that asked and is now ready says it cleared
       // (below, once the computers are marked).
       if (!row.hidden && connection === 'ready') {
         if (controls.attentionState) attentionCleared.push({source:clients[index].key,state:connection});
         controls.attentionState = null;
-      } else if (!row.hidden && ['setup_only','not_connected','denied','unavailable'].includes(connection)
+      } else if (!row.hidden && !riding && ['setup_only','not_connected','denied','unavailable'].includes(connection)
           && controls.attentionState !== connection) {
         controls.attentionState = connection;
         invoke(mount.onConnectionAttention,{source:clients[index].key,state:connection});
@@ -1070,23 +1162,17 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
     mount = {document,element,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
-    const unavailable = 'Unavailable in this connected read view. Activity and task records remain available.';
-    const tools = document.getElementById('view-nav')?.querySelector?.('details');
-    if (tools) {
-      const explanation = document.createElement('p'); explanation.className = 'note';
-      explanation.textContent = 'Team details, Recorder and activity search are unavailable in this connected view. Use Rooms, Tasks or All agents.';
-      tools.append(explanation);
-    }
+    // Controls this view cannot offer are left out, not shown disabled.
     const disable = () => {
       for (const button of document.querySelectorAll('#view-nav button, [data-bot-inspect]')) {
         if ((['channel','tasks','grid'].includes(button.dataset.view)
             || button.dataset.botInspect && button.dataset.botInspection === 'presence')
             && !['denied','disposed'].includes(phase)) {
-          button.disabled = false; button.title = ''; continue;
+          button.hidden = false; button.disabled = false; button.title = ''; continue;
         }
-        button.disabled = true; button.title = unavailable;
+        button.hidden = true; button.disabled = true;
       }
-      const search = document.getElementById('search'); if (search) { search.disabled = true; search.title = unavailable; search.value = ''; }
+      const search = document.getElementById('search'); if (search) { search.hidden = true; search.disabled = true; search.value = ''; }
     };
     disable();
     const observer = MutationObserver ? new MutationObserver(disable) : null;
@@ -1122,6 +1208,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     const regained = () => {
       if (disposed || phase !== 'ready') return;
       reconnectAll(); // a tab shown again, a window focused, a page restored: a lapsed connection reconnects
+      resumeRides(); // and a ride's check that was due while hidden is sent
       for (const {client,parts,reference} of clients) if (shown(reference) && client.snapshot().state === 'ready') void parts?.refresh();
     };
     const online = () => { if (!disposed && phase === 'ready') reconnectAll(); };

@@ -336,7 +336,7 @@ def test_state_says_when_a_dispatched_launch_has_not_finished(setup_http,monkeyp
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
-    assert answer.json()['team']=={"state":team,"start":{"state":"none"}} and answer.json()['computer']=='started'
+    assert answer.json()['team']=={"state":team,"start":{"state":"none"},"requests_waiting":0,"projects_change":None} and answer.json()['computer']=='started'
     assert 'home' not in answer.text and 'shop' not in answer.text
 
 
@@ -460,8 +460,11 @@ def _today(answer):
     link=body['provider']['link']
     assert link in ('available','not_here')
     assert isinstance(body['revision'],str) and body['team']['start']=={"state":"none"}
+    assert isinstance(body['team']['requests_waiting'],int)
+    assert body['team']['projects_change'] is None
     content=answer.content
-    for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start'])):
+    for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start']),
+                   b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
     return content
@@ -530,7 +533,7 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
-    assert answer.json()['team']=={"state":team,"start":{"state":"none"}}  # no team start here
+    assert answer.json()['team']=={"state":team,"start":{"state":"none"},"requests_waiting":0,"projects_change":None}  # no team start here
     assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
     assert answer.json()['teams']==len(next((value for key,value in fleets.items() if key in case),{}))
 
@@ -817,6 +820,53 @@ def test_team_reads_take_exact_input_and_a_live_session(setup_http,full_package)
         assert app.connected_setup.response_seconds({"setup_operation":operation})==15
 
 
+def test_state_counts_the_requests_waiting_up_to_99(setup_http,monkeypatch):
+    from claudlobby.plane import team_answer
+    app,*_=setup_http
+    with TestClient(app,base_url=HOST) as client:
+        token=session(client,setup_http)['token']
+        for rows,counted in (([],0),([("2026-12-12T00:00:00Z",{})]*3,3),([("2026-12-12T00:00:00Z",{})]*150,99)):
+            monkeypatch.setattr(team_answer,'_waiting_rows',lambda access,package,limit,rows=rows:(rows,False))
+            answer=post(client,'state',token)
+            assert answer.status_code==200 and answer.json()['team']['requests_waiting']==counted and answer.json()['version']==1
+
+
+def test_requests_read_is_a_session_only_read_with_exact_keys(setup_http,monkeypatch):
+    from claudlobby.plane import team_answer
+    app,access,*_=setup_http
+    row={"permission_id":"perm_"+"0"*32,"fleet":"shop","kind":"deploy","asked_by":"lead","task_title":"Ship it",
+         "asked_at":"2026-12-12T00:00:00Z","answerable":True}
+    monkeypatch.setattr(team_answer,'_waiting_rows',lambda access,package,limit:([(row["asked_at"],row)],False))
+    with TestClient(app,base_url=HOST) as client:
+        assert post(client,'requests',None).status_code==403 and post(client,'requests','A'*43).status_code==403
+        s=session(client,setup_http)
+        token=s['token']
+        before=access.path.read_bytes()
+        # no setup approval is held here: the read needs the session alone, and writes nothing
+        answer=post(client,'requests',token)
+        assert answer.status_code==200,answer.text
+        assert answer.json()=={"version":1,"requests":[row],"more":False}
+        assert 'set-cookie' not in answer.headers and access.path.read_bytes()==before
+        for body in ({'generation':str(uuid4())},{'fleet':'shop'},{'permission_id':row['permission_id']}):
+            assert post(client,'requests',token,body).status_code==403,body
+        assert post(client,'requests',token,extra={'X-Claudlobby-Owner':'0'}).status_code==403
+        from tests.test_plane_owner_connected_http import post as connected
+        assert connected(client,'logout',token=token).status_code==200
+        assert post(client,'requests',token).status_code==403
+    assert app.connected_setup.response_seconds({"setup_operation":"requests"})==15
+
+
+def test_requests_travel_the_ssh_route_and_the_browser_transport():
+    from pathlib import Path
+    from claudlobby.commands.owner_api_stdio import operation_request
+    assert operation_request("setup-requests", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/requests", b"", b"{}")
+    for value, token in [({"fleet": "shop"}, "A" * 43), ({"permission_id": "x"}, "A" * 43), ({}, None)]:
+        with pytest.raises(ValueError):
+            operation_request("setup-requests", value, token, None)
+    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
+    assert "'setup-requests':[]" in transport
+
+
 def test_team_reads_travel_the_ssh_route():
     from claudlobby.commands.owner_api_stdio import operation_request
     assert operation_request("setup-team", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/team", b"", b"{}")
@@ -826,3 +876,95 @@ def test_team_reads_travel_the_ssh_route():
                                     ("setup-instructions", {"bot": "Lead"}, "A" * 43), ("setup-team", {}, None)]:
         with pytest.raises(ValueError):
             operation_request(operation, value, token, None)
+
+
+def _computer(tmp_path,monkeypatch,access):
+    from tests.test_projects_read import Computer
+    (tmp_path/'home').mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME",str(tmp_path/'home'))
+    return Computer(access.root,tmp_path,monkeypatch,(tmp_path/'home').resolve())
+
+
+def test_projects_read_needs_the_session_alone_and_answers_exact_keys(setup_http,full_package,monkeypatch,tmp_path):
+    from tests.test_projects_read import PROJECT_KEYS,TEAM_KEYS,local_entry,shared
+    app,access,*_=setup_http
+    computer=_computer(tmp_path,monkeypatch,access)
+    shop=shared(computer.home,'shop')
+    computer.team('web-app',[local_entry(shop,'shop'),{'name':'site','origin':{'github':'example-org/site'}}])
+    with TestClient(app,base_url=HOST) as client:
+        assert post(client,'projects',None).status_code==403 and post(client,'projects','A'*43).status_code==403
+        s=session(client,setup_http)
+        token=s['token']
+        before=access.path.read_bytes()
+        # no setup approval is held here: the read needs the session alone, and writes nothing
+        answer=post(client,'projects',token)
+        assert answer.status_code==200,answer.text
+        body=answer.json()
+        assert set(body)=={'version','teams','local','more'} and body['version']==1 and body['more'] is False
+        (team,)=body['teams']
+        assert set(team)==TEAM_KEYS and all(set(project)==PROJECT_KEYS for project in team['projects'])
+        assert [project['name'] for project in team['projects']]==['shop','site'] and body['local'][0]['teams']==['web-app']
+        assert 'set-cookie' not in answer.headers and access.path.read_bytes()==before
+        for extra in ({'generation':str(uuid4())},{'fleet':'web-app'}):
+            assert post(client,'projects',token,extra).status_code==403,extra
+        assert post(client,'projects',token,extra={'X-Claudlobby-Owner':'0'}).status_code==403
+        from tests.test_plane_owner_connected_http import post as connected
+        assert connected(client,'logout',token=token).status_code==200
+        assert post(client,'projects',token).status_code==403
+    assert app.connected_setup.response_seconds({"setup_operation":"projects"})==15
+
+
+def test_projects_read_caps_and_budget_reach_the_wire(setup_http,full_package,monkeypatch,tmp_path):
+    from claudlobby.plane import projects_read
+    from tests.test_projects_read import clone,local_entry,shared
+    app,access,*_=setup_http
+    computer=_computer(tmp_path,monkeypatch,access)
+    shop=shared(computer.home,'shop')
+    names=[f'p{index:02d}' for index in range(21)]
+    computer.team('web-app',[local_entry(shop,'shop')]+[local_entry(computer.home/'claudfather-projects'/f'{name}.git',name) for name in names[:20]])
+    clone(shop,computer.bot('web-app','lead')/'projects/shop')
+    with TestClient(app,base_url=HOST) as client:
+        token=session(client,setup_http)['token']
+        team=post(client,'projects',token).json()['teams'][0]
+        assert len(team['projects'])==20 and team['projects'][-1]['name']=='p19' and team['projects'][0]['copies']['lead']=='missing'
+        monkeypatch.setattr(projects_read,'BUDGET_SECONDS',0.0)
+        late=post(client,'projects',token).json()
+        assert late['more'] is True and late['local']==[] and late['teams'][0]['projects'][0]['copies']['lead']=='missing'
+
+
+def test_state_carries_the_projects_change_beside_the_requests_waiting(setup_http,full_package,monkeypatch):
+    from claudlobby import git_update
+    app,*_=setup_http
+    request=str(uuid4())
+    with TestClient(app,base_url=HOST) as client:
+        token=session(client,setup_http)['token']
+        assert post(client,'state',token).json()['team']['projects_change'] is None
+        for record,expected in (({"request_id":request,"phase":"quiesce","mission_edit":{"kind":"projects","fleet":"web-app"}},{"state":"changing","request_id":request}),
+                                ({"request_id":request,"phase":"quiesce","mission_edit":{"fleet":"web-app"}},None),
+                                ({"request_id":request,"phase":"done","mission_edit":{"kind":"projects","fleet":"web-app"}},{"state":"done","request_id":request})):
+            monkeypatch.setattr(git_update,'read_update',lambda installation,record=record:record)
+            assert post(client,'state',token).json()['team']['projects_change']==expected
+
+
+def test_projects_travel_the_ssh_route_and_the_browser_transport():
+    from pathlib import Path
+    from claudlobby.commands.owner_api_stdio import operation_request
+    assert operation_request("setup-projects", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/projects", b"", b"{}")
+    for value, token in [({"fleet": "shop"}, "A" * 43), ({"generation": "x"}, "A" * 43), ({}, None)]:
+        with pytest.raises(ValueError):
+            operation_request("setup-projects", value, token, None)
+    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
+    assert "'setup-projects':[]" in transport
+
+
+def test_the_setup_operation_lists_agree():
+    """Every operation the SSH route knows is one the HTTP door serves, and the browser transport lists the same inputs."""
+    import re
+    from pathlib import Path
+    from claudlobby.commands.owner_api_stdio import _FIELDS
+    from claudlobby.plane import owner_setup_http
+    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
+    for operation in owner_setup_http.OPERATIONS:
+        assert "setup-"+operation in _FIELDS and re.search(r"'setup-"+operation+r"':\[",transport),operation
+    assert owner_setup_http.SESSION_ONLY<=owner_setup_http.OPERATIONS and owner_setup_http.NO_GENERATION<=owner_setup_http.OPERATIONS
+    assert "projects" in owner_setup_http.SESSION_ONLY and "projects" in owner_setup_http.NO_GENERATION

@@ -16,15 +16,33 @@ import select
 import stat
 import subprocess
 import sys
+import termios
 import time
 import tty
+from typing import NamedTuple
 
 
 FAULT_EXIT_SECONDS = 15
+HOOK_SHELL = ("/bin/bash", "-c")
+AGED_READ_CASES = ("held", "stalled")
+_APPEND = os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+class WorkerControl(NamedTuple):
+    name: str
+    token: bytes
+
+
+WORKER_EXIT = WorkerControl("worker-exit", b"x")
+WORKER_IDLE = WorkerControl("worker-idle", b"i")
+
+
+def worker_controls(activity):
+    return (WORKER_EXIT, WORKER_IDLE) if activity in AGED_READ_CASES else (WORKER_EXIT,)
 
 
 def open_fault(path):
-    return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    return os.open(path, _APPEND)
 
 
 @contextmanager
@@ -59,6 +77,55 @@ def _start():
     return ticks, f"linux:{machine}:{os.readlink('/proc/self/ns/pid')}"
 
 
+def hook_commands(settings, event, tool=""):
+    """Replay the composed command groups in provider order, matching whole tool names."""
+    for group in settings["hooks"][event]:
+        matcher = group.get("matcher")
+        if matcher and matcher != "*" and not re.fullmatch(matcher, tool):
+            continue
+        for hook in group["hooks"]:
+            if hook["type"] != "command":
+                raise ValueError("unsupported provider hook type")
+            yield hook["command"]
+
+
+def _hooks(directory, sid, event, **fields):
+    settings = json.loads((directory / ".claude/settings.local.json").read_text())
+    payload = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(directory), **fields)).encode()
+    for command in hook_commands(settings, event, fields.get("tool_name", "")):
+        # Inherited stderr draws over the empty prompt. A Plane warning can
+        # then look like an unsent draft to a real native checkpoint.
+        result = subprocess.run([*HOOK_SHELL, command], input=payload, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=15)
+        if result.returncode or result.stderr:
+            with _canary_log(directory, "canary-hooks.log") as log:
+                print(f"{event} exit={result.returncode} stderr={bool(result.stderr)}", file=log)
+
+
+def _canary_log(directory, name):
+    # Never retain raw hook output, prompts, arguments or unsubmitted text.
+    path = directory / "logs" / name
+    fd = os.open(path, _APPEND | os.O_CREAT, 0o600)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        os.close(fd)
+        raise ValueError("invalid canary log")
+    return os.fdopen(fd, "a", buffering=1)
+
+
+def _receipt(prompt):
+    if prompt in {"/reload-plugins", "/reload-skills"}:
+        return prompt
+    if prompt.startswith("[FLEET-PULSE] worker session_missing "):
+        return "[FLEET-PULSE] worker session_missing"
+    alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
+    if alert:
+        # The menu warning also mentions Enter. Preserve the actual remedy.
+        remedies = ("operator presses Enter in its pane", "do not restart")
+        return " ".join([alert.group(), *(text for text in remedies if text in prompt)])
+    return "other"
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         print("2.1.330 (Claude Code fixture)")
@@ -83,8 +150,19 @@ def main():
     start, domain = _start()
     # The controller has no PID or signal authority. Only the offline worker
     # listens to the fixture FIFO, and only while this session is alive.
-    inputs = [0]
+    controls = {}
     crash_at = None
+    activity = os.environ.get("CANARY_WORKER_ACTIVITY")
+    dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
+    receipts = _canary_log(directory, "canary-input.log") if activity or dialog else None
+    if receipts:
+        print("listening", file=receipts)
+    aged_read = activity in AGED_READ_CASES
+    if dialog or aged_read or (directory.name == "worker" and activity == "tool"):
+        # Only the composed hook records activity. In the aged Read cases
+        # both bots start with a Read, then the manager returns to idle.
+        _hooks(directory, sid, "PreToolUse", tool_name="Read",
+               tool_input={"file_path": str(directory / "CLAUDE.md")})
     if directory.name == "worker":
         # Pin the fault present at launch before accepting new requests.
         # Hold no lock during the delay, so clear can disarm immediately.
@@ -94,16 +172,29 @@ def main():
             pass
         else:
             crash_at = time.monotonic() + FAULT_EXIT_SECONDS
-        inputs.append(os.open(base / "worker-exit", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW))
+        flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW
+        for control in worker_controls(activity):
+            controls[os.open(base / control.name, flags)] = control
+    inputs = [0, *controls]
     record.write_text(json.dumps(dict(pid=os.getpid(), sessionId=sid, cwd=str(directory),
                                       procStart=start, pidDomain=domain, kind="interactive", entrypoint="cli")))
     tty.setraw(0)
+    prompt_bytes = b"> "
+    if directory.name == "manager" and aged_read:
+        # Save the insertion point, draw three footer lines, then return to it.
+        prompt_bytes = b"\x1b[J--------\r\n> \x1b7\r\n--------\r\n\r\n  auto mode on\x1b8"
     # Keep a real non-empty static pane for the pulse detector. No activity
     # clock or pulse state is manufactured by the fixture.
-    if directory.name == "worker":
-        print("Canary worker waiting", flush=True)
+    if directory.name == "manager" or activity == "tool":
+        # Only the recent Read distinguishes the tool worker from an idle bot.
+        os.write(1, prompt_bytes)
     else:
-        print("> ", end="", flush=True)
+        if activity == "held":
+            print("❯\u00a0Canary unsent draft", end="", flush=True)
+        elif activity in ("turn", "stalled"):
+            print("Working (esc to interrupt)", flush=True)
+        else:
+            print("Canary worker waiting", flush=True)
     pending = bytearray()
     while True:
         remaining = None if crash_at is None else max(0, crash_at - time.monotonic())
@@ -115,31 +206,44 @@ def main():
                     os._exit(42)  # release the lock only as the worker exits
             except FileNotFoundError:
                 crash_at = None
-        if len(inputs) == 2 and inputs[1] in ready:
+        for fd, control in controls.items():
+            if fd not in ready:
+                continue
             try:
-                if os.read(inputs[1], 1) == b"x":
-                    os._exit(42)
+                if os.read(fd, 1) != control.token:
+                    continue
             except BlockingIOError:
-                pass
+                continue
+            if control == WORKER_EXIT:
+                os._exit(42)
+            # A stalled startup may already have bytes without Enter. A
+            # fresh prompt must not prepend them to the next submission.
+            pending.clear()
+            termios.tcflush(0, termios.TCIFLUSH)
+            ready.clear()  # the old readable-stdin notification is stale
+            print("\x1b[2J\x1b[H> ", end="", flush=True)
+            print("prompt reset", file=receipts)
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)
         if not chunk:
             return
-        os.write(1, chunk.replace(b"\r", b"\r\n> "))
+        if receipts:
+            print("input", file=receipts)
+        os.write(1, chunk.replace(b"\r", b"\r\n" + prompt_bytes))
         pending.extend(chunk)
         # tmux submits with CR. Literal LFs are part of the message. Consume
         # every submission separately, including the initial startup prompt.
         while b"\r" in pending:
             raw, _, pending = pending.partition(b"\r")
             prompt = raw.decode("utf-8", errors="replace")
-            settings = json.loads((directory / ".claude/settings.local.json").read_text())
-            payload = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid,
-                                  "cwd": str(directory), "prompt": prompt})
-            for group in settings["hooks"]["UserPromptSubmit"]:
-                for hook in group["hooks"]:
-                    subprocess.run(["/bin/bash", "-c", hook["command"]], input=payload,
-                                   text=True, stdout=subprocess.DEVNULL, timeout=15)
+            if receipts:
+                print(_receipt(prompt), file=receipts)
+            _hooks(directory, sid, "UserPromptSubmit", prompt=prompt)
+            if dialog and prompt == "/reload-skills":
+                # Replace the prompt with neither a running turn nor an input box.
+                print("\x1b[2J\x1b[Herror: pathspec did not match any file", flush=True)
+                print("dialog shown", file=receipts)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,8 @@
 
 The library's own titles and descriptions are written for bots and builders, and expertise files
 have none, so the workspace reads these lines instead: one sentence each, no code, no paths. They
-cover the parts the website's starter team (``examples/teams/local-project``) is equipped with.
+cover the parts the starter team a computer starts (``examples/teams/project-team``) is equipped with,
+and those of today's typed guide's (``examples/teams/local-project``).
 A part with no line here is named in title case and counted with the team's routines.
 
 The team-level lines (``CAN`` and ``ASKS_FIRST``) each name the rule they rest on. The read shows
@@ -28,6 +29,8 @@ GROUPS = (("knows", "Knows about"), ("can", "Can do"), ("rules", "Rules it follo
 #: (kind, name) -> (line, group or None). A group means the part is shown on the bot's card; None
 #: means it is one of the team's routines, counted and listed only in its instructions.
 PARTS = {
+    # A routine, not shown on the card: no line is promised about it.
+    ("expertise", "project-team"): ("Knows how to work in its own copy of the project.", None),
     ("expertise", "local-project"): ("Knows how to work inside one project folder on this computer.", "knows"),
     ("skills", "dispatch"): ("Hands work to the engineer and the reviewer, and follows it up.", "can"),
     ("skills", "fleet-status"): ("Checks how each bot on the team is doing.", None),
@@ -70,6 +73,13 @@ CAN = (
     ("Push branches and open pull requests where your project is already set up for it.",
      (("mission", "Other pushes, branches and pull requests"),
       ("mission", "only where the project already has that connection configured"))),
+    ("Each bot works in its own copy of the project.",
+     (("mission", "Each bot works in its own copy of the project"), ("allowed", "Edit(./projects/"))),
+    ("Shares unfinished work with the reviewer.",
+     (("mission", "push task branches to the shared repository, so the reviewer can fetch unfinished work"),
+      ("guardrail", "no-destructive-git"))),
+    ("Saves each change separately.",
+     (("mission", "Commit each change separately"), ("guardrail", "no-destructive-git"))),
     ("Look things up on the web.", (("not_denied", "WebFetch"), ("not_denied", "WebSearch"))),
 )
 
@@ -77,7 +87,11 @@ CAN = (
 #: set per project, not a block the computer enforces.
 ASKS_FIRST = (
     ("merging into the main branch",
-     (("mission", "Nobody pushes to the main branch"), ("guardrail", "task-scoped-effects"))),
+     (("mission", "Nobody pushes to the main branch"),
+      ("mission", "a change reaches it only through a `merge` task permission"),
+      ("guardrail", "task-scoped-effects"))),
+    ("adding work to your project",
+     (("mission", "after the owner approves that exact merge"), ("guardrail", "task-scoped-effects"))),
     ("deploying", (("guardrail", "task-scoped-effects"),)),
     ("spending money", (("guardrail", "task-scoped-effects"),)),
     ("deleting data", (("guardrail", "task-scoped-effects"),)),

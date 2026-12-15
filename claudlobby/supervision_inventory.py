@@ -26,10 +26,12 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import time
 from xml.parsers.expat import ExpatError
 
 from .resources import PackageResources, get_resources
@@ -90,6 +92,14 @@ class InventoryError(ValueError):
     """Coverage or binding could not be proved; activation must not continue."""
 
 
+class UnobservableLoadedJobs(InventoryError):
+    """Every issue was a loaded Darwin job whose ownership could not be observed."""
+
+
+class _UnobservableJob(str):
+    """One such issue, distinct from arbitrary text in a native refusal."""
+
+
 class SessionExiting(InventoryError):
     """The inventory refused only because stopped bots' sessions are still exiting (#2981).
 
@@ -135,12 +145,56 @@ class CatalogChanged(InventoryError):
     them: something was installed, loaded or unloaded meanwhile (for example the services
     and timers a Launch just started). Any other issue in the same read may only be the
     same movement seen unit by unit. The refusal stands; nothing read is trusted. Only a
-    new, complete read, once the catalog holds still, can pass. A caller may read again.
+    new, complete read, once the catalog holds still, can pass. A caller may read again
+    (``read_settled``).
     """
 
 
 class _ChangedIssue(str):
     """The catalog changing during the read, as an issue; read by `require_complete`."""
+
+
+#: The longest ``read_settled`` reads again, and its waits between reads: 1, 2, 4, 8, then 15 s each.
+SETTLE_S = 120
+_SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
+_clock, _sleep = time.monotonic, time.sleep
+
+
+def read_settled(read, *, settle_s: float = SETTLE_S):
+    """``read()``, read again while it refuses only because the unit catalog moved under it.
+
+    A refusal (``CommandFailure`` or ``InventoryError``) that is ``CatalogChanged``, or was raised
+    from one at any depth (the operator gate wraps it once), proves nothing either way, so ``read``
+    runs again, whole, after a growing wait, until ``settle_s`` seconds after the first read began
+    (the reads count); the last refusal then stands. Only a later complete read passes. Every other
+    refusal, and any error that is not a refusal, is final at once, and nothing is skipped or
+    trusted from an earlier read.
+    """
+    # Here, not at the top: the retained update job loads this module with its own few modules only.
+    from .command_result import CommandFailure
+
+    deadline = _clock() + settle_s
+    wait = _SETTLE_FIRST_S
+    while True:
+        try:
+            return read()
+        except (CommandFailure, InventoryError) as failure:
+            left = deadline - _clock()
+            if not _moved(failure) or left <= 0:
+                raise
+        _sleep(min(wait, left))
+        wait = min(wait * 2, _SETTLE_MOST_S)
+
+
+def _moved(failure):
+    """Whether ``failure`` is ``CatalogChanged`` or was raised from one, however deep."""
+    seen = set()
+    while failure is not None and id(failure) not in seen:
+        if isinstance(failure, CatalogChanged):
+            return True
+        seen.add(id(failure))
+        failure = failure.__cause__
+    return False
 
 
 def remaining_processes(adapter, installed_file: Path, target: str) -> int | None:
@@ -161,6 +215,10 @@ def remaining_processes(adapter, installed_file: Path, target: str) -> int | Non
     return int(count)
 
 
+def private_socket_path(tmpdir: str, label: str) -> Path:
+    return Path(tmpdir) / f"tmux-{os.getuid()}" / label
+
+
 class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
@@ -173,7 +231,7 @@ class Adapter:
     _FUNCTIONS = frozenset({
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_inventory_state", "svc_bot_unit_owned_by",
         "svc_inventory_failed",
-        "svc_activation_snapshot", "svc_activation_assert_external",
+        "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
         "svc_activation_start", "svc_activation_quiet", "svc_activation_cgroup_members",
@@ -224,21 +282,56 @@ class Adapter:
         native = self.package.native
         if not native.is_absolute() or not (native / "supervisor.sh").is_file():
             raise InventoryError("selected release has no native supervision adapter")
-        env = dict(os.environ)
-        env.pop("BASH_ENV", None)
-        env.pop("ENV", None)
+        command = ['_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3;',
+                   '. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"']
+        argv = ["/bin/bash", "-c", " ".join(command), "supervision-inventory",
+                str(native), function, *(str(arg) for arg in args)]
+        return self._invoke(argv, timeout)
+
+    def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
+        """Observe an exact unbridged session. Missing sockets need the full observer."""
+        if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
+            raise InventoryError("invalid private session binding")
+        socket = private_socket_path(tmpdir, label)
+        try:
+            # Match the shell observer's -S and -O even through a link. Falling
+            # back there would inspect only the current window of this session.
+            info = socket.stat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        tmux = os.environ.get("TMUX_BIN")
+        if not tmux and self._selected_gui_uid is not None:
+            # launchctl masks child lookup failures. Match lib-common.sh's
+            # fallback order before wrapping a minimal SSH environment.
+            tmux = shutil.which("tmux") or shutil.which(
+                "tmux", path="/usr/bin:/usr/local/bin:/opt/homebrew/bin")
+            if not tmux:
+                return None
+        # The colon makes the session selector exact across all its windows.
+        argv = [tmux or "tmux", "-L", label,
+                "list-panes", "-s", "-t", f"={bot_dir.name}:", "-F", "#{pane_dead}:#{pane_pid}"]
+        try:
+            result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
+        except FileNotFoundError:
+            return None
+        # Stale sockets and failed or ambiguous reads need independent quiet proof.
+        if result.returncode or not re.fullmatch(r"0:[1-9][0-9]*\n?", result.stdout):
+            return "unknown"
+        return "ready"
+
+    def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
+        # Inherited shell functions must not replace uname or the manager.
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("BASH_ENV", "ENV") and not key.startswith("BASH_FUNC_")}
         env["LC_ALL"] = "C"
         # The installed CLI's sys.executable is its release-owned interpreter.
         # Native stdlib readers must not select an unrelated python3 from PATH.
         # Preserve the exact venv spelling; an invalid binding must fail closed.
         env["CLAUDLOBBY_NATIVE_PYTHON"] = sys.executable
-        # Functions inherited through the environment must not replace uname or
-        # the actual manager. Tests use the explicit runner seam instead.
-        env = {key: value for key, value in env.items() if not key.startswith("BASH_FUNC_")}
-        command = ['_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3;',
-                   '. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"']
-        argv = ["/bin/bash", "-c", " ".join(command), "supervision-inventory",
-                str(native), function, *(str(arg) for arg in args)]
+        if tmux_tmpdir is not None:
+            env["TMUX_TMPDIR"] = tmux_tmpdir
         if self._selected_gui_uid is not None:
             argv = ["/bin/launchctl", "asuser", str(self._selected_gui_uid), *argv]
         return self.runner(argv,
@@ -249,6 +342,107 @@ class Adapter:
         if result.returncode:
             raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
         return result.stdout
+
+    def one_pass(self, catalog: str) -> OnePassAdapter:
+        """This adapter for one whole read that has just read ``catalog`` (the operator gate's)."""
+        return OnePassAdapter(self, catalog)
+
+
+class OnePassAdapter:
+    """The same native answers as ``adapter``, in a few processes, for one whole read.
+
+    The operator gate reads every unit fresh on each call; this only changes how many
+    processes one such read starts, never what it asks or concludes:
+
+    - ``catalog``, which the reader has just read, answers the next catalog read once:
+      the inventory opens on it, and its closing catalog read is still fresh.
+    - ``prefetch_properties`` asks one ``svc_inventory_properties`` about many units.
+      Each block whose ``Id`` is its unit answers that unit's next property read, once;
+      any other unit, or a batch that fails or does not answer one block per unit, is
+      read alone, as before.
+    - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
+      this process: the same reader the shell function runs in a child, on the same
+      paths, with the same 0/1/2/3 statuses.
+
+    Nothing is kept beyond the read: a new read makes a new adapter.
+    """
+
+    def __init__(self, adapter: Adapter, catalog: str):
+        self._adapter = adapter
+        self.package = adapter.package
+        self._catalog = catalog
+        self._properties: dict[str, str] = {}
+        self._owner = None
+
+    def __getattr__(self, name):
+        return getattr(self._adapter, name)
+
+    def read(self, function, *args) -> str:
+        if function == "svc_inventory_catalog" and not args and self._catalog is not None:
+            catalog, self._catalog = self._catalog, None
+            return catalog
+        if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
+            return self._properties.pop(args[0])
+        return self._adapter.read(function, *args)
+
+    def call(self, function, *args, **kwargs):
+        if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
+            main = self._owner_reader()
+            if main is not None:
+                unit, directory = (str(arg) for arg in args)
+                status = main(unit, directory)
+                if status in (0, 1, 2):
+                    return subprocess.CompletedProcess((function, unit, directory), status, "", "")
+                return subprocess.CompletedProcess(
+                    (function, unit, directory), 3, "",
+                    f"unit ownership unknown; preserving {unit} (reader unavailable or unsupported unit)\n")
+        return self._adapter.call(function, *args, **kwargs)
+
+    def _owner_reader(self):
+        """The selected release's ``bot-unit-owner.py`` ``main``, or None to ask the shell function."""
+        if self._owner is None:
+            self._owner = False
+            native = self.package.native
+            reader = native / "bot-unit-owner.py"
+            if native.is_absolute() and (native / "supervisor.sh").is_file():
+                try:
+                    # Compiled from its bytes, as `python3 bot-unit-owner.py` runs it: no
+                    # import, so no bytecode is written beside the release's script.
+                    namespace = {"__name__": "_claudlobby_bot_unit_owner", "__file__": str(reader)}
+                    exec(compile(reader.read_bytes(), str(reader), "exec"), namespace)
+                    self._owner = namespace["main"]
+                except Exception:
+                    self._owner = False
+        return self._owner or None
+
+    def prefetch_properties(self, names) -> None:
+        """Read the properties of every unit in ``names`` with one native call (Linux)."""
+        names = tuple(names)
+        if len(names) < 2:
+            return
+        try:
+            result = self._adapter.call("svc_inventory_properties", *names)
+        except (OSError, subprocess.SubprocessError, InventoryError):
+            return
+        if result.returncode:
+            return
+        text = result.stdout or ""
+        # One block per unit, as the single read prints it, a blank line between two.
+        blocks = (text[:-1] if text.endswith("\n") else text).split("\n\n")
+        if len(blocks) != len(names):
+            return
+        for name, block in zip(names, blocks):
+            # Only a block shaped like one unit's whole read answers for it: every property
+            # the read shows, nothing else, each once, and its own Id. Anything else (a value
+            # holding a blank line, say) leaves that unit to be read alone.
+            try:
+                values = _key_values(block.splitlines())
+            except InventoryError:
+                continue
+            if (values.get("Id") == name and name not in self._properties
+                    and _SHOWN_PROPERTIES <= values.keys()
+                    and values.keys() <= _SHOWN_PROPERTIES | _SHOWN_SERVICE_PROPERTIES):
+                self._properties[name] = block + "\n"
 
 
 @dataclass(frozen=True)
@@ -364,6 +558,8 @@ class EnrollmentInventory:
     def require_complete(self):
         if self.issues or (not self.units and not self.bootstrap_empty):
             message = "incomplete enrollment inventory: " + "; ".join(self.issues)
+            if self.issues and all(isinstance(issue, _UnobservableJob) for issue in self.issues):
+                raise UnobservableLoadedJobs(message)
             if self.issues and all(isinstance(issue, _ExitingIssue) for issue in self.issues):
                 # Only stopped sessions still exiting: the same read passes once they have gone (#2981).
                 raise SessionExiting(message, {issue.unit: issue.processes for issue in self.issues})
@@ -409,6 +605,16 @@ class EnrollmentInventory:
 _NAME = re.compile(r"[A-Za-z0-9_.@:-]+")
 _SYSTEMD_NAME = re.compile(r"(?:[A-Za-z0-9_.@:-]|\\x[0-9a-fA-F]{2})+")
 _SUFFIXES = (".service", ".timer", ".socket", ".path", ".plist")
+#: The catalog rows that name units.
+_LISTED = ("installed", "loaded")
+
+
+def _linux_consumer(name):
+    """A systemd unit of a kind that can be a consumer of this root: service, timer, socket or path.
+    A user manager also lists device, mount, slice, scope and target units; they come and go with
+    logins, terminal panes, mounts and devices, and the inventory never reads them."""
+    return name.endswith(_SUFFIXES[:4])
+
 # systemd template (prefix@.suffix): installable, never itself a loaded unit.
 _TEMPLATE = re.compile(r"(?:[A-Za-z0-9_.:-]|\\x[0-9a-fA-F]{2})+@\.(?:service|timer|socket|path)")
 # One instance of such a template, such as ``prefix@instance.service``; the
@@ -491,10 +697,8 @@ def _catalog(text):
             domain = value
         elif key == "directory" and Path(value).is_absolute():
             directories.append(Path(value))
-        elif key in ("installed", "loaded"):
-            if manager == "Linux" and not value.endswith(_SUFFIXES[:4]):
-                # systemd lists device, mount, slice and scope units too.
-                # These are not supervised command consumers of this root.
+        elif key in _LISTED:
+            if manager == "Linux" and not _linux_consumer(value):
                 continue
             pattern = _SYSTEMD_NAME if manager == "Linux" else _NAME
             if not pattern.fullmatch(value):
@@ -513,6 +717,34 @@ def _catalog(text):
     return manager, domain, directories, names, loaded
 
 
+#: How many unit names a catalog change names, for each kind each way; the rest are counted.
+_CHANGE_NAMES = 5
+
+
+def _consumer_rows(text):
+    """A Linux catalog's rows as ``_catalog`` reads them, as (key, value) pairs in order: without
+    the units ``_linux_consumer`` leaves out."""
+    rows = [tuple(line.split("\t", 1)) for line in text.splitlines()]
+    return [row for row in rows if row[0] not in _LISTED or _linux_consumer(row[-1])]
+
+
+def _catalog_change(old, new):
+    """What differs between two reads of a Linux catalog (``_consumer_rows``), for a refusal: the
+    unit names that appeared and went, by kind, at most ``_CHANGE_NAMES`` each and the rest counted,
+    or that its search paths changed. Unit names only, never a path."""
+    parts = []
+    for word, rows in (("appeared", set(new) - set(old)), ("went", set(old) - set(new))):
+        for kind in _LISTED:
+            names = sorted(row[-1] for row in rows if row[0] == kind)
+            shown = [name for name in names if _SYSTEMD_NAME.fullmatch(name)][:_CHANGE_NAMES]
+            if names:
+                more = len(names) - len(shown)
+                parts.append(f"{word} {kind} " + ", ".join(shown + ([f"{more} more"] if more else [])))
+    if [row for row in old if row[0] not in _LISTED] != [row for row in new if row[0] not in _LISTED]:
+        parts.append("search paths changed")
+    return "; ".join(parts) or "the same units, listed in another order"
+
+
 def _key_values(lines) -> dict[str, str]:
     """One unit's `systemctl show` lines as a dict; a repeated or bare key refuses."""
     result = {}
@@ -524,16 +756,35 @@ def _key_values(lines) -> dict[str, str]:
     return result
 
 
+def _show_blocks(text):
+    for block in text.split("\n\n"):
+        if block.strip():
+            yield block, _key_values(block.splitlines())
+
+
+def exact_systemd_blocks(text: str, names: tuple[str, ...]) -> dict[str, str]:
+    """Retain raw property blocks only for a complete, ordered set of exact units."""
+    blocks = list(_show_blocks(text))
+    if tuple(values.get("Id") for _, values in blocks) != names or len(set(names)) != len(names):
+        raise InventoryError("incomplete native properties batch")
+    return {values["Id"]: raw for raw, values in blocks}
+
+
 def systemd_show_blocks(text: str) -> list[dict[str, str]]:
     """`systemctl show` of several units: one dict per blank-line-separated block."""
-    return [_key_values(block.splitlines()) for block in text.split("\n\n") if block.strip()]
+    return [values for _, values in _show_blocks(text)]
+
+
+#: The properties ``svc_inventory_properties`` shows of every unit, and those it shows of a service.
+_SHOWN_PROPERTIES = frozenset({"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
+                               "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"})
+_SHOWN_SERVICE_PROPERTIES = frozenset({"WorkingDirectory", "Environment", "ExecStart"})
 
 
 def _properties(text, *, foreign=False, parked=False):
     result = _key_values(text.splitlines())
-    required = {"Id", "LoadState", "ActiveState", "UnitFileState", "FragmentPath",
-                "DropInPaths", "NeedDaemonReload", "Triggers", "TriggeredBy"}
-    service_fields = {"WorkingDirectory", "Environment", "ExecStart"}
+    required = set(_SHOWN_PROPERTIES)
+    service_fields = set(_SHOWN_SERVICE_PROPERTIES)
     allowed = required | service_fields
     if result.get("Id", "").endswith(".service"):
         # systemctl show omits an empty ExecStart list. An absent unit (not-found,
@@ -1029,6 +1280,20 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             raise InventoryError("exact inventory target is absent from generated manifest")
         expected = {name: declaration for name, declaration in expected.items()
                     if name in only_names}
+
+    def owned(path, directory, saved=None):
+        if max_unit_bytes is not None and saved is not None:
+            # Directory reads already have bounded bytes. Run the same native
+            # parser on those bytes without reopening a path in a new process.
+            from importlib import import_module
+
+            try:
+                reader = import_module("._runtime_scripts.bot-unit-owner", __package__)
+            except ImportError as exc:
+                raise InventoryError("native unit ownership reader unavailable") from exc
+            return reader.owner_status(Path(saved.path), saved.content, str(directory)) == 0
+        return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
+
     catalog = adapter.read("svc_inventory_catalog")
     manager, domain, directories, names, loaded = _catalog(catalog)
     if only_names is not None:
@@ -1067,7 +1332,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     # This deterministic name only routes validation. Exemption requires the
     # independent job owner's exact files, placement and effective native argv.
     independent_name = None
-    if installation is not None:
+    # Linux only inspects the updater among foreign names. An exact
+    # selection can contain declared names only, so it needs no updater.
+    if installation is not None and (manager != "Linux" or only_names is None):
         from .update_job import update_job_label
         independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
     independent_targets = {}
@@ -1095,14 +1362,15 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     properties = {}
     disabled = {}
     if manager == "Linux":
-        for name in sorted(names | set(expected)):
-            if not name.endswith(_SUFFIXES):
-                continue
-            if name not in loaded and _TEMPLATE.fullmatch(name):
-                # A template has no unit for systemctl show, declared or not.
-                # Its installed bytes are still read, hashed and ownership-
-                # checked below; each loaded instance is its own catalog name.
-                continue
+        # A template has no unit for systemctl show, declared or not. Its
+        # installed bytes are still read, hashed and ownership-checked below;
+        # each loaded instance is its own catalog name.
+        shown = [name for name in sorted(names | set(expected)) if name.endswith(_SUFFIXES)
+                 and not (name not in loaded and _TEMPLATE.fullmatch(name))]
+        prefetch = getattr(adapter, "prefetch_properties", None)
+        if prefetch is not None:
+            prefetch(shown)  # one native call answers each unit's read below
+        for name in shown:
             try:
                 props = _properties(adapter.read("svc_inventory_properties", name),
                                     foreign=name not in expected, parked=name in parked_by_name)
@@ -1289,12 +1557,12 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             if len(sources) > 1:
                 raise InventoryError("multiple installed definitions shadow one another")
             binding = expected[declaration.service] if declaration.service else declaration
-            if adapter.call("svc_bot_unit_owned_by", binding.source, binding.working_directory).returncode != 0:
+            if not owned(binding.source, binding.working_directory, None if declaration.service else generated):
                 raise InventoryError("generated ownership is foreign or unknown")
             for saved in sources:
                 if saved.content != generated.content and (not legacy_source or manager == "Linux"):
                     raise InventoryError("installed bytes differ from reviewed generated source")
-                if not declaration.service and adapter.call("svc_bot_unit_owned_by", saved.path, declaration.working_directory).returncode != 0:
+                if not declaration.service and not owned(saved.path, declaration.working_directory, saved):
                     raise InventoryError("installed ownership is foreign or unknown")
             if manager == "Linux" and is_unit_template(name):
                 # Its exact bytes and owner were checked above; it has no native
@@ -1386,7 +1654,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 next_loaded = {name: state for name, state in next_loaded.items() if name in only_names}
             for name in sorted(missing_foreign):
                 if name in next_loaded:
-                    issues.append(f"{name}: loaded ownership remained unobservable")
+                    issues.append(_UnobservableJob(f"{name}: loaded ownership remained unobservable"))
             for name in expected:
                 if (name in next_loaded) != (name in loaded) or (name in loaded and next_loaded[name] != loaded[name]):
                     issues.append(f"{name}: declared launchd activity changed during inventory")
@@ -1399,7 +1667,11 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
         elif only_names is None and updated != catalog:
-            raise CatalogChanged("installed/loaded catalog changed during inventory")
+            # Only what `_catalog` read is compared, and the refusal names what moved.
+            old, new = _consumer_rows(catalog), _consumer_rows(updated)
+            if old != new:
+                raise CatalogChanged("installed/loaded catalog changed during inventory: "
+                                     + _catalog_change(old, new))
         elif only_names is not None:
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if ((next_manager, next_domain, next_directories) != (manager, domain, directories)

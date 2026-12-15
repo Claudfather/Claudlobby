@@ -35,16 +35,13 @@ _FIELDS = {
     'status': (), 'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
     'session-challenge': (), 'session-issue': ('nonce', 'assertion'),
     'session-status': (), 'session-renew': (), 'session-logout': (), 'setup-context': (), 'setup-state': (),
-    'setup-team': (), 'setup-instructions': ('bot',),
+    'setup-team': (), 'setup-requests': (), 'setup-projects': (), 'setup-instructions': ('bot',),
     'setup-signin-begin': ('generation', 'attempt_id'), 'setup-signin-status': ('generation', 'attempt_id'),
     'setup-signin-cancel': ('generation', 'attempt_id'), 'setup-signin-code': ('generation', 'attempt_id', 'code'),
     'setup-preview': ('generation', 'goal'),
     'setup-launch': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'setup-receipt': ('generation', 'request_id', 'config_fingerprint', 'source_revision'),
     'action-context': ('room',), 'action-send': ('request_id', 'kind', 'scope', 'target', 'submitted_at', 'body'),
-    'action-mission-read': ('room',), 'action-mission-preview': ('room', 'mission'),
-    'action-mission-recompose': ('room', 'mission', 'request_id', 'review'),
-    'action-mission-status': ('room', 'request_id'),
     'action-receipt': ('request_id', 'kind', 'scope', 'target', 'submitted_at'),
     'read-summary': (), 'read-overview': (), 'read-fleets': (), 'read-trust': (),
     'read-channel': ('fleet', 'limit'), 'read-tasks': ('fleet', 'cursor'),
@@ -53,7 +50,7 @@ _FIELDS = {
     'read-equipment': ('alias',), 'read-search': ('q', 'fleet', 'limit'),
     'read-grid': ('fleet', 'focus'), 'read-stream': ('cursor', 'once'),
 }
-# Structured action DTOs; every other operation, mission edits included, carries plain strings.
+# Structured action DTOs; every other operation carries plain strings.
 _ACTION_DTO = frozenset({'action-context', 'action-send', 'action-receipt'})
 # The provider sign-in attempt lives in one process: its worker thread, PTY child,
 # URL and code hand-off are ProviderSignin instance state, and the retained record
@@ -82,8 +79,9 @@ _UUID = re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-
 
 def operation_request(operation, payload, token, last_event_id):
     """Compile only the existing finite operation schema into an internal route."""
-    if (not isinstance(operation, str) or operation not in _FIELDS or type(payload) is not dict
-            or set(payload) - set(_FIELDS[operation])
+    if not isinstance(operation, str) or type(payload) is not dict:
+        raise ValueError('invalid owner operation')
+    if (operation not in _FIELDS or set(payload) - set(_FIELDS[operation])
             or not operation.startswith('read-') and set(payload) != set(_FIELDS[operation])
             or operation == 'read-task' and 'task_id' not in payload):
         raise ValueError('invalid owner operation')

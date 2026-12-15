@@ -44,6 +44,7 @@ from .config import (
     DEFAULT_SESSION_RESUME_COMMAND,
     BotConfig,
     FleetConfig,
+    declared_project_source,
     derived_project_sources,
     load_fleet,
     load_host_boot,
@@ -1310,7 +1311,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         source = (
             "derived from " + " and ".join(derived_project_sources(fleet.projects))
             if fleet.projects_derived
-            else "projects.yaml"
+            else declared_project_source(fleet.projects)
         )
         lines.append(f"# Projects ({source}) — repo -> validation tier")
         for key, project in sorted(fleet.projects.items()):
@@ -2493,6 +2494,7 @@ def compose_claude_md(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> str:
         projects=projects,
         projects_derived=fleet.projects_derived,
         projects_sources=derived_project_sources(fleet.projects),
+        projects_declared_source=declared_project_source(fleet.projects),
         fleet_mission_extra=fleet_mission_extra,
         org_structure=org_structure,
         privilege_runners=privilege_runners,

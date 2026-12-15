@@ -135,6 +135,7 @@ def remote(args):
                 code = "delivery_unknown"
             raise CommandFailure(code, "remote send did not confirm delivery", data=data)
         return CommandOutput({"host": host, **data, "delivery": "received"},
-                             lines=(f"{host}  {recipient}  delivery=received",))
+                             lines=(f"{host}  {recipient}  delivery=received",
+                                    f"Verify with {pointer.command}"))
 
     return submit(pointer, deliver, replay_only=replay_only)

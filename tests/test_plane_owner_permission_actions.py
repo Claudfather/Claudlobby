@@ -132,6 +132,12 @@ def test_decision_notifies_requester_once_without_message_grant(permissions_http
     assert notice.recipient_uid == permission.requester.uid and notice.caller_uid == ctx.caller.uid
     assert notice.message_id == calls[0][0]
     assert all(text in calls[0][1] for text in [permission.permission_id, permission.task_id, row['request_id'], 'Decision: approve'])
+    import sqlite3
+    from claudlobby.plane.db import db_file
+    with sqlite3.connect(db_file(adapter.root)) as conn:
+        # The recorded notice carries its own emitter, the marker a view reads to show an event.
+        assert conn.execute("SELECT emitter, message_class FROM communications").fetchall() == [
+            ('claudlobby.permission.notice.v1', 'notice')]
     before = counts(adapter)
     assert post(client, 'receipt', row).json() == sent
     assert post(client, 'send', {**row, 'body': 'Reviewed these exact terms'}).json() == sent
@@ -347,3 +353,32 @@ def test_git_permission_runtime_mismatch_refuses_before_decision(git_permissions
     with pytest.raises(AccessDenied):
         owner.prepare(reader, {**proposal, 'target':target, 'body':'Not recorded'})
     assert counts(owner) == before and calls == []
+
+
+def test_replayed_notice_keeps_the_emitter_its_receipt_recorded(git_permissions, monkeypatch):
+    """A notice prepared by an older release (default emitter) replays after the upgrade without a conflict."""
+    from claudlobby import application_messages, message_payload
+    from claudlobby.application_permissions import decide_and_notify_permission
+    from claudlobby.request_receipts import ReceiptConflict
+    owner, reader, ctx, permission, _ = git_permissions
+    calls = native_receiver(monkeypatch, received=False)
+    proposal_row = _git_proposal(git_permissions)
+    row = owner.prepare(reader, {**proposal_row, 'body': 'Reviewed exact Git scope'})
+    with monkeypatch.context() as old_release:
+        old_release.setattr(message_payload, 'PERMISSION_NOTICE_EMITTER', message_payload.MESSAGE_EMITTER)
+        sent = owner.operation('send', reader, {**row, 'body': 'Reviewed exact Git scope'})
+    assert sent['notification'] == 'unknown' and len(calls) == 1
+    seen = []
+    deliver = application_messages.deliver_bound_message
+    def watch(*args, **kwargs):
+        try:
+            return deliver(*args, **kwargs)
+        except ReceiptConflict as exc:
+            seen.append(str(exc))
+            raise
+    monkeypatch.setattr(application_messages, 'deliver_bound_message', watch)
+    _, notification = decide_and_notify_permission(ctx, owner.package, row['request_id'], permission.permission_id,
+        decision='approve', scope_sha256=permission.scope.digest, reason='Reviewed exact Git scope', resend=True,
+        **runtime_fields(row['target']))
+    assert seen == []
+    assert notification != 'failed'
