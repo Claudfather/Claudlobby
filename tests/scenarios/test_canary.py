@@ -151,13 +151,13 @@ def request_reload(fleet):
     return worker_input
 
 
-def wait_for_input_receipt(fleet, bot, receipt):
+def wait_for_input_receipt(fleet, bot, receipt, *, count=1):
     deadline = time.monotonic() + 15
     while True:
         lines = bot_log(fleet, bot, "canary-input.log").splitlines()
-        if receipt in lines:
+        if lines.count(receipt) >= count:
             return lines
-        assert time.monotonic() < deadline, (bot, receipt, lines)
+        assert time.monotonic() < deadline, (bot, receipt, count, lines)
         time.sleep(0.2)
 
 
@@ -457,25 +457,28 @@ def check_session_alert_recipient(fleet, original):
     """Three pulses to one manager, then the same unresolved loss after restart (#831)."""
     delivered = ["listening", "[FLEET-PULSE] worker session_missing"]
 
-    def receipts():
-        return [line for line in bot_log(fleet, "manager", "canary-input.log").splitlines()
-                if line in delivered]
+    def check_receipts(expected):
+        # Only the read can repeat. A receipt from the previous manager
+        # cannot satisfy the wait for its replacement.
+        last = expected[-1]
+        lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
+        assert [line for line in lines if line in delivered] == expected
 
-    assert receipts() == delivered
+    check_receipts(delivered)
     for count in (2, 3):
         assert fleet("fleet", "pulse")["tick"] == "completed"
         assert len(bot_events(fleet, "worker", "session_missing")) == count
-        assert receipts() == delivered
+        check_receipts(delivered)
     assert fleet.exercise("servers")["servers"] == {"manager": original, "worker": None}
 
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
+    check_receipts(delivered + ["listening"])
     current = fleet.exercise("servers")["servers"]
     assert current["manager"]["pane"] != original["pane"] and current["worker"] is None
-    assert receipts() == delivered + ["listening"]
     assert fleet("fleet", "pulse")["tick"] == "completed"
     assert len(bot_events(fleet, "worker", "session_missing")) == 4
-    assert receipts() == delivered * 2
+    check_receipts(delivered * 2)
     return current["manager"]
 
 
