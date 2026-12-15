@@ -26,10 +26,14 @@ from __future__ import annotations
 import argparse
 import os
 import json
+import re
 import sqlite3
 import sys
 import time
 from datetime import datetime
+
+# stdlib mirror of plane.ids.ID_PATTERNS["session"].
+SESSION_UID = re.compile(r"^sess_[0-9a-f]{32}$")
 
 # The package twin of this read went with the importer (F18 R3); the dispatch
 # door's supersession closure and the report door's link ride this stdlib read
@@ -138,7 +142,7 @@ def _all_open(a) -> int:
 
 def _by_assignment(a) -> int:
     """`--by-assignment <asg_id> [--any-state]`: `<work_item_id>
-    <assignment_id> <dispatch_msg_id|-> <assignee|-> <fleet|-> <source_ref|->`
+    <assignment_id> <dispatch_msg_id|-> <assignee|-> <fleet|-> <source_ref|-> <session_uid|->`
     for the one assignment, or nothing. OPEN only unless `--any-state`.
 
     The acts' asg-first door (#1492): the re-check digest hands a manager
@@ -154,7 +158,33 @@ def _by_assignment(a) -> int:
         if row is not None:
             print(f"{row['work_item_id']} {row['assignment_id']}"
                   f" {row['dispatch_msg_id'] or '-'} {row['assignee'] or '-'}"
-                  f" {row['fleet'] or '-'} {row['source_ref'] or '-'}")
+                  f" {row['fleet'] or '-'} {row['source_ref'] or '-'} {row['session_uid'] or '-'}")
+        return 0
+    return _with_plane(a.root, fn)
+
+
+def _by_session(a) -> int:
+    """One snapshot in ledger order. Each line is either
+    task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>.
+    No matches give a stderr note and rc 0. An unavailable Plane gives rc 3.
+    """
+    def fn(pr, conn):
+        rows = conn.execute(
+            "SELECT ingest_seq, 'task', work_item_id, assignment_id, event, occurred_at"
+            " FROM events WHERE kind='task' AND session_uid=?"
+            " UNION ALL"
+            " SELECT ingest_seq, 'message', msg_id, recipient_alias, NULL, occurred_at"
+            " FROM communications WHERE sender_session_uid=? ORDER BY ingest_seq",
+            (a.session, a.session))
+        found = False
+        for _, family, item, link, event, at in rows:
+            found = True
+            if family == "task":
+                print(f"task {item} {link or '-'} {event} {at}")
+            else:
+                print(f"message {item} {link or '-'} {at}")
+        if not found:
+            print("plane-lookup: no task events or communications for this session", file=sys.stderr)
         return 0
     return _with_plane(a.root, fn)
 
@@ -378,9 +408,12 @@ def main(argv=None) -> int:
                     " event and pages the operator once per escalation event")
     ap.add_argument("--open-idless", action="store_true",
                     help="list the bot's OPEN id-less assignments (needs --fleet and --bot)")
+    ap.add_argument("--session", help="host-wide session UID lookup in ledger order, one line per"
+                    " task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>."
+                    " Empty result gives a stderr note and exit 0. Unavailable Plane exits 3.")
     ap.add_argument("--by-assignment", default=None,
                     help="resolve ONE assignment by its asg id to '<wi> <asg> <msg|-> <assignee|->"
-                    " <fleet|-> <source_ref|->' (the acts' asg-first door #1492); OPEN only unless"
+                    " <fleet|-> <source_ref|-> <session_uid|->' (the acts' asg-first door #1492); OPEN only unless"
                     " --any-state")
     ap.add_argument("--any-state", action="store_true",
                     help="--by-assignment: match a CLOSED assignment too (the refusal reads this to"
@@ -400,7 +433,7 @@ def main(argv=None) -> int:
     ap.add_argument("--workstreams", action="store_true",
                     help="print the fleet's workstream registry JSON from the plane (needs --fleet;"
                     " --lease-days for a never-renewed lease) — cutover A2, the door's read side")
-    ap.add_argument("--lease-days", type=int, default=14)
+    ap.add_argument("--lease-days", type=int)
     ap.add_argument("--or-empty", action="store_true",
                     help="--workstreams: a fleet the plane holds no identity for renders the EMPTY"
                          " registry instead of refusing (the writer's first open of a fresh fleet)")
@@ -423,6 +456,16 @@ def main(argv=None) -> int:
         print("plane-lookup: --root is empty (CLAUDLOBBY_ROOT unset?) — unreachable",
               file=sys.stderr)
         return 3
+    if a.session is not None:
+        if not SESSION_UID.fullmatch(a.session):
+            ap.error("--session expects a session UID (sess_ and 32 lowercase hex digits). "
+                     "Use claudlobby.plane.ids.derive_session_uid(native_id, agent_cli).")
+        if any(value != ap.get_default(name) for name, value in vars(a).items()
+               if name not in {"root", "session"}):
+            ap.error("--session takes only --root and a session UID")
+        return _by_session(a)
+    if a.lease_days is None:
+        a.lease_days = 14
     if a.checkin_id:
         return _checkin_id(a)
     if a.checkin_early:
