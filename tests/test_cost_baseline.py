@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -67,6 +68,35 @@ def test_count_execve_calls_with_or_without_errors(errors):
     assert execves(summary) == 100
     with pytest.raises(ValueError):
         execves(summary.replace("execve", "write"))
+
+
+@pytest.mark.parametrize("verdict", ["delivered", "receipt_mismatch", "unavailable"])
+def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monkeypatch, verdict):
+    from harness import cost_baseline
+
+    calls = []
+    replies = iter([
+        {"ok": False, "error": {"code": "delivery_unknown"},
+         "data": {"delivery": "submitted", "receipt_observation": "no_history", "message_id": "control"}},
+        {"ok": False, "error": {"code": "receipt_unobservable"}},
+        ({"ok": True, "data": {"integrity_verdict": verdict}} if verdict == "delivered"
+         else {"ok": False, "error": {"code": verdict}}),
+    ])
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(next(replies)))
+
+    clock = iter([0.0, 1.0, 3.0])
+    monkeypatch.setattr(cost_baseline, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+    monkeypatch.setattr(cost_baseline.subprocess, "run", run)
+    if verdict == "delivered":
+        cost_baseline.prime_recipient(["cli"], {}, tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match=rf"lacks a verified receipt \({verdict}\)"):
+            cost_baseline.prime_recipient(["cli"], {}, tmp_path)
+    assert calls[0][:3] == ["cli", "message", "send"]
+    assert calls[1:] == [["cli", "message", "receipt", "control", "--wait", str(wait)] for wait in (14.0, 12.0)]
 
 
 @pytest.mark.harness

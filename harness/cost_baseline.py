@@ -107,14 +107,18 @@ def prime_recipient(cli, env, root):
             or data.get("receipt_observation") != "no_history"):
         raise RuntimeError("canary control was not submitted")
     deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        observed = call("receipt", data["message_id"])
+    # No history returns immediately. Once the hook stages its proof,
+    # let the public read wait for ingest within the same observation window.
+    reason = "receipt_unobservable"
+    while (remaining := deadline - time.monotonic()) > 0:
+        observed = call("receipt", data["message_id"], "--wait", str(remaining))
         if observed["ok"] and observed["data"]["integrity_verdict"] == "delivered":
             return
-        if observed["error"]["code"] != "receipt_unobservable":
+        reason = (observed["error"] or {}).get("code", "unverified")
+        if reason != "receipt_unobservable":
             break
         time.sleep(0.25)
-    raise RuntimeError("canary control lacks a verified receipt")
+    raise RuntimeError(f"canary control lacks a verified receipt ({reason})")
 
 
 def samples(fixture):
