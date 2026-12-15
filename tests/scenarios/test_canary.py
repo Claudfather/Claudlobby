@@ -1,9 +1,11 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 from threading import Barrier
@@ -96,6 +98,19 @@ def bot_log(fleet, bot, filename):
     return tail.partition("\n")[2].partition("\n=== [")[0]
 
 
+def subreaper_pair(bot, log):
+    # The launcher reports adoption only after checking the server's parent.
+    reports = re.findall(r" SUBREAPER (.*)", log)
+    assert len(reports) == 1, (bot, "expected one SUBREAPER report", reports)
+    report = reports[0]
+    if sys.platform == "linux":
+        pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
+        assert pair, (bot, report)
+        return pair.groups()
+    assert report == "not used: Darwin has no child subreaper"
+    return ()
+
+
 def test_full_fleet_boots_cold_ready(fleet):
     bots = roster(fleet)
     assert bots.keys() == {"worker", "manager"}
@@ -106,16 +121,7 @@ def test_full_fleet_boots_cold_ready(fleet):
         assert row["enrolled"] and row["state"] == "healthy" and row["session"] == "ready"
         log = bot_log(fleet, row["bot"], "startup.log")
         assert " READY — non-channel bot" in log
-        # The launcher reports adoption only after checking the server's parent.
-        reports = re.findall(r" SUBREAPER (.*)", log)
-        assert len(reports) == 1, (row["bot"], "expected one SUBREAPER report", reports)
-        report = reports[0]
-        if linux:
-            pair = re.fullmatch(r"subreaper=([1-9][0-9]*) server=([1-9][0-9]*) adopted=yes", report)
-            assert pair, (row["bot"], report)
-            processes.update(pair.groups())
-        elif sys.platform == "darwin":
-            assert report == "not used: Darwin has no child subreaper"
+        processes.update(subreaper_pair(row["bot"], log))
     if linux:
         assert len(processes) == 2 * len(bots)
     assert not fleet("event", "list", "--type", "bot_subreaper_unavailable")["items"]
@@ -523,12 +529,42 @@ def test_killed_session_returns_on_watchdog_tick(fleet):
     assert len(events) == 1 and "session dead" in events[0]["data"]["detail"]
 
 
+@contextmanager
+def check_worker_subreaper_exit(fleet):
+    """Observe the original Linux unit's process across private server loss."""
+    if sys.platform != "linux":
+        yield
+        return
+    unit = roster(fleet)["worker"]["target"]
+    reaper, server = subreaper_pair("worker", bot_log(fleet, "worker", "startup.log"))
+    # Bind the startup report to both live members of this worker's service.
+    # A pidfd follows the original process even if its number is reused.
+    fd = os.pidfd_open(int(reaper))
+    try:
+        for pid in (reaper, server):
+            groups = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+            assert any(line.endswith("/" + unit) for line in groups), (pid, unit)
+        assert Path(f"/proc/{reaper}/comm").read_text().strip() == "bot-subreaper"
+        assert Path(f"/proc/{server}/stat").read_text().rsplit(")", 1)[1].split()[1] == reaper
+        exits = select.poll()
+        exits.register(fd, select.POLLIN)
+        assert not exits.poll(0), "worker subreaper exited before server loss"
+        yield
+        # This fixture leaves no surviving children. Check before the next
+        # watchdog sweep can replace the session or clean up the old one.
+        events = exits.poll(10_000)
+        assert events and events[0][1] & select.POLLIN, (unit, "subreaper still alive", events)
+    finally:
+        os.close(fd)
+
+
 def test_losing_one_private_server_spares_its_peer(fleet):
     before = fleet.exercise("servers")["servers"]
     assert before["manager"]["socket"] != before["worker"]["socket"]
-    fleet.exercise("crash", "--server")
-    assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    with check_worker_subreaper_exit(fleet):
+        fleet.exercise("crash", "--server")
+        assert wait_for_session(fleet, "lost", time.monotonic() + 45)["enrolled"]
+        assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     # The shipped operator command persists a failed delivery. This does
     # not test the separate caller-side send_miss event in the old harness.
     send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
