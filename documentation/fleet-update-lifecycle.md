@@ -42,6 +42,56 @@ New configuration commits before consumer startup. A failed consumer remains vis
 
 The sealed-release routes (`host activate`, its resume, rollback, adoption and repair/abort modes, `config plan --release` and `migration plan`) are retired as public execution paths; this guide does not describe them as instructions. Historical release/activation/migration evidence remains inspectable with `host releases`, `host status` and `migration status`. Do not delete pending historical evidence to bypass an existing-host conversion or restore requirement.
 
+### Follow one update
+
+Run the installed launcher on the selected computer from an operator shell.
+The first command reads once. The second follows the original request even
+when a runner enters the same attempt again.
+
+```bash
+"$CLI" --root "$DATA" host update status --progress --json
+"$CLI" --root "$DATA" host update status --watch --expected-request "$REQ"
+```
+
+Both options accept a canonical request UUID. Without one, watch binds the
+first request it reads. Ctrl-C ends observation only. Reconnect with the
+same UUID. No read takes the update lock, starts a worker, approves a
+preparation, sends a message or attempts recovery.
+
+- **Waiting** means the verified worker is waiting for native idle or
+  draining runtime readers. Let a busy manager finish its current turn.
+  A sustained wait calls for investigation while watching the same worker.
+  An earlier error is historical. **Resolving** means a live worker has
+  recorded an error or outcome and may still be exiting.
+- **Unknown** includes an old coordinator without runner entry evidence,
+  changed records, unavailable retained support and inconclusive native
+  state. Recheck the original request and inspect local `status --full`
+  and the native job privately. Record age alone never proves interruption.
+- **Interrupted** or **refused** can offer continuation after the exact job
+  is inactive and the original request passes the continuation check.
+  Resolve the blocker first. Return to setup for an undispatched team.
+- **Health issues** can remain after the configuration committed. Resolve
+  them on the original request. Even a healthy restore leaves the next
+  scheduled run unverified until there is evidence of actual work.
+
+With `--json`, each observation emits one `progress_version: 1` JSON line
+of at most 32 KiB. `request_id`, `attempt`, `entry_seq` and `phase` identify
+the work. `worker` reports the verified native state. `automatic` is true
+only for a live entered worker within the applicable limit. `wait` identifies
+the current blocker. `units` breaks completions into bots and other units,
+excluding failed restores. `schedules.success_after_restore` stays null
+until actual job outcomes are known. `record_written_at` is separate from
+`last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
+are null. `omitted` counts private health errors when available.
+
+Watch polls two seconds after the preceding read. It refreshes the terminal
+or prints timestamped changes and a 30-second heartbeat to a pipe. Three
+consecutive unavailable observations end the watch after increasing delays.
+Exit 0 means a healthy completion or a successful active one-shot read.
+Exit 6 means blocked, interrupted, unhealthy or unavailable. Exit 7 means
+the requested operation is no longer current. Ctrl-C exits 130.
+The existing compact, browser and full-record reads remain separate.
+
 ### Change a team or member mission
 
 1. In the enrolled owner Plane or an action-enabled connected Plane, select a launched team

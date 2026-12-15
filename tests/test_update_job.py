@@ -480,3 +480,33 @@ def test_the_runner_reobserves_its_own_definition_before_it_acts(fixture, monkey
     native.foreign_override = False
     assert jobs.verify_update_job_runner(installation, native, directory)["native_member"]
     assert asked == ["svc_activation_assert_external"]
+
+
+def test_progress_uses_only_exact_read_operations_even_if_binding_moves(fixture, monkeypatch):
+    from claudlobby import git_update as updater
+    installation, directory, native = fixture
+    target = jobs.prepare_update_job(installation, native, directory)["target"]
+    job = jobs._definition(installation, native, directory, native_target=target)
+    record = {"request_id": "00000000-0000-4000-8000-000000000001", "phase": "quiesce",
+              "job_dispatch": {"state": "entered", "attempt": 1}, "scope": {}, "consumers": {},
+              "native_install_directory": str(directory),
+              "updater_job": {"target": target, "source": str(job.source), "manager": job.manager,
+                              "installed": str(job.installed), "sha256": updater._digest(job.content)}}
+    updater._begin_progress(record, entering=True)
+    store = SimpleNamespace(load=lambda: record)
+    native.active = "active"
+    def read_only(function, *args):
+        assert function == "svc_activation_assert_external_each"
+        assert args[1:] == (str(job.installed), target)
+        return SimpleNamespace(returncode=0, stdout="0\n")
+    monkeypatch.setattr(native, "call", read_only)
+    monkeypatch.setattr(updater, "_retained_job", lambda *a, **kw: (jobs, installation, native))
+    assert updater._observe_progress(store, record)["state"] == "running"
+    native.foreign_override = True
+    with pytest.raises(UpdateError):
+        updater._observe_progress(store, record)
+    native.foreign_override = False
+    record["updater_job"]["installed"] += ".moved"
+    with pytest.raises(UpdateError):
+        updater._observe_progress(store, record)
+    assert native.calls == ["svc_update_job_enroll_exact"]

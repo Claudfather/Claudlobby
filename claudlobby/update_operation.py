@@ -22,7 +22,7 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync,
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, record_progress_wait,
                          assert_conversion_retired, unconsented_candidate)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
@@ -327,7 +327,7 @@ def _recorder(row):
 
 
 def _checkpoint(store, key, adapter):
-    from .bot_operations import save_planned_checkpoint
+    from .bot_operations import _HANDOFF_CAPTURE_WAIT_S, save_planned_checkpoint
     record = store.load()
     progress = record["consumers"][key]
     row = progress["intent"]
@@ -339,6 +339,7 @@ def _checkpoint(store, key, adapter):
         store.save(record)
     directory, label, tmpdir = row["bot_binding"]
     progress["checkpoint_state"] = "waiting_for_native_idle"
+    record_progress_wait(record, "native_idle", unit=key, limit=_HANDOFF_CAPTURE_WAIT_S)
     store.save(record)
     options = {}
     if record.get("conversion_scope") is not None:
@@ -353,6 +354,7 @@ def _checkpoint(store, key, adapter):
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof
     record["consumers"][key]["checkpoint_state"] = "native_session_verified"
+    record_progress_wait(record)
     store.save(record)
 
 

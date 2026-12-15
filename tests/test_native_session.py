@@ -940,3 +940,27 @@ def test_the_launch_after_a_missed_capture_continues_the_id_its_session_used(bou
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter,
                    session_start(b.bot, b.account, pending["session_id"], source="resume"), caller=os.getpid())
     assert native.confirm(b.bot, expected=pending)["session_id"] == pending["session_id"]
+
+
+def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monkeypatch):
+    from claudlobby import git_update as updater, update_operation
+    from tests.test_update_operation import Store, record
+    b = older
+    current = record()
+    current["request_id"] = SID
+    current["job_dispatch"] = {"state": "entered", "attempt": 1}
+    current["consumers"]["bot"]["intent"]["bot_binding"] = [str(b.bot), b.label, str(b.tmpdir)]
+    updater._begin_progress(current, entering=True)
+    store = Store(current)
+    b.adapter.idle = False
+    waits = []
+    def finish(seconds):
+        waits.append(seconds)
+        assert store.record["runner_progress"]["wait"]["reason"] == "native_idle"
+        assert native.read(b.bot) is None
+        b.adapter.idle = True
+    monkeypatch.setattr(bot_operations.time, "sleep", finish)
+    update_operation._checkpoint(store, "bot", b.adapter)
+    assert len(waits) == 1 and "wait" not in store.record["runner_progress"]
+    assert store.record["consumers"]["bot"]["checkpoint"]["operation_id"] == SID
+    assert all(name == "svc_bot_native_session" for name, _args in b.adapter.calls)

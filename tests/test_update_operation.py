@@ -81,6 +81,25 @@ def test_quiesce_schedules_then_one_checkpoint_then_bot_then_recorder(tmp_path, 
     assert sum(event[0] == "checkpoint" for event in events) == 1
 
 
+def test_checkpoint_opens_and_clears_the_wait_in_the_checkpoint_saves(monkeypatch):
+    from claudlobby import git_update as updater
+    current = record()
+    current["job_dispatch"] = {"state": "entered", "attempt": 3}
+    updater._begin_progress(current, entering=True)
+    store = Store(current)
+    def checkpoint(*args, **kwargs):
+        wait = store.load()["runner_progress"]["wait"]
+        assert wait["reason"] == "native_idle" and wait["unit"] == "bot"
+        assert wait["limit_s"] == bot_operations._HANDOFF_CAPTURE_WAIT_S
+        assert store.load()["consumers"]["bot"]["checkpoint_state"] == "waiting_for_native_idle"
+        return {"verified": True}
+    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", checkpoint)
+    operation._checkpoint(store, "bot", SessionAdapter())
+    assert "wait" not in store.record["runner_progress"]
+    assert store.record["consumers"]["bot"]["checkpoint_state"] == "native_session_verified"
+    assert len(store.history) == 3
+
+
 class SessionAdapter:
     """Answers the session observer with one fixed answer and leaves every other native call to the adapter it
     wraps, if any. Observer calls are recorded."""
