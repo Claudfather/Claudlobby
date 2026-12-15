@@ -495,6 +495,51 @@ def test_each_launchd_job_gets_the_status_svc_activation_assert_external_gives_i
     assert len([call for call in batch_calls if call.startswith("caller ")]) == 1
 
 
+def test_forecast_asks_one_fresh_launchd_list_for_all_caller_predicates(tmp_path, monkeypatch):
+    adapter, units = _native(tmp_path, monkeypatch, "Darwin")
+    (tmp_path / "answers.json").write_text(json.dumps({
+        "launchd 600: 600 700": 1, "launchd -: 600 700": 0}))
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
+    gate.read("svc_inventory_catalog")
+    pairs = [(str(units / f"com.example.{name}.plist"), f"gui/501/com.example.{name}") for name in "abc"]
+    actual, _, calls = _compare(gate, units, pairs)
+    assert actual == [1, 0, 0] and calls.count("launchctl list") == 1
+    for file, target in (("relative.plist", "gui/501/relative"), (pairs[0][0], "gui/501/wrong"),
+                         (pairs[0][0], "user/501/com.example.a")):
+        with pytest.raises(inventory.InventoryError, match="binding"):
+            gate.call("svc_activation_assert_external_each", "4242", file, target)
+    tool = tmp_path / "tools/launchctl"
+    for changed in (LAUNCHCTL.replace("600", "601"), LAUNCHCTL.replace("com.example.other", "com.example.c")):
+        tool.write_text(changed)
+        with pytest.raises(inventory.CatalogChanged):
+            gate.call("svc_activation_assert_external_each", "4242", *pairs[0])
+    for malformed in (LAUNCHCTL.replace("600", "1"), LAUNCHCTL.replace("com.example.b", "com.example.a")):
+        tool.write_text(malformed)
+        with pytest.raises(inventory.InventoryError):
+            gate.call("svc_activation_assert_external_each", "4242", *pairs[0])
+
+
+@pytest.mark.parametrize("code, output", [(1, ""), (2, ""), (0, "0\n"), (0, "0\n9\n")])
+def test_forecast_never_retries_bad_kernel_answers_as_successful_singles(tmp_path, monkeypatch, code, output):
+    from claudlobby.commands.operator_context import _external_statuses
+
+    adapter, directory = _native(tmp_path, monkeypatch, "Darwin")
+    (adapter.package.native / "supervisor-caller.py").write_text(
+        f"import sys\nif sys.argv[1] == 'each':\n    sys.stdout.write({output!r})\n    sys.exit({code})\n")
+    gate = Adapter(adapter.package, batch_launchd=True).one_pass(adapter.read("svc_inventory_catalog"))
+    gate.read("svc_inventory_catalog")
+    units = [SimpleNamespace(installed=[SimpleNamespace(path=directory / (label + ".plist"))],
+                             target="gui/501/" + label) for label in ("com.example.a", "com.example.b")]
+    (directory / "calls").write_text("")
+    statuses = _external_statuses(gate, units, "4242")
+    if code == 1:
+        assert list(statuses) == [1, 1]
+    else:
+        with pytest.raises(inventory.InventoryError, match="caller evidence"):
+            list(statuses)
+    assert (directory / "calls").read_text().splitlines().count("launchctl list") == 1
+
+
 # The kernel layer: supervisor-caller.py's each answers each predicate as main does.
 
 def _caller_module():

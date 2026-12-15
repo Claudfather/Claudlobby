@@ -376,6 +376,8 @@ class OnePassAdapter:
         self._catalog = catalog
         self._properties: dict[str, str] = {}
         self._launchd = {}
+        self._launchd_domain = None
+        self._opening_jobs = {}
         self._owner = None
 
     def __getattr__(self, name):
@@ -384,12 +386,19 @@ class OnePassAdapter:
     def read(self, function, *args) -> str:
         if function == "svc_inventory_catalog" and not args and self._catalog is not None:
             catalog, self._catalog = self._catalog, None
+            if self._adapter.batch_launchd:
+                manager, domain, _, _, _ = _catalog(catalog)
+                if manager == "Darwin":
+                    self._launchd_domain = domain
+                    self._opening_jobs = {name: (pid, status) for pid, status, name in launchd_list_rows(catalog)}
             return catalog
         if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
             return self._properties.pop(args[0])
         return self._adapter.read(function, *args)
 
     def call(self, function, *args, **kwargs):
+        if function == "svc_activation_assert_external_each" and self._launchd_domain:
+            return self._launchd_callers(*args, **kwargs)
         if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._launchd:
             return self._launchd.pop(args[0])
         if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
@@ -420,6 +429,45 @@ class OnePassAdapter:
                 except Exception:
                     self._owner = False
         return self._owner or None
+
+    def _launchd_callers(self, caller, *pairs, timeout=30):
+        """One fresh native list for all predicates, independent of the property scan."""
+        catalog = self._adapter.read("svc_inventory_catalog")
+        manager, domain, _, _, _ = _catalog(catalog)
+        if manager != "Darwin" or domain != self._launchd_domain or not pairs or len(pairs) % 2:
+            raise InventoryError("changed launchd caller domain or missing targets")
+        jobs = {}
+        live = []
+        for pid, status, label in launchd_list_rows(catalog):
+            jobs[label] = (pid, status)
+            if pid != "-":
+                if int(pid) <= 1:
+                    raise InventoryError("invalid launchd owner PID")
+                live.append(pid)
+        if jobs.keys() != self._opening_jobs.keys():
+            raise CatalogChanged("loaded launchd jobs changed before caller check")
+        # As in _svc_activation_external_check, a missing label still needs
+        # positive proof that another loaded job owns the caller chain.
+        pids = " ".join(live)
+        args = [sys.executable, str(self.package.native / "supervisor-caller.py"), "each", caller]
+        for file, target in zip(pairs[::2], pairs[1::2]):
+            selected, _, label = target.rpartition("/")
+            if (selected != domain or not re.fullmatch(r"[A-Za-z0-9_.-]+", label)
+                    or not str(file).startswith("/") or str(file).rsplit("/", 1)[1] != label + ".plist"):
+                raise InventoryError("unproved launchd caller binding")
+            if jobs.get(label) != self._opening_jobs.get(label):
+                raise CatalogChanged("declared launchd caller PID or status changed")
+            pid = jobs[label][0] if label in jobs else "-"
+            args.extend(("launchd", pid + ": " + pids))
+        result = self._adapter._invoke(args, timeout)
+        # Match svc_activation_assert_external_each. Never retry an incomplete
+        # kernel answer against a different set of native jobs.
+        count = len(pairs) // 2
+        if result.returncode == 1:
+            return subprocess.CompletedProcess(args, 0, "1\n" * count, "")
+        if result.returncode or not re.fullmatch(r"[013]\n" * count, result.stdout or ""):
+            raise InventoryError("incomplete launchd caller evidence")
+        return result
 
     def prefetch_launchd(self, domain, loaded, expected):
         """Read every listed job once, including same-user jobs visible from Aqua."""
