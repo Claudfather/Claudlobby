@@ -799,7 +799,7 @@ class HeldDeliveryRepair:
         first = next((attempt for attempt in self.attempts if attempt.pressed), None)
         if first is None or first.match is None:
             return None
-        return "chip" if first.match.startswith("chip") else "text"
+        return "chip" if first.match.startswith("chip") else first.match
 
     def as_dict(self) -> dict:
         return {"pressed": self.pressed, "match": self.match, "recording": self.recording,
@@ -872,7 +872,7 @@ def _record_enter_repair(route: MessageRoute, message_id: str,
         "delivery_enter_repaired", fleet=route.peer_destination.fleet, subject_kind="actor",
         subject=route.peer.alias, source="message",
         data={"msg_id": message_id, "sender": route.caller.alias,
-              "match": "chip" if chip else "text", "chip": chip,
+              "match": "chip" if chip else pressed.match, "chip": chip,
               "enters": sum(1 for attempt in attempts if attempt.pressed),
               "attempts": [asdict(attempt) for attempt in attempts],
               "receipt": getattr(observed, "receipt_observation", None)},
