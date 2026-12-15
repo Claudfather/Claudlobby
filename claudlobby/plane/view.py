@@ -54,6 +54,7 @@ from ..paths import Paths, load_lib_module
 from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
+from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
 from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
 
@@ -783,9 +784,16 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         # server-side — the raw id never rides the wire to the page.
         c.pop("recipient_raw", None)
         c["body_words"] = body_words(c["body"])
-        if c["message_class"] == "report" and c["emitter"] == TASK_EMITTER:
-            decoded = decode_report_body(c["body"], privacy=c["privacy"],
-                                         truncated=bool(c["truncated"]))
+        linked = c["message_class"] == "report" and c["emitter"] == TASK_EMITTER
+        # `fleet reports submit` records a bot's typed report to its manager as
+        # an ordinary chat. Read it only when it decodes whole; anything else
+        # stays the message it was.
+        unlinked = (c["message_class"] == "chat" and c["emitter"] == MESSAGE_EMITTER
+                    and c["sender_fleet"] is not None)
+        decoded = (decode_report_body(c["body"], privacy=c["privacy"],
+                                      truncated=bool(c["truncated"]))
+                   if linked or unlinked else None)
+        if linked or (unlinked and decoded.state == "captured"):
             c["report"] = {"state": decoded.state}
             if decoded.payload is not None:
                 report = decoded.payload

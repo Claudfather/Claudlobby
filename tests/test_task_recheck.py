@@ -299,3 +299,16 @@ def test_git_recheck_refuses_route_from_another_config_before_recording(active, 
     request_id = str(uuid4())
     _recheck(capsys, root, request_id, expected=4)
     assert not calls and not list((root / 'state/requests').rglob(request_id + '.json'))
+
+
+def test_recheck_openings_are_the_ones_the_plane_reads():
+    """The Plane shows a recheck as an event line by these openings; both sides keep one spelling."""
+    from pathlib import Path
+    from claudlobby import task_recheck
+
+    body = task_recheck.digest(task_recheck.RecheckSelection((), 0, 0, 0, 0, ()), fleet="f",
+                               manager="lead", max_age_h=24, by="human:owner")
+    assert body.startswith(task_recheck.DIGEST_OPENING)
+    ui = (Path(task_recheck.__file__).parent / "plane" / "ui" / "workspace-display.js").read_text()
+    for opening in (task_recheck.DIGEST_OPENING, task_recheck.BOOKKEEPING_OPENING):
+        assert opening.replace("[", "\\[").replace("]", "\\]") in ui
