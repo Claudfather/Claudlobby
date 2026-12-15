@@ -664,8 +664,10 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     const token = ++epoch, selectedRoom = fleet || "all";
     // The same team read again (a refreshed connection) keeps its place in the bounded schedule and its count of
     // empty answers, so repeated refreshes can neither restart the schedule nor bring "Checking…" back each time.
-    recheckCarry = room === selectedRoom && recheck
-      ? { room: selectedRoom, step: recheck.done ? RECHECK_DELAYS.length : recheck.step } : null;
+    // A carry not yet taken up (no empty answer since the last refresh) stays for this team.
+    recheckCarry = room !== selectedRoom ? null
+      : recheck ? { room: selectedRoom, step: recheck.done ? RECHECK_DELAYS.length : recheck.step }
+      : recheckCarry?.room === selectedRoom ? recheckCarry : null;
     if (noAnswerRoom !== selectedRoom) { noAnswerRoom = selectedRoom; noAnswers = 0; }
     stopRechecks(); messagePending = false;
     ++compositionEpoch; room = selectedRoom; readsPaused = false;
@@ -1207,7 +1209,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // The saved row exists, so the request ID is kept whatever happens next. A message becomes the person's own
     // bubble at once and the box is free for the next one while its one request runs in the background. A task
     // nudge or feedback keeps its text in its box until the lead has it, as before.
-    const entry = { request, body, status: "sending", note: "" };
+    const entry = { request, body, status: "sending", note: "", shownBefore: shownBodies().get(body) || 0 };
     outbox.set(request.request_id, entry); inFlight.add(request.request_id);
     if (request.version !== 2) {
       state.draft(request, "");
@@ -1258,13 +1260,20 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     }
   }
   // A delivered bubble steps aside once the conversation itself shows that text; the newest few stay otherwise.
+  // How many times each text shows in the conversation: a bubble steps aside only once its text shows more often
+  // than it did when it was sent, so an earlier identical "ok" never takes its place.
+  function shownBodies() {
+    const counts = new Map();
+    if (channel?.state === "ok") for (const thread of channel.data?.threads || []) for (const message of thread.messages || [])
+      if (typeof message.body === "string") counts.set(message.body, (counts.get(message.body) || 0) + 1);
+    return counts;
+  }
   function retireDelivered() {
     const delivered = [...outbox.values()].filter(entry => entry.status === "delivered");
     if (!delivered.length) return;
-    const shown = new Set(channel?.state === "ok" ? (channel.data?.threads || [])
-      .flatMap(thread => thread.messages || []).map(message => message.body).filter(body => typeof body === "string") : []);
+    const shown = shownBodies();
     for (const [index, entry] of delivered.entries())
-      if (shown.has(entry.body) || index < delivered.length - 5) outbox.delete(entry.request.request_id);
+      if ((shown.get(entry.body) || 0) > entry.shownBefore || index < delivered.length - 5) outbox.delete(entry.request.request_id);
     pendingRows();
   }
   function settle(entry, status) {
@@ -1318,9 +1327,15 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   async function retry(id) {
     const entry = outbox.get(id);
     if (!entry || entry.status !== "not_sent" || inFlight.has(id)) return;
+    const { request, body } = entry, message = contextsByKind.get("message"), typed = $("work-body").value;
+    // Never over the person's own typing or another send: say what to do and keep the bubble.
+    if (sending || typed.trim() && typed !== body) {
+      notice = sending ? "Another send is still running. Press Try again when it finishes."
+        : "Send or clear the text in the box first, then press Try again.";
+      paint(); revealNotice(); return;
+    }
     if (!globalThis.confirm("This message was not sent. Send it again as a new message?")) return;
     outbox.delete(id);
-    const { request, body } = entry, message = contextsByKind.get("message");
     if (request.version !== 2 && message && scopeKey(message.scope) === scopeKey(request.scope)
         && message.recipients.some(recipient => recipient.id === request.target.recipient)) {
       saveDraft(); ++compositionEpoch; context = message; kind = "message"; targetTitle = null;

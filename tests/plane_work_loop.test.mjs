@@ -2644,6 +2644,45 @@ test('an unknown send outcome says so plainly and offers Check, which never rese
   assert.match(h.get('work-pending').innerHTML,/Delivered · to Lead/);
 });
 
+test('Try again never sends over new typing or another send, and keeps its bubble',async()=>{
+  const refusal=Object.assign(Error('Refused'),{effect:'not_started'});let refuse=true;
+  let ids=0;const h=harness({crypto:{randomUUID:()=>`request-${++ids}`},sendAction(){if(refuse)throw refusal;}});
+  h.loop.setRoom('web');await settle();h.update();
+  await h.submit();
+  const id=h.sends[0].request_id;refuse=false;
+  h.get('work-body').value='A different thought';h.get('work-body').emit('input');
+  let asked=0;globalThis.confirm=()=>{asked++;return true;};
+  await h.get('work-pending').onclick({target:new h.Element('',{retry:id})});
+  assert.equal(asked,0,'nothing is asked while the box holds other text');
+  assert.equal(h.sends.length,1);assert.equal(h.get('work-body').value,'A different thought');
+  assert.match(h.get('work-notice').textContent,/Send or clear the text in the box first, then press Try again/);
+  assert.match(h.get('work-pending').innerHTML,/Hello[\s\S]*Not sent/);
+  // Cleared, the same Try again asks and sends the original text once as a new request.
+  h.get('work-body').value='';h.get('work-body').emit('input');
+  await h.get('work-pending').onclick({target:new h.Element('',{retry:id})});
+  assert.equal(asked,1);assert.equal(h.sends.length,2);assert.equal(h.sends[1].body,'Hello');
+  assert.notEqual(h.sends[1].request_id,id);
+});
+
+test('a delivered bubble is not taken away by an earlier identical message',async()=>{
+  const h=harness();h.loop.setRoom('web');await settle();
+  h.update({state:'ok',data:{threads:[{key:'t',messages:[{body:'Hello'}]}]}});
+  await h.submit();
+  assert.match(h.get('work-pending').innerHTML,/Hello[\s\S]*Delivered · to Lead/,'the older Hello is not this one');
+  h.update({state:'ok',data:{threads:[{key:'t',messages:[{body:'Hello'},{body:'Hello'}]}]}});
+  assert.equal(h.get('work-pending').innerHTML,'','its own copy in the conversation lets it step aside');
+});
+
+test('two refreshes before an empty answer still keep the recheck schedule',async()=>{
+  const h=harness({interactionContext:()=>null});
+  h.loop.setRoom('web');await settle();h.update();
+  await h.timers.fire();await h.timers.fire();
+  // Refreshed twice in a row: the first takes the place, the second must not drop it.
+  h.loop.setRoom('web',{keepDetail:true});h.loop.setRoom('web',{keepDetail:true});await settle();h.update();
+  while(await h.timers.fire());
+  assert.equal(h.timers.delays.length,12,'one bounded schedule, not a fresh one');
+});
+
 test('messages taken away mid-session are not described as not yet',async()=>{
   const h=harness();h.loop.setRoom('web');await settle();h.update();
   assert.equal(h.get('work-form').hidden,false);
