@@ -553,9 +553,13 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
         assert ["manager", "up", "ok"] in rows  # no service to check
         assert ["worker", column, "unit-missing"] in rows  # socket differs from service
+        assert ["absent", "DOWN", "ok"] in rows  # no service, no session
         events = fleet("event", "list", "--source", "pulse", scope="legacy")
         assert events["next_cursor"] is None
-        assert not any(row["type"] in {"session_missing", "service_down"} for row in events["items"])
+        assert not any(row["type"] == "service_down" for row in events["items"])
+        lost = [row for row in events["items"] if row["type"] == "session_missing"]
+        assert len(lost) == len(sessions)
+        assert all(row["fleet"] == "legacy" and row["bot"] == "absent" for row in lost)
         missing = [row for row in events["items"] if row["type"] == "unit_missing"]
         assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
         assert sorted(row["data"]["session"] for row in missing) == sessions
@@ -565,7 +569,7 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     delivered = ["listening", UNIT_ALERT]
     initial = fleet.exercise("servers")["servers"]
     check_pulse("up", ["up"])
-    check_alert_receipts(fleet, delivered)
+    verify_manager_receipts(fleet, initial, delivered)
     with lost_worker(fleet) as original:
         assert original == initial["manager"]
         check_pulse("DOWN", ["missing", "up"])
@@ -576,10 +580,9 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     assert before["manager"] == original
     manager = restart_alert_recipient(fleet, before, delivered)
     check_pulse("up", ["missing", "up", "up", "up"])
-    fleet.prime_manager()
-    check_alert_receipts(fleet, delivered * 2)
-    assert fleet.exercise("servers")["servers"] == {"manager": manager, "worker": before["worker"]}
+    verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]}, delivered * 2)
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
+    assert not fleet("event", "list", "--type", "session_missing")["items"]
 
 
 @pytest.mark.parametrize("fleet", [("--with-projects",)], indirect=True)
@@ -615,6 +618,7 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
 
 
 UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
+ABSENT_ALERT = "[FLEET-PULSE] absent session_missing"
 SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
 
@@ -681,6 +685,13 @@ def check_alert_receipts(fleet, expected):
     last = expected[-1]
     lines = wait_for_input_receipt(fleet, "manager", last, count=expected.count(last))
     assert [line for line in lines if line in {"listening", SESSION_ALERT, UNIT_ALERT}] == expected
+    if UNIT_ALERT in expected:
+        # Each legacy push must reach the same manager as its companion.
+        # The order of the two workers within a sweep is immaterial.
+        paired = [ABSENT_ALERT if line == UNIT_ALERT else line for line in expected]
+        assert [line for line in lines if line in {"listening", ABSENT_ALERT}] == paired
+    else:
+        assert ABSENT_ALERT not in lines
 
 
 def check_session_alert_recipient(fleet, original):
@@ -696,13 +707,16 @@ def check_session_alert_recipient(fleet, original):
     return manager
 
 
-def restart_alert_recipient(fleet, before, delivered):
-    # Drain both receivers with a verified control so a queued duplicate
+def verify_manager_receipts(fleet, before, delivered):
+    # Drain the receiver with a verified control so a queued duplicate
     # cannot hide behind a previously recorded submission.
     fleet.prime_manager()
     check_alert_receipts(fleet, delivered)
     assert fleet.exercise("servers")["servers"] == before
 
+
+def restart_alert_recipient(fleet, before, delivered):
+    verify_manager_receipts(fleet, before, delivered)
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
     check_alert_receipts(fleet, delivered + ["listening"])
