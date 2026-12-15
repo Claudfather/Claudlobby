@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -5847,17 +5848,21 @@ def compose_fleet_timers(
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
-def _host_guard_manifests(paths: Paths, manifests: Iterable[Path] | None):
+def _host_guard_manifests(paths: Paths, manifests: Iterable[Path | dict] | None):
+    """Use staged documents as supplied, including an explicitly empty host."""
     explicit = manifests is not None
     if manifests is None:
         manifests = (directory / "fleet.yaml"
                      for directory in _iter_fleet_dirs(paths.root / "local"))
     for manifest in manifests:
+        if isinstance(manifest, dict):
+            yield manifest
+            continue
         try:
             data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             if explicit:
-                raise  # a staged host plan must cover every selected fleet
+                raise  # an explicit selection must cover every selected fleet
             continue
         if isinstance(data, dict):
             yield data
@@ -5865,7 +5870,7 @@ def _host_guard_manifests(paths: Paths, manifests: Iterable[Path] | None):
 
 def compose_host_mention_allowlist(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path] | None = None,
+    manifests: Iterable[Path | dict] | None = None,
 ) -> Path:
     """Handles a bot MAY @-mention on GitHub. Everything else is rewritten.
 
@@ -5908,7 +5913,7 @@ def compose_host_mention_allowlist(
 
 def compose_host_bot_handles(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path] | None = None,
+    manifests: Iterable[Path | dict] | None = None,
 ) -> Path:
     """Write every bot name on the HOST, one per line, for the mention guard.
 
@@ -6245,13 +6250,18 @@ def _git_state(config_dir: Path, inputs: list[Path]) -> dict:
     return state
 
 
-def manifest_provenance(fleet: FleetConfig, paths: Paths) -> dict:
+def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
+                        declaration_digests: dict[str, str | None] | None = None) -> dict:
     """Where this fleet's manifest came from, at the moment it was composed.
 
     Computed ONCE per generate (``compose_fleet`` threads nothing from it into
     bot.conf but the one stable hash): the git reads are subprocesses, and a
     per-bot call would pay them once per bot for an answer that cannot change
     mid-run.
+
+    Managed rendering supplies the captured fleet and projects digests.
+    A None digest means the declaration was absent at capture. Git state
+    still describes the checkout, independently of the staged declarations.
 
     **BOUND — this is a compose-time SNAPSHOT, not an audit trail, and the
     difference decides what it can attribute.** The git half says what the
@@ -6276,11 +6286,15 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths) -> dict:
     of the fleet's composed SHAPE, which is the natural carrier for it) — #1732.
     """
     inputs = manifest_inputs(fleet, paths)
-    files = {
-        name: {"path": str(path), "sha256": _sha256_file(path),
-               "present": path.is_file()}
-        for name, path in inputs.items()
-    }
+    files = {}
+    for name, path in inputs.items():
+        if declaration_digests is not None and name in ("fleet.yaml", "projects.yaml"):
+            digest = declaration_digests[name]
+            present = digest is not None
+        else:
+            digest = _sha256_file(path)
+            present = path.is_file()
+        files[name] = {"path": str(path), "sha256": digest, "present": present}
     config_dir = paths.fleet_config_dir
     in_tree = [p for n, p in inputs.items() if n != "system.yaml"]
     return {

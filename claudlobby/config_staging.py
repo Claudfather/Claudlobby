@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 import tempfile
 
+import yaml
+
 from . import claudron_compat
 from . import composer as compose
 from .active_config import read_current_config
@@ -212,6 +214,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     builder.input(host_override_path())
     builder.input(Path.home() / ".gitconfig")
     contexts = []
+    guard_manifests = []
     source_digests = {}
     migration_reader = claudron_compat.vault_migration_reader()
     for paths in sorted(fleet_paths, key=lambda item: str(item.fleet_yaml)):
@@ -250,7 +253,10 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             else:
                 validation_warning(kind)
         contexts.append(context)
-        source_digests[fleet.name] = {"fleet": fleet_digest, "projects": projects_digest}
+        # FleetConfig does not retain github.mention_allowlist. Decode the
+        # same reviewed bytes once for both host guard files.
+        guard_manifests.append(yaml.safe_load(fleet_content))
+        source_digests[fleet.name] = {"fleet.yaml": fleet_digest, "projects.yaml": projects_digest}
     names = [context.fleet.name for context in contexts]
     prefixes = [context.fleet.service_prefix for context in contexts]
     if len(set(names)) != len(names) or len(set(prefixes)) != len(prefixes):
@@ -259,8 +265,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     builder.effects = {
         "fleet_manifests": {c.fleet.name: str(c.paths.fleet_yaml) for c in contexts},
         "fleet_sources": {c.fleet.name: {
-            "fleet": {"path": str(c.paths.fleet_yaml), "sha256": source_digests[c.fleet.name]["fleet"]},
-            "projects": {"path": str(c.paths.projects_yaml), "sha256": source_digests[c.fleet.name]["projects"]},
+            "fleet": {"path": str(c.paths.fleet_yaml), "sha256": source_digests[c.fleet.name]["fleet.yaml"]},
+            "projects": {"path": str(c.paths.projects_yaml), "sha256": source_digests[c.fleet.name]["projects.yaml"]},
         } for c in contexts},
         "restart_bots": [f"{c.fleet.name}/{bot}" for c in contexts for bot in c.fleet.bots],
         # Activation never reads restart_bots: it pauses every installed unit
@@ -285,7 +291,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         for index, context in enumerate(contexts):
             fleet, paths = context.fleet, context.paths
             cascade = compose._bot_conf_cascade(paths, fleet, None)
-            manifest_sha256 = source_digests[fleet.name]["fleet"]
+            manifest_sha256 = source_digests[fleet.name]["fleet.yaml"]
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
@@ -305,8 +311,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             if paths.shared_docs:
                 for name in ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks"):
                     builder.directory(paths.assert_writable(paths.shared_docs / name))
-            provenance = compose.manifest_provenance(fleet, paths)
-            provenance["files"]["fleet.yaml"]["sha256"] = manifest_sha256
+            provenance = compose.manifest_provenance(fleet, paths, declaration_digests=source_digests[fleet.name])
             builder.file(paths.runtime / "composed.json",
                          (json.dumps(provenance, sort_keys=True, indent=2) + "\n").encode())
         host = scratch / "host"
@@ -318,7 +323,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                       scope="host", resident_phases={host_unit_name(name): phase
                                                      for name, phase in RESIDENT_UNIT_PHASES.items()})
         for render in (compose.compose_host_bot_handles, compose.compose_host_mention_allowlist):
-            result = render(paths, output_dir=host, manifests=sorted(manifests))
+            result = render(paths, output_dir=host, manifests=guard_manifests)
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
     return builder

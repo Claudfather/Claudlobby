@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
@@ -14,7 +16,7 @@ import shutil
 import pytest
 
 from claudlobby import composer, config, config_staging, context, env_tiers, releases
-from claudlobby.config_plan import PlanError, read_rendered
+from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, read_rendered
 from claudlobby.active_config import snapshot_from_plan
 from claudlobby.installation import Installation
 from claudlobby.config_units import current_git_declarations, staged_git_declarations
@@ -234,6 +236,82 @@ def test_stage_validates_and_renders_retained_bytes_when_authoring_changes_durin
     assert validated_managers == ["primary-manager"]
     worker_conf = plan.content(_changes(plan)[staging_case.paths.bot_runtime("primary-worker") / "bot.conf"])
     assert b"export MANAGER_TMUX=primary-manager\n" in worker_conf
+
+
+@pytest.mark.parametrize("projects", [None, b"projects: {}\n"])
+def test_staged_guards_and_provenance_use_captured_declarations(staging_case, monkeypatch, projects):
+    """A concurrent save can be undone before the final freshness check."""
+    case = staging_case
+    manifest, registry = case.paths.fleet_yaml, case.paths.projects_yaml
+    original = manifest.read_bytes()
+    if projects is not None:
+        registry.write_bytes(projects)
+    validate = config_staging.validate
+    reopened = []
+    real_open = io.open
+
+    def observe_open(file, mode="r", *args, **kwargs):
+        if isinstance(file, (str, Path)) and Path(file) in (manifest, registry) and "r" in mode:
+            reopened.append(file)
+        return real_open(file, mode, *args, **kwargs)
+
+    def edit_after_validation(*args, **kwargs):
+        result = validate(*args, **kwargs)
+        manifest.write_bytes(original.replace(b"primary-worker", b"other-worker")
+                             .replace(b"primary-human", b"other-human"))
+        if projects is None:
+            registry.write_bytes(b"projects: {}\n")
+        else:
+            registry.unlink()
+        # Both Path.open and the provenance hasher's built-in open.
+        patch.setattr(io, "open", observe_open)
+        patch.setattr("builtins.open", observe_open)
+        return result
+
+    builder = ConfigPlanBuilder(case.root, effects={})
+    with monkeypatch.context() as patch:
+        patch.setattr(config_staging, "validate", edit_after_validation)
+        config_staging._render_configuration(
+            [case.paths], builder, root=case.root, package=case.package,
+            log=lambda message: None, validation_warning=None, declaration_edit=None)
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        builder.freeze(case.package.source_revision)
+    assert not (case.root / "state/update-work/render").exists()
+    manifest.write_bytes(original)
+    if projects is None:
+        registry.unlink()
+    else:
+        registry.write_bytes(projects)
+    plan = builder.freeze(case.package.source_revision)
+    changes = _changes(plan)
+    host = case.root / "runtime/_host"
+    assert plan.content(changes[host / "bot-handles"]) == b"primary-manager\nprimary-worker\n"
+    assert plan.content(changes[host / "mention-allowlist"]) == b"primary-human\n"
+    files = json.loads(plan.content(changes[case.paths.runtime / "composed.json"]))["files"]
+    for path, content in ((manifest, original), (registry, projects)):
+        assert files[path.name] == {"path": str(path), "present": content is not None,
+                                    "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
+    assert reopened == []
+    plan.check_fresh()
+
+
+def test_host_guards_include_the_reviewed_replacement(staging_case):
+    case = staging_case
+    _publish_mission_snapshot(case)
+    shutil.rmtree(case.root / "state/update-work/render")
+    manifest = case.paths.fleet_yaml
+    original = manifest.read_bytes()
+    replacement = original.replace(b"primary-worker", b"reviewed-worker").replace(
+        b"primary-human", b"reviewed-human")
+    plan = config_staging.render_git_configuration(
+        [case.paths], revision=case.package.source_revision,
+        declaration_edit=(manifest, original, replacement))
+    changes = _changes(plan)
+    host = case.root / "runtime/_host"
+    assert plan.content(changes[host / "bot-handles"]) == b"primary-manager\nreviewed-worker\n"
+    assert plan.content(changes[host / "mention-allowlist"]) == b"reviewed-human\n"
+    assert manifest.read_bytes() == original
+    plan.check_fresh()
 
 
 @pytest.mark.parametrize("line", ["agent_cli: codex", "runtime: codex"])
