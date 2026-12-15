@@ -66,33 +66,6 @@ def check_reason(reason: str | None) -> str | None:
     return reason
 
 
-def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
-               now: float | None = None) -> dict:
-    """Write (or replace) the record, atomically, and return what it holds."""
-    if not isinstance(by, str) or not _BY.fullmatch(by):
-        raise StopRecordError("the recorded caller must be a plain alias")
-    reason = check_reason(reason)
-    epoch = int(time.time() if now is None else now)
-    record = {"by": by, "reason": reason, "request_id": str(request_id),
-              "stopped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch)),
-              "stopped_epoch": epoch}
-    data = _data_dir(bot_dir, create=True)
-    fd, tmp = tempfile.mkstemp(dir=data, prefix=RECORD_NAME + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, sort_keys=True) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, data / RECORD_NAME)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
-    return record
-
-
 def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
     """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
     from .supervision_inventory import read_bounded_regular
@@ -124,6 +97,33 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
     except (ValueError, OSError, OverflowError):
         return "unknown", None
     return "recorded", (info.st_ino, info.st_ctime_ns)
+
+
+def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
+               now: float | None = None) -> dict:
+    """Write (or replace) the record, atomically, and return what it holds."""
+    if not isinstance(by, str) or not _BY.fullmatch(by):
+        raise StopRecordError("the recorded caller must be a plain alias")
+    reason = check_reason(reason)
+    epoch = int(time.time() if now is None else now)
+    record = {"by": by, "reason": reason, "request_id": str(request_id),
+              "stopped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch)),
+              "stopped_epoch": epoch}
+    data = _data_dir(bot_dir, create=True)
+    fd, tmp = tempfile.mkstemp(dir=data, prefix=RECORD_NAME + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, data / RECORD_NAME)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+    return record
 
 
 def read_stop(bot_dir: Path) -> dict | None:
