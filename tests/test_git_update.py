@@ -2463,9 +2463,10 @@ def test_completed_render_retirement_preserves_unknown_or_pending_scratch(update
         rendered, record = _completed_render(store, before)
         if defect == 'pending':
             record['phase'] = 'quiesce'
+            store.save(record)
         if defect == 'health-errors':
             record['health_errors'] = ['unknown stop']
-        store.save(record)
+            store.save(record)
         if defect == 'foreign':
             (rendered.directory / 'foreign.txt').write_text('retain')
         if defect == 'foreign-blob':
