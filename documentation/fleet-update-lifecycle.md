@@ -94,6 +94,28 @@ Exit 6 means blocked, interrupted, unhealthy or unavailable. Exit 7 means
 the requested operation is no longer current. Ctrl-C exits 130.
 The existing compact, browser and full-record reads remain separate.
 
+#### Private installer progress read
+
+The installed updater accepts `host update status --browser-status-v2`
+for one read. Its JSON line is at most 32 KiB including the newline.
+It has `browser_status_version` 2 and `read_only` true. Without a current
+record both `binding` and `progress` are null.
+
+Keep `binding.request_id` and `binding.target` private. Pin subsequent
+reads with `--expected-request UUID`. Discard stale actions if the binding,
+attempt or entry changes. Only `progress` is for display. It gives the
+same verdict and timing as the terminal, with a team operation kind,
+aggregate unit and schedule counts, and a wait reason without names.
+`unhealthy_units` is null when the count is unknown.
+
+Exit 0 confirms a readable answer. Check `progress.state` and
+`progress.next` even then. A live wait can have an earlier error.
+A committed update with health issues needs repair on the original request.
+Exit 7 means the pinned request is gone. A failed, malformed or oversized
+read leaves progress unavailable. Inspect local `host update status --full`
+privately before intervening. This read grants no permission to act.
+The current browser installer still uses the earlier status protocol.
+
 ### Change a team or member mission
 
 1. In the enrolled owner Plane or an action-enabled connected Plane, select a launched team

@@ -2775,7 +2775,11 @@ def browser_status(record):
         if isinstance(latest, dict) and latest.get("outcome") == "refused":
             update["runtime_waits"] = [{"outcome": "refused"}]
         units = _unit_progress(record, record["phase"])
-    line = json.dumps({"read_only": True, "update": update, "units": units}, separators=(",", ":"))
+    return _browser_line({"read_only": True, "update": update, "units": units})
+
+
+def _browser_line(payload):
+    line = json.dumps(payload, separators=(",", ":"))
     if len(line) + 1 > _BROWSER_STATUS_BYTES:  # ASCII JSON plus the newline printed by the CLI
         raise UpdateError("browser status exceeds its output limit; inspect host update status --full")
     return line
@@ -3091,7 +3095,33 @@ def progress_view(record, observation, now, *, summary=None):
     return frame
 
 
-def _read_progress(installation, expected, bind=None):
+def _browser_status_v2(record, frame):
+    """Keep the installer's private binding separate from the display allowlist."""
+    result = {"browser_status_version": 2, "read_only": True, "binding": None, "progress": None}
+    if record is None:
+        return result
+    if frame["request_id"] != record["request_id"]:
+        raise UpdateError("update binding unavailable")
+    result["binding"] = {"request_id": frame["request_id"], "target": record["target"]}
+    scope = record.get("initialization_scope")
+    display = {key: frame[key] for key in (
+        "observed_at", "record_written_at", "attempt", "entry_seq", "phase", "maintenance",
+        "state", "worker", "automatic", "next", "sustained", "prior_error", "entry_elapsed_s",
+        "since_unit_s", "stage_inactive_s", "last_progress_at")}
+    display["kind"] = ("addition" if record.get("addition_scope") is not None else "update" if scope is None
+                       else "first_team" if scope.get("manifests") else "start")
+    display["unhealthy_units"] = frame["omitted"].get("health_errors")
+    for section, keys in (
+            ("wait", ("reason", "seconds", "limit_s")),
+            ("units", ("done", "total", "bots_done", "bots_total", "other_done", "other_total")),
+            ("schedules", ("held", "restored", "success_after_restore"))):
+        values = frame[section]
+        display[section] = None if values is None else {key: values[key] for key in keys}
+    result["progress"] = display
+    return result
+
+
+def _read_progress(installation, expected, bind=None, *, browser=False):
     store = UpdateStore(installation)  # Never entered: no directories, locks, dispatch or attachment.
 
     def read():
@@ -3122,7 +3152,7 @@ def _read_progress(installation, expected, bind=None):
     frame = progress_view(record, observation, _point(), summary=summary)
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
-    return frame
+    return _browser_status_v2(record, frame) if browser else frame
 
 
 _PROGRESS_ACTIONS = {
@@ -3350,12 +3380,13 @@ def main(argv=None):
     parser.add_argument("--full", action="store_true",
                         help="with status or recovery, print the whole record, each unit's progress included")
     parser.add_argument("--browser-status", action="store_true", help=argparse.SUPPRESS)
+    modes.add_argument("--browser-status-v2", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if Path(args.root) != installation.data_root:
         raise UpdateError("updater data root differs from the recorded installation")
     if (args.convert_sealed or args.prepare_only) and (args.action != "apply" or not (args.convert_sealed and args.prepare_only)):
         raise UpdateError("conversion preview requires apply --convert-sealed --prepare-only")
-    if args.progress or args.watch:
+    if args.progress or args.watch or args.browser_status_v2:
         if (args.action != "status" or args.full or args.browser_status or args.target is not None
                 or args.fleet is not None or args.seed):
             parser.error("progress and watch require host update status on this installation alone")
@@ -3365,6 +3396,16 @@ def main(argv=None):
         if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
                                              "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
             raise UpdateError("host update progress requires an operator outside generated bot context")
+        if args.browser_status_v2:
+            try:
+                with _progress_deadline():
+                    line = _browser_line(_read_progress(installation, args.expected_request, browser=True))
+            except NotContinuable:
+                return 7
+            except (*_READ_ERRORS, _ObservationExpired):
+                raise UpdateError("browser progress unavailable; inspect host update status --full") from None
+            print(line)
+            return 0  # The read succeeded. Recovery advice belongs to the verdict.
         return _follow_progress(installation, args)
     if args.expected_request is not None and args.action != "continue":
         raise UpdateError("an expected request is accepted only by continue")

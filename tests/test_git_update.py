@@ -3666,6 +3666,54 @@ def test_progress_keeps_uninstrumented_phases_unknown_and_refuses_a_late_stage()
         updater._save_progress(current, stale, updater._entry_identity(stale))
 
 
+def test_browser_status_v2_shares_the_live_verdict_and_separates_private_binding():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    frame = _frame(record)
+    frame["private"] = frame["units"]["labels"] = frame["schedules"]["jobs"] = "PRIVATE"
+    result = updater._browser_status_v2(record, frame)
+    assert result["binding"] == {"request_id": REQUEST, "target": record["target"]}
+    display = result["progress"]
+    assert display["prior_error"] and display["wait"] == {"reason": "native_idle", "seconds": 30, "limit_s": 900}
+    assert display["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
+    for key in ("attempt", "entry_seq", "worker", "phase", "state", "next", "automatic", "entry_elapsed_s"):
+        assert display[key] == frame[key]
+    assert display["state"] == "waiting" and display["next"] == "wait"
+    for private in (REQUEST, record["target"], "PRIVATE", "studio", "lead", "sample.timer"):
+        assert private not in json.dumps(display)
+    record["runner_progress"]["attempt"] += 1
+    stale = updater._browser_status_v2(record, _frame(record))["progress"]
+    assert stale["state"] == "unknown" and stale["next"] == "inspect" and not stale["wait"]
+
+
+def test_browser_status_v2_reads_only_the_expected_request_even_under_lock(update):
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    door = _installed_door(installation)
+    option = "--browser-status-v2"
+    empty = door("status", option)
+    assert empty.returncode == 0 and json.loads(empty.stdout) == {
+        "browser_status_version": 2, "read_only": True, "binding": None, "progress": None}
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        result = door("status", option, "--expected-request", REQUEST)
+        assert result.returncode == 0 and not result.stderr
+        assert len(result.stdout.encode()) <= updater._BROWSER_STATUS_BYTES
+        view = json.loads(result.stdout)
+        assert view["binding"] == {"request_id": REQUEST, "target": target}
+        assert view["progress"]["state"] == "preparing"
+        assert door("status", "--browser-status").stdout == updater.browser_status(record) + "\n"
+        lost = door("status", option, "--expected-request", "00000000-0000-4000-8000-000000000099")
+        assert lost.returncode == 7 and not lost.stdout
+        for args in (("apply",), ("continue",), ("status", "--browser-status"), ("status", "--watch"),
+                     ("status", "--progress"), ("status", "--full"), ("status", "--expected-request", "bad")):
+            assert door(*args, option).returncode == 2
+        assert store.load() == record
+    (installation.data_root / "state/update.json").write_text('{"malformed":"PRIVATE"}')
+    bad = door("status", option)
+    assert bad.returncode == 6 and not bad.stdout and "PRIVATE" not in bad.stderr
+
+
 def test_progress_only_reports_a_current_proved_wait():
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -3741,6 +3789,9 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     frame = _frame(record, "inactive")
     assert frame["state"] == "health_issues" and frame["units"]["done"] == 2
     assert frame["schedules"]["restored"] == 0 and "PRIVATE" not in json.dumps(frame)
+    display = updater._browser_status_v2(record, frame)["progress"]
+    assert display["state"] == "health_issues" and display["next"] == "repair"
+    assert display["unhealthy_units"] == 1 and "sample.timer" not in json.dumps(display)
     record["job_outcome"]["attempt"] = 1
     assert _frame(record, "inactive")["state"] == "unknown"
 
@@ -3771,8 +3822,13 @@ def test_progress_undispatched_preparations_have_no_continue_action():
     record.pop("job_dispatch")
     record.pop("runner_progress")
     now = updater._point()
-    for scope in ({"initialization_scope": {"manifests": []}}, {"addition_scope": {}}):
-        frame = updater.progress_view({**record, **scope}, None, now)
+    for kind, scope in (("start", {"initialization_scope": {"manifests": []}}),
+                        ("first_team", {"initialization_scope": {"manifests": ["private"]}}),
+                        ("addition", {"addition_scope": {}})):
+        prepared = {**record, **scope}
+        frame = updater.progress_view(prepared, None, now)
+        display = updater._browser_status_v2(prepared, frame)["progress"]
+        assert display["kind"] == kind and display["next"] == "return_to_setup"
         assert frame["state"] == "setup" and frame["next"] == "return_to_setup"
     frame = updater.progress_view({**record, "conversion_scope": {"review": True}}, None, now)
     assert frame["state"] == "awaiting_review" and frame["next"] == "review"
@@ -3834,6 +3890,9 @@ def test_progress_read_checks_native_binding_deadline_and_record_again(update, m
             return {"target": job.target, "state": "running"}
         jobs.observe_update_job = reenter
         assert read()["worker"] == "unknown"
+        changed = updater._read_progress(installation, REQUEST, browser=True)["progress"]
+        assert changed["entry_seq"] == store.load()["runner_progress"]["entry_seq"]
+        assert changed["worker"] == "unknown" and changed["next"] == "inspect"
         monkeypatch.setattr(updater, "_retained_job", lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError()))
         assert read()["state"] == "unknown"
 
