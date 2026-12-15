@@ -313,8 +313,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
-    record["phase"] = "quiesce"
     record_coverage(record, "fenced")
+    record["phase"] = "quiesce"
     store.save(record)
     return record
 
