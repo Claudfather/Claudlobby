@@ -555,14 +555,16 @@ def recover_worker(fleet, before):
     assert after["worker"]["pane"] != before["worker"]["pane"]
 
 
+def pulse_two_alerts(fleet, count):
+    assert fleet("fleet", "pulse", scope="legacy")["tick"] == "completed"
+    events = fleet("event", "list", "--source", "pulse", scope="legacy")
+    assert events["next_cursor"] is None
+    for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
+        assert [row["bot"] for row in events["items"] if row["type"] == event] == [bot] * count
+
+
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_held_manager_defers_both_alerts_without_typing(fleet):
-    def pulse(count):
-        assert fleet("fleet", "pulse", scope="legacy")["tick"] == "completed"
-        for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
-            rows = fleet("event", "list", "--type", event, scope="legacy")["items"]
-            assert [row["bot"] for row in rows] == [bot] * count
-
     before = fleet.exercise("servers")["servers"]
     fleet.prime_manager()
     fleet.exercise("manager", "hold-draft")
@@ -570,7 +572,7 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
     fleet.exercise("tick")
     sample, = heartbeats(fleet, "manager")
     assert sample["state"] == "HELD"
-    pulse(1)
+    pulse_two_alerts(fleet, 1)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == held
 
     # Only the fixture can discard its own untouched input. The next pulse
@@ -578,8 +580,40 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
     fleet.exercise("manager", "discard-draft")
     assert wait_for_input_receipt(fleet, "manager", "draft discarded") == held + ["draft discarded"]
     for count in (2, 3):
-        pulse(count)
+        pulse_two_alerts(fleet, count)
         verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_unresponsive_manager_waits_once_until_replacement(fleet):
+    before = fleet.exercise("servers")["servers"]
+    fleet.prime_manager()
+    fleet.exercise("manager", "ignore-input")
+    start = wait_for_input_receipt(fleet, "manager", "ignoring input")
+    pulse_two_alerts(fleet, 1)
+    ignored = wait_for_input_receipt(fleet, "manager", "ignored input")
+    # A single payload may arrive in multiple reads. Count waits in the Plane.
+    assert ignored[:len(start)] == start
+    assert set(ignored[len(start):]) == {"ignored input"}
+    failed, = fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"]
+    assert failed["bot"] in {"absent", "worker"}
+    assert failed["data"]["reason"] == "payload-not-shown"
+    assert failed["data"]["session"] == "manager"
+    assert failed["data"]["box"] == "drawn"
+
+    pulse_two_alerts(fleet, 2)
+    assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ignored
+    fleet.exercise("manager", "accept-input")
+    ready = wait_for_input_receipt(fleet, "manager", "accepting input")
+    assert ready == ignored + ["accepting input"]
+    # The same instance must still be quiet even when it accepts input again.
+    pulse_two_alerts(fleet, 3)
+    assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ready
+    manager = restart_alert_recipient(fleet, before, ["listening"])
+    pulse_two_alerts(fleet, 4)
+    verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]},
+                            ["listening", "listening", UNIT_ALERT])
+    assert fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"] == [failed]
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)

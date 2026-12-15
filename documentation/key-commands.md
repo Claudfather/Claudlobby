@@ -51,6 +51,8 @@ claudlobby canary tick <ID>  # one sweep through the generated watchdog command
 claudlobby canary clear <ID>  # disarm a crash --repeat before the next sweep
 claudlobby canary manager <ID> hold-draft     # simulate unsent input on the offline --with-legacy-pulse manager
 claudlobby canary manager <ID> discard-draft  # clear only that synthetic draft
+claudlobby canary manager <ID> ignore-input   # simulate a legacy pulse manager that cannot take a push
+claudlobby canary manager <ID> accept-input   # resume input on that same offline manager
 claudlobby canary down <ID>  # only the ID printed by up or list
 
 # Operations
