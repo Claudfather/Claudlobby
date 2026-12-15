@@ -116,8 +116,9 @@ def _canary_log(directory, name):
 def _receipt(prompt):
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
-    if prompt.startswith("[FLEET-PULSE] worker session_missing "):
-        return "[FLEET-PULSE] worker session_missing"
+    for alert in ("[FLEET-PULSE] worker session_missing", "[FLEET-PULSE] worker unit_missing"):
+        if prompt.startswith(alert + " "):
+            return alert
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
         # The menu warning also mentions Enter. Preserve the actual remedy.
@@ -154,7 +155,8 @@ def main():
     crash_at = None
     activity = os.environ.get("CANARY_WORKER_ACTIVITY")
     dialog = directory.name == "manager" and os.environ.get("CANARY_MANAGER_DIALOG") == "1"
-    receipts = _canary_log(directory, "canary-input.log") if activity or dialog else None
+    unit_alerts = directory.name == "manager" and os.environ.get("CANARY_RECORD_UNIT_ALERTS") == "1"
+    receipts = _canary_log(directory, "canary-input.log") if activity or dialog or unit_alerts else None
     if receipts:
         print("listening", file=receipts)
     aged_read = activity in AGED_READ_CASES

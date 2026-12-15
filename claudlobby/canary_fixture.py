@@ -134,10 +134,11 @@ def _legacy_pulse(paths, prefix, base):
     for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker")):
         directory = legacy.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
-        # No manager push destination. This roster only samples the real panes.
+        # Only the worker sends to the existing private manager pane.
+        target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot == "worker" else ""
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
-            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n")
+            f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n{target}")
     return legacy
 
 
@@ -155,6 +156,7 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
+    config["fleet"]["bots"]["manager"]["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
     if manager_dialog:
         config["fleet"]["bots"]["manager"]["env"].update(
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",

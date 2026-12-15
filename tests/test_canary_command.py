@@ -40,8 +40,10 @@ def test_offline_receipts_retain_only_fixed_phrases():
 
     assert _receipt("private draft") == "other"
     assert _receipt("/reload-skills extra") == "other"
-    missing = "[FLEET-PULSE] worker session_missing"
-    assert _receipt(missing + " — private details") == missing
+    for condition in ("session_missing", "unit_missing"):
+        missing = f"[FLEET-PULSE] worker {condition}"
+        assert _receipt(missing + " — private details") == missing
+        assert _receipt(missing + "_extra — private details") == "other"
     alert = "[FLEET-PULSE] worker input_held"
     assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
     assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
