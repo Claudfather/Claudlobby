@@ -8,14 +8,19 @@
 // It is the workspace's Projects page (phone-layout.js mountWorkspaceTabs), under the bar that names the team. A later
 // phase makes that page a full editor of the computer's projects.yml: assigning a project to teams and taking one from
 // a linked GitHub account.
+// "a, b and c": the view's list words, with no comma before "and".
+const BOT_LIST = new Intl.ListFormat('en-GB', {type:'conjunction'});
 export const PROJECT_TEXT = Object.freeze({
   title:'Projects',
   local:name => `${name} · on this computer`,
   github:name => `${name} · on GitHub`,
   githubFixed:'Projects on GitHub can’t be changed here yet.',
   copying:'Each bot gets its copy as it restarts.',
-  noCopy:bots => `No copy yet for ${bots.join(', ')}.`,
+  // A bot whose copy is not made yet, in plain words (2026-12-15): "Getting ready for engineer, lead and reviewer."
+  noCopy:bots => `Getting ready for ${BOT_LIST.format(bots)}.`,
   create:'New project', add:'Add a project', remove:'Remove',
+  // The New project field's own visible submit, beside Enter (one press, one outcome).
+  next:'Continue',
   here:'Projects on this computer', noneHere:'No other projects are on this computer.',
   changing:'Changing your team’s projects. Its bots are restarting.',
   edited:'This team’s settings were changed on the computer, so its projects can’t be changed here.',
@@ -104,7 +109,7 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
   // usable: the last render offered presses (a live connection, an editable team, nothing under way); a press checks it
   // again, so one that lands after the connection dropped asks nothing.
   let data = null, unread = false, notHere = false, open = null, pressed = null, stopShown = false, stopTimer = null, invalid = false, mount = null, disposed = false,
-    usable = false;
+    usable = false, refocus = false;
   const team = () => data?.teams.length === 1 ? data.teams[0] : null;
   function endPress() { clearTimeout(stopTimer); stopTimer = null; stopShown = false; pressed = null; }
   function send(intent, projectName) {
@@ -114,9 +119,14 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     stopTimer = setTimeout(() => { stopTimer = null; if (!disposed && pressed) { stopShown = true; onChange(); } }, stopAfter);
     onChange();
   }
-  // The New project field opens on the first press; the next press sends the name, once it follows the rule.
-  function pressNew() {
-    if (open !== 'new') { open = 'new'; invalid = false; onChange(); mount.form.hidden = false; mount.input.focus(); return; }
+  // New project opens the field, or closes it again (the name typed stays). Continue or Enter sends the name, once it
+  // follows the rule.
+  function toggleNew() {
+    open = open === 'new' ? null : 'new'; invalid = false; onChange();
+    if (open) { mount.form.hidden = false; mount.input.focus(); }
+  }
+  function sendNew() {
+    if (!usable || pressed) return;
     const value = mount.input.value.trim();
     if (!PROJECT_NAME.test(value)) { invalid = true; onChange(); mount.input.focus(); return; }
     send('new_project', value);
@@ -132,7 +142,7 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     const list = make('ul','part-projects-list'); list.setAttribute('role','list');
     const notes = make('div','part-projects-notes');
     const actions = make('div','setup-actions part-projects-actions');
-    const create = button(PROJECT_TEXT.create,'setup-primary',pressNew);
+    const create = button(PROJECT_TEXT.create,'setup-primary',toggleNew);
     const add = button(PROJECT_TEXT.add,'ghost',() => { open = open === 'add' ? null : 'add'; onChange(); });
     create.setAttribute('aria-controls','part-projects-new'); add.setAttribute('aria-controls','part-projects-here');
     actions.append(create, add);
@@ -140,10 +150,12 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     const field = make('label','setup-field'), input = make('input','setup-input part-projects-field'), hint = make('p','part-projects-hint',PROJECT_TEXT.nameHint);
     input.type = 'text'; input.setAttribute('autocomplete','off'); input.setAttribute('autocapitalize','none'); input.setAttribute('spellcheck','false');
     input.setAttribute('maxlength','40'); hint.id = 'part-projects-hint'; input.setAttribute('aria-describedby', hint.id);
-    input.addEventListener('keydown', event => { if (event?.key === 'Enter') { event.preventDefault?.(); if (!create.disabled) pressNew(); } });
+    const next = button(PROJECT_TEXT.next,'setup-primary',sendNew), nextRow = make('div','setup-actions part-projects-next');
+    nextRow.append(next);
+    input.addEventListener('keydown', event => { if (event?.key === 'Enter') { event.preventDefault?.(); sendNew(); } });
     input.addEventListener('input', () => { if (invalid) { invalid = false; onChange(); } });
     field.append(make('span','setup-field-label',PROJECT_TEXT.nameLabel), input);
-    form.append(field, hint);
+    form.append(field, hint, nextRow);
     const here = make('div','part-projects-here'); here.id = 'part-projects-here'; here.hidden = true;
     const hereTitle = make('p','part-projects-here-title',PROJECT_TEXT.here), hereList = make('div','setup-actions part-projects-here-list'),
       hereNone = make('p','part-projects-note',PROJECT_TEXT.noneHere);
@@ -152,7 +164,7 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
     const stop = button(words.stop,'ghost',() => { endPress(); onChange(); });
     const waitBox = make('div','part-projects-wait'); waitBox.append(wait, stop);
     root.append(title, line, list, notes, actions, form, here, waitBox);
-    mount = {make, button, root, line, list, notes, actions, create, add, form, input, hint, here, hereList, hereNone, waitBox, stop, rows:new Map(), picks:new Map()};
+    mount = {make, button, root, line, list, notes, actions, create, add, next, form, input, hint, here, hereList, hereNone, waitBox, stop, rows:new Map(), picks:new Map()};
     return root;
   }
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
@@ -213,11 +225,13 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
       mount.notes.replaceChildren(...notes.map(text => mount.make('p','part-projects-note',text)));
     mount.notes.hidden = !notes.length;
     mount.actions.hidden = !offered;
-    mount.create.disabled = mount.add.disabled = !usable;
+    mount.create.disabled = mount.add.disabled = mount.next.disabled = !usable;
     mount.create.setAttribute('aria-expanded', String(open === 'new'));
     mount.add.setAttribute('aria-expanded', String(open === 'add'));
     mount.form.hidden = open !== 'new';
     mount.input.disabled = !usable;
+    // A press that ended without a change (declined, refused) gives the name its focus back, once it can take a press.
+    if (refocus && usable) { refocus = false; if (open === 'new') mount.input.focus(); }
     mount.hint.dataset.invalid = String(invalid);
     mount.input.setAttribute('aria-invalid', String(invalid));
     mount.here.hidden = open !== 'add';
@@ -255,6 +269,7 @@ export function createTeamProjects({request, onChange = () => {}, words, stopAft
       endPress();
       if (message.outcome === 'refused' && message.reason === 'other') notHere = true;
       if (message.outcome === 'approved') { open = null; invalid = false; if (mount) mount.input.value = ''; }
+      else refocus = open === 'new';
     },
     get shown() { return !!mount && !mount.root.hidden; },
     get changing() { return team()?.change === 'changing'; },
