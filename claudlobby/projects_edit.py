@@ -398,11 +398,15 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
 def _as_git_keeps(node):
     """A package input's state as Git keeps it: kinds, names, contents, link targets and each file's
     executable bit. The rest of a mode is the umask of whoever made the checkout: the installed one
-    the installer's, a candidate worktree the updater caller's."""
+    the installer's, a candidate worktree the updater caller's. Git never sets the setuid, setgid or
+    sticky bits, so any of those still counts as a change. Absent paths and unfollowed links carry no
+    mode and compare whole."""
     if node["kind"] == "file":
-        return {"kind": "file", "executable": bool(node["mode"] & 0o100), "sha256": node["sha256"]}
+        return {"kind": "file", "executable": bool(node["mode"] & 0o100), "special": node["mode"] & 0o7000,
+                "sha256": node["sha256"]}
     if node["kind"] == "directory":
-        return {"kind": "directory", "entries": {name: _as_git_keeps(child) for name, child in node["entries"].items()}}
+        return {"kind": "directory", "special": node["mode"] & 0o7000,
+                "entries": {name: _as_git_keeps(child) for name, child in node["entries"].items()}}
     if node["kind"] == "symlink" and "content" in node:
         return {**node, "content": _as_git_keeps(node["content"])}
     return node

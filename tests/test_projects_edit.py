@@ -338,6 +338,9 @@ def test_the_candidate_read_every_input_the_unspliced_render_read(tmp_path, monk
     with pytest.raises(MissionConflict, match="inputs changed"):
         case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"package", 0o755)},
                    package=package, candidate_source=str(checkout))
+    with pytest.raises(MissionConflict, match="inputs changed"):  # Git never sets setuid, setgid or sticky
+        case.check(inputs={overlay: case.inputs[overlay], moved: _input(Path(moved), b"package", 0o4644)},
+                   package=package, candidate_source=str(checkout))
     # Any other input keeps its whole mode.
     with pytest.raises(MissionConflict, match="inputs changed"):
         case.check(inputs={overlay: _input(Path(overlay), b"role", 0o664), moved: _input(Path(moved), b"package")},
