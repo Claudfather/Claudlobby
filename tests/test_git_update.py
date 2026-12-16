@@ -3731,7 +3731,7 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     record["phase"] = record["runner_progress"]["phase"] = "done"
     for row in record["consumers"].values():
         row.update(stop="done", restore="done")
-    record.update(health_errors={}, config_committed=True)
+    record.update(health_errors={}, config_committed=True, git_complete=True)
     assert _frame(record, "inactive")["state"] == "healthy"
     assert _frame(record, "inactive")["schedules"]["restored"] == 1
     assert _frame(record, "failed")["state"] == "unknown"
@@ -3762,7 +3762,65 @@ def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_
     updater._save_progress(original, record, updater._entry_identity(original))
     frame = _frame(record)
     assert frame["phase"] == "done" and frame["state"] == "running"
+    assert frame["omitted"]["restore_errors"] == 0 and "health_errors" not in frame["omitted"]
+    assert "health errors" not in updater._progress_text(frame)
     assert frame["units"]["done"] == 3 and frame["since_unit_s"] == 15
+
+
+@pytest.mark.parametrize("defect", ["stage_after_outcome", "unit_after_outcome", "wrong_advance",
+                                   "incomplete_git", "wait", "error"])
+def test_progress_rejects_inconsistent_completion(defect):
+    record = _progress_record()
+    record.update(phase="done", git_complete=True, config_committed=True, health_errors={})
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record["consumers"]["lead.service"]["checkpoint_state"] = "native_session_verified"
+    record["job_dispatch"]["state"] = "finished"
+    facts = record["runner_progress"]
+    facts.pop("wait")
+    facts.update(phase="done", best=3, stage_started={"at": 125, "monotonic": 35})
+    facts["advanced"] = facts["stage_started"]
+    record["job_outcome"] = facts["outcome"] = {"attempt": 2, "at": 135, "result": "finished"}
+    assert _frame(record, "inactive")["state"] == "healthy"
+
+    if defect == "stage_after_outcome":
+        facts["stage_started"] = {"at": 140, "monotonic": 50}
+    elif defect == "unit_after_outcome":
+        facts["unit"] = {"at": 140, "monotonic": 50}
+    elif defect == "wrong_advance":
+        facts["advanced"] = {"at": 125, "monotonic": 34.75}
+    elif defect == "incomplete_git":
+        record["git_complete"] = False
+    elif defect == "wait":
+        facts["wait"] = {"reason": "drain", "unit": None, "started": facts["entered"], "limit_s": 600}
+    else:
+        facts["error"] = "restore"
+    frame = _frame(record, "inactive")
+    assert (frame["state"], frame["automatic"], frame["next"]) == ("unknown", False, "inspect")
+
+
+def test_progress_reports_partial_restore_errors_before_the_final_health_map(monkeypatch):
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True)
+    record["runner_progress"].update(phase="restore")
+    record["runner_progress"].pop("wait")
+    timer = record["consumers"]["sample.timer"]
+    timer.update(restore="files", restore_error="PRIVATE")
+    frame = _frame(record, "inactive", repeated=True)
+    assert frame["state"] == "interrupted" and frame["omitted"]["restore_errors"] == 1
+    assert "1 restore" in updater._progress_text(frame)
+    assert "PRIVATE" not in json.dumps(frame) + updater._progress_text(frame)
+    assert frame["schedules"]["success_after_restore"] is None
+
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    updater._begin_progress(record, entering=True)
+    record["job_clock"]["entered_at"] = 130
+    timer.pop("restore_error")
+    timer["restore"] = "done"
+    resumed = _frame(record)
+    assert resumed["request_id"] == frame["request_id"] and resumed["state"] == "running"
+    assert resumed["omitted"]["restore_errors"] == 0 and resumed["schedules"]["restored"] == 1
 
 
 def test_progress_undispatched_preparations_have_no_continue_action():
@@ -3847,16 +3905,20 @@ def test_progress_cli_is_independent_bounded_and_keeps_private_evidence_local(up
         record.update(phase="quiesce", job_dispatch={"state": "entered", "attempt": 1})
         updater._begin_progress(record, entering=True)
         record["runner_progress"]["prior_error"] = {"stage": "PRIVATE"}
+        record["restarted_notified"] = True
         record["job_clock"] = {"entered_at": record["runner_progress"]["entered"]["at"]}
         store.save(record)
     path = installation.data_root / "state/update.json"
     original = path.read_bytes()
     assert b"PRIVATE" in original
     code, seen = _main_continue(installation, monkeypatch, "continue")
-    assert code == 0 and seen and "PRIVATE" not in capsys.readouterr().out
-    assert "PRIVATE" not in updater.browser_status(record)
-    assert "PRIVATE" not in json.dumps(updater.status_view(record))
-    assert "PRIVATE" not in json.dumps(updater.status_view(record, action="recovery"))
+    assert code == 0 and seen
+    for response in (json.loads(capsys.readouterr().out), updater.status_view(record),
+                     updater.status_view(record, action="recovery")):
+        assert response["update"]["restarted_notified"] is True
+        assert "runner_progress" not in response["update"] and "PRIVATE" not in json.dumps(response)
+    browser = updater.browser_status(record)
+    assert "PRIVATE" not in browser and "restarted_notified" not in browser
     installation.source.rename(installation.source.with_name("unavailable"))
     result = door("status", "--progress", "--expected-request", REQUEST)
     assert result.returncode == 6 and json.loads(result.stdout)["state"] == "unknown"

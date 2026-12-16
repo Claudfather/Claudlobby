@@ -2789,7 +2789,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified
 """.split())
 
 
@@ -2993,8 +2993,14 @@ def _progress_state(frame, record, observation, now):
         frame["units"], frame["schedules"] = _unit_summary(record)
     frame["omitted"]["consumers"] = frame["units"]["total"]
     errors = record.get("health_errors")
-    if isinstance(errors, dict):
-        frame["omitted"]["health_errors"] = len(errors)
+    if phase in {"restore", "done"}:
+        # Restore saves each result before replacing the aggregate, including on a repair.
+        failures = {key: row["restore_error"] for key, row in record["consumers"].items()
+                    if "restore_error" in row}
+        if errors == failures:
+            frame["omitted"]["health_errors"] = len(failures)
+        else:
+            frame["omitted"]["restore_errors"] = len(failures)
     if (not observation or observation["key"] != _observation_key(record)
             or not now["monotonic"] <= observation["deadline"] <= now["monotonic"] + _PROGRESS_DEADLINE):
         return "unknown", "inspect"
@@ -3023,12 +3029,13 @@ def _progress_state(frame, record, observation, now):
         inactive = _elapsed(facts["stage_started"], now, facts["entered"])
         if facts.get("unit"):
             inactive = _elapsed(facts["unit"], now, facts["stage_started"])
+        if outcome and any(facts[name]["at"] > outcome["at"]
+                           for name in ("stage_started", "unit", "advanced") if name in facts):
+            raise UpdateError("updater progress clock is inconsistent")
         frame["entry_elapsed_s"] = elapsed
         frame["stage_inactive_s"] = inactive
         if facts.get("advanced"):
             _elapsed(facts["advanced"], now, facts["entered"])
-            if outcome and facts["advanced"]["at"] > outcome["at"]:
-                raise UpdateError("updater progress clock is inconsistent")
             frame["last_progress_at"] = _utc(facts["advanced"]["at"])
         if facts.get("unit"):
             frame["since_unit_s"] = inactive
@@ -3057,14 +3064,18 @@ def _progress_state(frame, record, observation, now):
     if not outcome and not observation.get("repeated"):
         return "unknown", "inspect"
     if phase == "done":
-        if (record.get("config_committed") is not True or record["maintenance"] or not isinstance(errors, dict)
-                or any(not isinstance(detail, str) or record["consumers"][key].get("restore_error") != detail
-                       for key, detail in errors.items())):
+        if (record.get("git_complete") is not True or record.get("config_committed") is not True
+                or record["maintenance"] or errors != failures
+                or any(not isinstance(detail, str) for detail in failures.values())):
             return "unknown", "inspect"
         if errors:
             _require_continuable(record, frame["request_id"])
             return "health_issues", "repair"
+        # DONE advances on entry to this phase or on a repaired unit. A fresh
+        # runner entering an already complete operation may have neither.
         if (healthy_done(record) and worker == "inactive" and outcome and outcome["result"] == "finished"
+                and "wait" not in facts and facts.get("error") is None
+                and facts.get("advanced", facts["entered"]) == facts.get("unit", facts["stage_started"])
                 and frame["units"]["done"] == frame["units"]["total"]):
             return "healthy", "verify_schedules"
         return "unknown", "inspect"
@@ -3160,6 +3171,8 @@ def _progress_text(frame):
         parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored. Next run unverified.')
     if frame["omitted"].get("health_errors"):
         parts.append(f'{frame["omitted"]["health_errors"]} health errors. Inspect status --full privately.')
+    elif errors := frame["omitted"].get("restore_errors"):
+        parts.append(f'{errors} restore error{"s" if errors != 1 else ""}. Inspect status --full privately.')
     if frame["prior_error"]:
         parts.append("An earlier run reported an error.")
     if frame["automatic"]:
