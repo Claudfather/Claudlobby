@@ -68,10 +68,12 @@ def test_tier_observations_never_include_unknown_values(monkeypatch):
 
     monkeypatch.setenv("CANARY_TIER_HOST", "not a synthetic label")
     monkeypatch.setenv("CANARY_TIER_BLANK", "")
+    monkeypatch.setenv("GITHUB_PAT", "not the offline placeholder")
     monkeypatch.delenv("CANARY_TIER_FLEET", raising=False)
     observed = _tier_labels()
     assert observed["HOST"] is None and observed["FLEET"] is None
     assert observed["BLANK"] == ""
+    assert observed["host_placeholder"] is False
 
 
 def test_hook_diagnostics_do_not_fill_the_offline_prompt(tmp_path, capfd):

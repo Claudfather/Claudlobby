@@ -471,12 +471,25 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
 
     def check_launch(count):
         records = bot_log(fleet, "worker", "canary-tiers.log").splitlines()
-        assert [json.loads(row) for row in records] == [expected] * count
+        assert [json.loads(row) for row in records] == [{**expected, "host_placeholder": True}] * count
+        # The six fleet-visible test keys have no declared consumer. The
+        # worker-only key is outside the fleet credential report.
+        report = fleet("host", "credentials", "reconcile", expected_error=(4, "conflict"))
+        findings = report["findings"]
+        assert {row["subject"] for row in findings if row["verdict"] == "FAIL"} == {
+            "CANARY_TIER_" + key for key in expected if key != "BOT"
+        }
+        finding, = [row for row in findings if row["subject"] == "GITHUB_PAT"]
+        assert finding["shape"] == 1 and finding["verdict"] == "OK"
+        assert "host tier" in finding["detail"]
         for key, value in expected.items():
             name = f"CANARY_TIER_{key}"
             blank = key == "BLANK"
             report = fleet("config", "explain", name, "--bot", "worker",
                            expected_error=(4, "conflict") if blank else None)
+            assert [(row["tier"], row["state"]) for row in report["tiers"]] == [
+                (tier, "present") for tier in ("host", "root", "fleet", "bot")
+            ]
             item, = report["items"]
             assert item["name"] == name
             assert item["tier"] == ("fleet" if blank else value)

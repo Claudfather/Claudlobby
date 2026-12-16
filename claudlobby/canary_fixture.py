@@ -162,11 +162,20 @@ def _env_tiers(paths, base, fleet):
             print(f"export CANARY_TIER_CONTEST={tier}", file=output)
             if tier == "host":
                 print("export CANARY_TIER_GUARDED=host\nexport CANARY_TIER_BLANK=host", file=output)
+                print("export GITHUB_PAT=offline_canary_placeholder", file=output)
             if tier == "fleet":
                 print("export CANARY_TIER_GUARDED=", file=output)
     scaffold_env_files(fleet, paths)
     with (paths.fleet_dir / ".env").open("a") as output:
         print("export CANARY_TIER_BLANK=", file=output)
+    # Check the compositor's bytes here. Public explain deliberately omits
+    # values, and the scenario independently checks what the worker received.
+    resolved = paths.env_resolved("worker")
+    for key, value in {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
+                       "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}.items():
+        row = resolved.get("CANARY_TIER_" + key)
+        if row is None or row.value != value:
+            raise ValueError(f"canary compositor disagrees on tier fixture {key}")
 
 
 def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False,
@@ -184,7 +193,11 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     # The original supervisor reads the documented block layout. A one-line
     # JSON manifest makes it fall back to scanning every directory (#415).
     config = _manifest(base, prefix, worker_activity=worker_activity)
-    config["fleet"]["bots"]["worker"]["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
+    worker = config["fleet"]["bots"]["worker"]
+    worker["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
+    if with_env_tiers:
+        # Declare the shipped contract. The offline agent runs no MCP servers.
+        worker["mcp"] = ["github"]
     manager = config["fleet"]["bots"]["manager"]
     manager["env"]["CANARY_SLOW_MANAGER"] = "1" if slow_manager else "0"
     if manager_dialog:

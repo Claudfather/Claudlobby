@@ -182,6 +182,7 @@ def _tier_labels():
     for key in ("HOST", "ROOT", "FLEET", "BOT", "CONTEST", "GUARDED", "BLANK"):
         value = os.environ.get("CANARY_TIER_" + key)
         labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
+    labels["host_placeholder"] = os.environ.get("GITHUB_PAT") == "offline_canary_placeholder"
     return labels
 
 
