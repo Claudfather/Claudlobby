@@ -1283,6 +1283,109 @@ def test_an_ordinary_update_of_a_computer_started_with_no_team_reaches_done(tmp_
     assert operation.db_file(case.root).exists()
 
 
+def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatches(tmp_path, monkeypatch):
+    """Negative control for #3448. Stable render inputs alone cannot preserve a running session."""
+    from claudlobby import git_update as updater
+    from claudlobby.config_plan import read_rendered
+    from tests.test_update_addition import _computer, _boots_again
+    case = _computer(tmp_path, monkeypatch)
+    _boots_again(case)
+    later = case.add_target()
+    bot = "com.claudlobby.web-app.engineer.service"
+    case.dispatches.clear()
+    case.trace.clear()
+    observations = []
+    call = case.native.call
+
+    def observe(name, *args, **kwargs):
+        result = call(name, *args, **kwargs)
+        if name == "svc_bot_session_observe" and args[-1] == bot:
+            observations.append(result.stdout)
+        return result
+
+    monkeypatch.setattr(case.native, "call", observe)
+    current = operation.read_current_config(case.root, installation=case.installation)
+    initial = operation.freeze_service_intent(current, case.native, case.directory)
+    assert next(row for row in initial if row["target"] == bot)["disposition"] == "running"
+    renders = []
+
+    def stage(store, name, **kwargs):
+        result = case.stage(store, name, **kwargs)
+        if name == "render":
+            renders.append(result["candidate_render"])
+            case.native.states[bot] = "enabled loaded inactive"
+        return result
+
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    record = updater.apply_or_continue(case.installation, target=later)["update"]
+    assert case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert observations == ["ready", "absent"]
+    assert renders == [record["config_fingerprint"]]
+    read_rendered(case.root, renders[0]).check_inputs()
+    assert record["finalized"] and record["phase"] == "quiesce" and not record["maintenance"]
+    assert record["consumers"][bot]["intent"]["disposition"] == "stopped"
+    assert record["scope"] == _scope(record["consumers"])
+    intent = record["consumers"][bot]["intent"]
+    running = operation.consumer_scope([dict(intent, disposition="running")])
+    assert record["scope"][bot] != running[bot]
+    assert case.dispatches == [record["request_id"]] and case.installation.preflight() == case.target
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["unchanged", "oneshot-finished"])
+def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tmp_path, monkeypatch, finished):
+    """This in-process check freezes intent. A failed child can also record a stage error."""
+    from claudlobby import git_update as updater
+    from tests.no_team_start import Case
+    from tests.test_git_update import _saves
+    case = Case(tmp_path, monkeypatch)
+    started = case.start()
+    later = case.add_target()
+    service = next(key for key, row in started["consumers"].items()
+                   if key.endswith(".service") and row["intent"]["scheduled"] and (case.directory / key).is_file())
+    case.native.states[service] = "static loaded active"
+    case.dispatches.clear()
+    observed, scope = [], operation.consumer_scope
+
+    def capture(rows):
+        observed.append(next(row for row in rows if row["target"] == service))
+        return scope(rows)
+
+    monkeypatch.setattr(operation, "consumer_scope", capture)
+    finalize = updater.UpdateStore.finalize_prepare
+
+    def cut(store, **kwargs):
+        finalize(store, **kwargs)
+        raise InterruptedError("after finalization")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.UpdateStore, "finalize_prepare", cut)
+        with pytest.raises(InterruptedError, match="after finalization"):
+            updater.apply_or_continue(case.installation, target=later)
+    frozen = updater.read_update(case.installation)
+    assert frozen["phase"] == "prepare" and frozen["finalized"] and "consumers" not in frozen
+    assert frozen["target"] == later and frozen["scope"][service] == scope(observed)[service]
+    assert "job_dispatch" not in frozen and not case.dispatches
+    case.trace.clear()
+    saves = _saves(monkeypatch)
+    if finished:
+        case.native.states[service] = "static loaded inactive"
+        with pytest.raises(UpdateError, match="current frozen update consent differs"):
+            updater.apply_or_continue(case.installation)
+        assert updater.read_update(case.installation) == frozen and not case.dispatches
+        assert all(row == frozen for row in saves)
+    else:
+        retried = updater.apply_or_continue(case.installation)["update"]
+        assert retried["phase"] == "quiesce" and retried["scope"] == frozen["scope"]
+        assert retried["request_id"] == frozen["request_id"] and case.dispatches == [frozen["request_id"]]
+        assert retried["consumers"][service]["intent"] == observed[-1]
+    assert case.trace == ["authorize", "prepare"]
+    first, second = observed
+    assert first["scheduled"] and first["saved_native"] == "static loaded active"
+    assert first["restore_native"] == second["restore_native"] == "static loaded inactive"
+    assert (scope([first]) != scope([second])) is finished
+    assert case.installation.preflight() == case.target
+
+
 def test_a_computer_started_with_no_team_is_admitted_and_checked_like_any_other(tmp_path, monkeypatch):
     """Runtime admission and the operator check each read the empty configuration.
 
@@ -1613,6 +1716,44 @@ def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, mo
     assert "retire-render" not in case.trace and "render" not in case.trace
     assert (render / "render.json").read_bytes() == manifest
     assert read_update(case.installation)["candidate_render"] == refused["candidate_render"]
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["renamed", "fingerprint-saved"])
+def test_a_render_interrupted_around_its_fingerprint_save_is_rebuilt_on_plain_continue(tmp_path, monkeypatch, saved):
+    from claudlobby import git_update as updater
+    from claudlobby.config_plan import read_rendered
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner="on", home=tmp_path / "account")
+    case.start()
+    later, _ = _recorded_source(case, tmp_path)
+    case.dispatches.clear()
+    rendered, save = [], updater.UpdateStore.save
+
+    def interrupt(store, row):
+        if row["phase"] != "prepare" or not row.get("candidate_render"):
+            return save(store, row)
+        rendered.append(row["candidate_render"])
+        if saved:
+            save(store, row)
+        raise InterruptedError("candidate fingerprint")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.UpdateStore, "save", interrupt)
+        with pytest.raises(InterruptedError, match="candidate fingerprint"):
+            _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
+    stalled = updater.read_update(case.installation)
+    fingerprint, = rendered
+    assert read_rendered(case.root, fingerprint).revision == later
+    assert stalled.get("candidate_render") == (fingerprint if saved else None)
+    assert updater.unconsented_candidate(stalled) and not case.dispatches
+    case.trace.clear()
+    # The original host policy is now visible. Replaying the unapproved render would remove the owner.
+    code, continued = _as_the_script_runs(case, monkeypatch, "continue")
+    record = continued["update"]
+    assert code == 0 and case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert record["request_id"] == stalled["request_id"] and record["target"] == later
+    assert record["config_fingerprint"] != fingerprint and LASTING in record["consumers"]
+    assert record["phase"] == "quiesce" and case.dispatches == [stalled["request_id"]]
 
 
 def test_retiring_an_unconsented_render_keeps_unknown_scratch_and_finds_an_unnamed_render(tmp_path, monkeypatch):
