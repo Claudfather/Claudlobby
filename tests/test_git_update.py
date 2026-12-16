@@ -3878,8 +3878,9 @@ def test_progress_keeps_active_timer_held_when_service_restore_blocks_it(monkeyp
     timer["restore"] = "files"
     assert _frame(result)["schedules"] == frame["schedules"]
     # Same error still retained during retry, but a resume may now have happened.
-    timer["restore"] = "pending"
-    assert _frame(result)["schedules"] == {"held": 0, "restored": 0, "success_after_restore": None}
+    for marker in ("pending", None):  # An invalid explicit value also proves nothing.
+        timer["restore"] = marker
+        assert _frame(result)["schedules"] == {"held": 0, "restored": 0, "success_after_restore": None}
 
 
 def test_progress_undispatched_preparations_have_no_continue_action():
@@ -4115,6 +4116,7 @@ def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_prog
     from types import SimpleNamespace
     from claudlobby import git_update as updater
 
+    monkeypatch.setattr(updater, "_runner_birth", lambda pid, timeout: "a" * 64)
     record = _progress_record()
     facts = record["runner_progress"]
     facts["advanced"] = facts["unit"] = {"at": 110, "monotonic": 20}

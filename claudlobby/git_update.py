@@ -2924,7 +2924,7 @@ def _unit_summary(record):
             if active and item.get("stop") == "done":
                 if _unit_done(item, "restore"):
                     restored += 1
-                elif item.get("restore") in (None, "files"):
+                elif "restore" not in item or item["restore"] == "files":
                     # A service failure can block this schedule before restore
                     # begins. Once attempted, an error cannot prove it stayed quiet.
                     held += 1
@@ -3034,7 +3034,8 @@ def _progress_state(frame, record, observation, now):
                 or outcome and not clock["entered_at"] <= outcome["at"] <= now["at"]):
             raise UpdateError("updater entry clock is inconsistent")
         elapsed = _elapsed(facts["entered"], now)
-        inactive = _elapsed(facts["stage_started"], now, facts["entered"])
+        before_gate = facts.get("advanced") if "reader_gate" in facts else None
+        inactive = _elapsed(facts["stage_started"], now, facts["entered"], before_gate)
         if "unit" in facts:
             if "reader_gate" in facts or facts["unit"] != facts.get("advanced"):
                 raise UpdateError("updater unit and progress clocks disagree")
@@ -3048,7 +3049,6 @@ def _progress_state(frame, record, observation, now):
                     or facts["reader_gate"] != waits[-1].get("outcome")
                     or phase not in _READER_PHASES.get(waits[-1].get("gate"), ())):
                 raise UpdateError("updater stage and progress clocks disagree")
-            _elapsed(facts["stage_started"], now, facts.get("advanced"))
         elif facts["stage_started"] != facts.get("advanced", facts["entered"]):
             raise UpdateError("updater stage and progress clocks disagree")
         if outcome and any(facts[name]["at"] > outcome["at"]
