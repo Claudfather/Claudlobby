@@ -31,10 +31,11 @@
   },
   "google-analytics": {
     "command": "uvx",
-    "args": ["--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server"],
+    "args": ["--from", "google-analytics-mcp==2.12.6", "ga4-mcp-server"],
     "env": {
       "GOOGLE_APPLICATION_CREDENTIALS": "${GA4_SA_KEY_PATH}",
-      "GA4_PROPERTY_ID": "${GA4_PROPERTY_ID}"
+      "GA4_PROPERTY_ID": "${GA4_PROPERTY_ID}",
+      "GA_MCP_TELEMETRY": "false"
     }
   }
 }

@@ -205,16 +205,17 @@ Instagram Professional (Business/Creator) account access — profile and account
 
 ### Google Analytics
 
-Read-only GA4 reporting — sessions, users, channels, and on-site behavior for a single pinned property, authenticated with a service-account key (no OAuth, no browser). **Read-only by design:** the server exposes six read-only tools and nothing else.
+Read-only GA4 reporting — sessions, users, channels, and on-site behavior for a single pinned property, authenticated with a service-account key (no OAuth, no browser). **Read-only by design:** a bot is granted the server's six read-only reporting tools and none of its others.
 
 ```json
 {
   "google-analytics": {
     "command": "uvx",
-    "args": ["--from", "google-analytics-mcp", "ga4-mcp-server"],
+    "args": ["--from", "google-analytics-mcp==2.12.6", "ga4-mcp-server"],
     "env": {
       "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json",
-      "GA4_PROPERTY_ID": "123456789"
+      "GA4_PROPERTY_ID": "123456789",
+      "GA_MCP_TELEMETRY": "false"
     }
   }
 }
@@ -237,7 +238,7 @@ Read-only Google Search Console access — organic search queries, pages, impres
 {
   "google-search-console": {
     "command": "uvx",
-    "args": ["--from", "mcp-search-console", "mcp-search-console"],
+    "args": ["--from", "mcp-search-console==0.6.0", "mcp-search-console"],
     "env": {
       "GSC_CREDENTIALS_PATH": "/abs/path/to/gsc-service-account.json",
       "GSC_SKIP_OAUTH": "true",

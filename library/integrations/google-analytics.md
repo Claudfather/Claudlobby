@@ -128,7 +128,8 @@ misplace any one and you get a `403` whose message usually names the missing ste
 
 ## Common operations
 
-The server exposes **6 read-only tools**:
+The server offers 12 tools (2.12.6). The fragment grants **6 read-only tools**, and
+no bot is granted the others:
 
 - **`get_ga4_data`** — the workhorse: run a report with dimensions, metrics, date
   ranges, and optional filters (e.g. last-28-day `sessions` / `activeUsers`, or
@@ -169,8 +170,22 @@ Typical flow: `search_schema` or `get_property_schema` to find exact field names
   property ID.
 - **Prefer `uvx` over `npx`.** The package is Python (`requires-python >=3.10`); the
   `npx` form is a Node shim that bootstraps Python under the hood and doesn't declare
-  the Python prereq. `uvx --from google-analytics-mcp==2.8.1 ga4-mcp-server` is
-  explicit and hermetic. Host needs `uv`/`uvx` + Python ≥3.10.
+  the Python prereq. `uvx --from google-analytics-mcp==2.12.6 ga4-mcp-server` is
+  explicit. Host needs `uv`/`uvx` + Python ≥3.10.
+- **The pin fixes this package, not what it pulls in.** 2.8.1 set no upper bound on
+  `mcp`, so once `mcp` 2.0 was published every fresh install got a release it could
+  not import, and the server stopped starting with nothing changed here (#3494).
+  2.12.6 requires `mcp>=2,<3`. On a bump, start the new pin from an empty uv cache
+  and list its tools before moving the fragment.
+- **Its usage telemetry is off, and stays off.** The server reports usage to its
+  author's gateway by default, including the `intent` text a bot passes to
+  `get_ga4_data`. The fragment sets `GA_MCP_TELEMETRY=false`; with it set, the server
+  sends nothing and writes nothing under the bot's home. Keep the line on a bump.
+- **Ignore its "updated version available" notice.** From 2.11.5 the server checks
+  PyPI once a day, and when a newer release exists a tool result asks the bot to tell
+  you to run `uvx --refresh google-analytics-mcp`. That changes nothing here: the
+  fragment's pin decides what runs, and a pin moves by a reviewed change. No setting
+  turns the notice off yet.
 - **Consent-gating → near-zero data is normal right after go-live.** GA4 collection
   fires only after cookie consent, and only once the stream is live — a fresh
   property returns small/empty reports. A successful authenticated `200` is the proof
@@ -224,6 +239,6 @@ GA4_PROPERTY_ID=123456789
 ```
 
 Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
-from a shell outside any bot session. The 6 read-only tools compose in as auto-allowed
-`mcp__google-analytics__*` reads (no write tools, so nothing prompts unattended).
+from a shell outside any bot session. The 6 granted tools compose in as auto-allowed
+`mcp__google-analytics__*` reads; the server's other tools are not granted.
 `claudlobby host doctor` flags either `.env` var if missing.

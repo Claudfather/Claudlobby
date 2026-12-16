@@ -1,0 +1,5 @@
+### Fixed — the Google Analytics and Search Console connectors start again (#3494)
+
+Both shipped servers had stopped starting with nothing changed here: `google-analytics-mcp==2.8.1` and `mcp-search-console==0.3.2` set no upper bound on `mcp`, so once `mcp` 2.0 was published every fresh install got a release they could not import. The fragments now pin `google-analytics-mcp==2.12.6`, which requires `mcp>=2,<3`, and `mcp-search-console==0.6.0`, which requires `mcp[cli]>=1.27.2,<2`. Both still offer every tool their fragment grants, and the grants are unchanged.
+
+The Google Analytics fragment also sets `GA_MCP_TELEMETRY=false`. Every release of that server, 2.8.1 included, reported usage to its author's gateway by default, including the `intent` text a bot passes to `get_ga4_data`; with the setting, it sends nothing and writes nothing under the bot's home. Its integration guide now says to ignore the server's "updated version available" notice, which no setting turns off yet: the pin decides what runs.

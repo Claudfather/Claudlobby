@@ -13,8 +13,8 @@ boot-storm contention is not needed, which is what refines the framing in #1497.
 The four shipped uvx fragments have two arg shapes and neither is npx's:
 
     gws                     ["workspace-mcp", "--tools", "gmail", "calendar"]
-    google-analytics        ["--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server"]
-    google-search-console   ["--from", "mcp-search-console==0.3.2", "mcp-search-console"]
+    google-analytics        ["--from", "google-analytics-mcp==2.12.6", "ga4-mcp-server"]
+    google-search-console   ["--from", "mcp-search-console==0.6.0", "mcp-search-console"]
     homeassistant           ["--from", "hass-mcp==0.6.0", "hass-mcp"]
 
 The `--from` shape is the load-bearing one: the package to download and the
