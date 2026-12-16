@@ -278,6 +278,11 @@ roster. Verify the manager pane changed. The fourth legacy pulse must
 submit both alerts to the replacement. Require four events per missing
 resource and only the original `send_unsubmitted` across all four pulses.
 
+The replacement scenario first submits both alerts to a working manager,
+then restarts it before the four pulses above. Check five events per fault.
+The last two launches must report the same tmux session number in the
+offline manager log even though the pane fingerprints changed.
+
 For expiry without a restart, repeat pulses one to three in a fresh
 fixture. Wait just over two seconds. Set `FLEET_PULSE_HELD_PUSH_FLOOR_S=1`
 for pulse four alone, or leave it unset and wait over 30 minutes from
@@ -285,7 +290,12 @@ the end of pulse one to check the default. Both alerts should arrive
 once on pulse four and neither on pulse five. Require the original
 panes, five events per fault and just the first failed push.
 
-In the shortened retry case, check that success cleared the retry delay.
+Repeat with a fresh manager and a clock rollback. The automated scenario
+offsets epoch reads by one day into the past for pulse four only. A failure
+that now appears to be in the future must allow immediate retry. Leave the
+host clock and alert files alone.
+
+In both automated retry cases, check that success cleared the retry delay.
 Within 30 minutes of the first push, wait just over two seconds after
 pulse five. Set only `FLEET_PULSE_RENOTIFY_AFTER_S=1` for pulse six.
 Both reminders must reach the same manager once each. Expect six events
