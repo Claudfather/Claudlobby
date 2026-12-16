@@ -1,5 +1,8 @@
 """One sample of each #3070 path on a fresh offline canary. No root argument.
 
+The separate --inventory SPEC scenario reads pre-provisioned disposable
+installations only. See documentation/discovery-benchmark.md.
+
 Run with the prepared export's .venv/bin/python. stdout is JSON Lines. Hook
 sets replay the recorded, de-identified inputs in cost_hook_samples.json in
 settings order. Measurement excludes setup and teardown. For each set, sum
@@ -178,8 +181,11 @@ def lifecycle(*args):
 
 
 def main():
+    if sys.argv[1:2] == ["--inventory"] and len(sys.argv) == 3:
+        from cost_inventory import benchmark
+        return benchmark(Path(sys.argv[2]))
     if len(sys.argv) != 1:
-        raise SystemExit("usage: python harness/cost_baseline.py")
+        raise SystemExit("usage: python harness/cost_baseline.py [--inventory SPEC]")
     fixture = lifecycle("up")
     failed = False
     try:
