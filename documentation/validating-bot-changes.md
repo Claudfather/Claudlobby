@@ -236,9 +236,9 @@ fixture. Pulse only `--fleet paired`. Here the real worker has a private
 socket and no service binding. The peer named `absent` has a missing
 service. Lose the worker with `canary crash ID`. Both faults should reach
 the manager once, stay quiet inside the reminder window, then reach that
-same manager again after six hours. The automated test offsets epoch
-reads for one pulse at a time, leaving the host clock and the default
-reminder interval alone. An elapsed study instead waits on real time.
+same manager again after six hours. The automated test supplies a fixed
+epoch to one pulse at a time, leaving the host clock and the default
+reminder interval alone. The elapsed study uses real time.
 
 Check for silence on the next ordinary pulse. Restart the manager on
 `canary` and check that it receives each alert once. Run `canary tick ID`

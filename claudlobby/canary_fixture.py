@@ -17,6 +17,7 @@ from .resources import get_resources
 BOTS = ("manager", "worker")
 FLEET = "canary"
 LEGACY = "legacy"
+PAIRED = "paired"
 
 
 def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
@@ -117,8 +118,8 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     }}
 
 
-def _legacy_pulse(paths, prefix, base, *, name, missing_unit):
-    """A pulse-only roster observes the same two private sessions (#611, #831).
+def _pulse_roster(paths, prefix, base, *, name, missing_unit):
+    """A pulse-only roster in the old layout observes the same two private sessions (#611, #831).
 
     The compositor always binds each managed socket to its service name.
     Supply the old layout as fixture input before publication. No unit,
@@ -204,8 +205,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     if with_legacy_pulse:
         # Pulse one view per fresh installation. Episode history is shared
         # by bot name, so alternating views could re-arm a quiet alert.
-        for name, missing in ((LEGACY, "worker"), ("paired", "absent")):
-            rosters[name] = _legacy_pulse(paths, prefix, base, name=name, missing_unit=missing)
+        for name, missing in ((LEGACY, "worker"), (PAIRED, "absent")):
+            rosters[name] = _pulse_roster(paths, prefix, base, name=name, missing_unit=missing)
     builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
         "fleet_manifests": {name: str(p.fleet_yaml) for name, p in rosters.items()}, "units": []})
     builder.effects["fleet_sources"] = {}
