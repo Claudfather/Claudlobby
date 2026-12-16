@@ -193,14 +193,15 @@ def test_one_pass_inventory_on_launchd_reads_what_the_unit_by_unit_inventory_rea
     assert (after[-1] is None) is (case == "complete")
 
 
-@pytest.mark.parametrize("change", ["arrival", "departure"])
-def test_forecast_rejects_transient_membership_at_the_closing_catalog(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize("change", ["arrival", "departure", "pid", "status"])
+def test_forecast_rejects_transient_change_at_the_closing_catalog(tmp_path, monkeypatch, change):
     obs = _fixture(tmp_path, "complete", "Darwin")
     opening = obs.catalog()
     if change == "arrival":
         closing = opening + "-\t0\tcom.example.arrival\n"
     else:
-        closing = opening.replace("710\t0\talpha.worker0\n", "")
+        row = {"departure": "", "pid": "711\t0\talpha.worker0\n", "status": "710\t1\talpha.worker0\n"}
+        closing = opening.replace("710\t0\talpha.worker0\n", row[change])
     assert closing != opening
     # The next observation would see the original labels again. The first
     # inventory must still be discarded before the expensive arrival reads.

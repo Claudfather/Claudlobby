@@ -117,10 +117,12 @@ and successful resumption remain unverified.
 
 For scripts, read `plan_version` 1 and `blockers` in the JSON object. Look for
 `scope` equal to `current_only` before using `fleets` or `services`. A changed
-observation or unavailable read gate leaves those fields absent. A slow read
-ends after five seconds, including up to two seconds for a changing catalog to
-settle. A retry counts the first inventory toward its wait. If the catalog
-changes and no complete retry fits, the blocker is `observation_changed`.
+observation or unavailable read gate leaves those fields absent. The updater
+allows five seconds for inspection, including up to two seconds for a changing
+catalog to settle. Allow extra time for launcher startup and output. Treat a
+missing reply as unavailable. A retry counts the first inventory toward its
+wait. If the catalog changes and no complete retry fits, the blocker is
+`observation_changed`.
 Retry once evidence is stable. An open request calls for
 `claudlobby host update status` on the same installation. That command stays
 available independently of the application. An older updater that rejects

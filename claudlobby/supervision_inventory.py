@@ -791,7 +791,8 @@ def launchd_list_rows(text: str) -> list[list[str]]:
     raise InventoryError("launchctl list printed no header")
 
 
-def _catalog(text):
+def _catalog(text, *, launchd_jobs=None):
+    """Optionally retain PID and exit status alongside the public activity view."""
     manager, domain, directories, names, loaded = "", "", [], set(), {}
     launchd_rows = False
     for line in text.splitlines():
@@ -802,6 +803,8 @@ def _catalog(text):
         if launchd_rows:
             row = _launchd_row(line)
             key, value = "loaded", row[2] + ".plist"
+            if launchd_jobs is not None:
+                launchd_jobs[value] = (row[0], row[1])
         elif len(fields) == 2:
             key, value = fields
         else:
@@ -1434,7 +1437,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
 
     catalog = adapter.read("svc_inventory_catalog")
-    manager, domain, directories, names, loaded = _catalog(catalog)
+    forecast = only_names is None and getattr(adapter, "batch_launchd", False)
+    opening_jobs = {} if forecast else None
+    manager, domain, directories, names, loaded = _catalog(catalog, launchd_jobs=opening_jobs)
     if only_names is not None:
         names &= only_names
         loaded = {name: state for name, state in loaded.items() if name in only_names}
@@ -1785,16 +1790,21 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
         updated = adapter.read("svc_inventory_catalog")
         if manager == "Darwin":
-            next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
+            closing_jobs = {} if forecast else None
+            next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(
+                updated, launchd_jobs=closing_jobs)
             if (next_manager, next_domain, next_directories) != (manager, domain, directories):
                 raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
                 next_loaded = {name: state for name, state in next_loaded.items() if name in only_names}
-            elif getattr(adapter, "batch_launchd", False) and loaded.keys() != next_loaded.keys():
+            elif forecast and loaded.keys() != next_loaded.keys():
                 # The forecast's caller check requires the original membership.
                 # Stop before probing arrivals one by one, even if they would
                 # disappear again by the time we ask about caller ancestry.
                 raise CatalogChanged("loaded launchd jobs changed during inventory")
+            elif forecast and any(opening_jobs.get(name) != closing_jobs.get(name) for name in expected):
+                # A restart can reverse before the independent caller check.
+                raise CatalogChanged("declared launchd PID or status changed during inventory")
             for name in sorted(missing_foreign):
                 if name in next_loaded:
                     issues.append(_UnobservableJob(f"{name}: loaded ownership remained unobservable"))
