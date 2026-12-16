@@ -3701,7 +3701,7 @@ def test_progress_refuses_a_wait_older_than_the_stage_or_its_progress(newer):
     assert (frame["state"], frame["wait"], frame["automatic"]) == ("unknown", None, False)
 
 
-@pytest.mark.parametrize("defect", ["missing", "different", "empty_unit", "bool_unit", "bool_advance", "bool_wait"])
+@pytest.mark.parametrize("defect", ["missing", "different", "no_unit", "empty_unit", "bool_unit", "bool_advance", "bool_wait"])
 def test_progress_requires_matching_unit_and_advance_clocks_during_a_live_wait(defect):
     record = _progress_record()
     facts = record["runner_progress"]
@@ -3714,6 +3714,8 @@ def test_progress_requires_matching_unit_and_advance_clocks_during_a_live_wait(d
     assert _frame(record)["state"] == "waiting"
     if defect == "missing":
         facts.pop("advanced")
+    elif defect == "no_unit":
+        facts.pop("unit")
     elif defect == "different":
         facts["advanced"]["monotonic"] = 0.75
     elif defect == "empty_unit":
@@ -3872,6 +3874,9 @@ def test_progress_keeps_active_timer_held_when_service_restore_blocks_it(monkeyp
     frame = _frame(result, "inactive", repeated=True)
     assert frame["state"] == "health_issues"
     assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
+    # Preparing files still precedes the first possible native resume.
+    timer["restore"] = "files"
+    assert _frame(result)["schedules"] == frame["schedules"]
     # Same error still retained during retry, but a resume may now have happened.
     timer["restore"] = "pending"
     assert _frame(result)["schedules"] == {"held": 0, "restored": 0, "success_after_restore": None}
@@ -4099,6 +4104,42 @@ def test_progress_reader_wait_starts_on_contention_before_notices(monkeypatch, p
     updater._wait_for_readers(store, 3, None, gate)
     assert "wait" not in record["runner_progress"]
     assert record["runtime_waits"][-1]["told"] is False
+    assert _frame(record)["state"] == "running"
+    updater.record_progress_wait(record, "native_idle", unit="lead.service", limit=900)
+    frame = _frame(record)
+    assert frame["state"] == "waiting" and frame["automatic"]
+    assert frame["stage_inactive_s"] == 30 and frame["last_progress_at"] is None
+
+
+def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_progress(monkeypatch):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    facts = record["runner_progress"]
+    facts["advanced"] = facts["unit"] = {"at": 110, "monotonic": 20}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+
+    def save(value):
+        updater._save_progress(record, value, updater._entry_identity(record))
+        record.update(value)
+
+    store = SimpleNamespace(load=lambda: deepcopy(record), save=save)
+    updater._record_wait(store, {"gate": "drain", "outcome": "refused"})
+    ending = _frame(record)
+    assert ending["state"] == "resolving" and not ending["automatic"]
+    monkeypatch.setattr(updater, "_epoch", lambda: 135)
+    updater._record_outcome(store, returned=False, entered=True)
+    frame = _frame(record, "inactive")
+    assert frame["state"] == "interrupted" and frame["stage_inactive_s"] == 15
+    assert frame["last_progress_at"] == updater._utc(110) and frame["since_unit_s"] is None
+
+    # Historical gate refusals do not belong to a new runner entry.
+    record["job_dispatch"].update(state="entered", attempt=3)
+    record["job_clock"] = {"pending_at": 135, "entered_at": 140}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 140, "monotonic": 50})
+    updater._begin_progress(record, entering=True)
+    assert _frame(record)["state"] == "running"
 
 
 def test_progress_read_deadline_returns_unknown_if_the_entry_read_stalls(monkeypatch, capsys):

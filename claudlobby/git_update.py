@@ -1159,11 +1159,13 @@ def _save_progress(current, record, runner_entry):
         if phase != facts["phase"]:
             facts.update(phase=phase, best=done, advanced=_point())
             facts["stage_started"] = facts["advanced"]
+            facts.pop("reader_gate", None)
             facts.pop("unit", None)
             facts.pop("wait", None)
         elif done > facts["best"]:
             facts.update(best=done, unit=_point())
             facts["advanced"] = facts["unit"]
+            facts.pop("reader_gate", None)
     if record.get("stage_error") != current.get("stage_error"):
         facts.pop("wait", None)
         facts["error"] = (record.get("stage_error") or {}).get("stage")
@@ -1697,6 +1699,7 @@ def _record_wait(store, row):
         # separate from the upcoming application stage's inactivity budget.
         facts = record["runner_progress"]
         facts["stage_started"] = _point()
+        facts["reader_gate"] = row["outcome"]
         facts.pop("unit", None)
     record.pop("runtime_wait", None)
     record.setdefault("runtime_waits", []).append(row)
@@ -2921,7 +2924,7 @@ def _unit_summary(record):
             if active and item.get("stop") == "done":
                 if _unit_done(item, "restore"):
                     restored += 1
-                elif "restore" not in item:
+                elif item.get("restore") in (None, "files"):
                     # A service failure can block this schedule before restore
                     # begins. Once attempted, an error cannot prove it stayed quiet.
                     held += 1
@@ -3033,9 +3036,21 @@ def _progress_state(frame, record, observation, now):
         elapsed = _elapsed(facts["entered"], now)
         inactive = _elapsed(facts["stage_started"], now, facts["entered"])
         if "unit" in facts:
-            if facts["unit"] != facts.get("advanced"):
+            if "reader_gate" in facts or facts["unit"] != facts.get("advanced"):
                 raise UpdateError("updater unit and progress clocks disagree")
             inactive = _elapsed(facts["unit"], now, facts["stage_started"])
+        elif "reader_gate" in facts:
+            # _record_wait restarts inactivity after a reader gate, without
+            # advancing a unit or resetting the last real progress time.
+            waits = record.get("runtime_waits")
+            if (not isinstance(waits, list) or not waits or not isinstance(waits[-1], dict)
+                    or facts["reader_gate"] not in ("taken", "refused")
+                    or facts["reader_gate"] != waits[-1].get("outcome")
+                    or phase not in _READER_PHASES.get(waits[-1].get("gate"), ())):
+                raise UpdateError("updater stage and progress clocks disagree")
+            _elapsed(facts["stage_started"], now, facts.get("advanced"))
+        elif facts["stage_started"] != facts.get("advanced", facts["entered"]):
+            raise UpdateError("updater stage and progress clocks disagree")
         if outcome and any(facts[name]["at"] > outcome["at"]
                            for name in ("stage_started", "unit", "advanced") if name in facts):
             raise UpdateError("updater progress clock is inconsistent")
@@ -3048,7 +3063,7 @@ def _progress_state(frame, record, observation, now):
             frame["since_unit_s"] = inactive
 
     if worker in _LIVE:
-        if outcome or record.get("stage_error"):
+        if outcome or record.get("stage_error") or facts.get("reader_gate") == "refused":
             return "resolving", "wait"
         if worker == "starting":
             return "starting", "wait"
@@ -3082,7 +3097,6 @@ def _progress_state(frame, record, observation, now):
         # runner entering an already complete operation may have neither.
         if (healthy_done(record) and worker == "inactive" and outcome and outcome["result"] == "finished"
                 and "wait" not in facts and facts.get("error") is None
-                and facts.get("advanced", facts["entered"]) == facts.get("unit", facts["stage_started"])
                 and frame["units"]["done"] == frame["units"]["total"]):
             return "healthy", "verify_schedules"
         return "unknown", "inspect"
