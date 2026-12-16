@@ -141,6 +141,21 @@ The workstation needs the CLI and SSH access. No remote roster is copied.
 A missing or incompatible destination fails the command. There is no fallback
 to another machine. Omit `--host` or use `--host local` to inspect this machine.
 
+### Diagnose a refused read
+
+If `host list` shows `mini` as `configured` but the read fails, check the
+reason before changing the route. An error can arrive before the destination
+verifies the installation or account.
+
+| Read result | Next check |
+|---|---|
+| Unknown host or fleet (3) | Check the alias in `claudlobby host list`. For a missing fleet, check the published names with `claudlobby --host mini fleet list`. |
+| Missing approval or changed binding (4) | Verify the route, operator account and installation. Keep the original route for outstanding requests. Use `claudlobby host add mini` for an interactive review. |
+| Incomplete inventory (6) | Keep the verified rows and the unknown count. Repeat the same read. No new approval is needed for a partial result. |
+| No usable reply (6) | Check SSH access and the noninteractive launcher path. Exit 255 alone cannot establish why SSH failed. A truncated reply leaves inventory unknown. |
+| `release_mismatch` (7) | Check the installed stable launcher and its operator stdio support. An older executable on PATH may lack it. If the correct launcher exists elsewhere, review it with `claudlobby host add mini --cli /opt/team/bin/claudlobby`. |
+| Timeout (8) | Check reachability before repeating the read. For an uncertain send, use [request recovery](#send-a-message-and-recover-it). |
+
 ### Speed up repeated reads over SSH
 
 An agent running the operator CLI can reuse an SSH connection between tasks.
@@ -160,7 +175,7 @@ each alias.
 ```
 
 Run `claudlobby --host mini bot list`, then `ssh -O check team-mini` to
-verify reuse is available. The [OpenSSH settings](https://man.openbsd.org/ssh_config.5#ControlMaster)
+check for a live master. Configuration alone cannot establish that a read used it. The [OpenSSH settings](https://man.openbsd.org/ssh_config.5#ControlMaster)
 apply to every command using that alias, including sends. If you need fresh
 authentication for each command, leave sharing off. Before changing the
 destination or account, let the connection expire or close it with
