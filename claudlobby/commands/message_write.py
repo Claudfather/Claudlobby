@@ -124,8 +124,12 @@ def _opening_body(text):
     from ..message_payload import MessageBody, MessagePayloadError
     from ..plane.team_start import _one_paragraph
     if not isinstance(text, str) or len(text) > OPENING_MAX or not _one_paragraph(text):
-        raise CommandFailure("invalid_argument", f"an opening is one paragraph of 1 to {OPENING_MAX} characters, "
-                             "with no line breaks or control characters", data={"reason": "opening_format"})
+        why = (f"it is {len(text)} characters, more than {OPENING_MAX}" if isinstance(text, str)
+               and len(text) > OPENING_MAX else "it is empty, starts or ends with a space, or holds a line break or "
+               "a control or formatting character")
+        raise CommandFailure("invalid_argument", f"opening_format: {why}. Write one line of 1 to {OPENING_MAX} "
+                             "characters with no line breaks, and run message open once more",
+                             data={"reason": "opening_format"})
     try:
         return MessageBody.from_input(text)
     except MessagePayloadError as exc:

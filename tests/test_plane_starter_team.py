@@ -348,6 +348,9 @@ def test_a_team_with_no_goal_keeps_the_template_mission_and_its_always_on_lines(
     assert OPENING_RULE in lead["tool_permissions"]["allow"]
     assert OPENING_RULE == "Bash(claudlobby --json message open --text *)", "the text form only: no file"
     assert TEAM_KICKOFF.isascii() and "{" not in TEAM_KICKOFF and "`" not in TEAM_KICKOFF and "$" not in TEAM_KICKOFF
+    # Single quotes keep the shell from substituting; an apostrophe inside would end them, so none is asked for.
+    assert "in single quotes, with no apostrophes or quote marks inside it" in TEAM_KICKOFF
+    assert "opening_format" in TEAM_KICKOFF and "once more" in TEAM_KICKOFF
     for bot in ("engineer", "reviewer"):
         assert body["bots"][bot]["startup_prompt"] == template["bots"][bot]["startup_prompt"]
         assert OPENING_RULE not in body["bots"][bot].get("tool_permissions", {}).get("allow", [])

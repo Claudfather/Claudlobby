@@ -408,6 +408,9 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
     for bad in ("line one\nline two", "x" * 501, " padded", "bidi \u202e text", "bell \x07"):
         refused = _open_call(capsys, root, "--text", bad, expected=2)
         assert refused["error"]["code"] == "invalid_argument" and refused["data"] == {"reason": "opening_format"}
+        # A reason the lead can act on, to retry once.
+        assert refused["error"]["message"].startswith("opening_format: ") and "once more" in refused["error"]["message"]
+    assert "501 characters, more than 500" in _open_call(capsys, root, "--text", "x" * 501, expected=2)["error"]["message"]
     assert _open_call(capsys, root, "--text", "Hi \U0001F44B\u200d\U0001F4BB what next?" + "x" * 470,
                       "--wait", "0", expected=0)["data"]["recording"] == "committed", "near the cap, an emoji sequence"
     state["opening"] = None
