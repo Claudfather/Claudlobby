@@ -11,8 +11,8 @@ directory removed. Started from a home directory, it would have removed that.
 harness/scratch-dir.sh is the one place a harness script makes and removes such
 a directory now. What is pinned here:
 
-1. Both instruments that had the defect stop at once, with nothing removed,
-   when mktemp fails. The directory they were started in is a throwaway one
+1. The remaining instrument stops without removing anything when mktemp
+   fails. The directory it was started in is a throwaway one
    here, so the test is safe to run against the code before the fix, where it
    fails because that directory is gone.
 2. scratch_dir stops the script unless mktemp really made a directory that is
@@ -42,7 +42,7 @@ from tests.conftest import constructed_env
 
 REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "harness" / "scratch-dir.sh"
-INSTRUMENTS = ("rehearse-held-push.sh", "rehearse-debounce-recipient.sh")
+INSTRUMENTS = ("rehearse-held-push.sh",)
 # (script, arguments, a uname that says Linux, which mktemp calls fail). The last is
 # None for every call, with nothing else on PATH but dirname: the code before the
 # fix went on with an empty variable, and without rm, pkill, mkdir or tar it can do
@@ -113,7 +113,7 @@ def _probe(
 
 @pytest.mark.skipif(
     shutil.which("tmux") is None,
-    reason="the instruments exit before making a directory when tmux is absent",
+    reason="the instrument exits before making a directory when tmux is absent",
 )
 @pytest.mark.parametrize("name", INSTRUMENTS)
 def test_an_instrument_that_cannot_make_its_root_removes_nothing(
