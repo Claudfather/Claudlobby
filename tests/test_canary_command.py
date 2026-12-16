@@ -46,6 +46,19 @@ def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
         canary.up(with_legacy_pulse=True, **option)
 
 
+def test_offline_channel_requires_one_target_and_never_records_free_text():
+    from tests.fixtures.pulse_channel import CHAT, receipt
+
+    target = f"chat_id={CHAT}"
+    message = "text=FLEET ALERT (canary manager): manager pane_unknown — private details"
+    post = ["-X", "POST", "-d", target, "--data-urlencode", message]
+    assert receipt(post) == "manager pane_unknown"
+    for args in (post[2:], [*post[:2], "-H", *post[3:]], [*post[:4], "-H", message],
+                 [*post[:3], "chat_id=elsewhere", *post[4:]], [*post, "-d", target],
+                 [*post, "--data-urlencode", message], [*post[:-1], "text=private details"]):
+        assert receipt(args) == "other"
+
+
 def test_offline_receipts_retain_only_fixed_phrases():
     from claudlobby.canary_agent import _receipt
 

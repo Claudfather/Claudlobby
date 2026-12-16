@@ -16,9 +16,10 @@ from uuid import uuid4
 import pytest
 
 from claudlobby.canary_agent import FAULT_EXIT_SECONDS
-from claudlobby.canary_fixture import PAIRED
+from claudlobby.canary_fixture import OUTAGE, PAIRED
 from harness.cost_baseline import prime_recipient
 from tests.conftest import ScratchPlaneEnv, constructed_env
+from tests.fixtures.pulse_channel import LOG as ALERT_LOG, offline_channel
 from tests.fixtures.pulse_clock import pulse_clock
 
 pytestmark = pytest.mark.harness
@@ -88,6 +89,10 @@ def fleet(test_cli, request):
                 lines = wait_for_input_receipt(call, "manager", markers[-1], count=launch)
                 assert [line for line in lines if line in markers] == markers * launch
 
+        def channel_pulse(*, scope=fixture["fleet"]):
+            with offline_channel(env, fixture) as child:
+                return result(fixture["cli"], child, "--root", root, "--fleet", scope, "fleet", "pulse")
+
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
@@ -104,6 +109,7 @@ def fleet(test_cli, request):
         call.home = Path(fixture["home"])
         call.prime_manager = prime_manager
         call.exercise = exercise
+        call.channel_pulse = channel_pulse
         call.wait_for_manager = wait_for_manager
         call.wait_for_manager(1)
         yield call
@@ -400,7 +406,8 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
     assert [sample["state"] for sample in history] == ["IDLE", "UNKNOWN"]
     for count in (1, 2):
         time.sleep(1.1)  # cross both thresholds and keep the sweeps in distinct seconds
-        assert fleet("fleet", "pulse")["tick"] == "completed"
+        assert fleet.channel_pulse()["tick"] == "completed"
+        assert bot_log(fleet, "manager", ALERT_LOG).splitlines() == ["manager pane_unknown"]
         rows = bot_events(fleet, "manager", "pane_unknown")
         assert len(rows) == count
         for row in rows:
@@ -913,6 +920,23 @@ PEER_ALERT = "[FLEET-PULSE] absent unit_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
 SESSION_REMINDER = MANAGER_START_AND_ALERT + [SESSION_ALERT]
 SESSION_RECEIPTS = SESSION_REMINDER + MANAGER_START_AND_ALERT
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_two_missing_units_reach_the_channel_in_one_alert(fleet):
+    """#2243. Two independent manager submissions and one fleet escalation."""
+    before = manager_receipts_after_control(fleet)
+    for sweep in (1, 2, 3):
+        assert fleet.channel_pulse(scope=OUTAGE)["tick"] == "completed"
+        events = fleet("event", "list", "--type", "unit_missing", scope=OUTAGE)["items"]
+        assert sorted(row["bot"] for row in events) == ["absent"] * sweep + ["worker"] * sweep
+        # Plane ingest may finish after the first window read. The log
+        # accumulates from sweep one, so any extra post still fails here.
+        if sweep >= 2:
+            assert bot_log(fleet, "manager", ALERT_LOG).splitlines() == ["unit_missing on worker and absent"]
+    received = manager_receipts_after_control(fleet)
+    assert received[:len(before)] == before and received[-1] == "other"
+    assert sorted(received[len(before):-1]) == [PEER_ALERT, UNIT_ALERT]
 
 
 def check_session_pulse(fleet, state, count=None, *, shorten=None):

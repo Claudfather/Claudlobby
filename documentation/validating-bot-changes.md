@@ -135,8 +135,12 @@ The idle manager displays an error after receiving the reload. Wait for
 Its two `bot.heartbeat` samples should show IDLE then UNKNOWN. Run
 `fleet pulse` twice, waiting one second before each sweep. Expect two
 manager `pane_unknown` events with the same `unknown_since_epoch`
-and no manager `activity_stuck`. Keep the separate channel check for
-one page per episode.
+and no manager `activity_stuck`. The automated scenario gives just
+these two pulses a private offline channel. Its receiver replaces
+the HTTP client and saves fixed labels in `canary-alerts.log`.
+Require exactly one `manager pane_unknown` submission after the first
+pulse and still just one after the second. Delivery to a real test
+channel requires a separate observation.
 
 In a fresh `--worker-activity held` canary, wait two seconds, tick,
 wait one second and pulse. Expect HELD and one worker `input_held` event.
@@ -218,7 +222,7 @@ and after each restart, use `bot logs manager` to confirm a new
 
 For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 The only additional fixture option allowed here is `--slow-manager`.
-This adds two observation rosters, `legacy` and `paired`, inside the
+This adds three observation rosters, `legacy`, `paired` and `outage`, inside the
 disposable installation. Only `canary` owns the sessions. Use a **fresh
 installation for each view** because the alert history uses bot names
 across rosters. The `legacy` roster observes those same private
@@ -231,7 +235,7 @@ and `worker up unit-missing`. Save `canary servers ID` for comparison.
 After `canary crash ID`, wait for `canary servers ID` to show a null
 worker and the original manager. Run the second `--fleet legacy fleet pulse`
 before recovery. Expect `worker DOWN unit-missing` while the manager stays up.
-Neither observation roster has units, channels or timers.
+No observation roster installs units, channels or timers.
 **For this socket check, pulse only the legacy roster.**
 The original pulse stores pane clocks and alert history by
 bot name across fleets. Run `canary tick ID` to recover the real worker
@@ -254,6 +258,14 @@ Each sweep must also show `absent DOWN ok` and record one `session_missing`
 on `legacy` for `absent` alone. Only pulses one, four and six should deliver
 both alerts to the same manager, in either order. Neither event belongs
 on `canary`. Remove the fixture before other checks.
+
+For the combined alert check (#2243), use a fresh `--with-legacy-pulse`
+fixture. Pulse `--fleet outage` three times. Both worker registrations
+are missing. Expect two `unit_missing` events per sweep and one
+submission per worker in the manager log across all three sweeps.
+The automated scenario also checks the offline channel. By the second
+sweep, one message must name both workers. A third sweep must leave
+the count at one.
 
 For the paired recovery check (#831), start a fresh `--with-legacy-pulse`
 fixture. Pulse only `--fleet paired`. Here the real worker has a private
