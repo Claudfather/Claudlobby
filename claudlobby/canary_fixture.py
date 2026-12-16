@@ -18,6 +18,7 @@ BOTS = ("manager", "worker")
 FLEET = "canary"
 LEGACY = "legacy"
 PAIRED = "paired"
+OUTAGE = "outage"
 
 
 def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
@@ -118,12 +119,12 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     }}
 
 
-def _pulse_roster(paths, prefix, base, *, name, missing_unit):
+def _pulse_roster(paths, prefix, base, *, name, missing_units):
     """A pulse-only roster in the old layout observes the same two private sessions (#611, #831).
 
     The compositor always binds each managed socket to its service name.
     Supply the old layout as fixture input before publication. Only
-    missing_unit names a service. No unit, timer or provider starts here.
+    bots in missing_units name services. No unit, timer or provider starts here.
     """
     import yaml
 
@@ -139,7 +140,7 @@ def _pulse_roster(paths, prefix, base, *, name, missing_unit):
     roster.fleet_yaml.parent.mkdir(parents=True)
     roster.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
     for bot in bots:
-        service = f"{roster_prefix}.{bot}" if bot == missing_unit else ""
+        service = f"{roster_prefix}.{bot}" if bot in missing_units else ""
         directory = roster.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
         target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot != "manager" else ""
@@ -205,8 +206,8 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     if with_legacy_pulse:
         # Pulse one view per fresh installation. Episode history is shared
         # by bot name, so alternating views could re-arm a quiet alert.
-        for name, missing in ((LEGACY, "worker"), (PAIRED, "absent")):
-            rosters[name] = _pulse_roster(paths, prefix, base, name=name, missing_unit=missing)
+        for name, missing in ((LEGACY, ("worker",)), (PAIRED, ("absent",)), (OUTAGE, ("worker", "absent"))):
+            rosters[name] = _pulse_roster(paths, prefix, base, name=name, missing_units=missing)
     builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
         "fleet_manifests": {name: str(p.fleet_yaml) for name, p in rosters.items()}, "units": []})
     builder.effects["fleet_sources"] = {}
