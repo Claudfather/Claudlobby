@@ -42,7 +42,9 @@ def current_runtime(tmp_path, monkeypatch, request):
     root = installation.data_root
     repo = Path(__file__).resolve().parents[2]
     for name in ("library", "templates", "claudlobby/_runtime_scripts"):
-        shutil.copytree(repo / name, installation.source / name, dirs_exist_ok=True)
+        # Parallel imports can rename a temporary bytecode file mid-copy.
+        shutil.copytree(repo / name, installation.source / name, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for name in ("claudlobby/system.yaml", "fleet.yaml.seed", "projects.yaml.seed", ".env.seed.example"):
         shutil.copy2(repo / name, installation.source / name)
     (installation.source / "requirements-runtime.lock").write_text("example==1.0 --hash=sha256:" + "a" * 64 + "\n")
