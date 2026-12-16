@@ -509,6 +509,13 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
         assert not bots["worker"]["enrolled"] and bots["worker"]["session"] == "absent"
         assert bots["manager"]["session"] == "ready"
 
+    def stopped_pulse(epoch):
+        pulse = fleet.pulse(clock_epoch=epoch)
+        assert pulse["tick"] == "completed"
+        assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
+                   for line in pulse["summary"].splitlines())
+
+    # Bracket the whole-second stop record with the two simulated epochs.
     reminder = 3 * 24 * 3600
     early = int(time.time()) + reminder - 1
     stop = fleet("bot", "stop", "worker", "--reason", "offline maintenance")
@@ -525,10 +532,7 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     before = manager_receipts_after_control(fleet)
     # Keep the simulated sweeps within a few minutes of one another.
     # A multi-day gap between sweeps would also page for a silent watchdog.
-    pulse = fleet.pulse(clock_epoch=early)
-    assert pulse["tick"] == "completed"
-    assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
-               for line in pulse["summary"].splitlines())
+    stopped_pulse(early)
     check_stop()
     quiet = before + ["other"]
     assert manager_receipts_after_control(fleet) == quiet
@@ -536,9 +540,9 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     # Replay the same instant. The stop is at least three days old, but
     # the receipt written after the stop returned is still in its window.
     reminded = quiet + ["worker stop reminder"]
-    for controls in (1, 2):
-        assert fleet.pulse(clock_epoch=due)["tick"] == "completed"
-        assert manager_receipts_after_control(fleet) == reminded + ["other"] * controls
+    for controls_sent in (1, 2):
+        stopped_pulse(due)
+        assert manager_receipts_after_control(fleet) == reminded + ["other"] * controls_sent
     check_stop()
 
     # Same absent session, same recipient. Only the owning roster
