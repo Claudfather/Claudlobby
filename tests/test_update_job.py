@@ -663,7 +663,17 @@ except SystemExit as result:
 
             state = wait_for(settled)
             jobs._check_file(job.installed, job.content)
-            if state != "unloaded":
+            if native.manager == "Darwin" and state == "inactive":
+                # The one-shot can be idle even if dispatch failed. Unload
+                # only its exact inactive registration. Check the expected
+                # refusal after cleanup so early failures leave no fixture.
+                saved = adapter.read("svc_activation_snapshot", job.installed, job.target).strip()
+                assert saved == "unchanged loaded inactive"
+                assert jobs.observe_update_job(install, adapter, native.directory) == {
+                    "target": job.target, "state": "inactive"}
+                adapter.read("svc_activation_pause", job.installed, job.target, saved)
+                assert jobs.observe_update_job(install, adapter, native.directory)["state"] == "unloaded"
+            elif state != "unloaded":
                 assert adapter.read("svc_job_stop_exact", job.source, job.installed, job.target, "0").endswith("stopped\n")
             jobs._check_file(job.installed, job.content)
             job.installed.unlink()
