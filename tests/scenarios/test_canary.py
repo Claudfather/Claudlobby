@@ -18,6 +18,7 @@ import pytest
 from claudlobby.canary_agent import FAULT_EXIT_SECONDS
 from harness.cost_baseline import prime_recipient
 from tests.conftest import ScratchPlaneEnv, constructed_env
+from tests.fixtures.pulse_clock import pulse_clock
 
 pytestmark = pytest.mark.harness
 
@@ -87,13 +88,16 @@ def fleet(test_cli, request):
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
-        def pulse(*, scope=fixture["fleet"], shorten=None):
+        def pulse(*, scope=fixture["fleet"], shorten=None, clock_offset=0):
             command_env = env
             if shorten is not None:
                 # Make this pulse overdue even on a whole-second clock.
                 time.sleep(2.1)
                 command_env = {**env, shorten: "1"}
-            return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, "fleet", "pulse")
+            with ExitStack() as stack:
+                if clock_offset:
+                    command_env = stack.enter_context(pulse_clock(command_env, clock_offset))
+                return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
         call.pulse = pulse
         call.prime_manager = prime_manager
@@ -820,6 +824,55 @@ def check_session_pulse(fleet, state, count=None, *, shorten=None):
     if count is not None:
         assert len(bot_events(fleet, "worker", "session_missing")) == count
     return pulse
+
+
+@manager_starts("--with-legacy-pulse")
+def test_only_reopened_session_alert_repeats_while_unit_stays_missing(fleet):
+    """#831, #888. Each manager must receive both faults, then only the new loss."""
+    peer_alert = "[FLEET-PULSE] absent unit_missing"
+
+    def sweep(number, sessions, *, offset=0):
+        pulse = fleet.pulse(scope="paired", clock_offset=offset)
+        assert pulse["tick"] == "completed"
+        events = fleet("event", "list", "--source", "pulse", scope="paired")
+        assert events["next_cursor"] is None
+        for event, bot, count in (("session_missing", "worker", sessions), ("unit_missing", "absent", number)):
+            assert [r["bot"] for r in events["items"] if r["type"] == event] == [bot] * count
+
+    def receipts(expected, *, reopened=False):
+        # Count by launch, independently of worker order. Drain outstanding
+        # input before asserting that the second fault did not repeat.
+        fleet.prime_manager()
+        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
+        assert [s for s in lines if s in ("listening", SESSION_ALERT)] == expected
+        peer = expected[:-1] if reopened else expected
+        assert [s for s in lines if s in ("listening", peer_alert)] == [
+            peer_alert if s == SESSION_ALERT else s for s in peer]
+        assert UNIT_ALERT not in lines and ABSENT_ALERT not in lines
+
+    with lost_worker(fleet) as original:
+        sweep(1, 1)
+        receipts(MANAGER_START_AND_ALERT)
+        sweep(2, 2)
+        # Keep the shipped reminder enabled at its default. An interval
+        # override would also pass if the default were disabled (#888).
+        sweep(3, 3, offset=5 * 3600)
+        receipts(MANAGER_START_AND_ALERT)
+        sweep(4, 4, offset=6 * 3600 + 60)
+        receipts(SESSION_REMINDER)
+        sweep(5, 5)
+        before = {"manager": original, "worker": None}
+        manager = restart_alert_recipient(fleet, before, SESSION_REMINDER)
+        sweep(6, 6)
+        receipts(SESSION_RECEIPTS)
+
+    sweep(7, 6)
+    receipts(SESSION_RECEIPTS)
+    with lost_worker(fleet) as current:
+        assert current == manager
+        sweep(8, 7)
+        receipts(SESSION_RECEIPTS + [SESSION_ALERT], reopened=True)
+    assert_watchdog_samples(fleet, 2, 2)
 
 
 @contextmanager

@@ -76,7 +76,8 @@ def register_subparsers(sub, argv=()) -> None:
             route.add_argument("--manager-dialog", action="store_true",
                                help="Show an unrecognized manager pane after a live reload")
             route.add_argument("--with-legacy-pulse", action="store_true",
-                               help="Standalone socket check. Pulse only --fleet legacy in this fixture")
+                               help="Check sockets or alert recovery. Pulse either --fleet legacy or "
+                                    "--fleet paired in a fresh fixture for each")
         if action in {"down", "servers", "crash", "clear", "manager", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "manager":

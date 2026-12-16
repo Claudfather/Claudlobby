@@ -164,10 +164,9 @@ def _receipt(prompt):
         return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
-    for alert in ("[FLEET-PULSE] worker session_missing", "[FLEET-PULSE] worker unit_missing",
-                  "[FLEET-PULSE] absent session_missing"):
-        if prompt.startswith(alert + " "):
-            return alert
+    fault = re.match(r"\[FLEET-PULSE\] (worker|absent) (session_missing|unit_missing)(?= )", prompt)
+    if fault:
+        return fault.group()
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
         # The menu warning also mentions Enter. Preserve the actual remedy.
