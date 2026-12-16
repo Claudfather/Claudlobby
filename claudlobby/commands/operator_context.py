@@ -32,7 +32,7 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     read_settled(lambda: _read_operator_context(root), settle_s=SETTLE_S if settle_s is None else settle_s)
 
 
-def _read_operator_context(root):
+def _read_operator_context(root, *, adapter=None):
     """One whole read of the gate."""
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
@@ -45,7 +45,7 @@ def _read_operator_context(root):
 
     try:
         root_path = Path(root).expanduser().resolve()
-        package = resolve_paths(root=root_path).package
+        package = resolve_paths(root=root_path).package if adapter is None else adapter.package
         installation = package.installation
         if installation is None:
             from ..plane.owner_source import fresh_owner_setup
@@ -53,7 +53,8 @@ def _read_operator_context(root):
             return  # Cold authoring has no current consumers; execution still requires Git.
         from ..active_config import read_current_config
         snapshot = read_current_config(root_path, installation=installation, revision=package.source_revision)
-        adapter = Adapter(package)
+        if adapter is None:
+            adapter = Adapter(package)
         catalog = adapter.read("svc_inventory_catalog")
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
@@ -70,6 +71,7 @@ def _read_operator_context(root):
                 raise CommandFailure("unavailable", "operator ancestry could not be verified")
         if not units:
             raise CommandFailure("unavailable", "selected host has no native unit ancestry evidence")
+        return snapshot, inventory
     except CommandFailure:
         raise
     except (OSError, KeyError, ValueError, RuntimeError) as exc:

@@ -3917,3 +3917,247 @@ def test_the_written_out_project_patterns_are_configs():
 
     assert git_update._PROJECT_NAME.pattern == config.PROJECT_NAME_RE.pattern
     assert git_update._PROJECT_PATH.pattern == config._PROJECT_PATH_RE.pattern
+
+
+def test_plan_parser_accepts_only_a_single_local_forecast(tmp_path, monkeypatch, capsys):
+    from claudlobby import git_update as updater
+    from claudlobby.installation import Installation, InstallationError, _bound_arguments, _local_update_args
+
+    installation = Installation(tmp_path / "install", tmp_path / "data")
+    prefix = ["--root", str(installation.data_root)]
+    route = ["host", "update", "plan"]
+    target = "a" * 40
+    calls = []
+
+    def inspect(current, revision, inputs):
+        calls.append((revision, inputs))
+        return {"plan_version": 1, "read_only": True, "blockers": ["effective_settings_unknown"]}
+
+    monkeypatch.setattr(updater, "_inspect_update", inspect)
+    for invalid in ([], ["abc"], [target, "--seed"], [target, "--fleet", "alpha"], [target, "--prepare-only"],
+                    [target, "--convert-sealed"], [target, "--expected-request", "123"], [target, "--full"],
+                    [target, "--inputs", "authored", "--inputs=published"], [target, "--inputs", "other"],
+                    ["--inputs", "published", target], [target, "--json", "--json"], [target, "--inp=authored"]):
+        with pytest.raises(SystemExit) as failure:
+            updater._plan_cli(installation, [*prefix, *route, *invalid])
+        assert failure.value.code == 2
+    for option in (["--fleet", "alpha"], ["--json"], ["--seed"], prefix):
+        with pytest.raises(SystemExit):
+            updater._plan_cli(installation, [*prefix, *option, *route, target])
+    assert _local_update_args([*prefix, "--host", "elsewhere", *route, target]) is None
+    assert _local_update_args([*prefix, *route, target, "--host=local"]) is None
+    for options in ([*prefix, *prefix, *route, target], [*route, *prefix, target]):
+        with pytest.raises(InstallationError):
+            _bound_arguments(installation, options)
+    assert not calls
+    for options in ([], ["--inputs=published"], ["--inputs", "authored", "--json"]):
+        assert updater._plan_cli(installation, [*prefix, *route, target, *options]) == 6
+    assert calls == [(target, None), (target, "published"), (target, "authored")]
+    assert "effective settings unknown" in capsys.readouterr().out
+
+
+def test_prepared_source_reads_receipt_without_git(update, tmp_path, monkeypatch):
+    from claudlobby.git_update import prepared_source
+
+    installation, _, _, receipt = _prepared_update_remote(update, tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("receipt reader ran a command"))
+    assert prepared_source(installation) == receipt
+    assert read_update(installation) is None
+
+
+@pytest.mark.parametrize("defect", ["duplicate_key", "wrong_lock", "not_ancestor"])
+def test_plan_and_apply_refuse_bad_preparation_before_fetch(update, tmp_path, monkeypatch, defect):
+    from claudlobby import git_update, update_plan
+
+    installation, before, target, receipt = _prepared_update_remote(update, tmp_path)
+    if defect == "wrong_lock":
+        receipt["lock_sha256"] = SHA
+    elif defect == "not_ancestor":
+        receipt["revision"] = update[2]  # A local descendant with the same lock.
+    content = json.dumps(receipt)
+    if defect == "duplicate_key":
+        content = content[:-1] + ', "complete": true}'
+    (installation.directory / "preparation.json").write_text(content)
+    actual_run = subprocess.run
+
+    def no_fetch(command, **kwargs):
+        assert "fetch" not in command
+        return actual_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", no_fetch)
+    plan = update_plan.inspect_target(installation, before, update[2], time.monotonic() + 30)
+    assert plan == ("unknown", "unknown", ["preparation_unverified"])
+    assert read_update(installation) is None
+    calls = _stop_after_public_target(monkeypatch)
+    with pytest.raises(UpdateError, match="preparation receipt|prepared source history"):
+        git_update.apply_or_continue(installation, target=target, from_prepared_remote=True)
+    assert calls == ["authorize"] and read_update(installation) is None
+    assert not (installation.source / ".git/FETCH_HEAD").exists()
+
+
+def test_plan_target_reads_only_local_git_and_refuses_invalid_history(update, tmp_path, monkeypatch):
+    from claudlobby import git_update, update_plan
+
+    installation, before, missing, receipt = _prepared_update_remote(update, tmp_path)
+    target = update[2]
+    deadline = time.monotonic() + 30
+    actual_run, calls = subprocess.run, []
+
+    def observed(command, **opts):
+        if "-C" in command:
+            calls.append(command[command.index("-C") + 2])
+            assert opts["env"]["GIT_NO_LAZY_FETCH"] == "1"
+            assert opts["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+            assert opts["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+            assert "--no-optional-locks" in command and "core.hooksPath=/dev/null" in command
+            assert 0 < opts["timeout"] <= 30
+        return actual_run(command, **opts)
+
+    policy = git_update._installation_policy()
+    admit = policy.managed_browser_runtime
+    admissions = []
+
+    def count_admission(current):
+        admissions.append(current)
+        return admit(current)
+
+    monkeypatch.setattr(policy, "managed_browser_runtime", count_admission)
+    monkeypatch.setattr(git_update.subprocess, "run", observed)
+    assert update_plan.inspect_target(installation, before, target, deadline) == ("local", "unchanged", [])
+    # One admission per Git batch and one independent receipt check.
+    assert admissions == [installation, installation]
+    assert update_plan.inspect_target(installation, before, missing, deadline)[2] == ["target_unavailable_locally"]
+    assert update_plan.inspect_target(installation, target, before, deadline)[2] == ["not_fast_forward"]
+    path = installation.directory / "preparation.json"
+    path.write_text(json.dumps({**receipt, "data_root": str(tmp_path / "elsewhere")}))
+    assert update_plan.inspect_target(installation, before, target, deadline)[2] == ["preparation_unverified"]
+    assert set(calls) == {"merge-base", "cat-file"}
+    assert not (installation.source / ".git/FETCH_HEAD").exists()
+
+
+def _inspection_fixture(update, tmp_path):
+    """A copied launcher, coordinator and installed application. Stub the native gate only."""
+    installation, _, _, _ = _prepared_update_remote(update, tmp_path)
+    python = _stage_python(installation)
+    install_updater(installation, interpreter=python)
+    package = installation.source / "claudlobby"
+    for name in ("git_update", "update_entry", "update_plan", "command_result", "reference_hints",
+                 "paths", "stop_record", "supervision_inventory"):
+        shutil.copy2(Path(__file__).parents[1] / "claudlobby" / (name + ".py"), package)
+    (package / "commands").mkdir()
+    (package / "commands/operator_context.py").write_text("""
+import os
+import time
+from types import SimpleNamespace
+from ..command_result import CommandFailure
+
+def _read_operator_context(root, *, adapter):
+    mode = os.environ.get('FIXTURE_GATE')
+    if mode == 'slow':
+        time.sleep(60)
+    if mode == 'native_slow':
+        import sys
+        code = ("import fcntl,os,time; f = open(os.environ['FIXTURE_MARK'], 'w'); "
+                "fcntl.flock(f, fcntl.LOCK_EX); f.write('ready'); f.flush(); time.sleep(60)")
+        adapter.runner([sys.executable, '-I', '-B', '-c', code], timeout=60, env=dict(os.environ),
+                       capture_output=True, text=True)
+    if mode == 'denied':
+        raise CommandFailure('conflict', 'private gate detail')
+    snapshot = {'data_root': str(root), 'identities': None, 'supervision': {
+        'directory': str(root.parent / 'units'), 'manager': 'Linux', 'domain': ''},
+        'fleets': {'studio': {'manifest': str(root / 'fleet.yaml'), 'fleet': 'old', 'projects': None}}}
+    catalog = 'manager\\tLinux\\ndirectory\\t' + str(root.parent / 'units') + '\\n'
+    return snapshot, SimpleNamespace(units=(), catalog=catalog)
+""")
+    head = update[3]("Installed inspection fixture")
+    (installation.data_root / "fleet.yaml").write_text("private model edit")
+    (installation.data_root / "state/update.lock").touch(mode=0o600)
+    return installation, head
+
+
+def test_installed_plan_read_only_even_on_refusal_or_pending_request(update, tmp_path):
+    from tests.test_package_resources import _launch
+
+    installation, head = _inspection_fixture(update, tmp_path)
+    root = installation.data_root
+
+    def evidence():
+        return {path: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
+                for base in (root, installation.directory) for path in base.rglob("*") if path.is_file()}
+
+    def plan(**env):
+        original = evidence()
+        result = _launch(installation, "--host", "local", "host", "update", "plan", head,
+                         "--inputs", "published", "--json", **env)
+        assert result.returncode == 6 and not result.stderr
+        assert original == evidence()
+        assert "private" not in result.stdout and str(tmp_path) not in result.stdout
+        report = json.loads(result.stdout)
+        assert report["plan_version"] == 1 and report["read_only"] and "plan_id" not in report
+        return report
+
+    report = plan()
+    assert report["fleets"] == [{"name": "studio", "fleet": "changed", "projects": "absent"}]
+    assert {"pending_edits", "effective_settings_unknown"} <= set(report["blockers"])
+    assert report["availability"] == "local" and report["inputs"] == "published"
+    config = ["git", "-C", str(installation.source), "config"]
+    for key in ("filter.fixture.clean", "filter.fixture.process", "remote.fixture.promisor"):
+        subprocess.run([*config, key, "true"], check=True)
+        assert plan()["blockers"] == ["inspection_unavailable"]
+        subprocess.run([*config, "--unset", key], check=True)
+    for marker in ("BOT_ID", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"):
+        assert plan(**{marker: "worker"})["blockers"] == ["operator_required"]
+    with UpdateStore(installation) as store:
+        assert plan()["blockers"] == ["inspection_unavailable"]
+        original = prepare(store, head)
+    assert plan()["request_id"] == original["request_id"]
+    assert plan(FIXTURE_GATE="denied")["blockers"] == ["operator_required"]
+    assert read_update(installation) == original
+    with UpdateStore(installation) as store:
+        original.update(phase="done", config_committed=True)
+        store.save(original)
+    assert plan()["scope"] == "current_only"
+    start = time.monotonic()
+    assert plan(FIXTURE_GATE="slow")["blockers"] == ["inspection_unavailable"]
+    assert time.monotonic() - start < 12
+    import fcntl
+
+    probe = tmp_path / "probe"
+    assert plan(FIXTURE_GATE="native_slow", FIXTURE_MARK=str(probe))["blockers"] == ["inspection_unavailable"]
+    with probe.open("rb") as handle:
+        assert handle.read() == b"ready"
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # A timed-out application cannot retain either of the inherited read gates.
+    for name in ("update.lock", "runtime-use.lock"):
+        with (root / "state" / name).open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    (root / "state/update.lock").unlink()
+    assert plan()["blockers"] == ["inspection_unavailable"]
+    assert not (root / "state/update.lock").exists()
+    shutil.rmtree(installation.source)
+    assert _launch(installation, "host", "update", "status").returncode == 0
+
+
+def test_plan_rejects_an_oversized_lock_before_reading_the_blob():
+    from types import SimpleNamespace
+    from claudlobby import git_update
+
+    def git(op, flag, path):
+        assert op == "cat-file" and flag in ("-s", "-t")
+        return SimpleNamespace(stdout=b"blob" if flag == "-t" else b"4194305")
+
+    with pytest.raises(git_update.UpdateError, match="lock unavailable"):
+        git_update._lock_bytes(None, "a" * 40, "requirements-runtime.lock", inspect_git=git)
+
+
+def test_plan_outer_deadline_includes_slow_admission(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    from claudlobby import git_update
+
+    monkeypatch.setattr(git_update, "_PLAN_SECONDS", 0.1)
+    monkeypatch.setattr(git_update, "_inspect_update", lambda *_: time.sleep(10))
+    start = time.monotonic()
+    args = ["--root", str(tmp_path), "host", "update", "plan", "a" * 40, "--json"]
+    assert git_update._plan_cli(SimpleNamespace(data_root=tmp_path), args) == 6
+    assert json.loads(capsys.readouterr().out)["blockers"] == ["inspection_unavailable"]
+    assert time.monotonic() - start < 3
