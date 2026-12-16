@@ -2918,10 +2918,12 @@ def _unit_summary(record):
             # inactive timer to inactive says nothing about schedule coverage.
             saved = intent.get("restore_native") or ""
             active = saved.endswith(" active") if intent["manager"] == "Linux" else " loaded " in saved
-            if active and item.get("stop") == "done" and "restore_error" not in item:
-                if item.get("restore") == "done":
+            if active and item.get("stop") == "done":
+                if _unit_done(item, "restore"):
                     restored += 1
-                elif item.get("restore") is None:
+                elif "restore" not in item:
+                    # A service failure can block this schedule before restore
+                    # begins. Once attempted, an error cannot prove it stayed quiet.
                     held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
@@ -2930,14 +2932,17 @@ def _unit_summary(record):
 
 
 def _elapsed(point, now, *predecessors):
+    for clock in (point, now, *predecessors):
+        if clock is not None and (type(clock["at"]) is not int or clock["at"] < 0
+                or type(clock["monotonic"]) not in (int, float) or not 0 <= clock["monotonic"] < float("inf")):
+            raise UpdateError("update clock is invalid")
     # Check both unrounded clocks: a later event can fall in the same UTC second.
     for earlier in predecessors:
         if earlier is not None and (point["at"] < earlier["at"] or point["monotonic"] < earlier["monotonic"]):
             raise UpdateError("update clocks are out of order")
     seconds = now["at"] - point["at"]
     elapsed = now["monotonic"] - point["monotonic"]
-    if (type(seconds) is not int or seconds < 0 or not 0 <= elapsed
-            or not abs(elapsed - seconds) <= 2):
+    if seconds < 0 or elapsed < 0 or abs(elapsed - seconds) > 2:
         raise UpdateError("update clock is inconsistent")
     return int(elapsed)
 
@@ -3027,17 +3032,19 @@ def _progress_state(frame, record, observation, now):
             raise UpdateError("updater entry clock is inconsistent")
         elapsed = _elapsed(facts["entered"], now)
         inactive = _elapsed(facts["stage_started"], now, facts["entered"])
-        if facts.get("unit"):
+        if "unit" in facts:
+            if facts["unit"] != facts.get("advanced"):
+                raise UpdateError("updater unit and progress clocks disagree")
             inactive = _elapsed(facts["unit"], now, facts["stage_started"])
         if outcome and any(facts[name]["at"] > outcome["at"]
                            for name in ("stage_started", "unit", "advanced") if name in facts):
             raise UpdateError("updater progress clock is inconsistent")
         frame["entry_elapsed_s"] = elapsed
         frame["stage_inactive_s"] = inactive
-        if facts.get("advanced"):
+        if "advanced" in facts:
             _elapsed(facts["advanced"], now, facts["entered"])
             frame["last_progress_at"] = _utc(facts["advanced"]["at"])
-        if facts.get("unit"):
+        if "unit" in facts:
             frame["since_unit_s"] = inactive
 
     if worker in _LIVE:

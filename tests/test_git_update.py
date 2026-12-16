@@ -3701,6 +3701,31 @@ def test_progress_refuses_a_wait_older_than_the_stage_or_its_progress(newer):
     assert (frame["state"], frame["wait"], frame["automatic"]) == ("unknown", None, False)
 
 
+@pytest.mark.parametrize("defect", ["missing", "different", "empty_unit", "bool_unit", "bool_advance", "bool_wait"])
+def test_progress_requires_matching_unit_and_advance_clocks_during_a_live_wait(defect):
+    record = _progress_record()
+    facts = record["runner_progress"]
+    # Simulate entry near boot. True compares equal to 1, but isn't a clock.
+    record["job_clock"].update(pending_at=90, entered_at=90)
+    facts["entered"] = facts["stage_started"] = {"at": 90, "monotonic": 0}
+    facts["unit"] = {"at": 91, "monotonic": 1}
+    facts["advanced"] = dict(facts["unit"])
+    facts["wait"]["started"] = dict(facts["unit"])
+    assert _frame(record)["state"] == "waiting"
+    if defect == "missing":
+        facts.pop("advanced")
+    elif defect == "different":
+        facts["advanced"]["monotonic"] = 0.75
+    elif defect == "empty_unit":
+        facts["unit"] = {}
+    else:
+        point = {"bool_unit": facts["unit"], "bool_advance": facts["advanced"],
+                 "bool_wait": facts["wait"]["started"]}[defect]
+        point["monotonic"] = True
+    frame = _frame(record)
+    assert (frame["state"], frame["wait"], frame["automatic"], frame["next"]) == ("unknown", None, False, "inspect")
+
+
 @pytest.mark.parametrize("reason, phase", [("drain", "restore"), ("drain", "git"),
                                           ("cutover", "restore"), ("cutover", "done")])
 def test_progress_refuses_a_reader_gate_outside_its_phase(reason, phase):
@@ -3821,6 +3846,35 @@ def test_progress_reports_partial_restore_errors_before_the_final_health_map(mon
     resumed = _frame(record)
     assert resumed["request_id"] == frame["request_id"] and resumed["state"] == "running"
     assert resumed["omitted"]["restore_errors"] == 0 and resumed["schedules"]["restored"] == 1
+
+
+def test_progress_keeps_active_timer_held_when_service_restore_blocks_it(monkeypatch):
+    from claudlobby import git_update as updater, update_operation, update_services
+    from tests.test_update_operation import Store
+
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True, candidate_config={})
+    record["runner_progress"].update(phase="restore")
+    record["runner_progress"].pop("wait")
+    rows = record["consumers"]
+    rows.pop("lead.service")
+    rows["sample.service"]["intent"]["phase"] = "producers"
+    record["scope"] = update_services.consumer_scope([item["intent"] for item in rows.values()])
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *_a, **_kw: {})
+    # A missing service declaration blocks the timer before any native resume.
+    monkeypatch.setattr(update_services, "current_git_declarations", lambda *_: [])
+    result = update_operation.restore_operation(Store(record), None)
+    assert set(result["health_errors"]) == {"sample.service", "sample.timer"}
+    timer = result["consumers"]["sample.timer"]
+    assert "restore" not in timer and "restore_error" in timer
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    updater._save_progress(record, result, updater._entry_identity(record))
+    frame = _frame(result, "inactive", repeated=True)
+    assert frame["state"] == "health_issues"
+    assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
+    # Same error still retained during retry, but a resume may now have happened.
+    timer["restore"] = "pending"
+    assert _frame(result)["schedules"] == {"held": 0, "restored": 0, "success_after_restore": None}
 
 
 def test_progress_undispatched_preparations_have_no_continue_action():
