@@ -65,6 +65,8 @@ def fleet(test_cli, request):
             return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
                           delivery_failure=delivery_failure)
 
+        call.fixture_id = identifier
+
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
 
@@ -73,7 +75,6 @@ def fleet(test_cli, request):
 
         call.prime_manager = prime_manager
         call.exercise = exercise
-        call.fixture_id = identifier
         yield call
     finally:
         removed = result(test_cli, outer, "canary", "down", identifier)
