@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 
 from claudlobby.canary_agent import FAULT_EXIT_SECONDS
+from claudlobby.canary_fixture import PAIRED
 from harness.cost_baseline import prime_recipient
 from tests.conftest import ScratchPlaneEnv, constructed_env
 from tests.fixtures.pulse_clock import pulse_clock
@@ -88,16 +89,14 @@ def fleet(test_cli, request):
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
-        def pulse(*, scope=fixture["fleet"], shorten=None, clock_offset=0):
+        def pulse(*, scope=fixture["fleet"], shorten=None, clock_epoch=None):
             command_env = env
             if shorten is not None:
                 # Make this pulse overdue even on a whole-second clock.
                 time.sleep(2.1)
                 command_env = {**env, shorten: "1"}
-            with ExitStack() as stack:
-                if clock_offset:
-                    command_env = stack.enter_context(pulse_clock(command_env, clock_offset))
-                return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, "fleet", "pulse")
+            with pulse_clock(command_env, clock_epoch) as child_env:
+                return result(fixture["cli"], child_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
         call.pulse = pulse
         call.prime_manager = prime_manager
@@ -118,7 +117,9 @@ def roster(fleet):
 def bot_log(fleet, bot, filename):
     # The public read groups several logs in one item. A line echoed in
     # another log must not stand in for the startup or watchdog record.
-    item, = fleet("bot", "logs", bot)["items"]
+    # Each submission can arrive in several reads. Keep the first launch
+    # visible even after two slow prompts, controls and repeated alerts.
+    item, = fleet("bot", "logs", bot, "--lines", "200")["items"]
     assert item["bot"] == bot and item["status"] == "read"
     _, header, tail = item["text"].partition(f"=== [canary] {bot}/{filename} — ")
     assert header, (bot, filename)
@@ -602,8 +603,8 @@ def legacy_pulse_events(fleet):
     return events["items"]
 
 
-def pulse_two_alerts(fleet, count, *, shorten=None, clock_offset=0):
-    assert fleet.pulse(scope="legacy", shorten=shorten, clock_offset=clock_offset)["tick"] == "completed"
+def pulse_two_alerts(fleet, count, **window):
+    assert fleet.pulse(scope="legacy", **window)["tick"] == "completed"
     events = legacy_pulse_events(fleet)
     for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
         assert [row["bot"] for row in events if row["type"] == event] == [bot] * count
@@ -702,14 +703,16 @@ def check_unresponsive_manager(fleet, *, previous_pulses=0):
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
-@pytest.mark.parametrize("retry", [{"shorten": RETRY_INTERVAL}, {"clock_offset": -24 * 3600}],
-                         ids=["short-floor", "clock-back"])
-def test_retry_interval_expiry_delivers_both_to_same_manager(fleet, retry):
+@pytest.mark.parametrize("rollback", [False, True], ids=["short-floor", "clock-back"])
+def test_retry_interval_expiry_delivers_both_to_same_manager(fleet, rollback):
     before, failed = check_unresponsive_manager(fleet)
     verify_manager_receipts(fleet, before, ["listening"])
     # A one-day rollback makes the real failure appear to be in the future.
     # Both paths must retry on this same manager without touching its state.
-    pulse_two_alerts(fleet, 4, **retry)
+    if rollback:
+        pulse_two_alerts(fleet, 4, clock_epoch=int(time.time()) - 24 * 3600)
+    else:
+        pulse_two_alerts(fleet, 4, shorten=RETRY_INTERVAL)
     verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
     pulse_two_alerts(fleet, 5)
     verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
@@ -825,6 +828,7 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
 UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
 ABSENT_ALERT = "[FLEET-PULSE] absent session_missing"
 SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
+PEER_ALERT = "[FLEET-PULSE] absent unit_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
 SESSION_REMINDER = MANAGER_START_AND_ALERT + [SESSION_ALERT]
 SESSION_RECEIPTS = SESSION_REMINDER + MANAGER_START_AND_ALERT
@@ -842,36 +846,36 @@ def check_session_pulse(fleet, state, count=None, *, shorten=None):
 @manager_starts("--with-legacy-pulse")
 def test_only_reopened_session_alert_repeats_while_unit_stays_missing(fleet):
     """#831, #888. Each manager must receive both faults, then only the new loss."""
-    peer_alert = "[FLEET-PULSE] absent unit_missing"
-
-    def sweep(number, sessions, *, offset=0):
-        pulse = fleet.pulse(scope="paired", clock_offset=offset)
+    def sweep(sessions, peers, *, epoch=None):
+        pulse = fleet.pulse(scope=PAIRED, clock_epoch=epoch)
         assert pulse["tick"] == "completed"
-        events = fleet("event", "list", "--source", "pulse", scope="paired")
+        events = fleet("event", "list", "--source", "pulse", scope=PAIRED)
         assert events["next_cursor"] is None
-        for event, bot, count in (("session_missing", "worker", sessions), ("unit_missing", "absent", number)):
+        for event, bot, count in (("session_missing", "worker", sessions), ("unit_missing", "absent", peers)):
             assert [r["bot"] for r in events["items"] if r["type"] == event] == [bot] * count
 
-    def receipts(expected, *, reopened=False):
-        # Count by launch, independently of worker order. Drain outstanding
-        # input before asserting that the second fault did not repeat.
+    def receipts(expected, peer_lines=None):
+        # Drain outstanding input, then check by launch that the second
+        # fault reaches the same manager once per session alert.
         fleet.prime_manager()
-        lines = bot_log(fleet, "manager", "canary-input.log").splitlines()
-        assert [s for s in lines if s in ("listening", SESSION_ALERT)] == expected
-        peer = expected[:-1] if reopened else expected
-        assert [s for s in lines if s in ("listening", peer_alert)] == [
-            peer_alert if s == SESSION_ALERT else s for s in peer]
-        assert UNIT_ALERT not in lines and ABSENT_ALERT not in lines
+        lines = check_alert_receipts(fleet, expected)
+        peer = [PEER_ALERT if s == SESSION_ALERT else s for s in peer_lines or expected]
+        assert [s for s in lines if s in ("listening", PEER_ALERT)] == peer
 
     with lost_worker(fleet) as original:
+        # The two real submissions fall between these readings. Probe
+        # either side without depending on how long a sweep takes.
+        six_hours = 6 * 3600
+        early = int(time.time()) + six_hours - 1
         sweep(1, 1)
         receipts(MANAGER_START_AND_ALERT)
+        due = int(time.time()) + six_hours + 1
         sweep(2, 2)
         # Keep the shipped reminder enabled at its default. An interval
         # override would also pass if the default were disabled (#888).
-        sweep(3, 3, offset=5 * 3600)
+        sweep(3, 3, epoch=early)
         receipts(MANAGER_START_AND_ALERT)
-        sweep(4, 4, offset=6 * 3600 + 60)
+        sweep(4, 4, epoch=due)
         receipts(SESSION_REMINDER)
         sweep(5, 5)
         before = {"manager": original, "worker": None}
@@ -879,12 +883,12 @@ def test_only_reopened_session_alert_repeats_while_unit_stays_missing(fleet):
         sweep(6, 6)
         receipts(SESSION_RECEIPTS)
 
-    sweep(7, 6)
+    sweep(6, 7)
     receipts(SESSION_RECEIPTS)
     with lost_worker(fleet) as current:
         assert current == manager
-        sweep(8, 7)
-        receipts(SESSION_RECEIPTS + [SESSION_ALERT], reopened=True)
+        sweep(7, 8)
+        receipts(SESSION_RECEIPTS + [SESSION_ALERT], SESSION_RECEIPTS)
     assert_watchdog_samples(fleet, 2, 2)
 
 

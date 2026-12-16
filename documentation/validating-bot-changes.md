@@ -236,9 +236,9 @@ fixture. Pulse only `--fleet paired`. Here the real worker has a private
 socket and no service binding. The peer named `absent` has a missing
 service. Lose the worker with `canary crash ID`. Both faults should reach
 the manager once, stay quiet inside the reminder window, then reach that
-same manager again after six hours. The automated test offsets epoch
-reads for one pulse at a time, leaving the host clock and the default
-reminder interval alone. An elapsed study instead waits on real time.
+same manager again after six hours. The automated test supplies a fixed
+epoch to one pulse at a time, leaving the host clock and the default
+reminder interval alone. The elapsed study uses real time.
 
 Check for silence on the next ordinary pulse. Restart the manager on
 `canary` and check that it receives each alert once. Run `canary tick ID`
@@ -266,25 +266,25 @@ for `draft discarded`. Only the untouched synthetic draft can be cleared.
 The next pulse must deliver both alerts to the original manager. A third
 pulse must record both events again without another submission.
 
-To check an unresponsive manager (#2120), start another fresh legacy
-fixture. Run `canary manager ID ignore-input` and wait for `ignoring input`
-in the manager log. Pulse `legacy` twice. The first pulse should record
+To check an unresponsive manager (#2120), start a fresh legacy fixture.
+Pulse once and verify both alerts were submitted. Run `bot restart manager`
+on the owning roster and confirm the pane changed. Run
+`canary manager ID ignore-input` and wait for `ignoring input` in the
+manager log. Pulse `legacy` twice. Pulse two should record
 one `send_unsubmitted` with reason `payload-not-shown` and box `drawn` for the two alerts.
-Look for `ignored input` and no `ignored Enter`. The second pulse must add
+Look for `ignored input` and no `ignored Enter`. Pulse three must add
 no input. Run `canary manager ID accept-input`, wait for `accepting input`,
-then pulse a third time. The same manager must still receive nothing.
+then pulse a fourth time. The same manager must still receive nothing.
 Within the 30-minute retry interval, run `bot restart manager` on the owning
-roster. Verify the manager pane changed. The fourth legacy pulse must
-submit both alerts to the replacement. Require four events per missing
-resource and only the original `send_unsubmitted` across all four pulses.
-
-The replacement scenario first submits both alerts to a working manager,
-then restarts it before the four pulses above. Check five events per fault.
+roster. Verify the manager pane changed. The fifth legacy pulse must
+submit both alerts to the replacement. Require five events per fault
+and only the original `send_unsubmitted` across all five pulses.
 The last two launches must report the same tmux session number in the
 offline manager log even though the pane fingerprints changed.
 
-For expiry without a restart, repeat pulses one to three in a fresh
-fixture. Wait just over two seconds. Set `FLEET_PULSE_HELD_PUSH_FLOOR_S=1`
+For expiry without a restart, use a fresh fixture. Begin at `ignore-input`
+and repeat the three pulses through `accept-input`. Wait just over two
+seconds. Set `FLEET_PULSE_HELD_PUSH_FLOOR_S=1`
 for pulse four alone, or leave it unset and wait over 30 minutes from
 the end of pulse one to check the default. Both alerts should arrive
 once on pulse four and neither on pulse five. Require the original
