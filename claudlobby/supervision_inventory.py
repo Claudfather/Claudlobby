@@ -1000,7 +1000,7 @@ _DARWIN_DIAGNOSTICS = {
 }
 
 
-def _darwin_print(text: str, target: str, *, restore_pending: bool = False) -> dict[str, str]:
+def _darwin_print(text: str, target: str, *, restore_pending: bool = False, expected_pid=None) -> dict[str, str]:
     """Parse the observed tab-indented print projection without shell evaluation.
 
     Values/arguments containing controls or ambiguous surrounding whitespace are
@@ -1051,6 +1051,8 @@ def _darwin_print(text: str, target: str, *, restore_pending: bool = False) -> d
         active = "activating"  # Binding only; never evidence of a restored running resident.
     else:
         raise InventoryError("unknown or transitional launchd state")
+    if expected_pid is not None and scalar.get("pid", "-") != expected_pid:
+        raise CatalogChanged("declared launchd PID changed between list and print")
     for key in ("path", "program", "working directory"):
         if key in scalar and (not Path(scalar[key]).is_absolute() or scalar[key].strip() != scalar[key]
                               or any(ord(c) < 32 for c in scalar[key])):
@@ -1483,6 +1485,22 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
     independent_targets = {}
 
+    def check_forecast_catalog(updated):
+        # The independent updater checks its own placement mid-inventory.
+        # Movement on any of its reads counts even if the final list matches.
+        if updated == catalog:
+            return
+        if manager == "Linux":
+            if _consumer_rows(updated) != _consumer_rows(catalog):
+                raise CatalogChanged("installed/loaded catalog changed during inventory")
+            return
+        jobs = {}
+        observed = _catalog(updated, launchd_jobs=jobs, declared=expected)
+        if observed[:3] != (manager, domain, directories) or observed[4].keys() != loaded.keys():
+            raise CatalogChanged("loaded launchd jobs changed during inventory")
+        if jobs != opening_jobs:
+            raise CatalogChanged("declared launchd PID or status changed during inventory")
+
     def independent_updater(name, *, native_target=None, observed_properties=None):
         if name != independent_name:
             return False
@@ -1493,7 +1511,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if len(snapshots) != 1:
             raise InventoryError("independent updater has no unique installed definition")
         native_target = native_target if native_target is not None else independent_targets.get(name)
-        job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target)
+        job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target,
+                          check_catalog=check_forecast_catalog if forecast else None)
         if (job.manager != manager or str(job.installed) != snapshots[0].path
                 or native_target is not None and job.target != native_target):
             raise InventoryError("independent updater native placement differs")
@@ -1546,7 +1565,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 independent_updater(name, native_target=target, observed_properties=props)
                 return props
             if name in expected:
-                return _darwin_print(observed.stdout, target)
+                pid = opening_jobs[name.removesuffix(".plist")][0] if forecast else None
+                return _darwin_print(observed.stdout, target, expected_pid=pid)
             foreign = _darwin_foreign_print(observed.stdout, target, anchors, owners, kinds)
             try:
                 return _darwin_print(observed.stdout, target)
@@ -1562,6 +1582,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 properties[name] = observed_props
                 if name in expected and observed_props["ActiveState"] != loaded[name]:
                     raise InventoryError("launchd list/print activity changed")
+            except CatalogChanged as exc:
+                issues.append(_ChangedIssue(exc))
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 issues.append(f"{name}: cannot observe effective definition: {exc}")
 
@@ -1575,6 +1597,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if name == independent_name:
             try:
                 independent_updater(name)
+            except CatalogChanged as exc:
+                issues.append(_ChangedIssue(exc))
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 issues.append(f"{name}: independent updater binding is unproved: {exc}")
             else:
@@ -1787,22 +1811,14 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     try:
         result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
         updated = adapter.read("svc_inventory_catalog")
+        if forecast:
+            check_forecast_catalog(updated)
         if manager == "Darwin":
-            closing_jobs = {} if forecast else None
-            next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(
-                updated, launchd_jobs=closing_jobs, declared=expected)
+            next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if (next_manager, next_domain, next_directories) != (manager, domain, directories):
                 raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
                 next_loaded = {name: state for name, state in next_loaded.items() if name in only_names}
-            elif forecast and loaded.keys() != next_loaded.keys():
-                # The forecast's caller check requires the original membership.
-                # Stop before probing arrivals one by one, even if they would
-                # disappear again by the time we ask about caller ancestry.
-                raise CatalogChanged("loaded launchd jobs changed during inventory")
-            elif forecast and opening_jobs != closing_jobs:
-                # A restart can reverse before the independent caller check.
-                raise CatalogChanged("declared launchd PID or status changed during inventory")
             for name in sorted(missing_foreign):
                 if name in next_loaded:
                     issues.append(_UnobservableJob(f"{name}: loaded ownership remained unobservable"))

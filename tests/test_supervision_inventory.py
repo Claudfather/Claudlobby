@@ -310,6 +310,7 @@ def observed_print(target, source, installed, *, active=True, calendar=False):
     """
     fixture = "launchctl-print-26.1-calendar.txt" if calendar else "launchctl-print-26.1-active.txt" if active else "launchctl-print-26.1-idle.txt"
     text = (FIXTURES / fixture).read_text().replace("gui/501/com.fixture.observed", target)
+    text = text.replace("\tpid = 658\n", "\tpid = 710\n")  # Match Observations.catalog's active PID.
     values = {"path": str(installed), "program": source["ProgramArguments"][0],
               "working directory": source["WorkingDirectory"], "domain": "gui/501 [100002]"}
     for key, value in values.items():

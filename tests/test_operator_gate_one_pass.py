@@ -25,12 +25,21 @@ from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.supervision_inventory import Adapter, collect_enrollment
 from tests.package_fixtures import source_package
 from tests.settle_clock import settle_clock
-from tests.test_supervision_inventory import Observations
+from tests.test_supervision_inventory import Observations, _git_inventory_with_independent_updater
 
 NATIVE = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
 GHOST = {"LoadState": "not-found", "ActiveState": "inactive", "UnitFileState": "", "FragmentPath": "",
          "WorkingDirectory": "", "Environment": "", "DropInPaths": "", "NeedDaemonReload": "no",
          "Triggers": "", "TriggeredBy": ""}
+
+
+def _launchd_batch(command, reader, **kwargs):
+    domain, *labels = command[6:]
+    replies = [reader([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
+               for label in labels]
+    return subprocess.CompletedProcess(command, 0,
+        "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
+        "".join(item.stderr + "\0" for item in replies))
 
 
 class Manager(Observations):
@@ -51,12 +60,7 @@ class Manager(Observations):
         function, args = command[5], command[6:]
         self.spawns.append(function)
         if function == "svc_inventory_launchd_batch":
-            domain, *labels = args
-            replies = [self.runner([*command[:5], "svc_inventory_properties", domain + "/" + label], **kwargs)
-                       for label in labels]
-            return subprocess.CompletedProcess(command, 0,
-                "".join(f"{item.stdout}\0{item.returncode}\0" for item in replies),
-                "".join(item.stderr + "\0" for item in replies))
+            return _launchd_batch(command, self.runner, **kwargs)
         if function == "svc_inventory_properties" and self.arrive:
             self.rows.append(f"loaded\t{self.arrive}")
             self.extra[self.arrive] = {"Id": self.arrive, **GHOST}
@@ -214,6 +218,49 @@ def test_forecast_rejects_transient_change_at_the_closing_catalog(tmp_path, monk
     # A settled retry has to query the entire original roster again.
     reads = [args[0] for function, args in obs.calls if function == "svc_inventory_properties"]
     assert sorted(reads) == sorted(["gui/501/alpha.worker0", "gui/501/owner"] * 2)
+
+
+def test_forecast_rejects_another_running_pid_in_a_declared_print(tmp_path):
+    obs = _fixture(tmp_path, "complete", "Darwin")
+    name = "alpha.worker0.plist"
+    obs.launchd[name] = obs.launchd[name].replace("\tpid = 710\n", "\tpid = 711\n")
+    assert "\tpid = 711\n" in obs.launchd[name]
+    assert _inventory(obs, one_pass=True)[-1] is None  # Other reads still compare activity.
+    refusal = _inventory(obs, one_pass=True, batch_launchd=True)[-1]
+    assert refusal and refusal[0] is inventory.CatalogChanged
+
+
+@pytest.mark.parametrize("manager, read, change", [
+    ("Darwin", 2, "arrival"), ("Darwin", 3, "departure"),
+    ("Darwin", 2, "pid"), ("Darwin", 3, "status"), ("Linux", 2, "arrival"),
+])
+def test_forecast_rejects_movement_seen_only_by_the_independent_updater(tmp_path, monkeypatch, manager, read, change):
+    obs, job, _, fixture = _git_inventory_with_independent_updater(tmp_path, manager)
+    opening = obs.catalog()
+    if change == "arrival":
+        moved = opening + ("loaded\tnew.service\n" if manager == "Linux" else "-\t0\tnew\n")
+    else:
+        row = {"departure": "", "pid": "711\t0\texample.worker\n", "status": "710\t1\texample.worker\n"}
+        moved = opening.replace("710\t0\texample.worker\n", row[change])
+    assert moved != opening
+
+    def runner(command, **kwargs):
+        if command[5] == "svc_inventory_launchd_batch":
+            return _launchd_batch(command, fixture, **kwargs)
+        return fixture(command, **kwargs)
+
+    def observe():
+        adapter = Adapter(obs.package, runner=runner, batch_launchd=True)
+        gate = adapter.one_pass(adapter.read("svc_inventory_catalog"))
+        return collect_enrollment(obs.root, tuple(obs.declarations), adapter=gate).require_complete()
+
+    # The installed updater's definition reads the catalog between the normal
+    # opening and closing reads. Subsequent observations see the original list.
+    catalogs = iter([opening] * (read - 1) + [moved])
+    monkeypatch.setattr(obs, "catalog", lambda: next(catalogs, opening))
+    with pytest.raises(inventory.CatalogChanged):
+        observe()
+    assert str(job.installed) in observe().foreign
 
 
 def test_forecast_rejects_duplicate_header_in_the_closing_catalog(tmp_path, monkeypatch):
