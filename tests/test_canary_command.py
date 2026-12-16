@@ -19,7 +19,7 @@ from tests.conftest import constructed_env
     ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),
-    ("up", "--with-projects"), ("up", "--with-env-tiers"),
+    ("up", "--with-projects"), ("up", "--with-env-tiers"), ("up", "--tokenless-bridge"),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):
     sentinel = tmp_path / "operator"
@@ -29,6 +29,12 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
     assert result.returncode != 0
     assert json.loads(result.stdout)["error"]["code"] == "invalid_argument"
     assert sentinel.read_text() == "untouched"
+
+
+def test_tokenless_bridge_requires_a_dedicated_fixture(monkeypatch):
+    monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
+    with pytest.raises(canary.CanaryError, match="tokenless bridge"):
+        canary.up(tokenless_bridge=True, with_legacy_pulse=True)
 
 
 @pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True},

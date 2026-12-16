@@ -162,6 +162,42 @@ def heartbeats(fleet, bot):
     return [row["value"] for row in rows]
 
 
+@pytest.fixture
+def tokenless_fleet(fleet):
+    yield fleet
+    # The failed readiness gate can leave an unconfirmed native session.
+    # Have the offline agent exit before normal lifecycle teardown.
+    if fleet("bot", "status", "worker")["bot"]["tmux_alive"]:
+        fleet.exercise("crash")
+        wait_for_session(fleet, "lost", time.monotonic() + 20)
+
+
+@pytest.mark.parametrize("fleet", [("--tokenless-bridge",)], indirect=True)
+def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
+    """#608. The same missing token is a bring-up and pulse fault only for the worker."""
+    fleet = tokenless_fleet
+    assert not roster(fleet)["worker"]["enrolled"]
+    manager = fleet.exercise("servers")["servers"]["manager"]
+    assert manager["pane"]
+    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
+    assert failure["native_outcome"] == "unknown"
+    for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
+                         ("worker", "BRIDGE_MISSING no_token")):
+        wait_for_log(fleet, bot, "startup.log", lambda lines: any(verdict in line for line in lines), verdict)
+    timeout, = fleet("event", "list", "--type", "rc_timeout")["items"]
+    assert timeout["bot"] == "worker" and timeout["data"]["last_state"] == "no_token"
+    startup, = fleet("event", "list", "--type", "bridge_down")["items"]
+    assert startup["source"] == "alert"
+    assert startup["data"]["reason"].startswith("worker Telegram bridge no_token at bring-up")
+    # Only live panes are checked. A lost manager would also stay quiet.
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:2] == ["manager", "up"] for line in pulse["summary"].splitlines())
+    assert fleet.exercise("servers")["servers"]["manager"] == manager
+    down, = fleet("event", "list", "--type", "bridge_down", "--source", "pulse")["items"]
+    assert down["bot"] == "worker" and down["data"]["state"] == "no_token"
+
+
 def check_static_panes(fleet):
     before = fleet.exercise("servers")["servers"]
     assert all(before.values())

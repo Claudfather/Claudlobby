@@ -63,6 +63,8 @@ def register_subparsers(sub, argv=()) -> None:
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
         if action == "up":
+            route.add_argument("--tokenless-bridge", action="store_true",
+                               help="Start only the tokenless manager. The worker lacks its required token")
             route.add_argument("--with-env-tiers", action="store_true",
                                help="Seed synthetic worker settings across the four private environment tiers")
             route.add_argument("--with-projects", action="store_true",

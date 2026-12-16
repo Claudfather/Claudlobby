@@ -50,6 +50,21 @@ Run `--json --root ROOT --fleet canary fleet reconcile`. Both sessions should be
 `ready`. This fixture has no messaging channels and schedules no periodic
 jobs. A warning about the absent escalation destination is expected.
 
+For the missing-token check (#608), use `canary up --tokenless-bridge`
+on its own. Both offline bots have synthetic Telegram handles and neither
+has a channel, token or destination. Only the manager expects the omission.
+It starts with `BRIDGE_SKIP` in `bot logs manager`. The worker starts
+separately so the test can observe the failure.
+
+Run `bot start worker` in this private installation. Allow several minutes
+for the normal readiness timeout. Expect an unverified start. Check
+`bot logs worker` for `BRIDGE_MISSING no_token` and require one worker
+readiness timeout and one bring-up alert before `fleet pulse`. After the
+pulse, check `event list --type bridge_down --source pulse` for the worker
+alone. This exercise cannot measure real bridge delivery or startup latency.
+If the unconfirmed worker session is live, use the original launcher to
+run `canary crash ID` for its offline agent before `canary down ID`.
+
 For the environment check (#1226), use `canary up --with-env-tiers`.
 In `bot logs worker`, compare the synthetic labels in `canary-tiers.log`
 with `config explain CANARY_TIER_CONTEST --bot worker` and the other

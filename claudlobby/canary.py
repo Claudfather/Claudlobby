@@ -240,7 +240,7 @@ class Native:
                     endpoint.unlink()
 
 
-def _start(canary, adapter, native):
+def _start(canary, adapter, native, *, bots=BOTS):
     from .plane.daemon import probe_daemon_info
 
     files = tuple(native.files(canary))
@@ -257,7 +257,7 @@ def _start(canary, adapter, native):
         time.sleep(0.2)
     # Sequential starts keep the two cold-start observations independent.
     starts = {}
-    for bot in BOTS:
+    for bot in bots:
         started = time.monotonic()
         outcome = canary.command("--fleet", FLEET, "bot", "start", bot)
         if outcome["state"] != "running":
@@ -432,14 +432,17 @@ def _teardown(canary, adapter):
 
 
 def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
-       with_legacy_pulse=False, with_projects=False, with_env_tiers=False, slow_manager=False):
+       with_legacy_pulse=False, with_projects=False, with_env_tiers=False, slow_manager=False,
+       tokenless_bridge=False):
     from .active_config import publish_current_config
 
+    other_options = any((with_undeclared_dir, worker_activity, manager_dialog, with_projects, with_env_tiers))
+    if tokenless_bridge and (other_options or slow_manager or with_legacy_pulse):
+        raise CanaryError("tokenless bridge needs a separate canary")
     # Original pulse keeps episode and pane clocks per bot name, even
     # across fleets in one installation. Only the prompt delay can be
     # combined with the otherwise standalone legacy check.
-    if with_legacy_pulse and any((with_undeclared_dir, worker_activity, manager_dialog,
-                                  with_projects, with_env_tiers)):
+    if with_legacy_pulse and other_options:
         raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
@@ -466,11 +469,12 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
                                with_undeclared_dir=with_undeclared_dir, worker_activity=worker_activity,
                                manager_dialog=manager_dialog, slow_manager=slow_manager,
                                with_legacy_pulse=with_legacy_pulse, with_projects=with_projects,
-                               with_env_tiers=with_env_tiers)
+                               with_env_tiers=with_env_tiers, tokenless_bridge=tokenless_bridge)
             native.absent(canary, adapter, before=True)
             publish_current_config(snapshot, installation=canary.install, expected_previous=None,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))
-            starts = _start(canary, adapter, native)
+            # The missing-token scenario must observe the failed worker start itself.
+            starts = _start(canary, adapter, native, bots=("manager",) if tokenless_bridge else BOTS)
             return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
         except BaseException as exc:
             try:

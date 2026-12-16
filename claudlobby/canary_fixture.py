@@ -170,7 +170,7 @@ def _env_tiers(paths, base, fleet):
 
 
 def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, with_legacy_pulse=False,
-            with_env_tiers=False, slow_manager=False):
+            with_env_tiers=False, slow_manager=False, tokenless_bridge=False):
     import yaml
 
     from . import composer
@@ -193,6 +193,13 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
             CANARY_MANAGER_DIALOG="1", KEEPALIVE_ACTIVE_WINDOW_S="1",
             OBSERVABILITY_PANE_UNKNOWN_THRESHOLD="1", OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD="1")
     manager["env"]["CANARY_RECORD_UNIT_ALERTS"] = "1" if with_legacy_pulse else "0"
+    if tokenless_bridge:
+        # A handle alone enables the readiness check. Channels, plugins and
+        # chat destinations stay empty. Only the manager expects this omission.
+        for name, bot in config["fleet"]["bots"].items():
+            bot["telegram"] = {"handle": f"example_{name}", "token_env": "CANARY_ABSENT_TOKEN"}
+            bot["env"]["OBSERVABILITY_BRIDGE_DOWN_GRACE"] = "0"
+        manager["env"]["EXPECT_NO_TOKEN"] = "1"
     manifest.write_text(yaml.safe_dump(config, sort_keys=False))
     fleet, defaults = load_fleet(manifest)
     if with_env_tiers:
@@ -258,7 +265,7 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
 
 def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, worker_activity=None,
             manager_dialog=False, with_legacy_pulse=False, with_projects=False, with_env_tiers=False,
-            slow_manager=False):
+            slow_manager=False, tokenless_bridge=False):
     from .activation_identity import scan_registry, identity_bindings_from_registry
     from .active_config import snapshot_from_plan
     from .paths import Paths
@@ -288,7 +295,7 @@ def prepare(base, prefix, resources, placement, *, with_undeclared_dir=False, wo
     paths = Paths(root, package=selected, fleet_dir=root / "local" / FLEET)
     rendered = _render(paths, prefix, base, worker_activity=worker_activity,
                        manager_dialog=manager_dialog, with_legacy_pulse=with_legacy_pulse,
-                       with_env_tiers=with_env_tiers, slow_manager=slow_manager)
+                       with_env_tiers=with_env_tiers, slow_manager=slow_manager, tokenless_bridge=tokenless_bridge)
     if with_projects:
         _projects(paths.bot_runtime("worker") / "projects")
     if with_undeclared_dir:
