@@ -176,7 +176,7 @@ def _check_linux_exec(text, executable):
         raise UpdateError("updater effective executable or argv differs or is unverified") from exc
 
 
-def _observe(job, installation, adapter, *, observed_properties=None):
+def _observe(job, installation, adapter, *, observed_properties=None, after_launch=False):
     _check_file(job.source, job.content)
     _check_file(job.installed, job.content)
     props = _properties(adapter.read("svc_inventory_properties", job.target)) if job.manager == "Linux" else None
@@ -201,10 +201,22 @@ def _observe(job, installation, adapter, *, observed_properties=None):
                 or props["FragmentPath"] != str(job.installed) or props["DropInPaths"]
                 or props["NeedDaemonReload"] != "no" or props["Triggers"] or props["TriggeredBy"]
                 or props["WorkingDirectory"] != str(installation.directory) or props["Environment"]
-                or state[1] != "loaded" or props["ActiveState"] != state[2]):
+                or state[1] != "loaded"):
             raise UpdateError("updater effective native definition differs")
+        # start --no-block can advance between the two systemd reads.
+        moved = props["ActiveState"] != state[2]
+        if moved and not (after_launch and (props["ActiveState"], state[2]) in {
+            ("inactive", "activating"), ("inactive", "active"), ("activating", "active"),
+        }):
+            raise UpdateError("updater native state changed during observation")
         _check_linux_exec(adapter.read("svc_update_job_exec", job.installed, job.target),
                           installation.bin / "claudlobby-update")
+        if moved:
+            # Recheck the same binding once. Require agreement and no regression.
+            settled = _observe(job, installation, adapter)
+            if settled == "running" or (settled == "starting" and state[2] == "activating"):
+                return settled
+            raise UpdateError("updater native state regressed after launch")
     else:
         disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
         props = observed_properties if observed_properties is not None else (
@@ -265,7 +277,8 @@ def run_update_job(installation, adapter, install_directory, *, native_target=No
     if outcome not in {"run-requested", "already-running"}:
         raise UpdateError("updater native launch was not acknowledged")
     return {"request_id": record["request_id"], "target": job.target,
-            "state": _observe(job, installation, adapter), "native_acknowledgement": outcome}
+            "state": _observe(job, installation, adapter, after_launch=True),
+            "native_acknowledgement": outcome}
 
 
 def bind_update_job(store, adapter, install_directory):
