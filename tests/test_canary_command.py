@@ -55,6 +55,9 @@ def test_offline_receipts_retain_only_fixed_phrases():
             assert _receipt(missing + " — private details") == missing
             assert _receipt(missing + "_extra — private details") == "other"
     assert _receipt("[FLEET-PULSE] other unit_missing — private details") == "other"
+    stopped = "[FLEET-PULSE] worker stopped — on purpose since private details"
+    assert _receipt(stopped) == "other"
+    assert _receipt(stopped + ". A reminder, not an outage.") == "worker stop reminder"
     alert = "[FLEET-PULSE] worker input_held"
     assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
     assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
