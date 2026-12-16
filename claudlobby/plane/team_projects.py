@@ -101,7 +101,7 @@ def _waiting(access, installation):
     state = team_state(access, installation)["state"]
     if state in ("planning", "launching"):
         raise AccessDenied("busy")
-    if state == "goal_unsent":
+    if state in ("goal_unsent", "unfinished"):
         raise AccessDenied("goal_unsent")
 
 

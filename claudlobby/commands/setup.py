@@ -176,9 +176,23 @@ def one_paragraph_goal(goal: object) -> bool:
             and not any(ord(char) < 32 or ord(char) == 127 for char in goal))
 
 
+#: The lead's first prompt, added for a team started with no goal (``_template_content``). ASCII only and no
+#: braces: it is rendered as a startup prompt (composer ``_render_startup_prompt``) and sourced from bot.conf.
+#: The lead writes the greeting itself; ``message open`` records it once, and only to the person who holds
+#: this team's message grant, so a later start of the lead finds it already sent.
+TEAM_KICKOFF = (
+    "This team started without a goal. Before you wait, once: greet the person who started it in one or two "
+    "short, plain sentences in your own words, and ask one question: what should the team work on? Send it with "
+    "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms). If a message from them "
+    "has already reached you, or the command answers already_opened, skip this. Their answer reaches you as an "
+    "explicit delivered human request; acknowledge it and admit it as the mission says.")
+#: The one tool rule that lets the lead run ``message open``.
+OPENING_RULE = "Bash(claudlobby --json message open *)"
+
+
 def _template_content(template: str, fleet: str, repository: str | None, goal: str | None,
                       *, project_directory: str | None = None, account_directory: str | None = None,
-                      project_new: str | None = None, package=None) -> bytes:
+                      project_new: str | None = None, package=None, goal_optional: bool = False) -> bytes:
     """The candidate's YAML from the installed template, without requiring either folder to exist.
 
     ``_template_config`` checks that the project folder and the account directory exist and are owned,
@@ -186,6 +200,11 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     describes a team before Launch has made either folder, and writes nothing. The project path's shape
     and its overlap with protected places are still checked here. ``package``: the resources to read the
     template from (the installed package when omitted).
+
+    ``goal_optional``: only the workspace's team start (``plane/starter_team.py``) passes it, for
+    ``project-team``. With no goal the template's mission is kept exactly as it is (no ``Approved goal:``
+    prefix), and the lead's first prompt also asks it to greet the person once and ask what the team
+    should work on (``TEAM_KICKOFF``), through ``message open``, which only its tool rules allow.
     """
     import yaml
 
@@ -213,7 +232,8 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     parts = repository.split("/") if isinstance(repository, str) else []
     if template == "revenue-web-app" and not (isinstance(repository, str) and GITHUB_REPO_RE.fullmatch(repository)):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires an explicit OWNER/REPO")
-    if not one_paragraph_goal(goal):
+    goalless = goal is None and goal_optional and template == "project-team"
+    if not goalless and not one_paragraph_goal(goal):
         raise CommandFailure("invalid_argument", "invalid argument: --template requires a single-paragraph --goal of 1–2000 characters")
     try:
         source = (package if package is not None else get_resources()).seeds / f"examples/teams/{template}/fleet.yaml"
@@ -223,7 +243,8 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         body = document["fleet"]
         body["name"] = fleet
         body["service_prefix"] = f"com.claudlobby.{fleet}"
-        body["mission"] = f"Approved goal: {goal}. {body['mission']}"
+        if not goalless:
+            body["mission"] = f"Approved goal: {goal}. {body['mission']}"
         if account is not None:
             body["accounts"]["default"] = str(account)
         if template == "revenue-web-app":
@@ -234,6 +255,10 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
             # The GitHub sign-in on this computer stays the owner's. Edit covers Write.
             gh_config = f"/{Path.home().resolve()}/.config/gh/**"
             body["defaults"]["tool_permissions"]["deny"] += [f"Read({gh_config})", f"Edit({gh_config})"]
+            if goalless:
+                lead = body["bots"][body["manager"]]
+                lead["startup_prompt"] = f"{lead['startup_prompt']} {TEAM_KICKOFF}"
+                lead.setdefault("tool_permissions", {}).setdefault("allow", []).append(OPENING_RULE)
         else:
             project_path = str(project)
             project_pattern = f"{project_path}/**"

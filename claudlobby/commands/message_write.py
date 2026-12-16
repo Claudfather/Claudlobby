@@ -110,6 +110,116 @@ def _answer_human(selected, origin, parent, body, *, request_id, current) -> Com
                          lines=(f"{outcome.message_id}\trecording=committed\tdelivery=not_requested",))
 
 
+#: ``message open``'s one request per team: a second opening (another text, a later start of the lead, a
+#: recompose or an update, another person since) finds it recorded and is refused, so the lead greets once.
+_OPENING_LABEL = "claudlobby:team-opening:"
+#: The most ``message open --wait`` waits for the person's message grant, and how often it looks.
+OPEN_WAIT_MAX = 540
+_OPEN_POLL_S = 5.0
+
+
+def opening_request_id(fleet_uid):
+    """The opening's request id, derived from the team alone: one opening per team, ever."""
+    from uuid import NAMESPACE_URL, uuid5
+    return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
+
+
+def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
+    """``message open``: a team lead's one opening message to the person who holds its team's message
+    grant, written by the lead, recorded on the Plane and carried by nothing (as a reply to a person is).
+
+    Only the generated manager of its own fleet; the person is read by core, never named. ``--wait``
+    waits up to ``OPEN_WAIT_MAX`` seconds for that person (a team start's finish grants them messages
+    shortly after the team starts), else ``unavailable`` (``owner_not_ready``). Once per team, recorded
+    by its request receipt: any second opening is ``conflict`` (``already_opened``); the same text to the
+    same person again is its replay."""
+    import time
+    from ..message_context import MessageContextError, OwnerNotReady, resolve_owner_opening_route
+    from ..message_operations import MessageConflict, MessageIdentityUnavailable, record_reply_to_human
+    from ..operation_context import is_generated_caller
+    from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
+    from ..runtime_admission import (RuntimeIdentity, mutation_admission, runtime_provenance,
+                                     runtime_release_id, runtime_route_matches)
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    if args.seed or not is_generated_caller():
+        raise CommandFailure("conflict", "only a team's lead opens with its person")
+    wait = args.wait or 0
+    if not 0 <= wait <= OPEN_WAIT_MAX:
+        raise CommandFailure("invalid_argument", f"--wait is 0 to {OPEN_WAIT_MAX} seconds")
+    body = _body(args)
+    deadline, release_id = clock() + wait, None
+    try:
+        while True:
+            from ..operation_context import resolve_operation_scope
+            selected, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
+            if selected.paths.seed or origin is None:
+                raise CommandFailure("conflict", "only a team's lead opens with its person")
+            try:
+                with mutation_admission(selected.paths.root, identity=RuntimeIdentity.current(),
+                                        expected_release=_bound_release(selected.paths.package, generated=True)) as release:
+                    release_id = runtime_release_id(release)
+                    route = resolve_owner_opening_route(root=selected.paths.root, fleet=selected.fleet.name,
+                                                        package=selected.paths.package)
+                    if not runtime_route_matches(release, route):
+                        raise CommandFailure("release_mismatch", "message route differs from selected release",
+                                             release_id=release_id)
+                    request_id = opening_request_id(route.selected_fleet_uid)
+                    outcome = record_reply_to_human(route, selected.paths.package, body,
+                                                    request_id=request_id, parent_message_id=None)
+                    current = release
+                    break
+            except OwnerNotReady:
+                if clock() >= deadline:
+                    raise CommandFailure("unavailable", "owner_not_ready: no person can message this team yet",
+                                         data={"reason": "owner_not_ready"}, retryable=True,
+                                         release_id=release_id) from None
+                sleep(min(_OPEN_POLL_S, max(0.0, deadline - clock())))
+    except CommandFailure:
+        raise
+    except ReceiptBusy as exc:
+        raise CommandFailure("conflict", "another invocation holds the opening", retryable=True,
+                             release_id=release_id) from exc
+    except (ReceiptConflict, MessageConflict) as exc:
+        raise CommandFailure("conflict", "already_opened: this team's lead already greeted its person",
+                             data={"reason": "already_opened"}, release_id=release_id) from exc
+    except ReceiptError as exc:
+        raise CommandFailure("conflict", "message request receipt is invalid or unsafe",
+                             release_id=release_id) from exc
+    except MessageIdentityUnavailable as exc:
+        raise CommandFailure("unavailable", "message identity is unavailable", retryable=True,
+                             release_id=release_id) from exc
+    except MessageContextError as exc:
+        raise CommandFailure("conflict", "only a team's lead opens with its person",
+                             release_id=release_id) from exc
+    except Exception as exc:
+        from ..activation_state import ActivationError
+        from ..config_plan import PlanError
+        from ..operation_context import OperationContextError
+        from ..releases import ReleaseError
+        if isinstance(exc, ReleaseError):
+            raise CommandFailure("release_mismatch", "selected release is unavailable or mismatched",
+                                 release_id=release_id) from exc
+        if isinstance(exc, (OperationContextError, ActivationError, PlanError)):
+            raise CommandFailure("conflict", "active message scope is invalid", release_id=release_id) from exc
+        if isinstance(exc, (OSError, sqlite3.Error)):
+            raise CommandFailure("unavailable", "message scope or storage is unavailable",
+                                 release_id=release_id) from exc
+        raise
+    data = {"fleet": route.selected.fleet.name, "message_id": outcome.message_id, "request_id": request_id,
+            "sender": {"uid": route.caller.uid, "alias": route.caller.alias},
+            "destination": {"uid": route.peer.uid, "alias": route.peer.alias},
+            "recording": outcome.recording, "request_persisted": outcome.request_persisted,
+            "transport": "not_requested", "delivery": "not_requested", "replayed": outcome.replayed,
+            **runtime_provenance(current)}
+    if outcome.recording != "committed":
+        raise CommandFailure(
+            "unavailable", f"message {outcome.message_id}: recording {outcome.recording}. An opening has no "
+            "carrier, so it exists only once it is recorded", data=data, release_id=release_id, retryable=True,
+            hint="Run the same message open again with the same text; it cannot duplicate the opening.")
+    return CommandOutput(data, release_id=release_id,
+                         lines=(f"{outcome.message_id}\trecording=committed\tdelivery=not_requested",))
+
+
 def deliver_bound_message(route, *, body=None, report=None, request_id,
                           kind="chat", parent_message_id=None,
                           retry_uncertain=False, caller_context=None,
@@ -152,6 +262,8 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
     from ..runtime_admission import (RuntimeIdentity, mutation_admission,
                                      runtime_release_id, runtime_route_matches)
 
+    if args.public_command == "message.open":
+        return open_with_person(args)
     release_id = None
     try:
         if args.seed:

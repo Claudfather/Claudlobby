@@ -417,6 +417,61 @@ def test_the_finish_card_sends_the_recorded_goal_once(started):
     _sent_once(computer)
 
 
+# A start with no goal: the team intent {} on a computer with no team. The lead asks the person what to work on.
+def _no_goal_ids(computer, channel, result):
+    record = read_update(computer.case.installation)
+    return {"plan_id": channel.scopes[0]["plan_id"], "request_id": result["request_id"],
+            "config_fingerprint": record["config_fingerprint"], "target": record["target"]}
+
+
+def test_the_team_run_with_no_goal_starts_a_team_on_one_card_and_sends_nothing(started):
+    """The same start_team card with goal null; the team file keeps the template's mission and the lead's
+    first prompt asks the person what to work on; the finish registers the person and sends nothing,
+    and the start reads running, never goal_unsent."""
+    from claudlobby.commands.setup import OPENING_RULE, TEAM_KICKOFF
+    import yaml
+    computer = started
+    channel = Channel()
+    result = _run(computer, {}, channel)
+    assert result["state"] == "team_starting" and channel.cards == ["start_team"]
+    [scope] = channel.scopes
+    assert set(scope) == CARD and scope["goal"] is None
+    assert computer.team() == {"state": "launching", "request_id": result["request_id"]}
+    team_file = yaml.safe_load((computer.root / "local/web-app/fleet.yaml").read_text())["fleet"]
+    assert not team_file["mission"].startswith("Approved goal:")
+    lead = team_file["bots"]["lead"]
+    assert lead["startup_prompt"].endswith(" " + TEAM_KICKOFF)
+    assert OPENING_RULE in lead["tool_permissions"]["allow"]
+    assert all(OPENING_RULE not in bot.get("tool_permissions", {}).get("allow", [])
+               for name, bot in team_file["bots"].items() if name != "lead")
+    computer.case.run_job()
+    # Its finish has not run yet: the person and the team cannot message each other, and no goal waits.
+    assert computer.team() == {"state": "unfinished", "request_id": result["request_id"]}
+    done = computer.finish(_no_goal_ids(computer, channel, result), unattended=True)
+    assert done["messages"]["state"] == "allowed" and done["messages"]["goal"] == {"state": "none"}
+    assert computer.card.sent == [] and computer.card.registered == [ALIAS]
+    assert computer.team() == {"state": "running", "request_id": result["request_id"], "goal": {"state": "none"}}
+    _refused(computer, {}, "team_exists")
+    _refused(computer, {"goal": GOAL}, "team_exists")
+    assert computer.card.sent == []
+
+
+def test_a_start_with_no_goal_whose_finish_never_ran_is_finished_by_the_finish_card(started):
+    """unfinished: the intent {} shows the finish card (goal null), and its yes finishes the start, sending nothing."""
+    computer = started
+    result = _run(computer, {})
+    _refused(computer, {}, "busy")  # launching
+    computer.case.run_job()
+    assert computer.team() == {"state": "unfinished", "request_id": result["request_id"]}
+    channel = Channel()
+    assert _run(computer, {}, channel) == {"state": "team_running", "request_id": result["request_id"]}
+    assert channel.cards == ["finish_team"]
+    assert channel.scopes == [{"request_id": result["request_id"], "fleet": "web-app", "goal": None, "alias": ALIAS}]
+    assert computer.card.sent == [] and computer.card.registered == [ALIAS]
+    assert computer.team() == {"state": "running", "request_id": result["request_id"], "goal": {"state": "none"}}
+    _refused(computer, {}, "team_exists")
+
+
 @pytest.mark.parametrize("answer, refusal", [(False, "declined"), ("human:grace-hopper", "invalid_request")])
 def test_a_finish_card_without_its_yes_sends_nothing(started, answer, refusal):
     computer = started
@@ -428,10 +483,10 @@ def test_a_finish_card_without_its_yes_sends_nothing(started, answer, refusal):
 
 
 def test_the_finish_is_refused_where_there_is_nothing_to_send(started, monkeypatch):
-    """No team (no_team), a start in flight (busy), and a start whose record a later update replaced."""
+    """A start in flight (busy), and a start whose record a later update replaced. With no team the intent
+    with no goal is a start (see the tests of a start with no goal)."""
     from claudlobby import git_update
     computer = started
-    _refused(computer, {}, "no_team")
     result = _run(computer, {"goal": GOAL})
     _refused(computer, {}, "busy")  # launching: the addition is in flight
     assert computer.card.sent == []

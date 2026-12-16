@@ -1606,7 +1606,7 @@ test('an empty team chat says what will appear there, and no panel shows the mac
   const provenance={db:'plane.db',last_ingest_at:'2026-01-01T00:00:00Z',checked_at:'2026-01-01T00:00:00Z'};
   view.renderChannel({state:'ok',provenance,data:{threads:[]}});
   assert.match(channelNode.innerHTML,/<div class="label">No messages yet<\/div>/);
-  assert.match(channelNode.innerHTML,/<div class="detail">Your goal and your team’s replies will appear here\.<\/div>/);
+  assert.match(channelNode.innerHTML,/<div class="detail">Your team’s messages appear here\. A new team’s lead says hello first\.<\/div>/);
   // The person's empty chat carries no machinery line (source, last ingest, checked).
   assert.doesNotMatch(channelNode.innerHTML,/class="prov"|source:|last ingest|checked/);
   room='all';view.renderChannel({state:'ok',data:{threads:[]}});

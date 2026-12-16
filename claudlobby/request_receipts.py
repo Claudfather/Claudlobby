@@ -105,7 +105,10 @@ class MessageRouteBinding:
 class RecordedReplyBinding:
     """A bot's answer to a human sender (#2068): recorded on the Plane and carried
     by nothing, because a human has no pane. The recipient is named positively,
-    so a reply whose native route is merely missing never takes this shape."""
+    so a reply whose native route is merely missing never takes this shape.
+
+    With no parent (None) it is a team lead's one opening to the person who holds
+    its team's message grant (``message open``), an ordinary ``message.send``."""
 
     activation_id: str | None
     plan_id: str | None
@@ -113,7 +116,7 @@ class RecordedReplyBinding:
     caller_fleet_uid: str
     caller_alias: str
     recipient_alias: str
-    parent_message_id: str
+    parent_message_id: str | None
     revision: str | None = None
     config_fingerprint: str | None = None
 
@@ -294,15 +297,18 @@ def _message_route(intent):
 
 def _recorded_reply(intent):
     """The one message shape with no delivery stage (#2068), keyed on positive
-    facts only: a reply, from a bot, to a recorded human, planning one recording."""
+    facts only: a reply, from a bot, to a recorded human, planning one recording;
+    or a lead's opening to its person, a send with no parent."""
     route = intent.route
-    if intent.operation != "message.reply":
-        raise ReceiptError("only a reply can be recorded without a carrier")
+    opening = intent.operation == "message.send" and route.parent_message_id is None
+    if intent.operation != "message.reply" and not opening:
+        raise ReceiptError("only a reply or a lead's opening can be recorded without a carrier")
     if intent.recipient_uid is None or intent.message_id is None:
         raise ReceiptError("a recorded reply requires a recipient and message ID")
     _selection_stamp(route)
     _id(route.caller_fleet_uid, "fleet")
-    _id(route.parent_message_id, "msg")
+    if not opening:
+        _id(route.parent_message_id, "msg")
     if (not isinstance(route.caller_alias, str)
             or not re.fullmatch(r"bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", route.caller_alias)):
         raise ReceiptError("a recorded reply comes from a bot caller")

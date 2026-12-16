@@ -41,7 +41,7 @@ const member = (id, reports_to, extra = {}) => ({id, title:id[0].toUpperCase() +
 const TEAM = members => ({version:1, team:{state:'not_started', template:'local-project', revision:'r1:' + 'a'.repeat(64), owner:'You',
   can:['Change files in your project folder.'], asks_first:['deploying'], members}});
 const STARTER = TEAM([member('lead', null, {model:'Claude Opus'}), member('engineer', 'lead'), member('reviewer', 'lead')]);
-const TEXT = '# lead — x\n\nintro\n## Fleet Mission\nApproved goal: the first goal you give your team.\n## status\nmore\n';
+const TEXT = '# lead — x\n\nintro\n## Fleet Mission\nWork on the owner’s requests.\n## status\nmore\n';
 const reply = (bot, text = TEXT, revision = STARTER.team.revision) => ({version:1, bot, revision, text});
 
 function harness({answer = STARTER, texts = bot => reply(bot), variant = 'parts', state = 'ready', onChange} = {}) {

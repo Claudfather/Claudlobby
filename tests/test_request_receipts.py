@@ -330,6 +330,28 @@ def test_a_reply_recorded_for_a_human_is_keyed_on_positive_facts(receipt_case):
                 store.prepare(mutant)
 
 
+def test_a_lead_s_opening_to_its_person_is_a_send_with_no_parent(receipt_case):
+    """message open: the same recorded shape as a reply, as message.send with no parent. A send that
+    claims a parent, a reply with none, or a bot recipient never takes it."""
+    root, ident, intent = receipt_case
+    opening = replace(_recorded_reply(intent), operation="message.send",
+                      route=replace(_recorded_reply(intent).route, parent_message_id=None))
+    with rr.locked_request(root, intent.fleet_uid, ident) as store:
+        store.prepare(opening)
+        store.begin_attempt()
+        store.stage(0)
+        store.outcome(0, "committed")
+    with rr.locked_request(root, intent.fleet_uid, ident) as store:
+        assert store.load().intent == opening  # the binding, with no parent, survives the codec
+    mutants = (replace(opening, operation="message.reply"),
+               replace(opening, route=replace(opening.route, recipient_alias="bot:fleet-a/caller")),
+               replace(opening, stages=intent.stages))
+    for mutant in mutants:
+        with rr.locked_request(root, intent.fleet_uid, str(uuid4())) as store:
+            with pytest.raises(rr.ReceiptError):
+                store.prepare(mutant)
+
+
 @pytest.mark.parametrize('damage', [None, 'bot', 'no_task', 'other_recipient', 'task_event', 'delivery', 'extra_fact'])
 def test_feedback_codec_requires_one_human_task_comment(receipt_case, damage):
     root, ident, intent = receipt_case

@@ -38,6 +38,18 @@ def register_message_write_subparsers(children):
     replying.add_argument("--retry-uncertain", action="store_true")
     replying.set_defaults(func=_dispatch, public_command="message.reply")
 
+    opening = children.add_parser(
+        "open", help="A team lead's one opening message to the person who started its team",
+        description="Only the team's lead runs it, and only once: core finds the person, who is never named. "
+                    "Recorded in the team's chat and carried by nothing.")
+    opening.add_argument("--json", action="store_true", help="One schema-1 result object")
+    content = opening.add_mutually_exclusive_group(required=True)
+    content.add_argument("--text", metavar="TEXT")
+    content.add_argument("--file", metavar="FILE")
+    opening.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                         help="Wait up to this long (at most 540) for the person to be able to message the team.")
+    opening.set_defaults(func=_dispatch, public_command="message.open")
+
 
 def register_report_write_subparsers(fleet_children):
     from ._report_read_parsers import register_report_read_subparsers

@@ -346,6 +346,58 @@ def test_a_reply_to_a_human_has_no_receipt_or_carrier_and_send_stays_refused(act
     assert refused["error"]["code"] == "conflict" and len(calls) == 1
 
 
+def _open_call(capsys, root, *args, expected):
+    assert main(["--root", str(root), "--json", "message", "open", *args]) == expected
+    output = json.loads(capsys.readouterr().out)
+    assert output["command"] == "message.open" and output["schema_version"] == 1
+    assert output["ok"] is (expected == 0)
+    return output
+
+
+def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(active, monkeypatch, capsys):  # noqa: F811
+    """message open: a team started with no goal has its lead greet its person and ask what to work on.
+    Only the lead, only to the person core reads from the team's message grant, recorded once and carried
+    by nothing; it waits for that person, and any second opening is already_opened."""
+    from claudlobby import message_context
+    from claudlobby.task_operations import TaskActor
+    root, host = active
+    _human(monkeypatch, host.installation)
+    calls = []
+    _native(monkeypatch, calls)
+    person = _call(capsys, root, "--to", "worker", "--text", "Hello", "--request-id", str(uuid4()),
+                   expected=5)["data"]["sender"]
+    holder = {"person": None}
+    monkeypatch.setattr(message_context, "team_person", lambda _root, _fleet: holder["person"])
+    text = "Hi, I lead your new team. What should we work on first?"
+    # A person's own session, and a bot that is not the lead, cannot open.
+    assert _open_call(capsys, root, "--text", text, expected=4)["error"]["code"] == "conflict"
+    _generated(monkeypatch, root, host.installation, bot="worker")
+    holder["person"] = TaskActor(person["uid"], person["alias"])
+    assert _open_call(capsys, root, "--text", text, expected=4)["error"]["code"] == "conflict"
+    # The lead, before anyone may message the team: it waits up to --wait, then says why.
+    _generated(monkeypatch, root, host.installation)
+    holder["person"] = None
+    waiting = _open_call(capsys, root, "--text", text, "--wait", "0", expected=6)
+    assert waiting["error"]["code"] == "unavailable" and waiting["data"] == {"reason": "owner_not_ready"}
+    assert _open_call(capsys, root, "--text", text, "--wait", "541", expected=2)["error"]["code"] == "invalid_argument"
+    holder["person"] = TaskActor(person["uid"], person["alias"])
+    before = _facts(root)
+    opened = _open_call(capsys, root, "--text", text, expected=0)["data"]
+    assert opened["destination"] == {"uid": person["uid"], "alias": person["alias"]}
+    assert opened["sender"]["alias"] == "bot:example/manager" and opened["recording"] == "committed"
+    assert (opened["transport"], opened["delivery"]) == ("not_requested", "not_requested")
+    assert len(calls) == 1, "no pane received it: the person has none"
+    assert _facts(root)[0] == before[0] + 1
+    assert main(["--root", str(root), "--json", "message", "show", opened["message_id"]]) == 0
+    shown = json.loads(capsys.readouterr().out)["data"]["message"]
+    assert shown["destination"]["alias"] == person["alias"] and shown["reply_to_message_id"] is None
+    # The same opening again is its replay; any other is refused: the lead greets once per team.
+    assert _open_call(capsys, root, "--text", text, expected=0)["data"]["replayed"] is True
+    again = _open_call(capsys, root, "--text", "Hello again!", expected=4)
+    assert again["error"]["code"] == "conflict" and again["data"] == {"reason": "already_opened"}
+    assert _facts(root)[0] == before[0] + 1
+
+
 def test_reply_requires_recorded_recipient_and_replays_to_parent_sender(active, monkeypatch, capsys):
     root, host = active
     _generated(monkeypatch, root, host.installation)

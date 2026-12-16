@@ -83,7 +83,8 @@ def _request_id(value: str) -> None:
 def _ordinary_intent(intent: RequestIntent) -> MessageRouteBinding | RecordedReplyBinding:
     if not isinstance(intent, RequestIntent) or not (
             isinstance(intent.route, MessageRouteBinding)
-            or isinstance(intent.route, RecordedReplyBinding) and intent.operation == "message.reply"):
+            or isinstance(intent.route, RecordedReplyBinding)
+            and (intent.operation == "message.reply") == (intent.route.parent_message_id is not None)):
         raise MessagePayloadError("frozen message intent and route required")
     if intent.task_id is not None or intent.assignment_id is not None:
         raise MessagePayloadError("ordinary messages cannot carry work or assignment links")
@@ -105,6 +106,8 @@ def _message_class(intent: RequestIntent, *, kind: SendKind | None,
             raise MessagePayloadError("ordinary send kind must be question, notice or chat")
         if parent_message_id is not None:
             raise MessagePayloadError("ordinary send cannot claim a reply parent")
+        if isinstance(intent.route, RecordedReplyBinding) and kind not in (None, "chat"):
+            raise MessagePayloadError("a lead's opening to its person is a chat")
         return kind or "chat"
     if intent.operation == "message.reply":
         if kind is not None:

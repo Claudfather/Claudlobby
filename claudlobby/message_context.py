@@ -293,3 +293,56 @@ def resolve_human_reply_route(sender: TaskActor, *, root: Path | None = None,
     return HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                            selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                            ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"])
+
+
+class OwnerNotReady(MessageContextError):
+    """No person may message this team yet: no paired owner, or no message grant for the team."""
+
+
+def team_person(root: Path, fleet_uid: str) -> TaskActor | None:
+    """The person who holds ``fleet_uid``'s message grant under the active paired owner (the name a
+    team start's finish recorded), or None. Reads the owner's access database only."""
+    from .plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess
+    try:
+        owner, grants = OwnerAccess(root).local_status()
+    except (AccessDenied, AccessUnavailable, OSError, ValueError):
+        return None
+    if owner is None or not owner.active:
+        return None
+    held = next((grant for grant in grants if grant.fleet_uid == fleet_uid), None)
+    if held is None or not re.fullmatch(r"human:[^\s:/]+", held.actor_alias):
+        return None
+    return TaskActor(held.actor_uid, held.actor_alias)
+
+
+def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None = None,
+                                package: PackageResources | None = None) -> HumanReplyRoute:
+    """Freeze a team lead's one opening message to its person, without Plane (``message open``).
+
+    Only the generated manager of the caller's own fleet opens, and only to the person who holds that
+    team's message grant, whom core reads: never a target the caller names, so `message send` to a
+    human stays refused. ``OwnerNotReady`` while no such person exists yet.
+    """
+    selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
+    if origin is None or origin.bot_id is None:
+        raise MessageContextError("only a generated bot opens with its team's person")
+    if (origin.paths.root != selected.paths.root or origin.paths.package != selected.paths.package
+            or origin.fleet.name != selected.fleet.name):
+        raise MessageContextError("an opening stays in the caller's own fleet")
+    if origin.bot_id != selected.fleet.manager:
+        raise MessageContextError("only the team's lead opens with its person")
+    selection = _current_selection(selected.paths)
+    ids = read_current_identity_bindings(selected.paths.root, selected.fleet.name,
+                                          package=selected.paths.package)
+    if (ids["manager"] != selected.fleet.manager or set(ids["bots"]) != set(selected.fleet.bots)
+            or origin.bot_id not in ids["bots"]):
+        raise MessageContextError(f"active identity bindings differ from frozen fleet {selected.fleet.name}")
+    person = team_person(selected.paths.root, ids["fleet_uid"])
+    if person is None:
+        raise OwnerNotReady("no person can message this team yet")
+    if _current_selection(selected.paths) != selection:
+        raise MessageContextError("active host selection changed during message resolution")
+    caller = TaskActor(ids["bots"][origin.bot_id], f"bot:{origin.fleet.name}/{origin.bot_id}")
+    return HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
+                           selection["release_id"], ids["host_uid"], ids["fleet_uid"],
+                           ids["fleet_uid"], caller, person, selection["revision"], selection["config_fingerprint"])

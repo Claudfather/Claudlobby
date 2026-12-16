@@ -2970,7 +2970,7 @@ function framedPage(ui) {
 }
 // One localStorage per test, restored once after every landing in it closes (t.after runs first-in, first-out).
 const landingStorage=new WeakMap();
-function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,mode,connector,before,dependencies,teamStarted}={}) {
+function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],references=landingRefs,metadata,mode,connector,before,dependencies,teamStarted,teamHanded}={}) {
   if(!landingStorage.has(t)){const restore=stubLocalStorage();landingStorage.set(t,[]);t.after(()=>{for(const close of landingStorage.get(t))close();restore();});}
   const h=harness({references,connector,dependencies}),frame=framedPage(h.ui),carrier=browser?browserCarrier(h,bound):null;
   if(metadata)h.metadata=metadata;
@@ -2978,7 +2978,7 @@ function landing(t,{bound=landingRefs[0].reference_id,browser=true,attention=[],
   if(browser)h.api.dispose();
   const workspace=browser?createConnectedWorkspace({...h.dependencies,fetch:carrier.fetch,mode}):h.api;
   landingStorage.get(t).push(()=>workspace.dispose()); // the guide keeps its saved setup in localStorage, as in a browser
-  workspace.mountSessionControls({document:h.ui.document,element:h.ui.get('owner-session'),onConnectionAttention:event=>attention.push(event),...(teamStarted?{onTeamStarted:teamStarted}:{})});
+  workspace.mountSessionControls({document:h.ui.document,element:h.ui.get('owner-session'),onConnectionAttention:event=>attention.push(event),...(teamStarted?{onTeamStarted:teamStarted}:{}),...(teamHanded?{onTeamHanded:teamHanded}:{})});
   const cards=()=>h.ui.get('owner-session').children.filter(e=>e.className==='connection-card');
   const rail=h.ui.get('rail-channel'),host=rail.children[0];
   return {h,frame,carrier,workspace,cards,rail,host,attention,
@@ -6653,15 +6653,15 @@ test('the workspace page hides Link Claude, with no error, when the page answers
   }
 });
 
-// The Bots step (team-start.js) on the workspace page: the starter team, Link Claude, then the goal and Start team,
-// from the parts read's team.start; Start team and Send the goal only ask the page (request-run with run 'team').
+// The Bots step (team-start.js) on the workspace page: the starter team, Link Claude, then Start team (no goal: the
+// team's lead asks for it in Rooms), from the parts read's team.start; Start team, Send the goal and Finish starting
+// only ask the page (request-run with run 'team' and no goal).
 const TEAM_RID=id(77);
 const startAnswer=(start={state:'none'},changes={})=>partsAnswer({provider:{state:'not_linked',link:'available'},team:{state:'none',start},...changes});
 const linkedStart=(start={state:'none'},changes={})=>startAnswer(start,{provider:{state:'linked',link:'available'},...changes});
 const teamStep=l=>descendants(partsOf(l.host)).find(n=>n.className==='part-team-start');
 const stepButton=(l,text)=>descendants(teamStep(l)).find(n=>n.tagName==='BUTTON'&&visible(n)&&n.textContent===text);
-const goalField=l=>descendants(teamStep(l)).find(n=>n.tagName==='TEXTAREA');
-const typeGoal=(l,value)=>{const field=goalField(l);field.value=value;field.handlers.input();};
+const startShown=l=>!!stepButton(l,'Start team');
 const draftKey=`claudlobby:team-goal:${documentContext.user_id}:${documentContext.workspace_id}:${landingRefs[0].reference_id}`;
 test('on the workspace page the Bots step shows the starter team, and Link Claude is the Claude part\'s own, which asks the page for the link',async t=>{
   const {l}=await claudePage(t,startAnswer(),{mode:'workspace',before:h=>h.overrides.set(setupURL+'team',()=>reply(200,STARTER_TEAM))});
@@ -6671,7 +6671,7 @@ test('on the workspace page the Bots step shows the starter team, and Link Claud
   assert.equal(descendants(step).some(n=>n.tagName==='BUTTON'&&visible(n)&&n.textContent.startsWith('Link Claude')),false,
     'the Bots step offers no Link Claude: Claude lives on Connectors');
   assert.deepEqual(claudeButtons(l),['Link Claude'],'one Link Claude, in the Claude part (the Connectors tab)');
-  assert.equal(visible(goalField(l)),false,'no goal before Claude');
+  assert.equal(startShown(l),false,'no Start team before Claude');
   assert.deepEqual(partRows(partsOf(l.host))[1],['provider','not_linked','Claude','Not linked']);
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','starter','Bots','Starter team · not started']);
   claudeButton(l,'Link Claude').click();await flush();
@@ -6687,16 +6687,17 @@ test('on a plain visit whose page refuses the starter team read, Link Claude is 
   assert.deepEqual(claudeButtons(l),['Link Claude']);
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','starter','Bots','Starter team · not started']);
 });
-test('once Claude is linked, Start team asks the page with run team and the goal, exactly those keys, and the draft is kept',async t=>{
-  const {l,holder}=await claudePage(t,linkedStart(),{mode:'workspace'});
-  assert.deepEqual(visibleLeaves(teamStep(l)),['What should your team work on?','Start team','You can change this later.']);
-  assert.equal(stepButton(l,'Start team').disabled,true,'nothing to send yet');
-  typeGoal(l,'  Improve checkout tests  ');
-  assert.equal(globalThis.localStorage.getItem(draftKey),'  Improve checkout tests  ','kept in this browser for this computer');
+test('once Claude is linked, Start team asks the page with run team and no goal, exactly those keys, and once handed over the view goes to Rooms',async t=>{
+  const handed=[];
+  const {l,holder}=await claudePage(t,linkedStart(),{mode:'workspace',teamHanded:key=>handed.push(key)});
+  assert.deepEqual(visibleLeaves(teamStep(l)),['Start team','Starts your three bots. Your lead will ask you in Rooms what to work on.']);
+  assert.equal(descendants(teamStep(l)).some(n=>n.tagName==='TEXTAREA'),false,'no goal box');
+  assert.equal(stepButton(l,'Start team').disabled,false);
   stepButton(l,'Start team').click();await flush();
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),
-    [[{type:'claudfather.workspace.request-run',version:1,run:'team',goal:'Improve checkout tests'},SHELL]]);
-  assert.deepEqual(Object.keys(runRequests(l)[0][0]),['type','version','run','goal']);
+    [[{type:'claudfather.workspace.request-run',version:1,run:'team'},SHELL]]);
+  assert.deepEqual(Object.keys(runRequests(l)[0][0]),['type','version','run']);
+  assert.deepEqual(handed,[],'not before the page answers');
   assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
   // Approved: one fresh read, which says the computer is starting the team; the parts stay shown through the start.
   holder.answer=linkedStart({state:'launching',request_id:TEAM_RID},{team:{state:'launch_unfinished',start:{state:'launching',request_id:TEAM_RID}}});
@@ -6706,14 +6707,22 @@ test('once Claude is linked, Start team asks the page with run team and the goal
   assert.equal(partsOf(l.host).hidden,false,'a team start never holds the parts back');
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','launching','Bots','Starting']);
   assert.equal(visibleLeaves(teamStep(l))[0],'Starting your team… This can take a few minutes. You can leave this page.');
-  assert.equal(globalThis.localStorage.getItem(draftKey)||null,null,'the computer has the goal now');
+  assert.equal(handed.length,1,'once, for this computer: the view goes to Rooms');
 });
-test('the goal\'s draft survives a reload of the workspace page',async t=>{
-  const first=await claudePage(t,linkedStart(),{mode:'workspace'});
-  typeGoal(first.l,'Ship the new checkout');first.l.workspace.dispose();
-  const second=await claudePage(t,linkedStart(),{mode:'workspace'});
-  assert.equal(goalField(second.l).value,'Ship the new checkout');
-  assert.equal(stepButton(second.l,'Start team').disabled,false);
+test('a goal an older view kept as a draft is cleared from this browser, and Start team still takes no goal',async t=>{
+  const {l}=await claudePage(t,linkedStart(),{mode:'workspace',before:()=>globalThis.localStorage.setItem(draftKey,'Ship the new checkout')});
+  assert.equal(globalThis.localStorage.getItem(draftKey)||null,null);
+  stepButton(l,'Start team').click();await flush();
+  assert.deepEqual(runRequests(l).map(([message])=>message),[{type:'claudfather.workspace.request-run',version:1,run:'team'}]);
+});
+test('a Start team the person declines or a refusal does not go to Rooms',async t=>{
+  const handed=[];
+  const {l}=await claudePage(t,linkedStart(),{mode:'workspace',teamHanded:key=>handed.push(key)});
+  for(const ending of [runEnded({run:'team',outcome:'declined'}),runEnded({run:'team',outcome:'refused',reason:'busy'})]){
+    stepButton(l,'Start team').click();await flush();
+    deliver(l,ending);await flush();
+  }
+  assert.deepEqual(handed,[]);
 });
 test('off the workspace page, or for a core with no team start, the Bots step offers nothing and Link Claude stays in the Claude part',async t=>{
   for(const [name,answer,mode] of [['the setup frame',startAnswer(),'setup'],['an older core',linkAnswer(),'workspace']]){
@@ -6723,7 +6732,7 @@ test('off the workspace page, or for a core with no team start, the Bots step of
   }
   for(const [name,answer,mode] of [['the setup frame',linkedStart(),'setup'],['an older core',linkAnswer({state:'linked'}),'workspace']]){
     const {l}=await claudePage(t,answer,{mode});
-    assert.equal(visible(goalField(l)),false,name+': no Start team here');
+    assert.equal(startShown(l),false,name+': no Start team here');
   }
 });
 test('each team start state on the workspace page: the Bots row says it in words, the step says what comes next',async t=>{
@@ -6731,6 +6740,7 @@ test('each team start state on the workspace page: the Bots row says it in words
     [{state:'planning'},'none','Getting ready','Getting your team ready…'],
     [{state:'launching',request_id:TEAM_RID},'launch_unfinished','Starting','Starting your team… This can take a few minutes. You can leave this page.'],
     [{state:'goal_unsent',request_id:TEAM_RID},'none','Goal not sent','Your team is running, but it hasn’t received your goal yet.'],
+    [{state:'unfinished',request_id:TEAM_RID},'none','Not finished','Your team is running, but you can’t message it yet.'],
     [{state:'failed',request_id:TEAM_RID,line:'This team\'s start stopped before the update began; finish it with Update this computer.'},'launch_unfinished','Needs help','Your team couldn’t start.'],
     [{state:'running',request_id:TEAM_RID,goal:{state:'sent',reason:null},live:'up'},'none','Running','Your team is working on your goal.'],
     [{state:'resting',request_id:TEAM_RID},'none','Unknown state','Your computer reports a state this page doesn’t know yet.']]){
@@ -6738,7 +6748,7 @@ test('each team start state on the workspace page: the Bots row says it in words
     assert.equal(partsOf(l.host).hidden,false,start.state);
     assert.deepEqual(partRows(partsOf(l.host))[2],['bots',start.state==='resting'?'unknown':start.state,'Bots',status],start.state);
     assert.equal(visibleLeaves(teamStep(l))[0],first,start.state);
-    assert.equal(visible(goalField(l)),false,start.state+': no second start');
+    assert.equal(startShown(l),false,start.state+': no second start');
   }
 });
 test('Send the goal: a running team that has not received its goal asks the page with run team and no goal',async t=>{
@@ -6748,9 +6758,23 @@ test('Send the goal: a running team that has not received its goal asks the page
   assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'team'},SHELL]]);
   assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
 });
+test('Finish starting: a team started with no goal whose start did not finish asks the page the same way, and never offers Send the goal',async t=>{
+  const start={state:'unfinished',request_id:TEAM_RID};
+  const {l}=await claudePage(t,linkedStart(start,{teams:1}),{mode:'workspace'});
+  assert.equal(stepButton(l,'Send the goal'),undefined);
+  stepButton(l,'Finish starting').click();await flush();
+  assert.deepEqual(runRequests(l).map(([message,origin])=>[message,origin]),[[{type:'claudfather.workspace.request-run',version:1,run:'team'},SHELL]]);
+  assert.ok(visibleLeaves(teamStep(l)).includes('Waiting for your OK on this page…'));
+});
+test('a running team started with no goal shows nothing more on the Bots step',async t=>{
+  const start={state:'running',request_id:TEAM_RID,goal:{state:'none'},live:'up'};
+  const {l}=await claudePage(t,linkedStart(start,{teams:1}),{mode:'workspace'});
+  assert.equal(stepButton(l,'Send the goal'),undefined);assert.equal(stepButton(l,'Finish starting'),undefined);
+  assert.deepEqual(partRows(partsOf(l.host))[2],['bots','running','Bots','Running']);
+});
 test('a team run\'s answer: core\'s refusal names for the team intent are taken; anything else is not a message to the view',async t=>{
   const {l}=await claudePage(t,linkedStart(),{mode:'workspace'});
-  typeGoal(l,'Improve checkout tests');stepButton(l,'Start team').click();await flush();
+  stepButton(l,'Start team').click();await flush();
   const reads=stateCalls(l.h).length,waitingLine='Waiting for your OK on this page…';
   for(const wrong of [runEnded({run:'team',outcome:'refused',reason:'signin_live'}),{...runEnded({run:'team',outcome:'refused',reason:'goal_format'}),extra:1},
     runEnded({run:'team',outcome:'approved',reason:'goal_format'}),runEnded({run:'link',outcome:'refused',reason:'goal_format'})]){
@@ -6761,7 +6785,6 @@ test('a team run\'s answer: core\'s refusal names for the team intent are taken;
   deliver(l,runEnded({run:'team',outcome:'refused',reason:'goal_format'}));await flush();
   assert.ok(visibleLeaves(teamStep(l)).includes('Keep your goal to one paragraph, then press Start team again.'));
   assert.equal(stateCalls(l.h).length,reads+1,'one fresh read');
-  assert.equal(goalField(l).value,'Improve checkout tests','the draft stays');
   stepButton(l,'Start team').click();await flush();
   deliver(l,runEnded({run:'team',outcome:'refused',reason:'other'}));await flush();
   assert.equal(stepButton(l,'Start team'),undefined,'this page cannot run it');
@@ -6970,11 +6993,11 @@ test('team start ride-through: a check the person asked for that gets no answer 
 });
 test('team start ride-through: once the page started the team, a parts read lost to the restart still says the team is starting, never Start team again',async t=>{
   const {l,holder}=await claudePage(t,linkedStart(),{mode:'workspace'});
-  typeGoal(l,'Improve checkout tests');stepButton(l,'Start team').click();await flush();
+  stepButton(l,'Start team').click();await flush();
   l.h.overrides.set(setupURL+'state',()=>Promise.reject(new Error('restarting')));
   deliver(l,runEnded({run:'team',outcome:'approved'}));await flush();
   assert.equal(visibleLeaves(teamStep(l))[0],STARTING);
-  assert.equal(visible(goalField(l)),false,'no second Start team');
+  assert.equal(startShown(l),false,'no second Start team');
   assert.deepEqual(partRows(partsOf(l.host))[2],['bots','launching','Bots','Starting']);
   l.h.overrides.set(setupURL+'state',()=>reply(200,holder.answer));holder.answer=runningAnswer();
   l.h.timer(START_FOLLOW_MS);await flush();
