@@ -906,6 +906,24 @@ def test_a_team_waiting_for_its_goal_refuses_goal_unsent(tmp_path, monkeypatch):
     assert read_update(computer.case.installation) == before and not (computer.projects / "notes.git").exists()
 
 
+def test_a_team_started_with_no_goal_and_not_finished_refuses_goal_unsent(tmp_path, monkeypatch):  # noqa: F811
+    """``unfinished`` waits like ``goal_unsent``: before the card, and again under the update lock."""
+    from claudlobby.plane import team_projects
+    from tests.test_team_run import _linux, _run
+    from tests.test_team_start import Started
+    computer = Started(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    _run(computer, {})
+    computer.case.run_job()
+    assert computer.team()["state"] == "unfinished"
+    before = read_update(computer.case.installation)
+    _refused(computer, "new_project", "notes", "goal_unsent")
+    assert read_update(computer.case.installation) == before and not (computer.projects / "notes.git").exists()
+    # The check under the update lock, with the first one out of the way.
+    monkeypatch.setattr(team_projects, "_waiting", lambda access, installation: None)
+    _refused(computer, "new_project", "notes", "ready_goal_unsent")
+
+
 def test_a_change_after_the_card_lapses_and_makes_nothing(running, monkeypatch):
     computer = running
     before = read_update(computer.case.installation)

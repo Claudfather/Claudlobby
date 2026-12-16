@@ -383,11 +383,11 @@ class ProjectChange:
     @contextmanager
     def _locked(self):
         """Under the update lock, just before the change is reserved: no team's goal is waiting to be
-        sent; an Add's or a New's copies are as they were read (``_unmoved``); a Remove's project has no
+        sent and no start is unfinished; an Add's or a New's copies are as they were read (``_unmoved``); a Remove's project has no
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""
         from .team_start import team_state
-        if team_state(self.access, self.package.installation)["state"] == "goal_unsent":
+        if team_state(self.access, self.package.installation)["state"] in ("goal_unsent", "unfinished"):
             raise AccessDenied("goal_unsent")
         if INTENTS[self.intent] == "add":
             self._unmoved()
