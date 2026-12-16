@@ -20,6 +20,7 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
 from claudlobby.git_update import read_update
 from claudlobby.plane import team_start
+from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.provider_signin import _names
 from claudlobby.plane.starter_team import first_team_source
@@ -109,6 +110,10 @@ def test_the_team_run_starts_a_team_on_one_card(started):
     assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
     _sent_once(computer)
     assert computer.card.registered == [ALIAS]
+    # A team started with a goal has no opening: its lead cannot message the person first.
+    from claudlobby import message_context
+    with pytest.raises(message_context.NotGoallessStart):
+        message_context.team_opening(computer.root, "web-app")
 
 
 def test_the_start_card_is_the_plans_whole_card(started, monkeypatch):
@@ -447,10 +452,34 @@ def test_the_team_run_with_no_goal_starts_a_team_on_one_card_and_sends_nothing(s
     computer.case.run_job()
     # Its finish has not run yet: the person and the team cannot message each other, and no goal waits.
     assert computer.team() == {"state": "unfinished", "request_id": result["request_id"]}
-    done = computer.finish(_no_goal_ids(computer, channel, result), unattended=True)
+    from claudlobby import message_context
+    with pytest.raises(message_context.OwnerNotReady):
+        message_context.team_opening(computer.root, "web-app")
+    ids = _no_goal_ids(computer, channel, result)
+    done = computer.finish(ids, unattended=True)
     assert done["messages"]["state"] == "allowed" and done["messages"]["goal"] == {"state": "none"}
     assert computer.card.sent == [] and computer.card.registered == [ALIAS]
     assert computer.team() == {"state": "running", "request_id": result["request_id"], "goal": {"state": "none"}}
+    # The lead's opening rests on the owner's own records: this start, its team and lead, its person.
+    opening = message_context.team_opening(computer.root, "web-app")
+    assert opening.start_request_id == result["request_id"] and opening.person.alias == ALIAS
+    with sqlite3.connect(computer.access.path) as conn:
+        finished = json.loads(conn.execute("SELECT payload FROM team_starts").fetchone()[0])["messages"]
+    assert (opening.fleet_uid, opening.lead_uid, opening.person.uid) == (
+        finished["fleet_uid"], finished["lead_uid"], finished["actor_uid"]) and opening.lead_uid is not None
+    with pytest.raises(message_context.NotGoallessStart):
+        message_context.team_opening(computer.root, "another-team")
+    recorded = {"request_id": "00000000-0000-4000-8000-0000000000aa", "message_id": "msg_" + "a" * 32}
+    team_start.record_opening(computer.access, result["request_id"], recorded)
+    team_start.record_opening(computer.access, result["request_id"], recorded)  # the same again: no change
+    with pytest.raises(AccessDenied, match="already_opened"):
+        team_start.record_opening(computer.access, result["request_id"], {**recorded, "message_id": "msg_" + "b" * 32})
+    with pytest.raises(message_context.AlreadyOpened):
+        message_context.team_opening(computer.root, "web-app")
+    # A second finish keeps the opening beside the start.
+    computer.finish(ids, unattended=True)
+    with pytest.raises(message_context.AlreadyOpened):
+        message_context.team_opening(computer.root, "web-app")
     _refused(computer, {}, "team_exists")
     _refused(computer, {"goal": GOAL}, "team_exists")
     assert computer.card.sent == []

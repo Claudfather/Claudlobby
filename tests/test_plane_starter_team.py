@@ -75,7 +75,8 @@ def test_the_team_is_a_lead_over_two_workers_in_plain_words(world):
         assert member["routines"] == total - len(member["shown"]) and member["routines"] > 0
     assert [item["name"] for item in members[0]["shown"] if item["group"] == "can"] == ["dispatch"]
     # The operational starter team: every promise its instructions support.
-    assert team["can"] == ["Install what the project needs, and run its tests and build.",
+    assert team["can"] == ["Your lead sends you one first message, asking what to work on.",
+                           "Install what the project needs, and run its tests and build.",
                            "Each bot works in its own copy of the project.",
                            "Shares unfinished work with the reviewer.",
                            "Saves each change separately.",
@@ -333,7 +334,10 @@ def test_a_team_with_no_goal_keeps_the_template_mission_and_its_always_on_lines(
     with_goal = starter.compose("Build a site.", package, "first-project")
     assert starter.written_goal(with_goal, package) == "Build a site." and not starter.goalless(with_goal, package)
     team, goal_team = starter.composed_team(root, package, content), starter.composed_team(root, package, with_goal)
-    assert team["can"] == goal_team["can"] and team["asks_first"] == goal_team["asks_first"]
+    # The card says the one thing this team does more: its lead messages the person first.
+    first = "Your lead sends you one first message, asking what to work on."
+    assert team["can"] == [first, *goal_team["can"]] and first not in goal_team["can"]
+    assert team["asks_first"] == goal_team["asks_first"]
     assert "merging into the main branch" not in team["asks_first"]  # as before: the project team's own merge line
     assert {"adding work to your project", "deploying", "spending money", "deleting data",
             "sending a message to anyone outside the team"} <= set(team["asks_first"])
@@ -342,6 +346,7 @@ def test_a_team_with_no_goal_keeps_the_template_mission_and_its_always_on_lines(
     lead = body["bots"]["lead"]
     assert lead["startup_prompt"] == f"{template['bots']['lead']['startup_prompt']} {TEAM_KICKOFF}"
     assert OPENING_RULE in lead["tool_permissions"]["allow"]
+    assert OPENING_RULE == "Bash(claudlobby --json message open --text *)", "the text form only: no file"
     assert TEAM_KICKOFF.isascii() and "{" not in TEAM_KICKOFF and "`" not in TEAM_KICKOFF and "$" not in TEAM_KICKOFF
     for bot in ("engineer", "reviewer"):
         assert body["bots"][bot]["startup_prompt"] == template["bots"][bot]["startup_prompt"]

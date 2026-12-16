@@ -150,6 +150,10 @@ def encode_communication(intent: RequestIntent, body: MessageBody, *, request_id
     if not isinstance(body, MessageBody):
         raise MessagePayloadError("validated message body required")
     route = intent.route
+    if isinstance(route, RecordedReplyBinding) and intent.operation == "message.send":
+        from .request_receipts import opening_request_id
+        if request_id != opening_request_id(intent.fleet_uid):
+            raise MessagePayloadError("a carrier-less send is only its team's one opening")
     if isinstance(route, RecordedReplyBinding):  # a human has no native address
         payload = {"msg_id": intent.message_id, "sender": route.caller_alias,
                    "recipient": route.recipient_alias,

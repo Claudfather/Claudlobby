@@ -183,11 +183,12 @@ def one_paragraph_goal(goal: object) -> bool:
 TEAM_KICKOFF = (
     "This team started without a goal. Before you wait, once: greet the person who started it in one or two "
     "short, plain sentences in your own words, and ask one question: what should the team work on? Send it with "
-    "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms). If a message from them "
-    "has already reached you, or the command answers already_opened, skip this. Their answer reaches you as an "
-    "explicit delivered human request; acknowledge it and admit it as the mission says.")
-#: The one tool rule that lets the lead run ``message open``.
-OPENING_RULE = "Bash(claudlobby --json message open *)"
+    "claudlobby --json message open --text TEXT --wait 540 (Bash tool timeout 600000 ms), where TEXT is your "
+    "greeting on one line, under 500 characters, in single quotes. If a message from them has already reached "
+    "you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you as "
+    "an explicit delivered human request; acknowledge it and admit only what they ask for, as the mission says.")
+#: The one tool rule that lets the lead run ``message open``: the text form only (the command takes no file).
+OPENING_RULE = "Bash(claudlobby --json message open --text *)"
 
 
 def _template_content(template: str, fleet: str, repository: str | None, goal: str | None,

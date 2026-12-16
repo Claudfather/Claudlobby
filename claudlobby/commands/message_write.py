@@ -110,34 +110,49 @@ def _answer_human(selected, origin, parent, body, *, request_id, current) -> Com
                          lines=(f"{outcome.message_id}\trecording=committed\tdelivery=not_requested",))
 
 
-#: ``message open``'s one request per team: a second opening (another text, a later start of the lead, a
-#: recompose or an update, another person since) finds it recorded and is refused, so the lead greets once.
-_OPENING_LABEL = "claudlobby:team-opening:"
 #: The most ``message open --wait`` waits for the person's message grant, and how often it looks.
 OPEN_WAIT_MAX = 540
 _OPEN_POLL_S = 5.0
+#: The longest opening, in code points: a short greeting and one question, never a carrier for a file.
+OPENING_MAX = 500
 
 
-def opening_request_id(fleet_uid):
-    """The opening's request id, derived from the team alone: one opening per team, ever."""
-    from uuid import NAMESPACE_URL, uuid5
-    return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
+def _opening_body(text):
+    """The opening's text: one paragraph of at most ``OPENING_MAX`` code points, under the team goal's
+    character rules (no control, line or paragraph separator, format, private-use or unassigned
+    character, the zero-width joiner aside). ``invalid_argument`` (``opening_format``) otherwise."""
+    from ..message_payload import MessageBody, MessagePayloadError
+    from ..plane.team_start import _one_paragraph
+    if not isinstance(text, str) or len(text) > OPENING_MAX or not _one_paragraph(text):
+        raise CommandFailure("invalid_argument", f"an opening is one paragraph of 1 to {OPENING_MAX} characters, "
+                             "with no line breaks or control characters", data={"reason": "opening_format"})
+    try:
+        return MessageBody.from_input(text)
+    except MessagePayloadError as exc:
+        raise CommandFailure("invalid_argument", "invalid message body",
+                             data={"reason": "opening_format"}) from exc
 
 
 def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     """``message open``: a team lead's one opening message to the person who holds its team's message
     grant, written by the lead, recorded on the Plane and carried by nothing (as a reply to a person is).
 
-    Only the generated manager of its own fleet; the person is read by core, never named. ``--wait``
-    waits up to ``OPEN_WAIT_MAX`` seconds for that person (a team start's finish grants them messages
-    shortly after the team starts), else ``unavailable`` (``owner_not_ready``). Once per team, recorded
-    by its request receipt: any second opening is ``conflict`` (``already_opened``); the same text to the
-    same person again is its replay."""
+    Text only (``--text``, ``_opening_body``): there is no ``--file``. Only the generated manager of its
+    own fleet, from its own runtime, and only for a team started from the workspace with no goal
+    (``resolve_owner_opening_route``); the person is read by core, never named. ``--wait`` waits up to
+    ``OPEN_WAIT_MAX`` seconds for the start's finish to let that person message the team, else
+    ``unavailable`` (``owner_not_ready``). Once per team: the opening is recorded beside the team's start
+    in the owner's records and under the team's one request id, so any second opening is ``conflict``
+    (``already_opened``), even with its receipt gone. A refusal of another kind is ``conflict`` with
+    its own reason (``not_a_goalless_start``, ``opening_refused``)."""
     import time
-    from ..message_context import MessageContextError, OwnerNotReady, resolve_owner_opening_route
+    from ..message_context import (AlreadyOpened, MessageContextError, NotGoallessStart, OwnerNotReady,
+                                   resolve_owner_opening_route)
     from ..message_operations import MessageConflict, MessageIdentityUnavailable, record_reply_to_human
     from ..operation_context import is_generated_caller, resolve_operation_scope
-    from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
+    from ..plane import team_start
+    from ..plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess
+    from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError, opening_request_id
     from ..runtime_admission import (RuntimeIdentity, mutation_admission, runtime_provenance,
                                      runtime_release_id, runtime_route_matches)
     sleep, clock = sleep or time.sleep, clock or time.monotonic
@@ -146,8 +161,10 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     wait = args.wait or 0
     if not 0 <= wait <= OPEN_WAIT_MAX:
         raise CommandFailure("invalid_argument", f"--wait is 0 to {OPEN_WAIT_MAX} seconds")
-    body = _body(args)
+    body = _opening_body(args.text)
     deadline, release_id = clock() + wait, None
+    already = CommandFailure("conflict", "already_opened: this team's lead already greeted its person",
+                             data={"reason": "already_opened"})
     try:
         while True:
             selected, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
@@ -157,14 +174,18 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
                 with mutation_admission(selected.paths.root, identity=RuntimeIdentity.current(),
                                         expected_release=_bound_release(selected.paths.package, generated=True)) as release:
                     release_id = runtime_release_id(release)
-                    route = resolve_owner_opening_route(root=selected.paths.root, fleet=selected.fleet.name,
-                                                        package=selected.paths.package)
+                    route, opening = resolve_owner_opening_route(root=selected.paths.root, fleet=selected.fleet.name,
+                                                                 package=selected.paths.package)
                     if not runtime_route_matches(release, route):
                         raise CommandFailure("release_mismatch", "message route differs from selected release",
                                              release_id=release_id)
                     request_id = opening_request_id(route.selected_fleet_uid)
                     outcome = record_reply_to_human(route, selected.paths.package, body,
                                                     request_id=request_id, parent_message_id=None)
+                    if outcome.recording == "committed":
+                        # Beside the team's start: a second opening is refused even with its receipt gone.
+                        team_start.record_opening(OwnerAccess(selected.paths.root), opening.start_request_id,
+                                                  {"request_id": request_id, "message_id": outcome.message_id})
                     current = release
                     break
             except OwnerNotReady:
@@ -175,12 +196,29 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
                 sleep(min(_OPEN_POLL_S, max(0.0, deadline - clock())))
     except CommandFailure:
         raise
+    except AlreadyOpened as exc:
+        raise already from exc
+    except NotGoallessStart as exc:
+        raise CommandFailure("conflict", "not_a_goalless_start: only the lead of a team started with no goal "
+                             "opens with its person", data={"reason": "not_a_goalless_start"},
+                             release_id=release_id) from exc
     except ReceiptBusy as exc:
         raise CommandFailure("conflict", "another invocation holds the opening", retryable=True,
                              release_id=release_id) from exc
-    except (ReceiptConflict, MessageConflict) as exc:
-        raise CommandFailure("conflict", "already_opened: this team's lead already greeted its person",
-                             data={"reason": "already_opened"}, release_id=release_id) from exc
+    except ReceiptConflict as exc:  # the team's one request id already holds another opening
+        raise already from exc
+    except AccessDenied as exc:
+        if exc.code == "already_opened":
+            raise already from exc
+        raise CommandFailure("conflict", "the opening could not be recorded beside the team's start",
+                             data={"reason": "opening_refused"}, release_id=release_id) from exc
+    except AccessUnavailable as exc:
+        raise CommandFailure("unavailable", "the opening is recorded, but not yet beside the team's start",
+                             retryable=True, release_id=release_id,
+                             hint="Run the same message open again with the same text.") from exc
+    except MessageConflict as exc:  # the host or route under the opening differs: not an earlier opening
+        raise CommandFailure("conflict", f"opening_refused: {exc}", data={"reason": "opening_refused"},
+                             release_id=release_id) from exc
     except ReceiptError as exc:
         raise CommandFailure("conflict", "message request receipt is invalid or unsafe",
                              release_id=release_id) from exc

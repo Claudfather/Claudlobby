@@ -295,14 +295,28 @@ def _message_route(intent):
         raise ReceiptError("message route aliases differ from native destinations")
 
 
-def _recorded_reply(intent):
+#: ``message open``'s one request per team (``opening_request_id``).
+_OPENING_LABEL = "claudlobby:team-opening:"
+
+
+def opening_request_id(fleet_uid: str) -> str:
+    """A team lead's opening's request id, derived from the team alone: one opening per team, ever.
+    The only request id a carrier-less ``message.send`` may have (``_recorded_reply``)."""
+    from uuid import NAMESPACE_URL, uuid5
+    return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
+
+
+def _recorded_reply(intent, request_id):
     """The one message shape with no delivery stage (#2068), keyed on positive
     facts only: a reply, from a bot, to a recorded human, planning one recording;
-    or a lead's opening to its person, a send with no parent."""
+    or a lead's opening to its person, a send with no parent under the team's own
+    opening request id and no other."""
     route = intent.route
     opening = intent.operation == "message.send" and route.parent_message_id is None
     if intent.operation != "message.reply" and not opening:
         raise ReceiptError("only a reply or a lead's opening can be recorded without a carrier")
+    if opening and request_id != opening_request_id(intent.fleet_uid):
+        raise ReceiptError("a carrier-less send is only its team's one opening")
     if intent.recipient_uid is None or intent.message_id is None:
         raise ReceiptError("a recorded reply requires a recipient and message ID")
     _selection_stamp(route)
@@ -368,7 +382,7 @@ def _validate(receipt):
     is_message = intent.operation in _O1_NATIVE
     native_stage = _NATIVE_STAGES.get(intent.operation)
     if isinstance(intent.route, RecordedReplyBinding):
-        _recorded_reply(intent)
+        _recorded_reply(intent, receipt.request_id)
         is_message, native_stage = False, None  # recorded, and carried by nothing
     elif is_message or intent.route is not None:
         if native_stage is None:

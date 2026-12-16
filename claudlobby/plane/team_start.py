@@ -463,6 +463,41 @@ def named_start(access, values):
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
 
 
+def goalless_start(access, fleet):
+    """The newest start of team ``fleet`` that was not cleared, if it carried no goal: its request id,
+    its finish's record (``messages``: the person, the team's and the lead's ids) and its lead's
+    recorded opening (``message open``), else None. None too when that team has no start here (another
+    team, or one started another way) or its start carried a goal. Reads only."""
+    if not access.path.exists():
+        return None
+    with access._connection() as conn:
+        for start in _starts(conn):
+            if start["state"] == "cleared" or start["payload"].get("fleet") != fleet:
+                continue
+            payload = start["payload"]
+            if "goal" not in payload or payload["goal"] is not None:
+                return None
+            return {"request_id": start["request_id"], "messages": payload.get("messages"),
+                    "opening": payload.get("opening")}
+    return None
+
+
+def record_opening(access, request_id, opening):
+    """Record the lead's opening (``{"request_id", "message_id"}``) beside the team start it greets, so a
+    second opening is refused even when its request receipt is gone. The same opening again is no
+    change; another raises AccessDenied (``already_opened``)."""
+    with access._connection(write=True) as conn:
+        row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=?", (request_id,)).fetchone()
+               if "team_starts" in _names(conn) else None)
+        if row is None:
+            raise AccessUnavailable("the team start is not recorded")
+        payload = json.loads(row["payload"])
+        if payload.get("opening") not in (None, opening):
+            raise AccessDenied("already_opened")
+        conn.execute("UPDATE team_starts SET payload=? WHERE request_id=?",
+                     (json.dumps({**payload, "opening": opening}), request_id))
+
+
 def recorded_start(access, request_id):
     """The team start recorded under ``request_id`` (``team_state``'s), as its finish reads it, or None."""
     with access._connection() as conn:
