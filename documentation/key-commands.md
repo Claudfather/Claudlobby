@@ -183,19 +183,38 @@ destination or account, let the connection expire or close it with
 
 ## Send a message and recover it
 
+Choose one installation and one running recipient. For a new route, review
+`claudlobby host add mini` in a terminal before the first remote read.
+
 ```bash
-claudlobby --host mini --fleet support message send --to lead --text "Review the draft"
-claudlobby --host mini --fleet support message send --to lead --file ./note.txt --request-id UUID
-claudlobby request pending
-claudlobby --host mini --fleet support request show UUID
+claudlobby host list
+claudlobby --host mini fleet list
+claudlobby --host mini --fleet support bot list --running
 ```
+
+Save a fresh UUID for this intent in your own records before sending. Keep
+the host, fleet and recipient with it. Replace `UUID` below with that value.
+**With `--request-id`, the command can send immediately, even in a terminal.**
+Check the destination and file first. Send once, then inspect the independent
+receiver evidence.
+
+```bash
+claudlobby --host mini --fleet support message send --to lead --file ./note.txt --request-id UUID
+claudlobby --host mini --fleet support request show UUID --json
+```
+
+If the reply or output stream fails, run `claudlobby request pending` on the
+initiating account without selectors. Use the listed inspection command.
+Even if the pointer is gone, use the original UUID and destination with
+`request show`. An empty list cannot establish delivery. Never issue a
+replacement send to find out what happened.
 
 Omit `--host mini` for a local send. Remote sends require an explicit fleet.
 The initiating client reads the file. Only its text travels to the selected
-installation. In a terminal, check the sender, host identity and recipient,
-then type `yes` to allocate a request ID. Automation, including agents in a
-terminal, should replace `UUID` with a stable, lowercase hyphenated UUID for
-each intent. A repeat of a pending ID requires an existing matching receipt.
+installation. For interactive confirmation, omit `--request-id`. Check the
+sender, host identity and recipient, then type `yes` to allocate a request ID.
+Automation, including agents in a terminal, must supply a stable, lowercase
+hyphenated UUID for each intent. A repeat of a pending ID requires an existing matching receipt.
 An operator cannot use `--retry-uncertain` for a new attempt. Generated bots still need
 an explicit ID and can only use local operations.
 
@@ -204,14 +223,16 @@ on the initiating account and a durable request reservation at the destination.
 A storage failure before reservation prevents transport. A later failure can
 leave delivery unknown. An attempted transmission alone is insufficient proof.
 
-In text mode, a successful remote send prints a verification command. Run it
-with the full request UUID and look for `receipt=received` and
-`integrity=delivered`. For a remote `request show --json` result, check that
-`data.message.confirmed` is true. `message receipt` uses a local message ID.
+In text mode, a successful remote send prints a verification command.
+Use the full request UUID. `message receipt` uses a local message ID.
 
-After a disconnect, run `claudlobby request pending` from the original account.
-It prints a complete inspection command per unresolved send. Local recovery
-uses the original installation launcher. This list stores
+| Evidence from `request show` | What it establishes |
+|---|---|
+| `recording=committed` and `proof=committed` | Recording and independent proof of that record. In JSON these fields are `data.message.recording` and `data.message.recording_proof`. |
+| `transport=submitted` | The transport accepted a submission. Receipt can still be unknown. |
+| `receipt=received` and `integrity=delivered` | Receiver evidence. Check `data.message.confirmed` is true in JSON and verify recording proof separately. |
+
+Local recovery uses the original installation launcher. The pending list stores
 no body or delivery history. Inspecting the original never resends. The
 reference is retired after verified success reaches the output stream. A
 confirmed refusal for an unpublished bot clears only a new reference. During
