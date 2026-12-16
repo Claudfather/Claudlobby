@@ -239,6 +239,6 @@ GA4_PROPERTY_ID=123456789
 ```
 
 Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
-from a shell outside any bot session. The 6 granted tools compose in as auto-allowed
+from a shell outside any bot session. The 6 read-only tools compose in as auto-allowed
 `mcp__google-analytics__*` reads; the server's other tools are not granted.
 `claudlobby host doctor` flags either `.env` var if missing.
