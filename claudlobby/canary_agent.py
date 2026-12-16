@@ -26,6 +26,9 @@ FAULT_EXIT_SECONDS = 15
 SLOW_MANAGER_SECONDS = 3
 HOOK_SHELL = ("/bin/bash", "-c")
 AGED_READ_CASES = ("held", "stalled")
+HOST_PLACEHOLDER = "offline_canary_placeholder"
+TIER_LABELS = {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
+               "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}
 DRAFT_TEXT = "Canary unsent draft"
 HELD_PROMPT = "❯\u00a0" + DRAFT_TEXT
 REDRAW = "\x1b[2J\x1b[H"
@@ -179,10 +182,10 @@ def _receipt(prompt):
 def _tier_labels():
     # Only the fixed synthetic labels can reach the public bot log.
     labels = {}
-    for key in ("HOST", "ROOT", "FLEET", "BOT", "CONTEST", "GUARDED", "BLANK"):
+    for key in TIER_LABELS:
         value = os.environ.get("CANARY_TIER_" + key)
         labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
-    labels["host_placeholder"] = os.environ.get("GITHUB_PAT") == "offline_canary_placeholder"
+    labels["host_placeholder"] = os.environ.get("GITHUB_PAT") == HOST_PLACEHOLDER
     return labels
 
 

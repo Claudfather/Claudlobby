@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import venv
 
-from .canary_agent import AGED_READ_CASES, agent_pipes
+from .canary_agent import AGED_READ_CASES, HOST_PLACEHOLDER, TIER_LABELS, agent_pipes
 from .installation import Installation, install_launcher, write_installation
 from .resources import get_resources
 
@@ -162,7 +162,7 @@ def _env_tiers(paths, base, fleet):
             print(f"export CANARY_TIER_CONTEST={tier}", file=output)
             if tier == "host":
                 print("export CANARY_TIER_GUARDED=host\nexport CANARY_TIER_BLANK=host", file=output)
-                print("export GITHUB_PAT=offline_canary_placeholder", file=output)
+                print(f"export GITHUB_PAT={HOST_PLACEHOLDER}", file=output)
             if tier == "fleet":
                 print("export CANARY_TIER_GUARDED=", file=output)
     scaffold_env_files(fleet, paths)
@@ -171,8 +171,7 @@ def _env_tiers(paths, base, fleet):
     # Check the compositor's bytes here. Public explain deliberately omits
     # values, and the scenario independently checks what the worker received.
     resolved = paths.env_resolved("worker")
-    for key, value in {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
-                       "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}.items():
+    for key, value in TIER_LABELS.items():
         row = resolved.get("CANARY_TIER_" + key)
         if row is None or row.value != value:
             raise ValueError(f"canary compositor disagrees on tier fixture {key}")
@@ -196,8 +195,9 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
     worker = config["fleet"]["bots"]["worker"]
     worker["env"]["CANARY_RECORD_TIERS"] = "1" if with_env_tiers else "0"
     if with_env_tiers:
-        # Declare the shipped contract. The offline agent runs no MCP servers.
-        worker["mcp"] = ["github"]
+        # Use a shipped declaration that also works with the empty MCP
+        # catalog required by the offline reload fixtures.
+        worker["git_credentials"] = {"example-canary": "GITHUB_PAT"}
     manager = config["fleet"]["bots"]["manager"]
     manager["env"]["CANARY_SLOW_MANAGER"] = "1" if slow_manager else "0"
     if manager_dialog:
