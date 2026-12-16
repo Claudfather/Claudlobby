@@ -171,6 +171,24 @@ def test_template_setup_submits_exact_initialization_and_refuses_retarget(team_s
     assert declaration.read_bytes() == content and len(effects) == 1
 
 
+def test_fleet_setup_excludes_private_progress_when_worker_already_entered(team_setup, monkeypatch):
+    from claudlobby import git_update
+
+    args, _, _ = team_setup
+    apply = git_update.apply_or_continue
+    def entered(*values, **options):
+        result = apply(*values, **options)
+        record = result["update"]
+        record["job_dispatch"] = {"state": "entered", "attempt": 1}
+        git_update._begin_progress(record, entering=True)
+        return result
+    monkeypatch.setattr(git_update, "apply_or_continue", entered)
+    monkeypatch.setattr(git_update, "_runner_birth", lambda *a, **kw: "PRIVATE")
+    output = setup.dispatch(args).data
+    assert output["dispatch"] == "submitted"
+    assert output["update"] == {**args.dispatches[0], "job_dispatch": {"state": "entered", "attempt": 1}}
+
+
 def test_first_setup_dispatch_refuses_replacement_operation(team_setup, monkeypatch):
     from copy import deepcopy
     from claudlobby import git_update

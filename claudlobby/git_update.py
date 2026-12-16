@@ -1198,11 +1198,13 @@ def _save_progress(current, record, runner_entry):
         if phase != facts["phase"]:
             facts.update(phase=phase, best=done, advanced=_point())
             facts["stage_started"] = facts["advanced"]
+            facts.pop("reader_gate", None)
             facts.pop("unit", None)
             facts.pop("wait", None)
         elif done > facts["best"]:
             facts.update(best=done, unit=_point())
             facts["advanced"] = facts["unit"]
+            facts.pop("reader_gate", None)
     if record.get("stage_error") != current.get("stage_error"):
         facts.pop("wait", None)
         facts["error"] = (record.get("stage_error") or {}).get("stage")
@@ -1736,6 +1738,7 @@ def _record_wait(store, row):
         # separate from the upcoming application stage's inactivity budget.
         facts = record["runner_progress"]
         facts["stage_started"] = _point()
+        facts["reader_gate"] = row["outcome"]
         facts.pop("unit", None)
     record.pop("runtime_wait", None)
     record.setdefault("runtime_waits", []).append(row)
@@ -2828,7 +2831,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified
 """.split())
 
 
@@ -2957,10 +2960,12 @@ def _unit_summary(record):
         bots += bot
         bots_done += bool(bot and done)
         other_done += bool(not bot and done)
-        if _active_schedule(key, intent) and _unit_done(item, "stop"):
-            if item.get("restore") == "done":
+        if _active_schedule(key, intent) and item.get("stop") == "done":
+            if _unit_done(item, "restore"):
                 restored += 1
-            elif item.get("restore") is None:
+            elif "restore" not in item or item["restore"] == "files":
+                # A service failure can block this schedule before restore
+                # begins. Once attempted, an error cannot prove it stayed quiet.
                 held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
@@ -2969,14 +2974,17 @@ def _unit_summary(record):
 
 
 def _elapsed(point, now, *predecessors):
+    for clock in (point, now, *predecessors):
+        if clock is not None and (type(clock["at"]) is not int or clock["at"] < 0
+                or type(clock["monotonic"]) not in (int, float) or not 0 <= clock["monotonic"] < float("inf")):
+            raise UpdateError("update clock is invalid")
     # Check both unrounded clocks: a later event can fall in the same UTC second.
     for earlier in predecessors:
         if earlier is not None and (point["at"] < earlier["at"] or point["monotonic"] < earlier["monotonic"]):
             raise UpdateError("update clocks are out of order")
     seconds = now["at"] - point["at"]
     elapsed = now["monotonic"] - point["monotonic"]
-    if (type(seconds) is not int or seconds < 0 or not 0 <= elapsed
-            or not abs(elapsed - seconds) <= 2):
+    if seconds < 0 or elapsed < 0 or abs(elapsed - seconds) > 2:
         raise UpdateError("update clock is inconsistent")
     return int(elapsed)
 
@@ -3176,8 +3184,14 @@ def _progress_state(frame, record, observation, now):
         frame["units"], frame["schedules"] = _unit_summary(record)
     frame["omitted"]["consumers"] = frame["units"]["total"]
     errors = record.get("health_errors")
-    if isinstance(errors, dict):
-        frame["omitted"]["health_errors"] = len(errors)
+    if phase in {"restore", "done"}:
+        # Restore saves each result before replacing the aggregate, including on a repair.
+        failures = {key: row["restore_error"] for key, row in record["consumers"].items()
+                    if "restore_error" in row}
+        if errors == failures:
+            frame["omitted"]["health_errors"] = len(failures)
+        else:
+            frame["omitted"]["restore_errors"] = len(failures)
     if (not observation or observation["key"] != _observation_key(record)
             or not now["monotonic"] <= observation["deadline"] <= now["monotonic"] + _PROGRESS_DEADLINE):
         return "unknown", "inspect"
@@ -3203,21 +3217,36 @@ def _progress_state(frame, record, observation, now):
                 or outcome and not clock["entered_at"] <= outcome["at"] <= now["at"]):
             raise UpdateError("updater entry clock is inconsistent")
         elapsed = _elapsed(facts["entered"], now)
-        inactive = _elapsed(facts["stage_started"], now, facts["entered"])
-        if facts.get("unit"):
+        before_gate = facts.get("advanced") if "reader_gate" in facts else None
+        inactive = _elapsed(facts["stage_started"], now, facts["entered"], before_gate)
+        if "unit" in facts:
+            if "reader_gate" in facts or facts["unit"] != facts.get("advanced"):
+                raise UpdateError("updater unit and progress clocks disagree")
             inactive = _elapsed(facts["unit"], now, facts["stage_started"])
+        elif "reader_gate" in facts:
+            # _record_wait restarts inactivity after a reader gate, without
+            # advancing a unit or resetting the last real progress time.
+            waits = record.get("runtime_waits")
+            if (not isinstance(waits, list) or not waits or not isinstance(waits[-1], dict)
+                    or facts["reader_gate"] not in ("taken", "refused")
+                    or facts["reader_gate"] != waits[-1].get("outcome")
+                    or phase not in _READER_PHASES.get(waits[-1].get("gate"), ())):
+                raise UpdateError("updater stage and progress clocks disagree")
+        elif facts["stage_started"] != facts.get("advanced", facts["entered"]):
+            raise UpdateError("updater stage and progress clocks disagree")
+        if outcome and any(facts[name]["at"] > outcome["at"]
+                           for name in ("stage_started", "unit", "advanced") if name in facts):
+            raise UpdateError("updater progress clock is inconsistent")
         frame["entry_elapsed_s"] = elapsed
         frame["stage_inactive_s"] = inactive
-        if facts.get("advanced"):
+        if "advanced" in facts:
             _elapsed(facts["advanced"], now, facts["entered"])
-            if outcome and facts["advanced"]["at"] > outcome["at"]:
-                raise UpdateError("updater progress clock is inconsistent")
             frame["last_progress_at"] = _utc(facts["advanced"]["at"])
-        if facts.get("unit"):
+        if "unit" in facts:
             frame["since_unit_s"] = inactive
 
     if worker in _LIVE:
-        if outcome or record.get("stage_error"):
+        if outcome or record.get("stage_error") or facts.get("reader_gate") == "refused":
             return "resolving", "wait"
         if worker == "starting":
             return "starting", "wait"
@@ -3240,14 +3269,17 @@ def _progress_state(frame, record, observation, now):
     if not outcome and not observation.get("repeated"):
         return "unknown", "inspect"
     if phase == "done":
-        if (record.get("config_committed") is not True or record["maintenance"] or not isinstance(errors, dict)
-                or any(not isinstance(detail, str) or record["consumers"][key].get("restore_error") != detail
-                       for key, detail in errors.items())):
+        if (record.get("git_complete") is not True or record.get("config_committed") is not True
+                or record["maintenance"] or errors != failures
+                or any(not isinstance(detail, str) for detail in failures.values())):
             return "unknown", "inspect"
         if errors:
             _require_continuable(record, frame["request_id"])
             return "health_issues", "repair"
+        # DONE advances on entry to this phase or on a repaired unit. A fresh
+        # runner entering an already complete operation may have neither.
         if (healthy_done(record) and worker == "inactive" and outcome and outcome["result"] == "finished"
+                and "wait" not in facts and facts.get("error") is None
                 and frame["units"]["done"] == frame["units"]["total"]):
             return "healthy", "verify_schedules"
         return "unknown", "inspect"
@@ -3357,6 +3389,8 @@ def _progress_text(frame):
             parts.append(f'Longest observed pause before a schedule resume was requested was {schedules["longest_quiet_s"]}s.')
     if frame["omitted"].get("health_errors"):
         parts.append(f'{frame["omitted"]["health_errors"]} health errors. Inspect status --full privately.')
+    elif errors := frame["omitted"].get("restore_errors"):
+        parts.append(f'{errors} restore error{"s" if errors != 1 else ""}. Inspect status --full privately.')
     if frame["prior_error"]:
         parts.append("An earlier run reported an error.")
     if frame["automatic"]:
