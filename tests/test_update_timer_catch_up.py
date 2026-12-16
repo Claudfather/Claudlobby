@@ -20,6 +20,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -385,8 +386,13 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
     try:
         for unit, content in definitions.items():
             (tmp_path / unit).write_text(content)
-            git_update._write(directory / unit, content.encode(), replace=False)
-            created.append(unit)
+            # Claim the complete file exclusively and register it for cleanup
+            # before any further I/O, including removal of the staging name.
+            with tempfile.NamedTemporaryFile(dir=directory) as staged:
+                staged.write(content.encode())
+                staged.flush()
+                os.link(staged.name, directory / unit)
+                created.append(unit)
         adapter.read("svc_activation_reload")
         assert state(timer) == state(service) == "static loaded inactive"
         desired = "static loaded active"
