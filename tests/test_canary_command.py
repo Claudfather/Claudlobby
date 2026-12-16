@@ -69,7 +69,7 @@ def test_offline_receipts_retain_only_fixed_phrases():
     assert _receipt("Canary startup for worker") == "other"
     assert _receipt("/reload-skills extra") == "other"
     for bot in ("worker", "absent"):
-        for condition in ("session_missing", "unit_missing"):
+        for condition in ("session_missing", "unit_missing", "service_down"):
             missing = f"[FLEET-PULSE] {bot} {condition}"
             assert _receipt(missing + " — private details") == missing
             assert _receipt(missing + "_extra — private details") == "other"
