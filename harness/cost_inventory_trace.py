@@ -32,6 +32,7 @@ _PHASES = {
     ("claudlobby.directory_observations", "_heartbeats"): "sqlite",
     ("claudlobby.supervision_inventory", "plain_session"): "plain_session",
     ("claudlobby._runtime_scripts.bot-unit-owner", "owner_status"): "owner_in_process",
+    ("_claudlobby_bot_unit_owner", "owner_status"): "owner_in_process",
     ("claudlobby.commands.directory_read", "render"): "render",
     ("claudlobby.command_result", "emit"): "emit",
     ("claudlobby.stdio_json", "wire"): "encode",
@@ -63,6 +64,10 @@ class Timings:
             return "enrollment_batch" if len(frame.f_locals["group"]) > 1 else "individual"
         if (module, name) == ("claudlobby.supervision_inventory", "call"):
             args = frame.f_locals
+            # The one-pass wrapper either handles ownership in Python or
+            # forwards to Adapter.call. Count only the executing frame.
+            if type(args["self"]).__name__ == "OnePassAdapter":
+                return None
             function = args["function"]
             if function == "svc_inventory_catalog":
                 return "catalog_final" if self.calls["catalog_initial"] else "catalog_initial"

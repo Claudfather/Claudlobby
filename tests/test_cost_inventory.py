@@ -308,6 +308,33 @@ def test_signed_differences_preserve_zero_and_reject_incomplete_pairs():
     assert bench.difference(a, b) is None and bench.difference(b, a) is None
 
 
+def test_trace_separates_in_process_ownership_from_forwarded_native_calls(tmp_path):
+    from claudlobby.supervision_inventory import Adapter
+    from tests.package_fixtures import source_package
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[5])
+        return subprocess.CompletedProcess(argv, 0, "0\n", "")
+
+    unit = tmp_path / "example.service"
+    unit.write_text(f"[Service]\nWorkingDirectory={tmp_path}\n")
+    adapter = Adapter(source_package(), runner=run).one_pass("")
+    timings = Timings()
+    previous = sys.gettrace()
+    try:
+        sys.settrace(timings.trace)
+        assert adapter.call("svc_bot_unit_owned_by", unit, tmp_path).returncode == 0
+        adapter.call("svc_activation_assert_external_each", "42", unit, unit.name)
+    finally:
+        sys.settrace(previous)
+    assert calls == ["svc_activation_assert_external_each"]
+    observed = timings.report()["calls"]
+    assert observed["ancestry_batch"] == 1
+    assert observed["owner_in_process"] == 1 and "owner" not in observed
+
+
 def test_trace_observes_bounded_ownership_and_quiet_proof(published):  # noqa: F811 — pytest fixture
     _, selected, native = published
     native.observations["worker"] = "unknown"
