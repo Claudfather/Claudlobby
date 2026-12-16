@@ -15,16 +15,20 @@ reload, as in systemd; `systemctl unmask` reloads too, as in the adapter.
 import base64
 from copy import deepcopy
 import hashlib
+import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
 from claudlobby import update_services as services
 from claudlobby.git_update import UpdateError
+from tests.test_git_update import update  # noqa: F401 — isolated managed checkout and dependency lock
 
 TIMER, SERVICE = "example.timer", "example.service"
 
@@ -127,21 +131,26 @@ def restore(tmp_path, monkeypatch, *, due, desired="enabled loaded active"):
     for path in (generated, installed):
         path.parent.mkdir()
         path.write_bytes(b"[Timer]\nOnCalendar=*-*-* 18:30:00\n")
+    row = _timer_intent(tmp_path, monkeypatch, generated, installed, desired)
+    manager = Manager(runtime, due=due)
+    monkeypatch.setattr(time, "sleep", lambda _: manager.tick())
+    return Store(tmp_path, row), manager
 
+
+def _timer_intent(tmp_path, monkeypatch, generated, installed, desired):
     def snapshot(path):
         return {"path": str(path), "resolved": str(path), "mode": path.stat().st_mode & 0o777,
                 "link": None, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 "content": {"base64": base64.b64encode(path.read_bytes()).decode()}}
-    row = {"target": TIMER, "manager": "Linux", "installed": [snapshot(installed)],
+    row = {"target": installed.name, "manager": "Linux", "installed": [snapshot(installed)],
            "generated": snapshot(generated), "scheduled": False, "bot_binding": None,
            "disposition": "resident", "saved_native": desired, "restore_native": desired,
            "properties": [], "declaration": {"source": str(generated), "working_directory": str(tmp_path),
-                                             "scope": "host", "environment": [], "service": SERVICE}}
+                                             "scope": "host", "environment": [],
+                                             "service": generated.with_suffix(".service").name}}
     monkeypatch.setattr(services, "current_git_declarations", lambda *_: [SimpleNamespace(
         source=generated, working_directory=tmp_path)])
-    manager = Manager(runtime, due=due)
-    monkeypatch.setattr(time, "sleep", lambda _: manager.tick())
-    return Store(tmp_path, row), manager
+    return row
 
 
 def enable_coverage(store):
@@ -304,3 +313,142 @@ def test_a_timer_that_names_no_exact_service_is_refused_before_any_start(tmp_pat
     with pytest.raises(UpdateError, match="names no exact service"):
         services.restore_consumer(store, TIMER, manager, {})
     assert "svc_activation_resume" not in manager.calls and manager.runs == []
+
+
+@pytest.mark.harness
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd user timer")
+def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, tmp_path, monkeypatch):  # noqa: F811
+    """Start at restore with synthetic declarations. The store, manager, skip and job are real."""
+    from claudlobby import git_update
+    from claudlobby.canary import Native
+    from claudlobby.supervision_inventory import Adapter
+    from tests.conftest import constructed_env
+    from tests.test_git_update import prepare
+
+    installation, _, target, _ = update
+    runtime = Path(f"/run/user/{os.getuid()}")
+    env = constructed_env(XDG_RUNTIME_DIR=runtime)
+    for key in os.environ.keys() - env.keys():
+        monkeypatch.delenv(key)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    adapter = Adapter()
+    native = Native.observe(adapter)
+    directory = native.directory
+    assert native.manager == "Linux" and directory == runtime / "systemd/user"
+    directory.mkdir(parents=True, exist_ok=True)
+    name = "claudlobbytest" + uuid4().hex
+    service, timer = name + ".service", name + ".timer"
+    mark = runtime / "claudlobby-update-held-start" / service
+    work = tmp_path / "job-result"
+    holds = {
+        directory / f"{timer}.d" / services._HELD_START:
+            "[Timer]\nOnActiveSec=1us\nAccuracySec=1us\nRandomizedDelaySec=0\n",
+        directory / f"{service}.d" / services._HELD_START:
+            f"[Service]\nExecCondition=\nExecCondition=/bin/sh -c ': >{mark}; exit 1'\n",
+    }
+
+    def absent():
+        for unit in (service, timer):
+            services.assert_native_absent(adapter, manager=native.manager, domain=native.domain, target=unit,
+                                          installed_file=directory / unit, search_directories=native.search)
+            assert all(not os.path.lexists(root / f"{unit}.d") for root in native.search)
+        assert not mark.parent.is_symlink() and not os.path.lexists(mark)
+
+    def state(unit):
+        return adapter.read("svc_activation_snapshot", directory / unit, unit).strip()
+
+    def wait_for(path, timeout):
+        deadline = time.monotonic() + timeout
+        while not (path.is_file() and state(service).endswith(" inactive")):
+            assert time.monotonic() < deadline, f"timed out waiting for {path.name}"
+            time.sleep(0.1)
+
+    absent()
+    had_mark_dir = mark.parent.exists()
+    # One future UTC event. A timestamp in the job itself detects an early run
+    # even if observation was delayed past the scheduled time.
+    due = int(time.time()) + 20
+    calendar = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(due))
+    definitions = {
+        service: ("[Service]\nType=oneshot\nWorkingDirectory=" + str(tmp_path).replace("%", "%%") +
+                  "\nExecStart=/bin/sh -c '/usr/bin/date +%%s >>job-result'\n"),
+        timer: f"[Timer]\nOnCalendar={calendar}\nAccuracySec=1us\nUnit={service}\n",
+    }
+    created = []
+    try:
+        for unit, content in definitions.items():
+            (tmp_path / unit).write_text(content)
+            git_update._write(directory / unit, content.encode(), replace=False)
+            created.append(unit)
+        adapter.read("svc_activation_reload")
+        assert state(timer) == state(service) == "static loaded inactive"
+        desired = "static loaded active"
+        intent = _timer_intent(tmp_path, monkeypatch, tmp_path / timer, directory / timer, desired)
+        consumers = {timer: {"intent": intent},
+                     service: {"intent": {"manager": "Linux", "scheduled": True}, "restore": "done"}}
+        starts = []
+        call = adapter.call
+
+        def lose_reply(function, *args, **kwargs):
+            if function in ("svc_activation_resume", "svc_activation_start"):
+                assert not starts and args == (directory / timer, timer, desired)
+                starts.append(function)
+                result = call(function, *args, **kwargs)
+                assert result.returncode == 0, result.stderr
+                raise TimeoutError("lost reply after successful native start")
+            return call(function, *args, **kwargs)
+
+        monkeypatch.setattr(adapter, "call", lose_reply)
+        with git_update.UpdateStore(installation) as store:
+            record = prepare(store, target, consumers=consumers)
+            request = record["request_id"]
+            record.update(phase="restore", job_dispatch={"state": "entered", "attempt": 1})
+            services.record_coverage(record, "fenced")
+            git_update._begin_progress(record, entering=True)
+            store.save(record)
+            with pytest.raises(services.RuntimeEvidenceError, match="native observation failed"):
+                services.restore_consumer(store, timer, adapter, {})
+        wait_for(mark, 30)
+        assert state(timer) == desired and not work.exists()
+        assert all(path.read_text() == text for path, text in holds.items())
+        with git_update.UpdateStore(installation) as retry:
+            record = retry.load()
+            assert record["request_id"] == request and record["consumers"][timer]["restore"] == "pending"
+            record["job_dispatch"]["attempt"] += 1
+            git_update._begin_progress(record, entering=True)
+            retry.save(record)
+            services.restore_consumer(retry, timer, adapter, {})
+            finished = retry.load()
+        assert starts == ["svc_activation_resume"] and finished["consumers"][timer]["restore"] == "done"
+        events = finished["coverage"]["units"][timer]
+        assert {key: value["attempt"] for key, value in events.items()} == {
+            "installing_hold": 1, "hold_loaded": 1, "resuming": 1, "hold_marked": 2,
+            "releasing": 2, "released": 2, "restored": 2}
+        assert state(timer) == desired and not work.exists()
+        assert not mark.exists() and all(not path.exists() for path in holds)
+        for unit in (service, timer):
+            assert services._drop_ins(adapter, intent, unit) == []
+        wait_for(work, 40)
+        stamp, = work.read_text().splitlines()
+        assert int(stamp) >= due and state(service) == "static loaded inactive"
+    finally:
+        # Stop the timer first, even on an interrupted hold. The supervisor
+        # checks the fragment and compares the exact source before stopping.
+        for unit in reversed(created):
+            source, installed = tmp_path / unit, directory / unit
+            assert adapter.read("svc_job_stop_exact", source, installed, unit, "0").endswith("stopped\n")
+            assert installed.resolve() == installed and installed.read_text() == definitions[unit]
+            installed.unlink()
+        for path, expected in {**holds, mark: ""}.items():
+            if os.path.lexists(path):
+                assert path.resolve() == path and path.is_file() and path.read_text() == expected
+                path.unlink()
+        for path in holds:
+            if path.parent.exists():
+                path.parent.rmdir()
+        if not had_mark_dir and mark.parent.exists():
+            mark.parent.rmdir()
+        if created:
+            adapter.read("svc_activation_reload")
+        absent()
