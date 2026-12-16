@@ -170,6 +170,9 @@ def _receipt(prompt):
     fault = re.match(r"\[FLEET-PULSE\] (worker|absent) (session_missing|unit_missing)(?= )", prompt)
     if fault:
         return fault.group()
+    if (prompt.startswith("[FLEET-PULSE] worker stopped — on purpose since ")
+            and "A reminder, not an outage" in prompt):
+        return "worker stop reminder"
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
         # The menu warning also mentions Enter. Preserve the actual remedy.

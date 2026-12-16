@@ -563,19 +563,41 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
         assert not bots["worker"]["enrolled"] and bots["worker"]["session"] == "absent"
         assert bots["manager"]["session"] == "ready"
 
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    def stopped_pulse(epoch):
+        pulse = fleet.pulse(clock_epoch=epoch)
+        assert pulse["tick"] == "completed"
+        assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
+                   for line in pulse["summary"].splitlines())
+
+    # Bracket the whole-second stop record with the two simulated epochs.
+    reminder = 3 * 24 * 3600
+    early = int(time.time()) + reminder - 1
+    stop = fleet("bot", "stop", "worker", "--reason", "offline maintenance")
+    assert stop["state"] == "stopped" and stop["recording"] == "committed"
+    due = int(time.time()) + reminder
+    record, = bot_events(fleet, "worker", "bot_stopped")
+    assert record["data"]["by"] == "operator"
+    assert record["data"]["reason"] == "offline maintenance"
     check_stop()
     stopped = fleet.exercise("servers")["servers"]
     assert stopped["worker"] is None
     # Pulse the owner first in this fresh fixture. Both rosters share
     # alert history by bot name, so no earlier alert may mask a push.
     before = manager_receipts_after_control(fleet)
-    pulse = fleet("fleet", "pulse")
-    assert pulse["tick"] == "completed"
-    assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
-               for line in pulse["summary"].splitlines())
+    # Keep the simulated sweeps within a few minutes of one another.
+    # A multi-day gap between sweeps would also page for a silent watchdog.
+    stopped_pulse(early)
     check_stop()
-    assert manager_receipts_after_control(fleet) == before + ["other"]
+    quiet = before + ["other"]
+    assert manager_receipts_after_control(fleet) == quiet
+
+    # Replay the same instant. The stop is at least three days old, but
+    # the receipt written after the stop returned is still in its window.
+    reminded = quiet + ["worker stop reminder"]
+    for controls_sent in (1, 2):
+        stopped_pulse(due)
+        assert manager_receipts_after_control(fleet) == reminded + ["other"] * controls_sent
+    check_stop()
 
     # Same absent session, same recipient. Only the owning roster
     # recorded a stop. The legacy roster must alert on its missing unit.
@@ -587,6 +609,11 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     assert worker["next_cursor"] is None
     faults = {"unit_missing", "service_down", "session_missing", "crash_loop"}
     assert not [row for row in worker["items"] if row["type"] in faults]
+    previous = {row["event_id"] for row in bot_events(fleet, "worker", "bot_started")}
+    start = fleet("bot", "start", "worker")
+    assert start["state"] == "running" and start["recording"] == "committed"
+    resumed, = [row for row in bot_events(fleet, "worker", "bot_started") if row["event_id"] not in previous]
+    assert resumed["data"]["by"] == "operator" and resumed["data"]["changed"] is True
 
 
 def assert_watchdog_samples(fleet, ticks, restarts):

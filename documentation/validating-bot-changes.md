@@ -272,14 +272,22 @@ submissions and just one `absent unit_missing`, even though the missing
 unit was recorded on all eight sweeps. Recover the worker before teardown.
 
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
-Run `bot stop worker` on `canary`. Pulse the owning roster once before
-any legacy pulse so shared alert history cannot mask a push. Bracket that
-pulse with two verified control messages to the manager. The worker should
-read `stopped stopped` and only the controls should be submitted.
+Run `bot stop worker --reason "offline maintenance"` on `canary`. Verify
+the operator and reason on the committed `bot_stopped` event. Pulse the
+owning roster first so shared alert history cannot mask a push. Before
+three days, the worker should read `stopped stopped` and only the two
+control messages bracketing the pulse should be submitted.
+
+The automated check uses a private clock for three consecutive pulses.
+The first is just before the reminder is due. The next two use the same
+instant three days after the stop returned. Require one `worker stop
+reminder` in the manager log across those two pulses.
+
 Pulse `legacy` with the worker still down. That roster has no stop record,
 so the same manager should receive both alerts. On `legacy`, the worker's
 `unit_missing` event must report a missing session. On `canary`, expect
-no worker supervision fault.
+no worker supervision fault. Run `bot start worker` on the owning roster.
+Check for one new `bot_started` event from the operator.
 
 To check held manager input (#2120), start a fresh `--with-legacy-pulse`
 fixture. Run `canary manager ID hold-draft` and wait for `draft held` in the
