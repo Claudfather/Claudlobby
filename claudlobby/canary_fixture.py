@@ -17,6 +17,7 @@ from .resources import get_resources
 BOTS = ("manager", "worker")
 FLEET = "canary"
 LEGACY = "legacy"
+PAIRED = "paired"
 
 
 def install_fixture(installation: Installation, resources, package: Path, lock: Path, *, empty_mcp=False):
@@ -117,34 +118,35 @@ def _manifest(base, prefix, *, fleet_name=FLEET, worker_activity=None):
     }}
 
 
-def _legacy_pulse(paths, prefix, base):
-    """A second pulse roster observes the same two private sessions (#611).
+def _pulse_roster(paths, prefix, base, *, name, missing_unit):
+    """A pulse-only roster in the old layout observes the same two private sessions (#611, #831).
 
     The compositor always binds each managed socket to its service name.
-    Supply the old layout as fixture input before publication. No unit,
-    timer or provider starts from this roster.
+    Supply the old layout as fixture input before publication. Only
+    missing_unit names a service. No unit, timer or provider starts here.
     """
     import yaml
 
-    legacy = replace(paths, fleet_dir=paths.root / "local" / LEGACY)
-    legacy_prefix = prefix + LEGACY
-    config = _manifest(base, legacy_prefix, fleet_name=LEGACY)
-    # A second worker has neither a service binding nor a live session.
-    # It only exists in the observation roster, never in the enrolled fleet.
+    roster = replace(paths, fleet_dir=paths.root / "local" / name)
+    roster_prefix = prefix + name
+    config = _manifest(base, roster_prefix, fleet_name=name)
+    # Only the enrolled worker can lose and recover a session. Its peer
+    # exists solely in the observation roster and never runs.
     bots = config["fleet"]["bots"]
     bots["manager"]["manages"].append("absent")
     bots["absent"] = dict(bots["worker"], account="absent")
     config["fleet"]["accounts"]["absent"] = str(base / "home/absent")
-    legacy.fleet_yaml.parent.mkdir(parents=True)
-    legacy.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
-    for bot, service in (("manager", ""), ("worker", f"{legacy_prefix}.worker"), ("absent", "")):
-        directory = legacy.bot_runtime(bot)
+    roster.fleet_yaml.parent.mkdir(parents=True)
+    roster.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
+    for bot in bots:
+        service = f"{roster_prefix}.{bot}" if bot == missing_unit else ""
+        directory = roster.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
         target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot != "manager" else ""
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
             f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n{target}")
-    return legacy
+    return roster
 
 
 def _env_tiers(paths, base, fleet):
@@ -201,7 +203,10 @@ def _render(paths, prefix, base, *, worker_activity=None, manager_dialog=False, 
         raise ValueError("activity fixture must be plugin-free")
     rosters = {FLEET: paths}
     if with_legacy_pulse:
-        rosters[LEGACY] = _legacy_pulse(paths, prefix, base)
+        # Pulse one view per fresh installation. Episode history is shared
+        # by bot name, so alternating views could re-arm a quiet alert.
+        for name, missing in ((LEGACY, "worker"), (PAIRED, "absent")):
+            rosters[name] = _pulse_roster(paths, prefix, base, name=name, missing_unit=missing)
     builder = ConfigPlanBuilder(paths.root, fleets=tuple(rosters), effects={
         "fleet_manifests": {name: str(p.fleet_yaml) for name, p in rosters.items()}, "units": []})
     builder.effects["fleet_sources"] = {}

@@ -194,8 +194,10 @@ and after each restart, use `bot logs manager` to confirm a new
 
 For the legacy socket check (#611), use `canary up --with-legacy-pulse`.
 The only additional fixture option allowed here is `--slow-manager`.
-This adds a second roster called `legacy` inside the disposable installation.
-Only `canary` owns the sessions. The second roster observes those same private
+This adds two observation rosters, `legacy` and `paired`, inside the
+disposable installation. Only `canary` owns the sessions. Use a **fresh
+installation for each view** because the alert history uses bot names
+across rosters. The `legacy` roster observes those same private
 sockets with no manager service name and a different, absent worker service.
 The legacy roster also declares `absent`, a second worker with no service
 binding and no running session. It starts no additional unit or pane.
@@ -205,7 +207,7 @@ and `worker up unit-missing`. Save `canary servers ID` for comparison.
 After `canary crash ID`, wait for `canary servers ID` to show a null
 worker and the original manager. Run the second `--fleet legacy fleet pulse`
 before recovery. Expect `worker DOWN unit-missing` while the manager stays up.
-The extra roster has no units, channels or timers.
+Neither observation roster has units, channels or timers.
 **For this socket check, pulse only the legacy roster.**
 The original pulse stores pane clocks and alert history by
 bot name across fleets. Run `canary tick ID` to recover the real worker
@@ -228,6 +230,22 @@ Each sweep must also show `absent DOWN ok` and record one `session_missing`
 on `legacy` for `absent` alone. Only pulses one, four and six should deliver
 both alerts to the same manager, in either order. Neither event belongs
 on `canary`. Remove the fixture before other checks.
+
+For the paired recovery check (#831), start a fresh `--with-legacy-pulse`
+fixture. Pulse only `--fleet paired`. Here the real worker has a private
+socket and no service binding. The peer named `absent` has a missing
+service. Lose the worker with `canary crash ID`. Both faults should reach
+the manager once, stay quiet inside the reminder window, then reach that
+same manager again after six hours. The automated test supplies a fixed
+epoch to one pulse at a time, leaving the host clock and the default
+reminder interval alone. The elapsed study uses real time.
+
+Check for silence on the next ordinary pulse. Restart the manager on
+`canary` and check that it receives each alert once. Run `canary tick ID`
+to recover the worker and pulse while healthy. Lose it again and pulse.
+The replacement manager should now have two `worker session_missing`
+submissions and just one `absent unit_missing`, even though the missing
+unit was recorded on all eight sweeps. Recover the worker before teardown.
 
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
 Run `bot stop worker` on `canary`. Pulse the owning roster once before

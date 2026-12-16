@@ -15,7 +15,7 @@
 # (FLEET_PULSE_HELD_PUSH_FLOOR_S, 30 min) lapses. The floor is that manager
 # instance's: a restarted manager is a new box and is not held back by it.
 #
-# Isolation as in rehearse-debounce-recipient.sh (#846): private tmux sockets
+# The rehearsal uses private tmux sockets (#846)
 # under a throwaway TMUX_TMPDIR, a throwaway CLAUDLOBBY_ROOT, and a fake
 # escalation chat id. Nothing here touches a live fleet, and no live socket is
 # opened.
