@@ -143,6 +143,7 @@ def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, mo
     ([("unknown", "active")], None),
     ([("activating", "active"), ("activating", "active")], None),
     ([("activating", "active"), ("inactive", "inactive")], None),
+    ([("activating", "active"), ("activating", "activating")], None),
     ([("activating", "active", "override")], None),
     ([("activating", "active"), ("active", "active", "override")], None),
 ])
