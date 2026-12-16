@@ -28,7 +28,6 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `plane-canary-sampler.py` — that canary's passive daemon sampler
 - `plane-canary-compare.py` — that canary's comparator (self-tested)
 - `plane-parity.py` — reconcile an archived JSONL ledger against the plane
-- `rehearse-held-push.sh` — proves no page is typed into a held box, and a box that takes no input costs one wait per floor
 - `scratch-dir.sh` — sourced: makes an instrument's throwaway directory or stops it, and refuses to remove a home, start, current or checkout directory
 - `rehearse-briefing-timer.sh` — rehearses the briefing-timer chain on a throwaway fleet
 - `rehearse-permissions-ladder.sh` — single-factor permissions ladder on a disposable bot

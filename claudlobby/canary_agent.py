@@ -225,6 +225,11 @@ def main():
         if dialog and (flag == "--resume") != transcript.is_file():
             raise SystemExit("manager launch mode disagrees with its fixture transcript")
         print("listening", file=receipts)
+        # Report just the session number, never the socket or process ID.
+        if unit_alerts:
+            tmux = re.fullmatch(r".+,[0-9]+,([0-9]+)", os.environ.get("TMUX", ""))
+            if tmux:
+                print(f"tmux session {tmux[1]}", file=receipts)
         if dialog and flag == "--resume":
             print("resumed", file=receipts)
     with transcript.open("a") as output:

@@ -290,26 +290,36 @@ for `draft discarded`. Only the untouched synthetic draft can be cleared.
 The next pulse must deliver both alerts to the original manager. A third
 pulse must record both events again without another submission.
 
-To check an unresponsive manager (#2120), start another fresh legacy
-fixture. Run `canary manager ID ignore-input` and wait for `ignoring input`
-in the manager log. Pulse `legacy` twice. The first pulse should record
+To check an unresponsive manager (#2120), start a fresh legacy fixture.
+Pulse once and verify both alerts were submitted. Run `bot restart manager`
+on the owning roster and confirm the pane changed. Run
+`canary manager ID ignore-input` and wait for `ignoring input` in the
+manager log. Pulse `legacy` twice. Pulse two should record
 one `send_unsubmitted` with reason `payload-not-shown` and box `drawn` for the two alerts.
-Look for `ignored input` and no `ignored Enter`. The second pulse must add
+Look for `ignored input` and no `ignored Enter`. Pulse three must add
 no input. Run `canary manager ID accept-input`, wait for `accepting input`,
-then pulse a third time. The same manager must still receive nothing.
+then pulse a fourth time. The same manager must still receive nothing.
 Within the 30-minute retry interval, run `bot restart manager` on the owning
-roster. Verify the manager pane changed. The fourth legacy pulse must
-submit both alerts to the replacement. Require four events per missing
-resource and only the original `send_unsubmitted` across all four pulses.
+roster. Verify the manager pane changed. The fifth legacy pulse must
+submit both alerts to the replacement. Require five events per fault
+and only the original `send_unsubmitted` across all five pulses.
+The last two launches must report the same tmux session number in the
+offline manager log even though the pane fingerprints changed.
 
-For expiry without a restart, repeat pulses one to three in a fresh
-fixture. Wait just over two seconds. Set `FLEET_PULSE_HELD_PUSH_FLOOR_S=1`
+For expiry without a restart, use a fresh fixture. Begin at `ignore-input`
+and repeat the three pulses through `accept-input`. Wait just over two
+seconds. Set `FLEET_PULSE_HELD_PUSH_FLOOR_S=1`
 for pulse four alone, or leave it unset and wait over 30 minutes from
 the end of pulse one to check the default. Both alerts should arrive
 once on pulse four and neither on pulse five. Require the original
 panes, five events per fault and just the first failed push.
 
-In the shortened retry case, check that success cleared the retry delay.
+Repeat with a fresh manager and a clock rollback. The automated scenario
+offsets epoch reads by one day into the past for pulse four only. A failure
+that now appears to be in the future must allow immediate retry. Leave the
+host clock and alert files alone.
+
+In both automated retry cases, check that success cleared the retry delay.
 Within 30 minutes of the first push, wait just over two seconds after
 pulse five. Set only `FLEET_PULSE_RENOTIFY_AFTER_S=1` for pulse six.
 Both reminders must reach the same manager once each. Expect six events

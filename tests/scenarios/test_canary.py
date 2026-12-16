@@ -657,8 +657,8 @@ def legacy_pulse_events(fleet):
     return events["items"]
 
 
-def pulse_two_alerts(fleet, count, *, shorten=None):
-    assert fleet.pulse(scope="legacy", shorten=shorten)["tick"] == "completed"
+def pulse_two_alerts(fleet, count, **window):
+    assert fleet.pulse(scope="legacy", **window)["tick"] == "completed"
     events = legacy_pulse_events(fleet)
     for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
         assert [row["bot"] for row in events if row["type"] == event] == [bot] * count
@@ -729,12 +729,12 @@ def test_replacement_prompt_drawn_mid_pulse_receives_both_alerts(fleet):
     assert not failed_pushes(fleet)
 
 
-def check_unresponsive_manager(fleet):
+def check_unresponsive_manager(fleet, *, previous_pulses=0):
     before = fleet.exercise("servers")["servers"]
     fleet.prime_manager()
     fleet.exercise("manager", "ignore-input")
     start = wait_for_input_receipt(fleet, "manager", "ignoring input")
-    pulse_two_alerts(fleet, 1)
+    pulse_two_alerts(fleet, previous_pulses + 1)
     ignored = wait_for_input_receipt(fleet, "manager", "ignored input")
     # A single payload may arrive in multiple reads. Count waits in the Plane.
     assert ignored[:len(start)] == start
@@ -745,22 +745,28 @@ def check_unresponsive_manager(fleet):
     assert failed["data"]["session"] == "manager"
     assert failed["data"]["box"] == "drawn"
 
-    pulse_two_alerts(fleet, 2)
+    pulse_two_alerts(fleet, previous_pulses + 2)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ignored
     fleet.exercise("manager", "accept-input")
     ready = wait_for_input_receipt(fleet, "manager", "accepting input")
     assert ready == ignored + ["accepting input"]
     # The same instance must still be quiet even when it accepts input again.
-    pulse_two_alerts(fleet, 3)
+    pulse_two_alerts(fleet, previous_pulses + 3)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ready
     return before, failed
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
-def test_retry_interval_expiry_delivers_both_to_same_manager(fleet):
+@pytest.mark.parametrize("rollback", [False, True], ids=["short-floor", "clock-back"])
+def test_retry_interval_expiry_delivers_both_to_same_manager(fleet, rollback):
     before, failed = check_unresponsive_manager(fleet)
     verify_manager_receipts(fleet, before, ["listening"])
-    pulse_two_alerts(fleet, 4, shorten=RETRY_INTERVAL)
+    # A one-day rollback makes the real failure appear to be in the future.
+    # Both paths must retry on this same manager without touching its state.
+    if rollback:
+        pulse_two_alerts(fleet, 4, clock_epoch=int(time.time()) - 24 * 3600)
+    else:
+        pulse_two_alerts(fleet, 4, shorten=RETRY_INTERVAL)
     verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
     pulse_two_alerts(fleet, 5)
     verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
@@ -773,11 +779,20 @@ def test_retry_interval_expiry_delivers_both_to_same_manager(fleet):
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_unresponsive_manager_waits_once_until_replacement(fleet):
-    before, failed = check_unresponsive_manager(fleet)
-    manager = restart_alert_recipient(fleet, before, ["listening"])
-    pulse_two_alerts(fleet, 4)
-    verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]},
-                            ["listening", "listening", UNIT_ALERT])
+    # Close both alert windows first. Only the next manager rejects input.
+    first = fleet.exercise("servers")["servers"]
+    pulse_two_alerts(fleet, 1)
+    delivered = ["listening", UNIT_ALERT]
+    unresponsive = restart_alert_recipient(fleet, first, delivered)
+    before, failed = check_unresponsive_manager(fleet, previous_pulses=1)
+    assert before["manager"] == unresponsive
+    manager = restart_alert_recipient(fleet, before, delivered + ["listening"])
+    pulse_two_alerts(fleet, 5)
+    lines = verify_manager_receipts(fleet, {**before, "manager": manager},
+                                    delivered + ["listening"] + delivered)
+    # The rejecting manager and its replacement really reused a session ID.
+    sessions = [line for line in lines if line.startswith("tmux session ")]
+    assert len(sessions) == 3 and sessions[-2] == sessions[-1]
     assert failed_pushes(fleet) == [failed]
 
 
@@ -1015,8 +1030,9 @@ def verify_manager_receipts(fleet, before, delivered):
     # Drain the receiver with a verified control so a queued duplicate
     # cannot hide behind a previously recorded submission.
     fleet.prime_manager()
-    check_alert_receipts(fleet, delivered)
+    lines = check_alert_receipts(fleet, delivered)
     assert fleet.exercise("servers")["servers"] == before
+    return lines
 
 
 def restart_alert_recipient(fleet, before, delivered):
@@ -1025,8 +1041,9 @@ def restart_alert_recipient(fleet, before, delivered):
     verify_manager_receipts(fleet, before, delivered)
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
-    fleet.wait_for_manager(2)
-    check_alert_receipts(fleet, delivered + ["listening"])
+    expected = delivered + ["listening"]
+    fleet.wait_for_manager(expected.count("listening"))
+    check_alert_receipts(fleet, expected)
     current = fleet.exercise("servers")["servers"]
     assert current["manager"]["pane"] != before["manager"]["pane"]
     assert current["worker"] == before["worker"]
