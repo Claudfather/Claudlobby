@@ -49,14 +49,12 @@ def test_offline_receipts_retain_only_fixed_phrases():
     assert _receipt("Canary startup for manager with extra text") == "other"
     assert _receipt("Canary startup for worker") == "other"
     assert _receipt("/reload-skills extra") == "other"
-    for condition in ("session_missing", "unit_missing"):
-        missing = f"[FLEET-PULSE] worker {condition}"
-        assert _receipt(missing + " — private details") == missing
-        assert _receipt(missing + "_extra — private details") == "other"
-    absent = "[FLEET-PULSE] absent session_missing"
-    assert _receipt(absent + " — private details") == absent
-    assert _receipt(absent + "_extra — private details") == "other"
-    assert _receipt("[FLEET-PULSE] absent unit_missing — private details") == "other"
+    for bot in ("worker", "absent"):
+        for condition in ("session_missing", "unit_missing"):
+            missing = f"[FLEET-PULSE] {bot} {condition}"
+            assert _receipt(missing + " — private details") == missing
+            assert _receipt(missing + "_extra — private details") == "other"
+    assert _receipt("[FLEET-PULSE] other unit_missing — private details") == "other"
     alert = "[FLEET-PULSE] worker input_held"
     assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
     assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
