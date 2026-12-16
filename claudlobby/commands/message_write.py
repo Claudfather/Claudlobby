@@ -136,7 +136,7 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     import time
     from ..message_context import MessageContextError, OwnerNotReady, resolve_owner_opening_route
     from ..message_operations import MessageConflict, MessageIdentityUnavailable, record_reply_to_human
-    from ..operation_context import is_generated_caller
+    from ..operation_context import is_generated_caller, resolve_operation_scope
     from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
     from ..runtime_admission import (RuntimeIdentity, mutation_admission, runtime_provenance,
                                      runtime_release_id, runtime_route_matches)
@@ -150,7 +150,6 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
     deadline, release_id = clock() + wait, None
     try:
         while True:
-            from ..operation_context import resolve_operation_scope
             selected, origin = resolve_operation_scope(root=args.root, fleet=args.fleet)
             if selected.paths.seed or origin is None:
                 raise CommandFailure("conflict", "only a team's lead opens with its person")
@@ -192,19 +191,10 @@ def open_with_person(args, *, sleep=None, clock=None) -> CommandOutput:
         raise CommandFailure("conflict", "only a team's lead opens with its person",
                              release_id=release_id) from exc
     except Exception as exc:
-        from ..activation_state import ActivationError
-        from ..config_plan import PlanError
-        from ..operation_context import OperationContextError
-        from ..releases import ReleaseError
-        if isinstance(exc, ReleaseError):
-            raise CommandFailure("release_mismatch", "selected release is unavailable or mismatched",
-                                 release_id=release_id) from exc
-        if isinstance(exc, (OperationContextError, ActivationError, PlanError)):
-            raise CommandFailure("conflict", "active message scope is invalid", release_id=release_id) from exc
-        if isinstance(exc, (OSError, sqlite3.Error)):
-            raise CommandFailure("unavailable", "message scope or storage is unavailable",
-                                 release_id=release_id) from exc
-        raise
+        failure = scope_failure(exc, release_id)
+        if failure is None:
+            raise
+        raise failure from exc
     data = {"fleet": route.selected.fleet.name, "message_id": outcome.message_id, "request_id": request_id,
             "sender": {"uid": route.caller.uid, "alias": route.caller.alias},
             "destination": {"uid": route.peer.uid, "alias": route.peer.alias},
@@ -242,21 +232,41 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                 "delivery=received",))
 
 
-def dispatch(args, *, expected_identity=None) -> CommandOutput:
+def scope_failure(exc, release_id):
+    """The ``CommandFailure`` for an error of the message scope, route or storage, or ``None`` for any other."""
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
-    from ..message_context import MessageContextError, resolve_message_route
-    from ..message_operations import MessageConflict, MessageIdentityUnavailable
-    from ..message_queries import MessageQueryError, show_message
-    from ..operation_context import (OperationContextError, OperationContextUnavailableError,
-                                     bind_task_context, resolve_operation_scope,
-                                     resolve_task_mutation_context)
+    from ..message_context import MessageContextError
+    from ..operation_context import OperationContextError, OperationContextUnavailableError
     from ..paths import InvalidPathSelector
     from ..plane.contracts import ContractViolation
     from ..plane.migrations import DowngradeError
     from ..plane.schema_state import PendingMigrationError
     from ..releases import ReleaseError
+    if isinstance(exc, ContractViolation):
+        return CommandFailure("conflict", "message capture or Plane contract is invalid", release_id=release_id)
+    if isinstance(exc, InvalidPathSelector):
+        return CommandFailure("invalid_argument", "invalid message root or fleet selector", release_id=release_id)
+    if isinstance(exc, OperationContextUnavailableError):
+        return CommandFailure("unavailable", "message identity registry is unavailable",
+                              retryable=True, release_id=release_id)
+    if isinstance(exc, (MessageContextError, OperationContextError, BotNotFoundError, ActivationError, PlanError)):
+        return CommandFailure("conflict", "active message scope or destination is invalid", release_id=release_id)
+    if isinstance(exc, ReleaseError):
+        return CommandFailure("release_mismatch", "selected release is unavailable or mismatched",
+                              release_id=release_id)
+    if isinstance(exc, (PendingMigrationError, DowngradeError, OSError, sqlite3.Error)):
+        return CommandFailure("unavailable", "message scope or storage is unavailable", release_id=release_id)
+    return None
+
+
+def dispatch(args, *, expected_identity=None) -> CommandOutput:
+    from ..message_context import resolve_message_route
+    from ..message_operations import MessageConflict, MessageIdentityUnavailable
+    from ..message_queries import MessageQueryError, show_message
+    from ..operation_context import (bind_task_context, resolve_operation_scope,
+                                     resolve_task_mutation_context)
     from ..report_payload import ReportPayload, ReportPayloadError
     from ..request_receipts import ReceiptBusy, ReceiptConflict, ReceiptError
     from ..runtime_admission import (RuntimeIdentity, mutation_admission,
@@ -396,25 +406,11 @@ def dispatch(args, *, expected_identity=None) -> CommandOutput:
     except MessageQueryError as exc:
         raise CommandFailure(exc.code, "reply parent is not readable in this caller's scope",
                              release_id=release_id) from exc
-    except ContractViolation as exc:
-        raise CommandFailure("conflict", "message capture or Plane contract is invalid",
-                             release_id=release_id) from exc
-    except InvalidPathSelector as exc:
-        raise CommandFailure("invalid_argument", "invalid message root or fleet selector",
-                             release_id=release_id) from exc
-    except OperationContextUnavailableError as exc:
-        raise CommandFailure("unavailable", "message identity registry is unavailable",
-                             retryable=True, release_id=release_id) from exc
     except MessageIdentityUnavailable as exc:
         raise CommandFailure("unavailable", "local human identity proof is unavailable",
                              retryable=True, release_id=release_id) from exc
-    except (MessageContextError, OperationContextError, BotNotFoundError,
-            ActivationError, PlanError) as exc:
-        raise CommandFailure("conflict", "active message scope or destination is invalid",
-                             release_id=release_id) from exc
-    except ReleaseError as exc:
-        raise CommandFailure("release_mismatch", "selected release is unavailable or mismatched",
-                             release_id=release_id) from exc
-    except (PendingMigrationError, DowngradeError, OSError, sqlite3.Error) as exc:
-        raise CommandFailure("unavailable", "message scope or storage is unavailable",
-                             release_id=release_id) from exc
+    except Exception as exc:
+        failure = scope_failure(exc, release_id)
+        if failure is None:
+            raise
+        raise failure from exc
