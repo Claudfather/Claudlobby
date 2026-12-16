@@ -122,31 +122,31 @@ def _pulse_roster(paths, prefix, base, *, name, missing_unit):
     """A pulse-only roster in the old layout observes the same two private sessions (#611, #831).
 
     The compositor always binds each managed socket to its service name.
-    Supply the old layout as fixture input before publication. No unit,
-    timer or provider starts from this roster.
+    Supply the old layout as fixture input before publication. Only
+    missing_unit names a service. No unit, timer or provider starts here.
     """
     import yaml
 
-    legacy = replace(paths, fleet_dir=paths.root / "local" / name)
-    legacy_prefix = prefix + name
-    config = _manifest(base, legacy_prefix, fleet_name=name)
+    roster = replace(paths, fleet_dir=paths.root / "local" / name)
+    roster_prefix = prefix + name
+    config = _manifest(base, roster_prefix, fleet_name=name)
     # Only the enrolled worker can lose and recover a session. Its peer
     # exists solely in the observation roster and never runs.
     bots = config["fleet"]["bots"]
     bots["manager"]["manages"].append("absent")
     bots["absent"] = dict(bots["worker"], account="absent")
     config["fleet"]["accounts"]["absent"] = str(base / "home/absent")
-    legacy.fleet_yaml.parent.mkdir(parents=True)
-    legacy.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
+    roster.fleet_yaml.parent.mkdir(parents=True)
+    roster.fleet_yaml.write_text(yaml.safe_dump(config, sort_keys=False))
     for bot in bots:
-        service = f"{legacy_prefix}.{bot}" if bot == missing_unit else ""
-        directory = legacy.bot_runtime(bot)
+        service = f"{roster_prefix}.{bot}" if bot == missing_unit else ""
+        directory = roster.bot_runtime(bot)
         (directory / "data").mkdir(parents=True)
         target = f"MANAGER_TMUX=manager\nMANAGER_TMUX_SOCKET={prefix}.manager\n" if bot != "manager" else ""
         (directory / "bot.conf").write_text(
             f"BOT_NAME={bot}\nBOT_ID={bot}\n"
             f"TMUX_SOCKET={prefix}.{bot}\nBOT_SERVICE={service}\n{target}")
-    return legacy
+    return roster
 
 
 def _env_tiers(paths, base, fleet):

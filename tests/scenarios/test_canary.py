@@ -873,7 +873,8 @@ def test_only_reopened_session_alert_repeats_while_unit_stays_missing(fleet):
     with lost_worker(fleet) as current:
         assert current == manager
         sweep(7, 8)
-        receipts(SESSION_RECEIPTS + [SESSION_ALERT], SESSION_RECEIPTS)
+        # The unit never recovered, so its alert must stay quiet.
+        receipts(SESSION_RECEIPTS + [SESSION_ALERT], peer_lines=SESSION_RECEIPTS)
     assert_watchdog_samples(fleet, 2, 2)
 
 
