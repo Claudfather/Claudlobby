@@ -111,8 +111,12 @@ The idle manager displays an error after receiving the reload. Wait for
 Its two `bot.heartbeat` samples should show IDLE then UNKNOWN. Run
 `fleet pulse` twice, waiting one second before each sweep. Expect two
 manager `pane_unknown` events with the same `unknown_since_epoch`
-and no manager `activity_stuck`. Keep the separate channel check for
-one page per episode.
+and no manager `activity_stuck`. The automated scenario gives just
+these two pulses a private offline channel. Its receiver replaces
+the HTTP client and saves fixed labels in `canary-alerts.log`.
+Require exactly one `manager pane_unknown` submission after the first
+pulse and still just one after the second. Delivery to a real test
+channel requires a separate observation.
 
 In a fresh `--worker-activity held` canary, wait two seconds, tick,
 wait one second and pulse. Expect HELD and one worker `input_held` event.
