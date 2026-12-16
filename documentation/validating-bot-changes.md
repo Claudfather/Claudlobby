@@ -265,6 +265,17 @@ so the same manager should receive both alerts. On `legacy`, the worker's
 no worker supervision fault. Run `bot start worker` on the owning roster.
 Check for one new `bot_started` event from the operator.
 
+The separate `test_stale_stop_cannot_hide_a_later_unit_loss` case keeps
+a private copy of the canary's two unit registrations. After a real
+`bot stop worker`, the first pulse sees those files with the native
+service down and a clock just past the 15-minute stop grace period.
+Expect one `service_down` alert carrying the missing session. The next
+pulse sees the original home with the worker registration gone. Expect
+`unit_missing` for that same unit and a second manager submission.
+The scenario infers cleanup from the second verdict. Only the runtime
+reads and removes the stop record.
+Keep the separate failed-service and combined channel checks.
+
 To check held manager input (#2120), start a fresh `--with-legacy-pulse`
 fixture. Run `canary manager ID hold-draft` and wait for `draft held` in the
 manager's input log. Run `canary tick ID` and verify a HELD heartbeat.

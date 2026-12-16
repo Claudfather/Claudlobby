@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import sys
+import tempfile
 from threading import Barrier
 import time
 from uuid import uuid4
@@ -89,15 +91,35 @@ def fleet(test_cli, request):
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
-        def pulse(*, scope=fixture["fleet"], shorten=None, clock_epoch=None):
-            command_env = env
+        @contextmanager
+        def registered_units():
+            # Retain the two real definitions for one pulse after a stop.
+            # This home is private to the reader. No unit is re-enrolled.
+            linux = sys.platform == "linux"
+            relative = ".config/systemd/user" if linux else "Library/LaunchAgents"
+            suffix = ".service" if linux else ".plist"
+            with tempfile.TemporaryDirectory(dir=fixture["tmpdir"]) as directory:
+                home = Path(directory)
+                (home / relative).mkdir(parents=True)
+                for bot in ("manager", "worker"):
+                    name = fixture["prefix"] + "." + bot + suffix
+                    shutil.copyfile(Path(fixture["home"]) / relative / name, home / relative / name)
+                yield home
+
+        def pulse(*, scope=fixture["fleet"], shorten=None, clock_epoch=None, registration_home=None):
+            command_env = env.copy()
+            if registration_home is not None:
+                # Keep the CLI and the supervisor's registration lookup in the same home.
+                command_env.update(HOME=str(registration_home),
+                                   XDG_CONFIG_HOME=str(registration_home / ".config"))
             if shorten is not None:
                 # Make this pulse overdue even on a whole-second clock.
                 time.sleep(2.1)
-                command_env = {**env, shorten: "1"}
+                command_env[shorten] = "1"
             with pulse_clock(command_env, clock_epoch) as child_env:
                 return result(fixture["cli"], child_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
+        call.registered_units = registered_units
         call.pulse = pulse
         call.prime_manager = prime_manager
         call.exercise = exercise
@@ -560,6 +582,35 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     assert start["state"] == "running" and start["recording"] == "committed"
     resumed, = [row for row in bot_events(fleet, "worker", "bot_started") if row["event_id"] not in previous]
     assert resumed["data"]["by"] == "operator" and resumed["data"]["changed"] is True
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_stale_stop_cannot_hide_a_later_unit_loss(fleet):
+    """#2243. Observe stop cleanup through the next public loss verdict."""
+    before = manager_receipts_after_control(fleet)
+    with fleet.registered_units() as home:
+        stop = fleet("bot", "stop", "worker")
+        assert stop["state"] == "stopped" and stop["recording"] == "committed"
+        assert fleet.exercise("servers")["servers"]["worker"] is None
+        # The registered files still exist in this view. The native service
+        # and session are both gone. Advance past the 15-minute grace period.
+        epoch = int(time.time()) + 15 * 60 + 1
+        assert fleet.pulse(clock_epoch=epoch, registration_home=home)["tick"] == "completed"
+        down, = bot_events(fleet, "worker", "service_down")
+        assert down["data"]["session"] == "missing"
+        assert down["data"]["state"] == ("inactive" if sys.platform == "linux" else "not-loaded")
+        assert not bot_events(fleet, "worker", "unit_missing")
+        # Each drain submits one control, recorded as "other".
+        delivered = before + ["[FLEET-PULSE] worker service_down", "other"]
+        assert manager_receipts_after_control(fleet) == delivered
+
+    # Same stop and manager, with the original registration view restored.
+    assert fleet.pulse(clock_epoch=epoch)["tick"] == "completed"
+    lost, = bot_events(fleet, "worker", "unit_missing")
+    assert lost["data"]["session"] == "missing"
+    assert lost["data"]["unit"] == down["data"]["unit"]
+    assert not bot_events(fleet, "worker", "session_missing")
+    assert manager_receipts_after_control(fleet) == delivered + [UNIT_ALERT, "other"]
 
 
 def assert_watchdog_samples(fleet, ticks, restarts):

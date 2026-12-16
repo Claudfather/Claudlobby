@@ -164,7 +164,7 @@ def _receipt(prompt):
         return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
-    fault = re.match(r"\[FLEET-PULSE\] (worker|absent) (session_missing|unit_missing)(?= )", prompt)
+    fault = re.match(r"\[FLEET-PULSE\] (worker|absent) (session_missing|unit_missing|service_down)(?= )", prompt)
     if fault:
         return fault.group()
     if (prompt.startswith("[FLEET-PULSE] worker stopped — on purpose since ")
