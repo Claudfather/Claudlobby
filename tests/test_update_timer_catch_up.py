@@ -33,14 +33,18 @@ from tests.test_git_update import update  # noqa: F401 — isolated managed chec
 TIMER, SERVICE = "example.timer", "example.service"
 
 
+def _timer_consumers(intent):
+    # Restore handles the service before its schedule.
+    return {
+        intent["target"]: {"intent": intent},
+        intent["declaration"]["service"]: {"intent": {"manager": "Linux", "scheduled": True}, "restore": "done"},
+    }
+
+
 class Store:
     def __init__(self, tmp_path, intent):
         self.work = tmp_path / "update-work"
-        self.record = {"consumers": {
-            intent["target"]: {"intent": intent},
-            # Its service restored first, as the restore orders services before schedules.
-            SERVICE: {"intent": {"manager": "Linux", "scheduled": True}, "restore": "done"},
-        }, "scope": services.consumer_scope([intent]), "quiet": {}}
+        self.record = {"consumers": _timer_consumers(intent), "scope": services.consumer_scope([intent]), "quiet": {}}
 
     def _assert_locked(self):
         pass
@@ -139,9 +143,10 @@ def restore(tmp_path, monkeypatch, *, due, desired="enabled loaded active"):
 
 def _timer_intent(tmp_path, monkeypatch, generated, installed, desired):
     def snapshot(path):
+        content = path.read_bytes()
         return {"path": str(path), "resolved": str(path), "mode": path.stat().st_mode & 0o777,
-                "link": None, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                "content": {"base64": base64.b64encode(path.read_bytes()).decode()}}
+                "link": None, "sha256": hashlib.sha256(content).hexdigest(),
+                "content": {"base64": base64.b64encode(content).decode()}}
     row = {"target": installed.name, "manager": "Linux", "installed": [snapshot(installed)],
            "generated": snapshot(generated), "scheduled": False, "bot_binding": None,
            "disposition": "resident", "saved_native": desired, "restore_native": desired,
@@ -368,7 +373,8 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
     had_mark_dir = mark.parent.exists()
     # One future UTC event. A timestamp in the job itself detects an early run
     # even if observation was delayed past the scheduled time.
-    due = int(time.time()) + 20
+    # Leave the full 30 s hold observation budget plus time for setup and recovery.
+    due = int(time.time()) + 60
     calendar = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(due))
     definitions = {
         service: ("[Service]\nType=oneshot\nWorkingDirectory=" + str(tmp_path).replace("%", "%%") +
@@ -385,8 +391,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         assert state(timer) == state(service) == "static loaded inactive"
         desired = "static loaded active"
         intent = _timer_intent(tmp_path, monkeypatch, tmp_path / timer, directory / timer, desired)
-        consumers = {timer: {"intent": intent},
-                     service: {"intent": {"manager": "Linux", "scheduled": True}, "restore": "done"}}
+        consumers = _timer_consumers(intent)
         starts = []
         call = adapter.call
 
@@ -412,6 +417,7 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         wait_for(mark, 30)
         assert state(timer) == desired and not work.exists()
         assert all(path.read_text() == text for path, text in holds.items())
+        assert time.time() < due, "fixture missed the future event before recovery"
         with git_update.UpdateStore(installation) as retry:
             record = retry.load()
             assert record["request_id"] == request and record["consumers"][timer]["restore"] == "pending"
@@ -425,11 +431,11 @@ def test_native_timer_recovers_lost_start_reply_and_runs_next_schedule(update, t
         assert {key: value["attempt"] for key, value in events.items()} == {
             "installing_hold": 1, "hold_loaded": 1, "resuming": 1, "hold_marked": 2,
             "releasing": 2, "released": 2, "restored": 2}
-        assert state(timer) == desired and not work.exists()
+        assert state(timer) == desired
         assert not mark.exists() and all(not path.exists() for path in holds)
         for unit in (service, timer):
             assert services._drop_ins(adapter, intent, unit) == []
-        wait_for(work, 40)
+        wait_for(work, max(0, due - time.time()) + 15)
         stamp, = work.read_text().splitlines()
         assert int(stamp) >= due and state(service) == "static loaded inactive"
     finally:
