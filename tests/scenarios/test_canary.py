@@ -584,12 +584,18 @@ def recover_worker(fleet, before):
     assert after["worker"]["pane"] != before["worker"]["pane"]
 
 
-def pulse_two_alerts(fleet, count, *, shorten=None):
-    assert fleet.pulse(scope="legacy", shorten=shorten)["tick"] == "completed"
+def legacy_pulse_events(fleet):
     events = fleet("event", "list", "--source", "pulse", scope="legacy")
     assert events["next_cursor"] is None
+    return events["items"]
+
+
+def pulse_two_alerts(fleet, count, *, shorten=None):
+    assert fleet.pulse(scope="legacy", shorten=shorten)["tick"] == "completed"
+    events = legacy_pulse_events(fleet)
     for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
-        assert [row["bot"] for row in events["items"] if row["type"] == event] == [bot] * count
+        assert [row["bot"] for row in events if row["type"] == event] == [bot] * count
+    return {row["event_id"] for row in events}
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
@@ -615,6 +621,45 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
 
 def failed_pushes(fleet):
     return fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"]
+
+
+def wait_for_next_fault(fleet, previous, sweep):
+    deadline = time.monotonic() + 30
+    while True:
+        events = legacy_pulse_events(fleet)
+        if any(row["type"] in {"unit_missing", "session_missing"} and row["event_id"] not in previous
+               for row in events):
+            return
+        if sweep.done():
+            sweep.result()
+            pytest.fail("pulse ended before the prompt was drawn")
+        assert time.monotonic() < deadline, events
+        time.sleep(0.5)
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_replacement_prompt_drawn_mid_pulse_receives_both_alerts(fleet):
+    before = fleet.exercise("servers")["servers"]
+    first = pulse_two_alerts(fleet, 1)
+    delivered = ["listening", UNIT_ALERT]
+    manager = restart_alert_recipient(fleet, before, delivered)
+    fleet.exercise("manager", "hide-prompt")
+    blank = wait_for_input_receipt(fleet, "manager", "prompt hidden")
+    assert blank[-1] == "prompt hidden"
+
+    # A fresh fault proves this sweep has begun. It does not tell us when
+    # the sender first inspected the pane.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sweep = pool.submit(pulse_two_alerts, fleet, 2)
+        wait_for_next_fault(fleet, first, sweep)
+        assert bot_log(fleet, "manager", "canary-input.log").splitlines() == blank
+        assert not sweep.done()
+        fleet.exercise("manager", "accept-input")
+        ready = wait_for_input_receipt(fleet, "manager", "prompt drawn")
+        assert ready[:len(blank) + 1] == blank + ["prompt drawn"]
+        sweep.result()
+    verify_manager_receipts(fleet, {**before, "manager": manager}, delivered * 2)
+    assert not failed_pushes(fleet)
 
 
 def check_unresponsive_manager(fleet):
@@ -679,13 +724,12 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
         assert ["manager", "up", "ok"] in rows  # no service to check
         assert ["worker", column, "unit-missing"] in rows  # socket differs from service
         assert ["absent", "DOWN", "ok"] in rows  # no service, no session
-        events = fleet("event", "list", "--source", "pulse", scope="legacy")
-        assert events["next_cursor"] is None
-        assert not any(row["type"] == "service_down" for row in events["items"])
-        lost = [row for row in events["items"] if row["type"] == "session_missing"]
+        events = legacy_pulse_events(fleet)
+        assert not any(row["type"] == "service_down" for row in events)
+        lost = [row for row in events if row["type"] == "session_missing"]
         assert len(lost) == count
         assert all(row["fleet"] == "legacy" and row["bot"] == "absent" for row in lost)
-        missing = [row for row in events["items"] if row["type"] == "unit_missing"]
+        missing = [row for row in events if row["type"] == "unit_missing"]
         assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
         # Only the second pulse sees a lost session. The unit never returns.
         sessions = ["up"] if count == 1 else ["missing"] + ["up"] * (count - 1)

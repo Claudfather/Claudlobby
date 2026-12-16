@@ -15,6 +15,7 @@ from tests.conftest import constructed_env
     ("up", "--worker-activity", "limited"), ("up", "--slow-manager"),
     ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
     ("manager", "a" * 20, "ignore-input"), ("manager", "a" * 20, "accept-input"),
+    ("manager", "a" * 20, "hide-prompt"),
     ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),

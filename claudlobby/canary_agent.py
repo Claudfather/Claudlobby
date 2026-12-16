@@ -46,6 +46,7 @@ MANAGER_CONTROLS = {
     "hold-draft": OfflineControl(MANAGER_PIPE, b"h"),
     "discard-draft": OfflineControl(MANAGER_PIPE, b"d"),
     "ignore-input": OfflineControl(MANAGER_PIPE, b"i"),
+    "hide-prompt": OfflineControl(MANAGER_PIPE, b"b"),
     "accept-input": OfflineControl(MANAGER_PIPE, b"a"),
 }
 
@@ -60,6 +61,8 @@ _MANAGER_STEPS = {
     (None, MANAGER_CONTROLS["hold-draft"]): ("draft", "draft held"),
     ("draft", MANAGER_CONTROLS["discard-draft"]): (None, "draft discarded"),
     (None, MANAGER_CONTROLS["ignore-input"]): ("ignoring", "ignoring input"),
+    (None, MANAGER_CONTROLS["hide-prompt"]): ("blank", "prompt hidden"),
+    ("blank", MANAGER_CONTROLS["accept-input"]): (None, "prompt drawn"),
     ("ignoring", MANAGER_CONTROLS["accept-input"]): (None, "accepting input"),
 }
 
@@ -74,7 +77,9 @@ def _manager_control(control, pending, mode, stdin_ready, receipts):
     if next_mode == "draft":
         pending.extend(DRAFT_TEXT.encode())
         print(REDRAW + HELD_PROMPT, end="", flush=True)
-    elif mode == "draft":
+    elif next_mode == "blank":
+        print(REDRAW, end="", flush=True)
+    elif mode in ("draft", "blank"):
         pending.clear()
         print(EMPTY_PROMPT, end="", flush=True)
     print(receipt, file=receipts)
@@ -311,8 +316,8 @@ def main():
         chunk = os.read(0, 4096)
         if not chunk:
             return
-        if manager_mode == "ignoring":
-            # Keep the empty prompt visible. Never echo or buffer the dropped bytes.
+        if manager_mode in ("ignoring", "blank"):
+            # Leave the display unchanged. Never echo or buffer dropped bytes.
             print("ignored Enter" if b"\r" in chunk else "ignored input", file=receipts)
             continue
         manager_mode = None  # even typed text identical to the fixture's is private

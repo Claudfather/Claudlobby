@@ -261,6 +261,15 @@ the end of pulse one to check the default. Both alerts should arrive
 once on pulse four and neither on pulse five. Require the original
 panes, five events per fault and just the first failed push.
 
+To check a late prompt (#2138), run one legacy pulse in a fresh fixture.
+Verify both submissions, restart the manager and confirm its pane changed.
+Run `canary manager ID hide-prompt` and wait for `prompt hidden` in the
+manager's input log. Start the second legacy pulse. From another terminal,
+wait for the first new missing-unit or missing-session event in that roster.
+Run `canary manager ID accept-input`. Require `prompt drawn` immediately
+after `prompt hidden` with no input in between. Both alerts must arrive
+in that sweep without a `send_unsubmitted` event.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated

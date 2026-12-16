@@ -80,7 +80,8 @@ def register_subparsers(sub, argv=()) -> None:
         if action in {"down", "servers", "crash", "clear", "manager", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "manager":
-            route.add_argument("control", choices=("hold-draft", "discard-draft", "ignore-input", "accept-input"))
+            route.add_argument("control", choices=("hold-draft", "discard-draft", "ignore-input",
+                                                   "hide-prompt", "accept-input"))
         if action == "clear":
             route.add_argument("--activity", action="store_true",
                                help="Return a held or stalled offline worker to an empty prompt")
