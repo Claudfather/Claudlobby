@@ -360,7 +360,7 @@ def _restore_config(destination: Path, written: bytes, prior: bytes | None, crea
 
 
 def _fleet_setup(args) -> CommandOutput:
-    from ..git_update import UpdateError, UpdateStore, _prepare_update_locked, apply_or_continue
+    from ..git_update import UpdateError, UpdateStore, _legacy_record, _prepare_update_locked, apply_or_continue
     from ..resources import get_resources
     from .operator_context import require_operator_context
 
@@ -445,7 +445,7 @@ def _fleet_setup(args) -> CommandOutput:
     prepared = getattr(args, "plan_only", False)
     project = ({"project": {"name": project_new, "path": str(new_project), "state": project_state}}
                if template == "project-team" else {})
-    return CommandOutput({**result, "fleet": args.fleet, "config": str(destination),
+    return CommandOutput({**result, "update": _legacy_record(record), "fleet": args.fleet, "config": str(destination),
                           "config_copied": changed, "source_revision": record["target"],
                           "config_fingerprint": record["config_fingerprint"], **project}, None,
                          (("First fleet prepared; resume with host update continue." if prepared else

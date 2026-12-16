@@ -26,6 +26,9 @@ FAULT_EXIT_SECONDS = 15
 SLOW_MANAGER_SECONDS = 3
 HOOK_SHELL = ("/bin/bash", "-c")
 AGED_READ_CASES = ("held", "stalled")
+HOST_PLACEHOLDER = "offline_canary_placeholder"
+TIER_LABELS = {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
+               "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}
 DRAFT_TEXT = "Canary unsent draft"
 HELD_PROMPT = "❯\u00a0" + DRAFT_TEXT
 REDRAW = "\x1b[2J\x1b[H"
@@ -181,9 +184,10 @@ def _receipt(prompt):
 def _tier_labels():
     # Only the fixed synthetic labels can reach the public bot log.
     labels = {}
-    for key in ("HOST", "ROOT", "FLEET", "BOT", "CONTEST", "GUARDED", "BLANK"):
+    for key in TIER_LABELS:
         value = os.environ.get("CANARY_TIER_" + key)
-        labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
+        labels[key] = value if value in TIER_LABELS.values() else None
+    labels["host_placeholder"] = os.environ.get("GITHUB_PAT") == HOST_PLACEHOLDER
     return labels
 
 
@@ -224,6 +228,11 @@ def main():
         if dialog and (flag == "--resume") != transcript.is_file():
             raise SystemExit("manager launch mode disagrees with its fixture transcript")
         print("listening", file=receipts)
+        # Report just the session number, never the socket or process ID.
+        if unit_alerts:
+            tmux = re.fullmatch(r".+,[0-9]+,([0-9]+)", os.environ.get("TMUX", ""))
+            if tmux:
+                print(f"tmux session {tmux[1]}", file=receipts)
         if dialog and flag == "--resume":
             print("resumed", file=receipts)
     with transcript.open("a") as output:

@@ -63,6 +63,8 @@ def register_subparsers(sub, argv=()) -> None:
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
         if action == "up":
+            route.add_argument("--tokenless-bridge", action="store_true",
+                               help="Start only the tokenless manager. The worker lacks its required token")
             route.add_argument("--with-env-tiers", action="store_true",
                                help="Seed synthetic worker settings across the four private environment tiers")
             route.add_argument("--with-projects", action="store_true",
@@ -76,8 +78,8 @@ def register_subparsers(sub, argv=()) -> None:
             route.add_argument("--manager-dialog", action="store_true",
                                help="Show an unrecognized manager pane after a live reload")
             route.add_argument("--with-legacy-pulse", action="store_true",
-                               help="Check sockets or alert recovery. Pulse either --fleet legacy or "
-                                    "--fleet paired in a fresh fixture for each")
+                               help="Check sockets or alerts. Choose --fleet legacy, paired or outage "
+                                    "and pulse one view per fresh fixture")
         if action in {"down", "servers", "crash", "clear", "manager", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
         if action == "manager":

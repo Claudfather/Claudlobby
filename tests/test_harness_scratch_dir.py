@@ -1,7 +1,7 @@
 """A harness instrument that cannot make its temporary directory removes nothing.
 
 On 2026-11-21 a test run lost its whole checkout. The disk was full, so the
-`mktemp -d` in harness/rehearse-held-push.sh failed and printed nothing. The
+`mktemp -d` in the now retired harness/rehearse-held-push.sh printed nothing. The
 script ran without `set -e`, and its next line, `ROOT="$(cd "$ROOT" && pwd -P)"`,
 turned the empty value into the directory the script was started in: `cd ""`
 succeeds in bash without moving. Its EXIT trap then ran `rm -rf "$ROOT"`.
@@ -11,19 +11,15 @@ directory removed. Started from a home directory, it would have removed that.
 harness/scratch-dir.sh is the one place a harness script makes and removes such
 a directory now. What is pinned here:
 
-1. The remaining instrument stops without removing anything when mktemp
-   fails. The directory it was started in is a throwaway one
-   here, so the test is safe to run against the code before the fix, where it
-   fails because that directory is gone.
-2. scratch_dir stops the script unless mktemp really made a directory that is
+1. scratch_dir stops the script unless mktemp really made a directory that is
    not the current one.
-3. scratch_remove refuses a path that is empty, relative, the filesystem root,
+2. scratch_remove refuses a path that is empty, relative, the filesystem root,
    or that is or holds the home directory, the current directory, the
    directory the script was started in or the checkout the helper is in. Those
    refusals run against a stand-in `rm` that only records its arguments, so a
    broken guard cannot remove anything from this test either. The root and the
    real checkout are asked of scratch_refusal, which only prints.
-4. The other scripts whose unchecked `mktemp -d` fed a removal, a `pkill -f` or
+3. The other scripts whose unchecked `mktemp -d` fed a removal, a `pkill -f` or
    an export root stop there too. An empty value pointed them at the filesystem
    root: `rm -rf /log`, `pkill -f "/bin/claude"`, an export into `/root`.
 """
@@ -42,7 +38,6 @@ from tests.conftest import constructed_env
 
 REPO = Path(__file__).resolve().parents[1]
 HELPER = REPO / "harness" / "scratch-dir.sh"
-INSTRUMENTS = ("rehearse-held-push.sh",)
 # (script, arguments, a uname that says Linux, which mktemp calls fail). The last is
 # None for every call, with nothing else on PATH but dirname: the code before the
 # fix went on with an empty variable, and without rm, pkill, mkdir or tar it can do
@@ -50,7 +45,6 @@ INSTRUMENTS = ("rehearse-held-push.sh",)
 # directories: it sources lib-common.sh first, which makes one of its own, and it ran
 # under set -e, so the code before the fix stopped as well, without saying why.
 ALSO_STOP = [
-    ("harness/rehearse-env-cascade.sh", (), False, None),
     ("harness/rehearse-plane-durability.sh", (), True, None),
     ("harness/ab-comms-eval.sh", ("--dry-run",), False, "ab-comms-eval"),
     ("tests/test_alert_recipient.sh", (), False, None),
@@ -108,36 +102,6 @@ def _probe(
         capture_output=True,
         text=True,
         timeout=60,
-    )
-
-
-@pytest.mark.skipif(
-    shutil.which("tmux") is None,
-    reason="the instrument exits before making a directory when tmux is absent",
-)
-@pytest.mark.parametrize("name", INSTRUMENTS)
-def test_an_instrument_that_cannot_make_its_root_removes_nothing(
-    name, tmp_path, failing_mktemp
-):
-    started_in = tmp_path / "started-in"
-    started_in.mkdir()
-    (started_in / "kept.txt").write_text("kept\n")
-    result = subprocess.run(
-        ["bash", str(REPO / "harness" / name)],
-        cwd=started_in,
-        env=constructed_env(PATH=_path(failing_mktemp)),
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert (started_in / "kept.txt").is_file(), (
-        f"{name} removed the directory it was started in\n{result.stdout}{result.stderr}"
-    )
-    assert result.returncode == 3, result.stdout + result.stderr
-    assert "No space left on device" in result.stderr
-    assert "Nothing was removed" in result.stderr
-    assert sorted(p.name for p in started_in.iterdir()) == ["kept.txt"], (
-        "the instrument went on to work in the directory it was started in"
     )
 
 
