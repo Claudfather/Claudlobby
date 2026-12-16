@@ -101,6 +101,7 @@ def fleet(test_cli, request):
                 return result(fixture["cli"], child_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
         call.pulse = pulse
+        call.home = Path(fixture["home"])
         call.prime_manager = prime_manager
         call.exercise = exercise
         call.wait_for_manager = wait_for_manager
@@ -514,7 +515,7 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
 
     def check_launch(count):
         records = bot_log(fleet, "worker", "canary-tiers.log").splitlines()
-        assert [json.loads(row) for row in records] == [expected] * count
+        assert [json.loads(row) for row in records] == [{**expected, "host_placeholder": True}] * count
         for key, value in expected.items():
             name = f"CANARY_TIER_{key}"
             blank = key == "BLANK"
@@ -527,9 +528,24 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
             assert item["blanked"] == (["host"] if blank else [])
             if key == "CONTEST":
                 assert item["shadowed"] == ["host", "root", "fleet"]
+                assert [(row["tier"], row["state"]) for row in report["tiers"]] == [
+                    (tier, "present") for tier in ("host", "root", "fleet", "bot")
+                ]
+                assert Path(report["tiers"][0]["path"]) == fleet.home / ".env"
 
     before = fleet.exercise("servers")["servers"]
     check_launch(1)
+    # The six fleet-visible test keys have no declared consumer. The
+    # worker-only key is outside the fleet credential report.
+    reconcile = fleet("host", "credentials", "reconcile", expected_error=(4, "conflict"))
+    findings = reconcile["findings"]
+    assert {row["subject"] for row in findings if row["verdict"] == "FAIL"} == {
+        "CANARY_TIER_" + key for key in expected if key != "BOT"
+    }
+    finding, = [row for row in findings if row["subject"] == "GITHUB_PAT"]
+    assert finding["shape"] == 1 and finding["verdict"] == "OK"
+    assert "host tier" in finding["detail"]
+
     assert fleet("bot", "stop", "worker")["state"] == "stopped"
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert fleet("bot", "start", "worker")["state"] == "running"

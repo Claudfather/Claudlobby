@@ -64,7 +64,7 @@
 # than asserted-about: the pane dumps its own environment before exec'ing
 # `claude`, and a dump carrying anything from the forbidden set REFUSES (rc 3).
 # An UNREADABLE dump refuses too. A canary that silently fell back to the real
-# environment would pass by coincidence (rehearse-env-cascade.sh's rule), and a
+# environment would pass by coincidence, and a
 # dump the probe could not read is exactly that fallback wearing a green tick.
 # `ps eww` was measured and rejected: on macOS it prints the command and no
 # environment at all, so a check built on it reads clean by construction.

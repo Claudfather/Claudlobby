@@ -73,8 +73,17 @@ at the bot and `GUARDED` keeps the host assignment after scaffolding.
 Expect `config explain CANARY_TIER_BLANK --bot worker` to report
 `BLANKED` and exit 4. Run `bot stop worker` and `bot start worker`.
 Check for a different worker pane and two identical log entries.
-Only the four labels, empty, or null for an unknown or missing value
-can appear in this log. Keep the credential reconciliation rehearsal.
+The log contains fixed labels, an empty string, or null for an unknown
+or missing value. The boolean `host_placeholder` must be true on both
+launches. It reports whether the worker received the synthetic host
+placeholder without recording its value.
+
+In the private installation, `host credentials reconcile` should exit 4.
+Require an OK finding for `GITHUB_PAT` from the host tier. The only failures
+should be the six undeclared `CANARY_TIER_` keys visible to the fleet.
+The bot-only key is outside that report. The fixture declares the variable
+through `git_credentials` for a synthetic organization. No GitHub request
+is involved, and reload fixtures can keep their empty MCP catalog.
 
 For the roster check, start a fresh fixture with
 `claudlobby --json canary up --with-undeclared-dir`. The fixture has an
