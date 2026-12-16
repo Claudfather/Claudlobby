@@ -1,0 +1,3 @@
+### Fixed - the operator check reads again, briefly, when loaded jobs cannot be observed yet
+
+On a Mac, operator commands could refuse while Spotlight indexes, because the operator check could not observe the ownership of loaded jobs. A read refused only for that reason is now read again, whole, up to 3 more times, after waits of 1 s that double and are cut so that they add up to at most 5 seconds from the first such refusal. Only a complete read passes. A refusal that has any other issue, alone or beside such a job, is still final at once, and the re-read for a moving unit catalog is unchanged. When the re-reads run out, the refusal keeps its message and data, and its hint now names the jobs and says how many reads it took.
