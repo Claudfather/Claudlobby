@@ -183,7 +183,7 @@ def _tier_labels():
     labels = {}
     for key in TIER_LABELS:
         value = os.environ.get("CANARY_TIER_" + key)
-        labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
+        labels[key] = value if value in TIER_LABELS.values() else None
     labels["host_placeholder"] = os.environ.get("GITHUB_PAT") == HOST_PLACEHOLDER
     return labels
 

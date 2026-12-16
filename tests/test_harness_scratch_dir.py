@@ -50,7 +50,6 @@ INSTRUMENTS = ("rehearse-held-push.sh",)
 # directories: it sources lib-common.sh first, which makes one of its own, and it ran
 # under set -e, so the code before the fix stopped as well, without saying why.
 ALSO_STOP = [
-    ("harness/rehearse-env-cascade.sh", (), False, None),
     ("harness/rehearse-plane-durability.sh", (), True, None),
     ("harness/ab-comms-eval.sh", ("--dry-run",), False, "ab-comms-eval"),
     ("tests/test_alert_recipient.sh", (), False, None),

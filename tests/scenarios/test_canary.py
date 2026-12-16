@@ -499,8 +499,8 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
     check_launch(1)
     # The six fleet-visible test keys have no declared consumer. The
     # worker-only key is outside the fleet credential report.
-    report = fleet("host", "credentials", "reconcile", expected_error=(4, "conflict"))
-    findings = report["findings"]
+    reconcile = fleet("host", "credentials", "reconcile", expected_error=(4, "conflict"))
+    findings = reconcile["findings"]
     assert {row["subject"] for row in findings if row["verdict"] == "FAIL"} == {
         "CANARY_TIER_" + key for key in expected if key != "BOT"
     }

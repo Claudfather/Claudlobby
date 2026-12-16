@@ -8,7 +8,6 @@ The table there opened with this sentence:
 
 | Script | Purpose |
 |--------|---------|
-| `harness/rehearse-env-cascade.sh` | #1226 stage-5 canary: proves the `.env` cascade on a THROWAWAY bot driven through REAL `spin-up-bot.sh` / `spin-down-bot.sh` cycles. `rehearse-*` family sibling |
 | `harness/ab-comms-eval.sh` | #729 stage-C A/B comms-eval harness (scaffolding) — also hosts the `--experiment coverage-honesty` mode (#866): guardrail-clause variant axis with a run-blocking composed-diff-equals-clause assertion, headless real cells — runs the same comms-heavy battery against two identical bots differing only in `protocols: [token-efficiency]`, composed by real `generate`, and sums the two gated axes (`protocol_sensitive` + labeled `cost_weighted_total` estimate) per variant via `claudlobby.transcript_usage`. Wrapped by `tests/test_ab_comms_eval.py` |
 | `harness/ab-comms-verdict.py` | Standalone stdlib module (`dispatch-overdue.py` precedent) so F2 extends the threshold + scorer in a unit-tested place |
 | `harness/ab-recoverability-scorer.py` | #881 A2 recoverability axis — the anti-lossy guard on the routing eval. Per message pair, scores whether a standard follow-up returned the compressed-out detail **in full and unre-summarised** (a shorter summary of the summary is a FAIL — A2 is the empirical gate on `token-efficiency`'s "an explicit request is never re-summarized"). Standalone stdlib module (`ab-comms-verdict.py` precedent); `--dry-run` drives the real scoring logic on synthetic inputs at zero cost |

@@ -150,7 +150,7 @@ def _pulse_roster(paths, prefix, base, *, name, missing_unit):
 
 
 def _env_tiers(paths, base, fleet):
-    """Distinguish a scaffolded stub from an operator's later empty assignment (#1226)."""
+    """Seed a host-only placeholder, a guarded stub and an explicit empty override (#1226)."""
     from .composer import scaffold_env_files
 
     home = base / "home"
