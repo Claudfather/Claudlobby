@@ -216,6 +216,15 @@ def test_forecast_rejects_transient_change_at_the_closing_catalog(tmp_path, monk
     assert sorted(reads) == sorted(["gui/501/alpha.worker0", "gui/501/owner"] * 2)
 
 
+def test_forecast_rejects_duplicate_header_in_the_closing_catalog(tmp_path, monkeypatch):
+    obs = _fixture(tmp_path, "complete", "Darwin")
+    opening = obs.catalog()
+    catalogs = iter((opening, opening + "PID\tStatus\tLabel\n"))
+    monkeypatch.setattr(obs, "catalog", lambda: next(catalogs))
+    refusal = _inventory(obs, one_pass=True, batch_launchd=True)[-1]
+    assert refusal and "unknown launchctl list row" in refusal[1]
+
+
 def test_one_pass_inventory_asks_one_property_read_and_runs_no_owner_process(tmp_path):
     obs = _fixture(tmp_path, "complete", bots=8)
     _inventory(obs, one_pass=False)

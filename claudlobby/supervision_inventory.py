@@ -414,10 +414,9 @@ class OnePassAdapter:
         if function == "svc_inventory_catalog" and not args and self._catalog is not None:
             catalog, self._catalog = self._catalog, None
             if self._adapter.batch_launchd:
-                manager, domain, _, _, _ = _catalog(catalog)
+                manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=self._opening_jobs)
                 if manager == "Darwin":
                     self._launchd_domain = domain
-                    self._opening_jobs = {name: (pid, status) for pid, status, name in launchd_list_rows(catalog)}
             return catalog
         if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
             return self._properties.pop(args[0])
@@ -460,13 +459,12 @@ class OnePassAdapter:
     def _launchd_callers(self, caller, *pairs, timeout=30):
         """One fresh native list for all predicates, independent of the property scan."""
         catalog = self._adapter.read("svc_inventory_catalog")
-        manager, domain, _, _, _ = _catalog(catalog)
+        jobs = {}
+        manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=jobs)
         if manager != "Darwin" or domain != self._launchd_domain or not pairs or len(pairs) % 2:
             raise InventoryError("changed launchd caller domain or missing targets")
-        jobs = {}
         live = []
-        for pid, status, label in launchd_list_rows(catalog):
-            jobs[label] = (pid, status)
+        for pid, _ in jobs.values():
             if pid != "-":
                 if int(pid) <= 1:
                     raise InventoryError("invalid launchd owner PID")
@@ -791,20 +789,20 @@ def launchd_list_rows(text: str) -> list[list[str]]:
     raise InventoryError("launchctl list printed no header")
 
 
-def _catalog(text, *, launchd_jobs=None):
+def _catalog(text, *, launchd_jobs=None, declared=None):
     """Optionally retain PID and exit status alongside the public activity view."""
     manager, domain, directories, names, loaded = "", "", [], set(), {}
     launchd_rows = False
     for line in text.splitlines():
         fields = line.split("\t")
-        if _launchd_header(line):
+        if not launchd_rows and _launchd_header(line):
             launchd_rows = True
             continue
         if launchd_rows:
             row = _launchd_row(line)
             key, value = "loaded", row[2] + ".plist"
-            if launchd_jobs is not None:
-                launchd_jobs[value] = (row[0], row[1])
+            if launchd_jobs is not None and (declared is None or value in declared):
+                launchd_jobs[row[2]] = (row[0], row[1])
         elif len(fields) == 2:
             key, value = fields
         else:
@@ -1439,7 +1437,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     catalog = adapter.read("svc_inventory_catalog")
     forecast = only_names is None and getattr(adapter, "batch_launchd", False)
     opening_jobs = {} if forecast else None
-    manager, domain, directories, names, loaded = _catalog(catalog, launchd_jobs=opening_jobs)
+    manager, domain, directories, names, loaded = _catalog(catalog, launchd_jobs=opening_jobs, declared=expected)
     if only_names is not None:
         names &= only_names
         loaded = {name: state for name, state in loaded.items() if name in only_names}
@@ -1792,7 +1790,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if manager == "Darwin":
             closing_jobs = {} if forecast else None
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(
-                updated, launchd_jobs=closing_jobs)
+                updated, launchd_jobs=closing_jobs, declared=expected)
             if (next_manager, next_domain, next_directories) != (manager, domain, directories):
                 raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
@@ -1802,7 +1800,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 # Stop before probing arrivals one by one, even if they would
                 # disappear again by the time we ask about caller ancestry.
                 raise CatalogChanged("loaded launchd jobs changed during inventory")
-            elif forecast and any(opening_jobs.get(name) != closing_jobs.get(name) for name in expected):
+            elif forecast and opening_jobs != closing_jobs:
                 # A restart can reverse before the independent caller check.
                 raise CatalogChanged("declared launchd PID or status changed during inventory")
             for name in sorted(missing_foreign):

@@ -20,7 +20,7 @@ from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
 from .paths import _iter_fleet_dirs
 from .resources import get_resources
 from .stop_record import stop_evidence
-from .supervision_inventory import Adapter, _catalog, _moved, launchd_list_rows, read_bounded_regular, read_settled
+from .supervision_inventory import Adapter, _catalog, _moved, read_bounded_regular, read_settled
 
 
 def inspect_target(installation, head, requested, deadline):
@@ -144,18 +144,15 @@ def forecast(current, inventory):
 def _same_native(first, second):
     if first.catalog == second.catalog:
         return first == second
-    before = _catalog(first.catalog)
-    after = _catalog(second.catalog)
+    # Ignore unrelated PID and exit churn, never a declared job restarting.
+    declared = {unit.target.rsplit("/", 1)[-1] + ".plist" for unit in first.units}
+    opening, closing = {}, {}
+    before = _catalog(first.catalog, launchd_jobs=opening, declared=declared)
+    after = _catalog(second.catalog, launchd_jobs=closing, declared=declared)
     if (before[0] != "Darwin" or before[:4] != after[:4] or before[4].keys() != after[4].keys()
             or first != replace(second, catalog=first.catalog)):
         return False
-    # Ignore unrelated PID and exit churn, never a declared job restarting.
-    declared = {unit.target.rsplit("/", 1)[-1] for unit in first.units}
-
-    def jobs(catalog):
-        return {label: (pid, status) for pid, status, label in launchd_list_rows(catalog) if label in declared}
-
-    return jobs(first.catalog) == jobs(second.catalog)
+    return opening == closing
 
 
 def _stamps(installation):
