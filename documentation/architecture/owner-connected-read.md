@@ -523,10 +523,12 @@ is kept and nothing started; `launching` from dispatch until the team runs and
 its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
+`unfinished`, the same for a start with no goal (the same intent finishes it, and
+nothing is sent);
 `failed` with `request_id` and core's `line` (an update that stopped, a
 start that stopped after it was finalized, or a team file kept aside, whose line
 names where); and `running` once the finish settled, with its `goal`
-(`state` and `reason` only). A start cleared before dispatch reads as nothing
+(`state` and `reason` only; `state` is `none` for a start with no goal). A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed

@@ -24,7 +24,7 @@ const LEAVES = 'button[data-view], button[data-tab]';
 const FOCUSABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"]), [contenteditable]';
 // The bar's status word comes from the parts view's own Bots row; its mark follows the row's state, the word says it.
 const TONES = Object.freeze({running:'ok', linked:'ok', planning:'active', launching:'active', failed:'bad',
-  goal_unsent:'attention', unknown:'attention'});
+  goal_unsent:'attention', unfinished:'attention', unknown:'attention'});
 // The text field grows with what is written, up to about five lines, then scrolls.
 export const COMPOSER_MAX_PX = 132;
 const LATEST_SLACK_PX = 40; // the room's own "at the latest" distance (app.js roomAtLatest)
@@ -362,15 +362,20 @@ export const SWITCH_TEXT = 'Switch team';
 // Before a team, Rooms and Tasks are pages too, each with one plain line, and Rooms has one button to the tab that holds
 // the next step: Connectors (Claude's row, with its Link Claude) until Claude is linked, then Bots (the team's start).
 // Bots shows the starter team (the parts' Bots row) under its title, with no second line of its own. The tabs open on Connectors while Claude is not
-// linked.
+// linked. Once Start team is approved the view comes to Rooms, which says the team is starting, with no button, until
+// its chat opens there and the lead asks what to work on.
 export const START_TEXT = Object.freeze({
   rooms:'Your team’s chat starts here once Claude is linked.', toConnectors:'Go to Connectors',
   roomsLinked:'Your team’s chat starts here once your team starts.', toBots:'Go to Bots',
+  roomsStarting:'Starting your team… This can take a few minutes. Your lead will say hello here and ask what to work on.',
   tasks:'Your team’s tasks show here once it starts.'});
+// The Bots row's states (workspace-parts.js, from team.start) in which Rooms says the team is starting.
+const STARTING = Object.freeze(['planning', 'launching']);
 // The pages' words before a team, where they differ from PAGE_TEXT's.
 const START_PAGES = Object.freeze({
   rooms:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.rooms}),
   roomsLinked:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.roomsLinked}),
+  roomsStarting:Object.freeze({title:'Rooms', lede:'', empty:START_TEXT.roomsStarting}),
   tasks:Object.freeze({title:'Tasks', lede:'', empty:START_TEXT.tasks}),
   bots:Object.freeze({...PAGE_TEXT.bots, lede:''})});
 
@@ -405,6 +410,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
   const setText = (el, text) => { if (el && el.textContent !== text) el.textContent = text; };
   const parts = () => $('setup-focus')?.querySelector('.workspace-parts') ?? null;
   const linked = () => parts()?.querySelector('.part[data-part="provider"]')?.dataset.state === 'linked';
+  const starting = () => STARTING.includes(parts()?.querySelector('.part[data-part="bots"]')?.dataset.state);
   // What each page shows, by the hidden flags the view itself sets: none of it shown, and the page says so in a line.
   // Before a team, Rooms and Tasks have nothing to show, and Bots shows the starter team in the parts' Bots row.
   const filled = {
@@ -414,9 +420,9 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     projects:() => shownTo(parts()?.querySelector('.part-projects')),
     bots:() => !!$('fleet')?.children.length || beforeTeam() && shownTo(parts()?.querySelector('.part[data-part="bots"]')),
     connectors:() => shownTo(parts()?.querySelector('.part[data-part="provider"]'))};
-  // Each tab's page words: PAGE_TEXT, and before a team START_PAGES' (linked: Claude is linked).
-  const pageText = (name, start, linked) => !start ? PAGE_TEXT[name] ?? null
-    : START_PAGES[name === 'rooms' && linked ? 'roomsLinked' : name] ?? PAGE_TEXT[name] ?? null;
+  // Each tab's page words: PAGE_TEXT, and before a team START_PAGES' (linked: Claude is linked; going: a start is under way).
+  const pageText = (name, start, linked, going) => !start ? PAGE_TEXT[name] ?? null
+    : START_PAGES[name !== 'rooms' ? name : going ? 'roomsStarting' : linked ? 'roomsLinked' : name] ?? PAGE_TEXT[name] ?? null;
   // Rooms' one button before a team: to the tab with the next step (paint names it in data-target).
   const go = document.createElement('button');
   go.type = 'button'; go.id = 'tab-page-go'; go.className = 'pill setup-primary tab-page-go'; go.hidden = true;
@@ -452,8 +458,8 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
     else if (html.dataset[name] !== value) html.dataset[name] = value; };
   function paint() {
     const shown = released || setupOnly() || !TABS.includes(tab) ? null : tab;
-    const start = beforeTeam(), linkedNow = start && linked();
-    const text = shown ? pageText(shown, start, linkedNow) : null;
+    const start = beforeTeam(), linkedNow = start && linked(), startingNow = start && starting();
+    const text = shown ? pageText(shown, start, linkedNow, startingNow) : null;
     mark('workspaceTab', shown); mark('workspacePage', text ? '' : null);
     if (shown !== heard) { heard = shown; try { onTab(shown); } catch (error) { console.error('workspace tab listener', error); } }
     for (const button of tabButtons) {
@@ -468,7 +474,7 @@ export function mountWorkspaceTabs({document, window = document.defaultView, sto
       setText(title, text.title); setText(lede, text.lede); setHidden(lede, !text.lede);
       setText(empty, none ? text.empty : ''); setHidden(empty, !none);
     }
-    const going = shown === 'rooms' && start;
+    const going = shown === 'rooms' && start && !startingNow;
     setHidden(go, !going);
     if (going) { go.dataset.target = linkedNow ? 'bots' : 'connectors'; setText(go, linkedNow ? START_TEXT.toBots : START_TEXT.toConnectors); }
     // Fleets lists the teams itself, so ▾ stands down there.
