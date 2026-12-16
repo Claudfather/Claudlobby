@@ -114,7 +114,9 @@ A committed update with health issues needs repair on the original request.
 Exit 7 means the pinned request is gone. A failed, malformed or oversized
 read leaves progress unavailable. Inspect local `host update status --full`
 privately before intervening. This read grants no permission to act.
-The current browser installer still uses the earlier status protocol.
+The [installer carrier](architecture/owner-ssh-carrier.md#updating-a-started-computer)
+accepts this view on an explicit version 2 status read. Existing callers keep
+the earlier status protocol until they opt in.
 
 ### Change a team or member mission
 

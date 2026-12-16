@@ -388,7 +388,7 @@ is `invalid_request` (exit 2). Each answer is one line of at most 8192 bytes:
 
 | Action | Operation | Request keys | Answer |
 |---|---|---|---|
-| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update`, `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
+| `update-status` | `host-update-status-v1` | `compare_revision` (optional), `ingress_node_key` (optional), `system_leaf_sha256` (optional, with `ingress_node_key`), `browser_status_version` (optional), `expected_update` (optional, with version 2) | `state` (`absent` or `recorded`), `recorded_revision`, `installed_revision`, `receipt_is_ancestor`, `binding_sha256`, `setup` (`untouched`, `in_use` or `started`), `interpreter` (`same` or `changed`), `update` (or `browser_status` when requested), `relation` (`same`, `ahead` or `other`) when asked, `system` (`settled`, `optional` or `unsettled`) when asked, and `ingress` (`exact`, `differs` or `unknown`) when asked |
 | `update` | `host-update-v1` | `expected_installed_revision`, `target_revision` | `state` `updating`, `request_id`, `target` |
 | `update-continue` | `host-update-continue-v1` | `request_id` | `state` `updating`, `request_id`, `target` |
 
@@ -460,7 +460,26 @@ inspect still decides when it runs. It is read before `ingress`, writes nothing
 and never refuses, and without the key the answer is unchanged. The note names
 no Tailscale version, so a Tailscale update leaves it `settled`.
 
-`update` in a status answer is `null` or the update record in the names a
+For a read-only progress view, send `"browser_status_version":2` with
+`update-status`. This replaces `update` with `browser_status`, which is
+`null` on an absent computer. On a recorded computer it contains the
+[installer progress read](../fleet-update-lifecycle.md#private-installer-progress-read).
+Keep `binding` private and render only `progress`. When no update exists
+both fields are null. A client following an operation supplies
+`expected_update` with its `request_id` and `target`. It can include
+`attempt` and `entry_seq` together to require the same runner entry.
+A missing or different pinned operation or entry returns `unavailable`.
+
+Only an explicit unsupported-option diagnostic permits an older read.
+In this case `browser_status` has version 1 and the same private binding.
+Its reduced `progress` gives `kind`, `phase`, `maintenance` and `units`
+from the record, with `state` and `worker` unknown, `automatic` false
+and `next` set to `inspect`. This cannot satisfy a runner pin.
+Discard stale advice on a changed binding, attempt or entry, or any
+failed read. Neither version grants an action. Both request keys are
+invalid on `update` and `update-continue`.
+
+Without this opt-in, `update` in a status answer is `null` or the update record in the names a
 client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 `addition`), `phase`, `target`, `maintenance`, `dispatched`, `failed` and
 `health_errors` (unit names only), then where the update is:
