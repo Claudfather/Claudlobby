@@ -161,6 +161,12 @@ activity window. Only the idle manager should receive both reload commands.
 The turn and tool workers must stay BUSY on an interrupt hint alone or
 a recent Read at an empty prompt, respectively.
 
+For the tool case, pulse again after the BUSY tick while the Read is
+still recent. Expect no worker `pane_stuck`. Wait just over two seconds
+and set `KEEPALIVE_ACTIVE_WINDOW_S=1` for the next pulse alone. Expect
+one worker `pane_stuck` from `pulse` and no new input in the worker's
+`canary-input.log`. A false idle judgment would hide that alert.
+
 For a held or stalled worker, wait another second after the tick.
 Then `fleet pulse` should report `input_held` or
 `activity_stuck` for the worker respectively. In `bot logs manager`,
@@ -260,6 +266,12 @@ for pulse four alone, or leave it unset and wait over 30 minutes from
 the end of pulse one to check the default. Both alerts should arrive
 once on pulse four and neither on pulse five. Require the original
 panes, five events per fault and just the first failed push.
+
+In the shortened retry case, check that success cleared the retry delay.
+Within 30 minutes of the first push, wait just over two seconds after
+pulse five. Set only `FLEET_PULSE_RENOTIFY_AFTER_S=1` for pulse six.
+Both reminders must reach the same manager once each. Expect six events
+per fault and still only one `send_unsubmitted`.
 
 To check a late prompt (#2138), run one legacy pulse in a fresh fixture.
 Verify both submissions, restart the manager and confirm its pane changed.
