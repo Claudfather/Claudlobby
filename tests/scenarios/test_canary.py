@@ -987,8 +987,9 @@ def restart_alert_recipient(fleet, before, delivered):
     verify_manager_receipts(fleet, before, delivered)
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
-    fleet.wait_for_manager(delivered.count("listening") + 1)
-    check_alert_receipts(fleet, delivered + ["listening"])
+    expected = delivered + ["listening"]
+    fleet.wait_for_manager(expected.count("listening"))
+    check_alert_receipts(fleet, expected)
     current = fleet.exercise("servers")["servers"]
     assert current["manager"]["pane"] != before["manager"]["pane"]
     assert current["worker"] == before["worker"]

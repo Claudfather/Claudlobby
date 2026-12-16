@@ -520,8 +520,9 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
-    # Serial validation now repeats both alert scenarios with delayed prompts.
-    timeout-minutes: 40
+    # The serial canaries and the final shell harness exceeded 40 minutes
+    # on Ubuntu with both retry profiles (#2120). Keep all cases together.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
