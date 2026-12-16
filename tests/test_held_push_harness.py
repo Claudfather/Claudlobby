@@ -10,8 +10,8 @@ instance's, so a restarted manager is not held back by it. It drives the real
 each, and a real manager pane: one holding text, one that takes no input, one that
 does.
 
-Follows tests/test_debounce_recipient_harness.py: assert rc 0 AND the scenario
-markers, because the harness exits 0 when tmux is absent.
+Check both the exit code and the scenario markers because the harness
+exits zero when tmux is absent.
 """
 
 from __future__ import annotations
