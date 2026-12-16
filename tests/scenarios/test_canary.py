@@ -486,20 +486,38 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
     check_launch(2)
 
 
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_stopped_worker_stays_down_through_pulse(fleet):
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
-    for sweep in range(2):
-        if sweep:
-            pulse = fleet("fleet", "pulse")
-            assert pulse["tick"] == "completed"
-            assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
-                       for line in pulse["summary"].splitlines())
-            for event in ("unit_missing", "service_down", "session_missing", "crash_loop"):
-                assert not fleet("event", "list", "--bot", "worker", "--type", event)["items"]
+    def check_stop():
         bots = roster(fleet)
         assert bots["worker"]["state"] == "stopped"
         assert not bots["worker"]["enrolled"] and bots["worker"]["session"] == "absent"
         assert bots["manager"]["session"] == "ready"
+
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    check_stop()
+    stopped = fleet.exercise("servers")["servers"]
+    assert stopped["worker"] is None
+    # Pulse the owner first in this fresh fixture. Both rosters share
+    # alert history by bot name, so no earlier alert may mask a push.
+    before = manager_receipts_after_control(fleet)
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
+               for line in pulse["summary"].splitlines())
+    check_stop()
+    assert manager_receipts_after_control(fleet) == before + ["other"]
+
+    # Same absent session, same recipient. Only the owning roster
+    # recorded a stop. The legacy roster must alert on its missing unit.
+    pulse_two_alerts(fleet, 1)
+    verify_manager_receipts(fleet, stopped, ["listening", UNIT_ALERT])
+    missing, = fleet("event", "list", "--type", "unit_missing", scope="legacy")["items"]
+    assert missing["data"]["session"] == "missing"
+    worker = fleet("event", "list", "--bot", "worker")
+    assert worker["next_cursor"] is None
+    faults = {"unit_missing", "service_down", "session_missing", "crash_loop"}
+    assert not [row for row in worker["items"] if row["type"] in faults]
 
 
 def assert_watchdog_samples(fleet, ticks, restarts):
