@@ -762,6 +762,45 @@ def test_the_answer_run_asks_the_operator_gate_before_anything(started, monkeypa
     assert calls == []
 
 
+def test_an_intent_first_answer_whose_admission_read_the_gate_reads_it_once(started, monkeypatch):
+    """Admission read the started computer's gate in this process, and no card came since: the answer
+    run does not read it a second time before its card. Any other run reads it as before."""
+    from tests.test_owner_computer_run import lasting_service
+    from claudlobby.commands import operator_context
+    reads = []
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *a, **k: reads.append(a))
+    _answering(monkeypatch, FakePlan("decline"), [], {"decision": "decline", "notified": False})
+    intent = {"permission_id": PERMISSION, "decision": "decline"}
+    with lasting_service(started.computer):
+        _first(started, Channel(), answer=intent, operator_gated=True)
+        assert reads == []
+        _first(started, Channel(), answer=intent)
+        assert len(reads) == 1
+    _answer_run(started, intent, Channel(), operator_gated=True)
+    assert len(reads) == 2, "a run that is not intent-first reads it itself"
+
+
+@pytest.mark.parametrize("gated, reads", [(False, 1), (True, 0)])
+def test_the_project_run_reads_the_gate_unless_admission_just_did(started, monkeypatch, gated, reads):
+    from claudlobby.commands import operator_context
+    from claudlobby.plane import owner_setup, team_projects
+    from claudlobby.plane.owner_access import AccessDenied
+    seen = []
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+    monkeypatch.setattr(operator_context, "require_operator_context", lambda *a, **k: seen.append("gate"))
+
+    def plan(*_a, **_k):
+        seen.append("plan")
+        raise AccessDenied("no_team")
+    monkeypatch.setattr(team_projects, "plan_change", plan)
+    computer = started.computer
+    with pytest.raises(StdioRefused, match="^no_team$"):
+        guide._project_run(computer.paths(), started.access, None, "started",
+                           {"intent": "new_project", "fleet": "web-app", "name": "notes"},
+                           consent=StdioGuideConsent(Channel()), ssh=None, gated=gated)
+    assert seen == ["gate"] * reads + ["plan"]
+
+
 @pytest.mark.parametrize("state, refusal", [("fresh", "not_started"), ("starting", "not_started"),
                                             ("other", "use_full_guide")])
 def test_an_answer_on_a_computer_not_started_refuses_before_any_card(tmp_path, monkeypatch, state, refusal):

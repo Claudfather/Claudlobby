@@ -1280,10 +1280,11 @@ def _routed(tmp_path, monkeypatch):
     computer.run()
     computer.case.run_job()
     monkeypatch.setattr(owner_setup, "_linux", lambda: True)
-    seen = []
+    seen, computer.gated = [], []
 
-    def project_run(paths, store, package, state, project, *, consent, ssh):
+    def project_run(paths, store, package, state, project, *, consent, ssh, gated=False):
         seen.append((state, project, ssh))
+        computer.gated.append(gated)
         return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
     monkeypatch.setattr(guide, "_project_run", project_run)
     monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
@@ -1326,3 +1327,15 @@ def test_an_intent_first_project_run_is_admitted_by_the_computer_s_own_reads(tmp
     with pytest.raises(StdioRefused, match="^start_failed$"):
         run(project=PROJECT, intent_first=True)
     assert len(seen) == 1
+
+
+def test_only_an_intent_first_run_whose_admission_read_the_gate_skips_reading_it_again(tmp_path, monkeypatch):
+    """The project run's own gate read stands in for nothing: it is skipped only for an intent-first run
+    (no card came before it) whose admission, in this process, read the started computer's gate."""
+    computer, _seen, run = _routed(tmp_path, monkeypatch)
+    with lasting_service(computer):
+        run(project=PROJECT, intent_first=True, operator_gated=True)
+        run(project=PROJECT, intent_first=True)
+    run(project=PROJECT, operator_gated=True)
+    run(project=PROJECT)
+    assert computer.gated == [True, False, False, False]

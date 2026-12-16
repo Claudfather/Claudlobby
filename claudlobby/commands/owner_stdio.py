@@ -449,7 +449,8 @@ def _selectors(args):
 
 
 def _admit(args, request):
-    """Ground the account/root, then check native ancestry before scrubbing."""
+    """Ground the account/root, then check native ancestry before scrubbing; a rooted gate read marks
+    ``args.operator_gated`` (``host_owner_setup.run_computer``)."""
     import pwd
     import sys
     from pathlib import Path
@@ -469,6 +470,7 @@ def _admit(args, request):
         require_operator_context()
     else:
         require_operator_context(paths.root, settle_s=ADMISSION_GATE_SETTLE_S)
+        args.operator_gated = True
     return paths
 
 

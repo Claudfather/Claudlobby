@@ -24,8 +24,10 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     refusal, which names the units that appeared or went, then stands (``read_settled``).
     A caller whose page gives up sooner passes less, so the refusal comes first. Only a
     later complete read passes. Every other answer is final at once: a bot ancestry, an
-    unverifiable unit, any inventory refusal in a read whose catalog held still. Nothing
-    is skipped or trusted from an earlier read.
+    unverifiable unit, any inventory refusal in a read whose catalog held still. Within
+    one read nothing is skipped or trusted from an earlier read; across reads, only an
+    intent-first answer or project run relies on its own admission's rooted read, seconds
+    before in the same process (``host_owner_setup.run_computer``).
     """
     from ..supervision_inventory import SETTLE_S, read_settled
 
