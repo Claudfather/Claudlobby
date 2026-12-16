@@ -34,6 +34,7 @@ Coverage always counts the whole selected roster.
 # Composition
 claudlobby config validate  # check fleet.yaml against library
 claudlobby config diff [<FINGERPRINT>]  # current rendered drift, or the pending render
+claudlobby host update plan FULL_COMMIT [--inputs published|authored] [--json]  # read-only forecast
 claudlobby host update apply [FULL_COMMIT]  # fetch the trusted source and apply one host update
 claudlobby host update status  # phase, target, the original operation; progress and health errors as counts
 claudlobby host update status --full  # the whole update record, each unit's progress and health error included
@@ -43,12 +44,18 @@ claudlobby bot create --interactive  # author a bot; this does not start it
 
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
+claudlobby canary up --with-legacy-pulse --slow-manager  # late manager prompt on both starts
 claudlobby canary list  # this user's marked fixtures
 claudlobby canary crash <ID>  # request one offline worker exit
 claudlobby --json canary servers <ID>  # compare private socket and pane identities
 claudlobby canary crash <ID> --server  # stop only the offline worker's private tmux server
 claudlobby canary tick <ID>  # one sweep through the generated watchdog command
 claudlobby canary clear <ID>  # disarm a crash --repeat before the next sweep
+claudlobby canary manager <ID> hold-draft     # simulate unsent input on the offline --with-legacy-pulse manager
+claudlobby canary manager <ID> discard-draft  # clear only that synthetic draft
+claudlobby canary manager <ID> ignore-input   # simulate a legacy pulse manager that cannot take a push
+claudlobby canary manager <ID> hide-prompt    # leave that manager blank until accept-input draws its prompt
+claudlobby canary manager <ID> accept-input   # resume input on that same offline manager
 claudlobby canary down <ID>  # only the ID printed by up or list
 
 # Operations
@@ -87,6 +94,45 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <memory|lessons|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## Preview a managed update
+
+From an operator shell on the installation, use the full reviewed Git commit.
+
+```bash
+claudlobby host update plan "$REV" --inputs published
+claudlobby host update plan "$REV" --inputs authored --json
+```
+
+The forecast covers this installation. It never fetches, renders, starts or
+stops a service, or records an update. It compares each published fleet and
+project declaration with its authored file. `published` means you want pending
+edits excluded. `authored` means you want them considered. Omitting `--inputs`
+leaves the choice open. These options only describe what you want to preview.
+The existing update commands and their handling of authored inputs are unchanged.
+
+**Expect exit 6 even with a useful forecast.** The current publication cannot
+prove how overlays, environment references and framework defaults affect the
+result. This command grants no consent and supplies no plan ID. Local ancestry
+and a dependency lock comparison cannot establish remote provenance. Unit
+counts estimate the current scope. On Linux, look for an active, enrolled
+service. On macOS, an enabled, loaded launcher can already have exited while
+its session continues. Both are possible resume candidates. A valid stop
+record with absent enrollment confirms intent. Session shutdown, readiness
+and successful resumption remain unverified.
+
+For scripts, read `plan_version` 1 and `blockers` in the JSON object. Look for
+`scope` equal to `current_only` before using `fleets` or `services`. A changed
+observation or unavailable read gate leaves those fields absent. The updater
+allows five seconds for inspection, including up to two seconds for a changing
+catalog to settle. Allow extra time for launcher startup and output. Treat a
+missing reply as unavailable. A retry counts the first inventory toward its
+wait. If the catalog changes and no complete retry fits, the blocker is
+`observation_changed`.
+Retry once evidence is stable. An open request calls for
+`claudlobby host update status` on the same installation. That command stays
+available independently of the application. An older updater that rejects
+`plan` cannot provide this preview.
 
 ## Known hosts
 
@@ -135,6 +181,21 @@ The workstation needs the CLI and SSH access. No remote roster is copied.
 A missing or incompatible destination fails the command. There is no fallback
 to another machine. Omit `--host` or use `--host local` to inspect this machine.
 
+### Diagnose a refused read
+
+If `host list` shows `mini` as `configured` but the read fails, check the
+reason before changing the route. An error can arrive before the destination
+verifies the installation or account.
+
+| Read result | Next check |
+|---|---|
+| Unknown host or fleet (3) | Check the alias in `claudlobby host list`. For a missing fleet, check the published names with `claudlobby --host mini fleet list`. |
+| Missing approval or changed binding (4) | Verify the route, operator account and installation. Keep the original route for outstanding requests. Use `claudlobby host add mini` for an interactive review. |
+| Incomplete inventory (6) | Keep the verified rows and the unknown count. Repeat the same read. No new approval is needed for a partial result. |
+| No usable reply (6) | Check SSH access and the noninteractive launcher path. Exit 255 alone cannot establish why SSH failed. A truncated reply leaves inventory unknown. |
+| `release_mismatch` (7) | Check the installed stable launcher and its operator stdio support. An older executable on PATH may lack it. If the correct launcher exists elsewhere, review it with `claudlobby host add mini --cli /opt/team/bin/claudlobby`. |
+| Timeout (8) | Check reachability before repeating the read. For an uncertain send, use [request recovery](#send-a-message-and-recover-it). |
+
 ### Speed up repeated reads over SSH
 
 An agent running the operator CLI can reuse an SSH connection between tasks.
@@ -154,7 +215,7 @@ each alias.
 ```
 
 Run `claudlobby --host mini bot list`, then `ssh -O check team-mini` to
-verify reuse is available. The [OpenSSH settings](https://man.openbsd.org/ssh_config.5#ControlMaster)
+check for a live master. Configuration alone cannot establish that a read used it. The [OpenSSH settings](https://man.openbsd.org/ssh_config.5#ControlMaster)
 apply to every command using that alias, including sends. If you need fresh
 authentication for each command, leave sharing off. Before changing the
 destination or account, let the connection expire or close it with
@@ -162,19 +223,38 @@ destination or account, let the connection expire or close it with
 
 ## Send a message and recover it
 
+Choose one installation and one running recipient. For a new route, review
+`claudlobby host add mini` in a terminal before the first remote read.
+
 ```bash
-claudlobby --host mini --fleet support message send --to lead --text "Review the draft"
-claudlobby --host mini --fleet support message send --to lead --file ./note.txt --request-id UUID
-claudlobby request pending
-claudlobby --host mini --fleet support request show UUID
+claudlobby host list
+claudlobby --host mini fleet list
+claudlobby --host mini --fleet support bot list --running
 ```
+
+Save a fresh UUID for this intent in your own records before sending. Keep
+the host, fleet and recipient with it. Replace `UUID` below with that value.
+**With `--request-id`, the command can send immediately, even in a terminal.**
+Check the destination and file first. Send once, then inspect the independent
+receiver evidence.
+
+```bash
+claudlobby --host mini --fleet support message send --to lead --file ./note.txt --request-id UUID
+claudlobby --host mini --fleet support request show UUID --json
+```
+
+If the reply or output stream fails, run `claudlobby request pending` on the
+initiating account without selectors. Use the listed inspection command.
+Even if the pointer is gone, use the original UUID and destination with
+`request show`. An empty list cannot establish delivery. Never issue a
+replacement send to find out what happened.
 
 Omit `--host mini` for a local send. Remote sends require an explicit fleet.
 The initiating client reads the file. Only its text travels to the selected
-installation. In a terminal, check the sender, host identity and recipient,
-then type `yes` to allocate a request ID. Automation, including agents in a
-terminal, should replace `UUID` with a stable, lowercase hyphenated UUID for
-each intent. A repeat of a pending ID requires an existing matching receipt.
+installation. For interactive confirmation, omit `--request-id`. Check the
+sender, host identity and recipient, then type `yes` to allocate a request ID.
+Automation, including agents in a terminal, must supply a stable, lowercase
+hyphenated UUID for each intent. A repeat of a pending ID requires an existing matching receipt.
 An operator cannot use `--retry-uncertain` for a new attempt. Generated bots still need
 an explicit ID and can only use local operations.
 
@@ -183,14 +263,16 @@ on the initiating account and a durable request reservation at the destination.
 A storage failure before reservation prevents transport. A later failure can
 leave delivery unknown. An attempted transmission alone is insufficient proof.
 
-In text mode, a successful remote send prints a verification command. Run it
-with the full request UUID and look for `receipt=received` and
-`integrity=delivered`. For a remote `request show --json` result, check that
-`data.message.confirmed` is true. `message receipt` uses a local message ID.
+In text mode, a successful remote send prints a verification command.
+Use the full request UUID. `message receipt` uses a local message ID.
 
-After a disconnect, run `claudlobby request pending` from the original account.
-It prints a complete inspection command per unresolved send. Local recovery
-uses the original installation launcher. This list stores
+| Evidence from `request show` | What it establishes |
+|---|---|
+| `recording=committed` and `proof=committed` | Recording and independent proof of that record. In JSON these fields are `data.message.recording` and `data.message.recording_proof`. |
+| `transport=submitted` | The transport accepted a submission. Receipt can still be unknown. |
+| `receipt=received` and `integrity=delivered` | Receiver evidence. Check `data.message.confirmed` is true in JSON and verify recording proof separately. |
+
+Local recovery uses the original installation launcher. The pending list stores
 no body or delivery history. Inspecting the original never resends. The
 reference is retired after verified success reaches the output stream. A
 confirmed refusal for an unpublished bot clears only a new reference. During

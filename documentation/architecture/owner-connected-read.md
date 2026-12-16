@@ -334,6 +334,20 @@ Tasks and All agents are on; Team details, Recorder, search and bot equipment st
 disabled, as in any connected view. The card's Disconnect and each message's
 Technical detail are reachable.
 
+**Before a team.** On a direct connection, and over the browser carrier on the
+website's workspace page, a started computer whose parts show and say no team
+yet has no setup marker and marks its rail `data-setup-focus="start"`. The
+workspace's tabs (`phone-layout.js`) then show, as they do with a team: Connectors
+is Claude's row with its Link Claude (the same press, through the page's own
+confirmation), Bots the starter team, Hosts the computer, and Fleets, Projects
+and Tasks one plain line each. Rooms is one line with one button to the tab with
+the next step: Connectors until Claude is linked, then Bots, where the goal and
+Start team are. The tabs open on Connectors, once a visit, while Claude is not
+linked. The page is still told the setup form (`claudfather.workspace.form`), as
+before, and measured heights are still posted, so the frame contract is
+unchanged. A first-team panel, a followed or unfinished Launch, or a lapse that
+takes the parts away brings back the setup form with no tabs.
+
 The working form's computer already has a team, so its first-team panel is not
 offered anywhere in that form: it is detached from the page, not only hidden, and
 the card's disclosure no longer holds it: in that form the disclosure is labelled
@@ -509,10 +523,12 @@ is kept and nothing started; `launching` from dispatch until the team runs and
 its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
+`unfinished`, the same for a start with no goal (the same intent finishes it, and
+nothing is sent);
 `failed` with `request_id` and core's `line` (an update that stopped, a
 start that stopped after it was finalized, or a team file kept aside, whose line
 names where); and `running` once the finish settled, with its `goal`
-(`state` and `reason` only). A start cleared before dispatch reads as nothing
+(`state` and `reason` only; `state` is `none` for a start with no goal). A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
@@ -548,8 +564,9 @@ sends its bound computer the one Connect the setup frame sends. It has the
 saved entry's neutral panel and parts reads, including on a `setup_only`
 session (the page routes on that answer; such a session still never opens
 Rooms or Tasks), and no guided setup. With a `ready` session a started computer
-shows its parts with no team, and the working form with one. Its Claude part
-asks the page for the link and update runs as the setup frame's does. When the
+shows its parts under the workspace's tabs with no team, and the working form
+with one. Its Claude part asks the page for the link and update runs as the
+setup frame's does; the Bots step offers no Link Claude of its own. When the
 page answers the view's own pending Link Claude with `refused` and `other`, it
 cannot run it here: the view hides Link Claude, with no line and no error, and
 reads nothing, until a new connection. In every frame the website embeds (a
@@ -564,8 +581,10 @@ sentence. The Bots part has no control: its disabled "Create a bot" is retired,
 because a feature that is not here is left out. With no team, and no Launch
 under way, it reads the starter team (below) once per connection and, when the
 computer describes one, says "Starter team · not started" and draws it under the
-row; otherwise it says "None yet". With no team the parts are the whole view; with a team
-they stay as a strip above its teams. Over the browser carrier the five-step
+row; otherwise it says "None yet". With a team the parts are a strip above its
+teams. With no team yet they are the workspace's pages, under its tabs
+(`data-setup-focus="start"`, below), on a direct connection and on the website's
+workspace page; the setup frame keeps them as its whole setup form. Over the browser carrier the five-step
 panel is the view only while the parts read has no answer or says `not_started`,
 and while that panel follows a launch in this page's lifetime: once this page
 sent a Launch or a launch status check, or followed a managed hand-off, the

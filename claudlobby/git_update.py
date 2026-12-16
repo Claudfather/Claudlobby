@@ -172,7 +172,14 @@ def _installation_policy():
         str(Path(__file__).absolute().parent / "claudlobby"), run_name="_stable_installation_policy"))
 
 
-def _git(installation, *args, check=True):
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("inspection expired")
+    return left
+
+
+def _git_tool(installation, *, deadline=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     policy = _installation_policy()
     try:
@@ -183,14 +190,25 @@ def _git(installation, *args, check=True):
     if profile is not None:
         env = policy._managed_environment(profile)
         command = [str(profile.git), *policy._managed_git_flags()]
-    try:
-        result = subprocess.run([*command, "-C", str(installation.source), *args], env=env,
-                                capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise UpdateError("Git observation or cutover did not complete; inspect actual HEAD") from exc
-    if check and result.returncode:
-        raise UpdateError("Git observation or cutover refused; local files were not discarded")
-    return result
+    command.extend(["-C", str(installation.source)])
+
+    def run(*args, check=True):
+        try:
+            if deadline is not None:
+                result = policy._inspect_git([*command, *args], env, deadline)
+            else:
+                result = subprocess.run([*command, *args], env=env, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UpdateError("Git observation or cutover did not complete; inspect actual HEAD") from exc
+        if check and result.returncode:
+            raise UpdateError("Git observation or cutover refused; local files were not discarded")
+        return result
+
+    return run
+
+
+def _git(installation, *args, check=True):
+    return _git_tool(installation)(*args, check=check)
 
 
 def _head(installation):
@@ -203,6 +221,23 @@ def _head(installation):
 def _fetch_prepared_target(installation, target):
     """Resolve only the preparation's trusted source, before freezing a new update."""
     before = _head(installation)
+    receipt = prepared_source(installation)
+    remote, ref = receipt["remote"], receipt["ref"]
+    # Bootstrap provenance stays the initial revision after later updates.
+    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
+            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
+        raise UpdateError("prepared source history or original dependency lock differs")
+    _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
+    resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
+    if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
+        raise UpdateError("trusted remote did not resolve the exact full update commit")
+    if _head(installation) != before:
+        raise UpdateError("managed checkout changed while fetching; no update was prepared")
+    return resolved
+
+
+def prepared_source(installation):
+    """Read the completed bootstrap receipt without fetching or assuming an origin."""
     path = _plain(installation.directory / "preparation.json")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -211,7 +246,7 @@ def _fetch_prepared_target(installation, target):
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 raise ValueError()
             content = stream.read(65537)
-        receipt = json.loads(content) if len(content) <= 65536 else None
+        receipt = json.loads(content, object_pairs_hook=_unique_update_fields) if len(content) <= 65536 else None
         if (not isinstance(receipt, dict) or set(receipt) != {
                 "schema", "purpose", "installation", "data_root", "remote", "ref",
                 "interpreter", "interpreter_sha256", "revision", "lock_sha256",
@@ -252,21 +287,21 @@ def _fetch_prepared_target(installation, target):
         if isinstance(exc, UpdateError):
             raise
         raise UpdateError("completed preparation receipt is unavailable, redirected or differs from this installation") from exc
-    # Bootstrap provenance stays the initial revision after later updates.
-    if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
-            or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
-        raise UpdateError("prepared source history or original dependency lock differs")
-    _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
-    resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
-    if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
-        raise UpdateError("trusted remote did not resolve the exact full update commit")
-    if _head(installation) != before:
-        raise UpdateError("managed checkout changed while fetching; no update was prepared")
-    return resolved
+    return receipt
 
 
-def _lock_bytes(installation, revision, path):
-    content = _git(installation, "show", f"{revision}:{path}").stdout
+def _lock_bytes(installation, revision, path, *, inspect_git=None):
+    source = f"{revision}:{path}"
+    if inspect_git is None:
+        content = _git(installation, "show", source).stdout
+    else:
+        # A local commit can name a tree or a very large lock. Check the
+        # immutable object before reading it. Never pretty-print a tree.
+        kind = inspect_git("cat-file", "-t", source).stdout.strip()
+        size = inspect_git("cat-file", "-s", source).stdout.strip()
+        if kind != b"blob" or not size.isdigit() or int(size) > 4 * 1024 * 1024:
+            raise UpdateError("dependency lock unavailable for inspection")
+        content = inspect_git("cat-file", "blob", source).stdout
     validate_dependency_lock(content)
     return content
 
@@ -710,6 +745,7 @@ class UpdateStore:
             history = _plain(self.state / "mission-operations")
             history.mkdir(mode=0o700, exist_ok=True)
             _write(_plain(history / (current["request_id"] + ".json")), json.dumps(mission_outcome(current)).encode())
+        # Compact separators: lib-common.sh's bot_planned_restart matches "request_id":"…" and "phase":"done".
         _write(self.state / "update.json", json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
 
     def prepare(self, target_commit, *, config_fingerprint, scope, request_id,
@@ -1159,11 +1195,13 @@ def _save_progress(current, record, runner_entry):
         if phase != facts["phase"]:
             facts.update(phase=phase, best=done, advanced=_point())
             facts["stage_started"] = facts["advanced"]
+            facts.pop("reader_gate", None)
             facts.pop("unit", None)
             facts.pop("wait", None)
         elif done > facts["best"]:
             facts.update(best=done, unit=_point())
             facts["advanced"] = facts["unit"]
+            facts.pop("reader_gate", None)
     if record.get("stage_error") != current.get("stage_error"):
         facts.pop("wait", None)
         facts["error"] = (record.get("stage_error") or {}).get("stage")
@@ -1229,6 +1267,26 @@ def _stage_owns(record, stage):
     return record is not None and (stage != "authorize" or _pending(record))
 
 
+def _application_environment(installation, python):
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise UpdateError("application stage interpreter is unavailable")
+    profile = _installation_policy().managed_browser_runtime(installation)
+    if profile is not None and python.resolve() != profile.python:
+        raise UpdateError("application stage requires the exact managed Darwin Python")
+    clean = {key: value for key, value in os.environ.items()
+             if not key.startswith(("PYTHON", "GIT_", "BASH_FUNC_")) and key not in {"BASH_ENV", "ENV"}}
+    managed = _installation_policy().managed_browser_environment(installation)
+    if managed is not None:
+        clean = {key: value for key, value in clean.items()
+                 if not key.startswith(("DYLD_", "LD_")) and key not in {
+                     "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
+                     "https_proxy", "http_proxy", "all_proxy"}}
+        clean.update(managed)
+    clean.update(CLAUDLOBBY_INSTALLATION=str(installation.directory),
+                 CLAUDLOBBY_ROOT=str(installation.data_root), PYTHONDONTWRITEBYTECODE="1")
+    return clean
+
+
 def _application_stage(store, stage, *, source=None, python=None, runtime_fd=None, initialization=None, convert_sealed=False,
                        mission_owner=False):
     """One fixed private stage in a fresh verified application process."""
@@ -1238,11 +1296,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
     record = store.load()
     source = _plain(source if source is not None else store.installation.source)
     python = python if python is not None else store.installation.environment / "bin/python"
-    if not python.is_file() or not os.access(python, os.X_OK):
-        raise UpdateError("application stage interpreter is unavailable")
-    profile = _installation_policy().managed_browser_runtime(store.installation)
-    if profile is not None and python.resolve() != profile.python:
-        raise UpdateError("application stage requires the exact managed Darwin Python")
+    clean = _application_environment(store.installation, python)
     inherited = [store._fd]
     args = [str(store.installation.directory), stage, str(store._fd), str(os.getpid()), record["request_id"] if record is not None else "-"]
     if runtime_fd is not None:
@@ -1261,17 +1315,6 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         if stage != 'authorize' or initialization is not None:
             raise UpdateError('sealed conversion is accepted only at local authorization')
         args.append('--convert-sealed')
-    clean = {key: value for key, value in os.environ.items()
-             if not key.startswith(("PYTHON", "GIT_", "BASH_FUNC_")) and key not in {"BASH_ENV", "ENV"}}
-    managed = _installation_policy().managed_browser_environment(store.installation)
-    if managed is not None:
-        clean = {key: value for key, value in clean.items()
-                 if not key.startswith(("DYLD_", "LD_")) and key not in {
-                     "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
-                     "https_proxy", "http_proxy", "all_proxy"}}
-        clean.update(managed)
-    clean.update(CLAUDLOBBY_INSTALLATION=str(store.installation.directory),
-                 CLAUDLOBBY_ROOT=str(store.root), PYTHONDONTWRITEBYTECODE="1")
     try:
         result = _run_stage(store, stage, [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(source), *args],
                             cwd=store.root, env=clean, pass_fds=tuple(inherited))
@@ -1697,6 +1740,7 @@ def _record_wait(store, row):
         # separate from the upcoming application stage's inactivity budget.
         facts = record["runner_progress"]
         facts["stage_started"] = _point()
+        facts["reader_gate"] = row["outcome"]
         facts.pop("unit", None)
     record.pop("runtime_wait", None)
     record.setdefault("runtime_waits", []).append(row)
@@ -2793,7 +2837,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified
 """.split())
 
 
@@ -2922,10 +2966,12 @@ def _unit_summary(record):
             # inactive timer to inactive says nothing about schedule coverage.
             saved = intent.get("restore_native") or ""
             active = saved.endswith(" active") if intent["manager"] == "Linux" else " loaded " in saved
-            if active and item.get("stop") == "done" and "restore_error" not in item:
-                if item.get("restore") == "done":
+            if active and item.get("stop") == "done":
+                if _unit_done(item, "restore"):
                     restored += 1
-                elif item.get("restore") is None:
+                elif "restore" not in item or item["restore"] == "files":
+                    # A service failure can block this schedule before restore
+                    # begins. Once attempted, an error cannot prove it stayed quiet.
                     held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
@@ -2934,14 +2980,17 @@ def _unit_summary(record):
 
 
 def _elapsed(point, now, *predecessors):
+    for clock in (point, now, *predecessors):
+        if clock is not None and (type(clock["at"]) is not int or clock["at"] < 0
+                or type(clock["monotonic"]) not in (int, float) or not 0 <= clock["monotonic"] < float("inf")):
+            raise UpdateError("update clock is invalid")
     # Check both unrounded clocks: a later event can fall in the same UTC second.
     for earlier in predecessors:
         if earlier is not None and (point["at"] < earlier["at"] or point["monotonic"] < earlier["monotonic"]):
             raise UpdateError("update clocks are out of order")
     seconds = now["at"] - point["at"]
     elapsed = now["monotonic"] - point["monotonic"]
-    if (type(seconds) is not int or seconds < 0 or not 0 <= elapsed
-            or not abs(elapsed - seconds) <= 2):
+    if seconds < 0 or elapsed < 0 or abs(elapsed - seconds) > 2:
         raise UpdateError("update clock is inconsistent")
     return int(elapsed)
 
@@ -2997,8 +3046,14 @@ def _progress_state(frame, record, observation, now):
         frame["units"], frame["schedules"] = _unit_summary(record)
     frame["omitted"]["consumers"] = frame["units"]["total"]
     errors = record.get("health_errors")
-    if isinstance(errors, dict):
-        frame["omitted"]["health_errors"] = len(errors)
+    if phase in {"restore", "done"}:
+        # Restore saves each result before replacing the aggregate, including on a repair.
+        failures = {key: row["restore_error"] for key, row in record["consumers"].items()
+                    if "restore_error" in row}
+        if errors == failures:
+            frame["omitted"]["health_errors"] = len(failures)
+        else:
+            frame["omitted"]["restore_errors"] = len(failures)
     if (not observation or observation["key"] != _observation_key(record)
             or not now["monotonic"] <= observation["deadline"] <= now["monotonic"] + _PROGRESS_DEADLINE):
         return "unknown", "inspect"
@@ -3024,21 +3079,36 @@ def _progress_state(frame, record, observation, now):
                 or outcome and not clock["entered_at"] <= outcome["at"] <= now["at"]):
             raise UpdateError("updater entry clock is inconsistent")
         elapsed = _elapsed(facts["entered"], now)
-        inactive = _elapsed(facts["stage_started"], now, facts["entered"])
-        if facts.get("unit"):
+        before_gate = facts.get("advanced") if "reader_gate" in facts else None
+        inactive = _elapsed(facts["stage_started"], now, facts["entered"], before_gate)
+        if "unit" in facts:
+            if "reader_gate" in facts or facts["unit"] != facts.get("advanced"):
+                raise UpdateError("updater unit and progress clocks disagree")
             inactive = _elapsed(facts["unit"], now, facts["stage_started"])
+        elif "reader_gate" in facts:
+            # _record_wait restarts inactivity after a reader gate, without
+            # advancing a unit or resetting the last real progress time.
+            waits = record.get("runtime_waits")
+            if (not isinstance(waits, list) or not waits or not isinstance(waits[-1], dict)
+                    or facts["reader_gate"] not in ("taken", "refused")
+                    or facts["reader_gate"] != waits[-1].get("outcome")
+                    or phase not in _READER_PHASES.get(waits[-1].get("gate"), ())):
+                raise UpdateError("updater stage and progress clocks disagree")
+        elif facts["stage_started"] != facts.get("advanced", facts["entered"]):
+            raise UpdateError("updater stage and progress clocks disagree")
+        if outcome and any(facts[name]["at"] > outcome["at"]
+                           for name in ("stage_started", "unit", "advanced") if name in facts):
+            raise UpdateError("updater progress clock is inconsistent")
         frame["entry_elapsed_s"] = elapsed
         frame["stage_inactive_s"] = inactive
-        if facts.get("advanced"):
+        if "advanced" in facts:
             _elapsed(facts["advanced"], now, facts["entered"])
-            if outcome and facts["advanced"]["at"] > outcome["at"]:
-                raise UpdateError("updater progress clock is inconsistent")
             frame["last_progress_at"] = _utc(facts["advanced"]["at"])
-        if facts.get("unit"):
+        if "unit" in facts:
             frame["since_unit_s"] = inactive
 
     if worker in _LIVE:
-        if outcome or record.get("stage_error"):
+        if outcome or record.get("stage_error") or facts.get("reader_gate") == "refused":
             return "resolving", "wait"
         if worker == "starting":
             return "starting", "wait"
@@ -3061,14 +3131,17 @@ def _progress_state(frame, record, observation, now):
     if not outcome and not observation.get("repeated"):
         return "unknown", "inspect"
     if phase == "done":
-        if (record.get("config_committed") is not True or record["maintenance"] or not isinstance(errors, dict)
-                or any(not isinstance(detail, str) or record["consumers"][key].get("restore_error") != detail
-                       for key, detail in errors.items())):
+        if (record.get("git_complete") is not True or record.get("config_committed") is not True
+                or record["maintenance"] or errors != failures
+                or any(not isinstance(detail, str) for detail in failures.values())):
             return "unknown", "inspect"
         if errors:
             _require_continuable(record, frame["request_id"])
             return "health_issues", "repair"
+        # DONE advances on entry to this phase or on a repaired unit. A fresh
+        # runner entering an already complete operation may have neither.
         if (healthy_done(record) and worker == "inactive" and outcome and outcome["result"] == "finished"
+                and "wait" not in facts and facts.get("error") is None
                 and frame["units"]["done"] == frame["units"]["total"]):
             return "healthy", "verify_schedules"
         return "unknown", "inspect"
@@ -3201,6 +3274,8 @@ def _progress_text(frame):
         parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored. Next run unverified.')
     if frame["omitted"].get("health_errors"):
         parts.append(f'{frame["omitted"]["health_errors"]} health errors. Inspect status --full privately.')
+    elif errors := frame["omitted"].get("restore_errors"):
+        parts.append(f'{errors} restore error{"s" if errors != 1 else ""}. Inspect status --full privately.')
     if frame["prior_error"]:
         parts.append("An earlier run reported an error.")
     if frame["automatic"]:
@@ -3355,6 +3430,130 @@ def _mission_status_cli(installation, argv):
     return error[2] if error else 0
 
 
+_PLAN_SECONDS = 5.0
+
+
+@contextmanager
+def _inspection_lock(path):
+    """Share only a pre-existing, private regular lock with the inspection."""
+    fd = os.open(_plain(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise UpdateError("unsafe inspection lock")
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        _verify_inherited_lock(path, fd)
+        yield fd
+        _verify_inherited_lock(path, fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _plan_deadline():
+    """Bound policy, filesystem and child reads in the standalone forecast."""
+    def expired(*_):
+        raise TimeoutError("forecast expired")
+
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        raise TimeoutError("forecast timer unavailable")
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, _PLAN_SECONDS)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _inspect_update(installation, target, inputs):
+    # Reserve the last 250 ms for reaping a timed-out reader and closing
+    # its inherited locks before the outer deadline can interrupt cleanup.
+    deadline = time.monotonic() + _PLAN_SECONDS - 0.25
+    state = installation.data_root / "state"
+    # Match operation_context.is_generated_caller before importing application code.
+    if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
+                                        "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT")):
+        return {"plan_version": 1, "read_only": True, "blockers": ["operator_required"]}
+    with (_inspection_lock(state / "update.lock") as lock,
+          _inspection_lock(state / "runtime-use.lock") as runtime):
+        if not _plain(installation.source / ".git").is_dir():
+            raise UpdateError("plan requires a complete checkout")
+        head = installation.preflight(_inspection_deadline=deadline)
+        python = installation.environment / "bin/python"
+        env = _application_environment(installation, python)
+        # Native probes have their own process groups. Let the application
+        # reap them before the parent stops an unresponsive application.
+        command = [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(installation.source),
+                   str(installation.directory), "inspect", str(lock), str(os.getpid()),
+                   str(runtime), head, target, inputs or "default", str(deadline - 0.35)]
+        with subprocess.Popen(command, env=env, cwd=installation.data_root, pass_fds=(lock, runtime),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            try:
+                output, _ = child.communicate(timeout=_remaining(deadline))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        if child.returncode:
+            raise UpdateError("installed inspection unavailable")
+        installation.preflight(expected_revision=head, _inspection_deadline=deadline)
+        report = json.loads(output, object_pairs_hook=_unique_update_fields)
+        if (not isinstance(report, dict) or report.get("plan_version") != 1
+                or report.get("read_only") is not True or not report.get("blockers")):
+            raise UpdateError("no complete inspection")
+    _remaining(deadline)
+    return report
+
+
+def _plan_text(report):
+    lines = ["Read-only forecast · current installation only"]
+    if "request_id" in report:
+        return f"Open request {report['request_id']}. Inspect it with claudlobby host update status."
+    if "target" in report:
+        lines.append(f"{report['current']} → {report['target']} ({report['availability']}). "
+                     f"Inputs: {report['inputs'] or 'unspecified'}. Dependency lock {report['dependency_lock']}.")
+        for fleet in report["fleets"]:
+            lines.append(f"{fleet['name']} · fleet {fleet['fleet']}, projects {fleet['projects']}, "
+                         "overlays and effective settings unknown")
+        if report["additional_declarations"]:
+            lines.append(f"{report['additional_declarations']} additional local declarations outside published scope")
+        affected = report["services"]
+        lines.append(f"{affected['total']} units · {affected['resume_candidates']} bot resume candidates, "
+                     f"{affected['verified_stops']} recorded stops, {affected['unknown_bots']} unknown bots, "
+                     f"{affected['paused']} paused, {affected['disabled']} disabled, "
+                     f"{affected['timer_holds']} potential timer holds")
+    lines.append("Blocked · " + ", ".join(reason.replace("_", " ") for reason in report["blockers"]))
+    lines.append("Inspect claudlobby host update status. Retry the forecast when evidence is stable.")
+    return "\n".join(lines)
+
+
+def _plan_cli(installation, argv):
+    """Only a local, installation-wide forecast, with no mutation options."""
+    parser = argparse.ArgumentParser(prog="claudlobby host update plan", allow_abbrev=False,
+                                     description="Forecast current effects without fetching or preparing an update.")
+    parser.add_argument("target", metavar="FULL_COMMIT")
+    parser.add_argument("--inputs", choices=("published", "authored"), action="append")
+    parser.add_argument("--json", action="count", default=0)
+    if argv[:5] != ["--root", str(installation.data_root), "host", "update", "plan"]:
+        parser.error("plan requires the local installation and no fleet or global options")
+    args = parser.parse_args(argv[5:])
+    if not _COMMIT.fullmatch(args.target) or args.target != argv[5]:
+        parser.error("place the full Git commit immediately after plan")
+    if len(args.inputs or ()) > 1 or args.json > 1:
+        parser.error("plan options may appear only once")
+    inputs = args.inputs[0] if args.inputs else None
+    try:
+        with _plan_deadline():
+            report = _inspect_update(installation, args.target, inputs)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # Even the installed interpreter can be unavailable. Never relay child
+        # diagnostics, paths, raw input values or a partial response.
+        report = {"plan_version": 1, "read_only": True, "blockers": ["inspection_unavailable"]}
+    print(json.dumps(report, sort_keys=True) if args.json else _plan_text(report))
+    return 6  # A forecast cannot yet prove the effective settings or exact effects.
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     directory = Path(__file__).absolute().parent.parent
@@ -3371,6 +3570,8 @@ def main(argv=None):
         return 0
     if namespace["_update_route"](argv) == "mission":
         return _mission_status_cli(installation, argv)
+    if any(argv[i:i + 3] == ["host", "update", "plan"] for i in range(len(argv))):
+        return _plan_cli(installation, argv)
     parser = argparse.ArgumentParser(description="Current Git installation update")
     parser.add_argument("--root", required=True)
     parser.add_argument("--json", action="store_true")

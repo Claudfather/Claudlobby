@@ -499,3 +499,32 @@ def test_git_fleet_restart_delegates_frozen_current_scope_and_skips_stopped_bot(
     assert [(row.bot, row.state, row.changed) for row in result.completed] == [('lead', 'skipped', False)]
     assert result.completed[0].config_fingerprint == case.current.config_fingerprint
     assert result.completed[0].reason == skip_reason
+
+
+def test_reconcile_reads_a_bot_an_update_is_bringing_back_as_restarting(tmp_path, monkeypatch):
+    destination, _, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, None, selected))
+    _bindings(monkeypatch, destination, selected, directory=tmp_path)
+    observed = {"worker-a": (False, "inactive", "absent"),
+                "worker-b": (True, "active", "absent"),
+                "manager": (True, "active", "ready")}
+    units = [SimpleNamespace(declaration=SimpleNamespace(scope="bot", fleet="example",
+             bot=bot, working_directory=tmp_path), target=bot + ".service",
+             installed=(SimpleNamespace(path=str(tmp_path / (bot + ".service"))),) if enrolled else (),
+             properties=(("ActiveState", active),))
+             for bot, (enrolled, active, _session) in observed.items()]
+    monkeypatch.setattr(fleet, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(
+        require_complete=lambda: SimpleNamespace(units=units)))
+    sessions = iter(observed[bot][2] for bot in ("worker-a", "worker-b", "manager"))
+
+    class Native:
+        package = destination.paths.package
+        def read(self, function):
+            return f"manager\tLinux\ndirectory\t{tmp_path}\n"
+        def call(self, function, *args):
+            return subprocess.CompletedProcess([], 0, next(sessions) + "\n", "")
+    monkeypatch.setattr(fleet.planned_restart, "active", lambda bot_dir, root: {"by": "update"})
+    result = fleet.reconcile_fleet(root=tmp_path, fleet="example", adapter=Native())
+    # Parked or unit gone, a bot coming back on its own is neither down nor missing; a ready one stays healthy.
+    assert [(row.bot, row.state) for row in result.bots] == [
+        ("worker-a", "restarting"), ("worker-b", "restarting"), ("manager", "healthy")]

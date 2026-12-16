@@ -589,26 +589,48 @@ def test_a_fast_emission_does_not_pay_a_full_second(tmp_path, *, scratch_plane_e
     twice per tool call on every bot, so that second was on the session's
     critical path all day.
 
-    Asserts the CEILING only. A floor would pin the poll granularity, which is a
-    knob (`PLANE_EMIT_POLL_S`); what must not come back is the second.
+    Asserts what the door SLEEPS, not how long it took (#3384). A wall-clock
+    ceiling on the whole door also timed starting bash and sourcing lib-common,
+    which a loaded macOS runner stretches past any fixed budget with no floor
+    present: 1.008s on the 2026-12-15 nightly, and 6 of 90 runs over 0.9s on a
+    loaded Mac, every poll there 50ms. Instead every `sleep` the door finds on
+    its PATH is recorded — the poll itself, the `|| sleep 1` fallback, or a new
+    sleep anywhere in the door or the shim — and a load spike cannot fail it.
+    Not seen: a builtin wait (`read -t`) or a sleep by absolute path; today the
+    poll is the emit path's only sleep. A ceiling only, not the knob's value
+    (`PLANE_EMIT_POLL_S`).
     """
     root, paths, _, _ = _scene(tmp_path)
     bot_dir = _bot_dir(paths, "w1")
-    # A REAL but fast rung, deliberately not PLANE_EMIT_DISABLED=1: that gate is
-    # checked by `plane_armed` BEFORE plane_emit_bounded is ever called
+    # A REAL rung, deliberately not PLANE_EMIT_DISABLED=1: that gate is checked
+    # by `plane_armed` BEFORE plane_emit_bounded is ever called
     # (lib-common.sh:1904), so a silenced emission never enters the poll loop and
-    # an assertion on its duration passes at any granularity. The first cut of
-    # this test did exactly that and stayed green with `sleep 1` restored --
-    # caught by mutating the floor back in rather than by reading it.
-    fast = _wedge(tmp_path, 0)          # native client starts immediately
-    t0 = time.monotonic()
+    # passes at any granularity. The first cut of this test did exactly that and
+    # stayed green with `sleep 1` restored -- caught by mutating the floor back
+    # in rather than by reading it. The native client waits 0.3s (by absolute
+    # path, so it is not recorded) to outlive the first liveness check: the loop
+    # must poll at least once, or there is nothing to assert.
+    client = tmp_path / "python3"
+    client.write_text(f'#!/bin/bash\n/bin/sleep 0.3\nexec "{sys.executable}" "$@"\n')
+    client.chmod(0o755)
+    slept = tmp_path / "slept"
+    recorder = tmp_path / "sleep"
+    recorder.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{slept}"\nexec /bin/sleep "$@"\n')
+    recorder.chmod(0o755)
     r = _door(root, f'session_event vitals \'{{"e":"fast"}}\' "{bot_dir}" w1',
               PATH=f"{tmp_path}:/usr/bin:/bin", serve=False, scratch_plane_env=scratch_plane_env)
-    elapsed = time.monotonic() - t0
     assert r.returncode == 0, r.stderr
-    assert elapsed < 0.90, (
-        f"a no-op emission took {elapsed:.3f}s — the 1s poll floor is back "
-        "(#1602). This door runs twice per tool call on every bot.")
+    sleeps = slept.read_text().split() if slept.exists() else []
+    assert sleeps, "the door never polled its 0.3s child: this test no longer sees the loop's sleeps"
+
+    def short(arg):
+        try:
+            return float(arg) <= 0.25
+        except ValueError:
+            return False
+    assert all(short(s) for s in sleeps), (
+        f"the door slept {sleeps} — the 1s poll floor is back (#1602). "
+        "This door runs twice per tool call on every bot.")
 
 
 def test_a_slow_but_staged_emission_is_not_reaped(tmp_path, *, scratch_plane_env):

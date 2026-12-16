@@ -16,17 +16,32 @@ import * as interactionApi from "./api-client.js";
 import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
-import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine } from "./workspace-display.js";
+import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine, stepSummary, recheckLine, taskEventLine } from "./workspace-display.js";
+import { mountPhoneLayout, mountWorkspaceTabs, markViewControls } from "./phone-layout.js";
+import { createTeamBots } from "./team-bots.js";
 
 const $ = (id) => document.getElementById(id);
+// The tabs' names and Filter's ▾ mark, before anything reads them (phone-layout.js markViewControls).
+try { markViewControls(document); } catch (error) { console.error("view controls", error); }
+// The Bots tab's cards (team-bots.js), under the team's bots: read only, from the inventory read, while the tab shows.
+// Mounted just before the workspace tabs, near the end of this module; until then a refresh draws nothing.
+let teamBots = null;
+function syncTeamBots() {
+  if (!teamBots || sessionPaused) return;
+  teamBots.refresh({ fleet: activeRoom(), shown: document.documentElement.dataset.workspaceTab === "bots" });
+}
 // A selector value only. Bot aliases and even source-qualified aliases cannot begin with "thread/".
 const THREAD_OPTION = "thread/";
 let conversationFocus = {bot:"", other:""}, conversationSnapshot = null;
-function roomAddress(message, side) {
-  const name = message[side + "_short"];
+function roomAddress(message, side, proof) {
+  const name = speakerName(message, side, proof);
   return typeof name === "string" && name.trim() && !name.endsWith(" / ")
     ? name : side === "sender" ? "Sender not recorded" : "Recipient not recorded";
 }
+// The signed-in owner's own side reads "You". The viewer is the actor named by the host's message grant
+// (currentRoomViewer), never page text; everyone else keeps the recorded name.
+const viewerSide = (message, side, proof) => !!proof?.alias && message[side + "_alias"] === proof.alias;
+const speakerName = (message, side, proof) => viewerSide(message, side, proof) ? "You" : message[side + "_short"];
 const humanSender = message => /^(?:[a-z][a-z0-9-]{0,31}::)?human:/.test(message.sender_alias);
 let directConversation = null, directNotice = "", directProofStamp = "";
 const actorSource = alias => /^([a-z][a-z0-9-]{0,31})::/.exec(alias)?.[1] || "";
@@ -58,8 +73,8 @@ function directRows(threads, proof, view) {
   const scopedBots = view.uid ? new Set([peer.alias])
     : new Set([...rosterIdentities.values()].filter(bot => !bot.provisional && bot.fleet === proof.scope.fleet
       && actorSource(bot.uid) === proof.source && actorSource(bot.alias) === proof.source && botAlias(bot.alias)).map(bot => bot.alias));
-  const matches = m => m.sender_alias === proof.alias && scopedBots.has(m.recipient_alias)
-    || m.recipient_alias === proof.alias && scopedBots.has(m.sender_alias);
+  const matches = m => viewerSide(m, "sender", proof) && scopedBots.has(m.recipient_alias)
+    || viewerSide(m, "recipient", proof) && scopedBots.has(m.sender_alias);
   return threads.map(thread => ({...thread, messages:thread.messages.filter(matches)}))
     .filter(thread => thread.messages.length);
 }
@@ -160,11 +175,11 @@ function paintConversationFocus() {
   const identities = typeof rosterIdentities === "undefined" ? [] : [...rosterIdentities.values()]
     .filter(a => conversationIdentity(a.uid));
   if (conversationFocus.bot && !identities.some(a => a.alias === conversationFocus.bot)) conversationFocus = {bot:"",other:""};
-  const threads = conversationSnapshot?.data?.threads || [];
+  const threads = conversationSnapshot?.data?.threads || [], proof = currentRoomViewer();
   const participants = new Map();
   for (const thread of threads) for (const m of thread.messages)
     for (const side of ["sender","recipient"]) if (m[side + "_alias"])
-      participants.set(m[side + "_alias"], m[side + "_short"] || m[side + "_alias"]);
+      participants.set(m[side + "_alias"], speakerName(m, side, proof) || m[side + "_alias"]);
   if (conversationSnapshot && !participants.has(conversationFocus.other)) conversationFocus.other = "";
   const options = (rows, selected) => rows.map(([id,label]) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(label)}</option>`).join("");
   const recorded = threads.map(t => {
@@ -172,7 +187,7 @@ function paintConversationFocus() {
     const title = threadTitle(t, first ? nudgeReason(first, t) : null);
     const at = new Date(first?.occurred_at || "");
     const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.toLocaleString()}`;
-    const label = first ? `${title} · ${roomAddress(first, "sender")} → ${roomAddress(first, "recipient")}${when}` : title;
+    const label = first ? `${title} · ${roomAddress(first, "sender", proof)} → ${roomAddress(first, "recipient", proof)}${when}` : title;
     return [THREAD_OPTION + t.key, label];
   });
   const selected = conversationFocus.thread ? THREAD_OPTION + conversationFocus.thread : conversationFocus.bot;
@@ -306,6 +321,8 @@ document.documentElement.style.setProperty("--clamp-lines", String(CLAMP_LINES))
 // DOM node — so the reply that arrived while you were reading re-collapsed
 // the message you had expanded (fold F8).
 const openBodies = new Set();
+// Which team-chat steps show their full message, by msg_id, kept across the same rebuilds.
+const openSteps = new Set();
 
 // Interpret only the canonical task/communication pair, never ordinary JSON
 // prose. The channel projects both facts; ambiguous or partial capture stays raw.
@@ -396,7 +413,7 @@ function bodyBlock(m, prose = null) {
   if (words) {
     const long = words.split("\n").length > CLAMP_LINES || words.length > CLAMP_CHARS;
     const open = long && openBodies.has(m.msg_id);
-    return status + `<div class="body${long ? " clamp" : ""}${open ? " open" : ""}">`
+    return status + `<div class="body${long ? " clamp" : ""}${open ? " open" : ""}" data-md>`
       + `${esc(words)}</div>`
       + (long ? `<button class="more" type="button">`
                 + `${open ? "show less" : "show more"}</button>` : "") + reportEvidence(report);
@@ -480,10 +497,51 @@ function channelReceiptKey(t) {
   return JSON.stringify([t.messages.map(m => [m.msg_id, m.delivery, m.delivery_state, m.tx]), t.task_link || null]);
 }
 
+// A safe subset of Markdown for message text: **bold**, `inline code`, bullet lines ("- ", "* " or "• ") and line
+// breaks. It reads the literal text of an element marked data-md and rebuilds that element's children from
+// createElement and textContent only, so no message text is ever parsed as HTML. Everything else stays literal text.
+const MD_INLINE = /\*\*([^*\n]+?)\*\*|`([^`\n]+)`/g;
+const MD_BULLET = /^\s{0,3}(?:[-*•])\s+(.*)$/;
+function mdInline(document, parent, text) {
+  let last = 0;
+  for (const match of text.matchAll(MD_INLINE)) {
+    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+    const node = document.createElement(match[1] !== undefined ? 'strong' : 'code');
+    node.textContent = match[1] ?? match[2];
+    parent.append(node);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+function renderSafeMarkdown(document, el) {
+  const text = el.textContent ?? '';
+  const out = [];
+  let list = null, needBreak = false;
+  for (const line of text.split('\n')) {
+    const bullet = MD_BULLET.exec(line);
+    if (bullet) {
+      if (!list) { list = document.createElement('ul'); list.className = 'md-list'; out.push(list); }
+      const item = document.createElement('li'); mdInline(document, item, bullet[1]); list.append(item);
+      needBreak = false;
+      continue;
+    }
+    list = null;
+    const holder = document.createElement('span'); holder.className = 'md-line';
+    mdInline(document, holder, line);
+    if (needBreak) out.push(document.createElement('br'));
+    out.push(holder); needBreak = true;
+  }
+  el.replaceChildren(...out);
+  el.removeAttribute('data-md');
+}
+function renderSafeMarkdownIn(document, root) {
+  for (const el of [...(root.querySelectorAll?.('[data-md]') ?? [])]) renderSafeMarkdown(document, el);
+}
+
 function threadArticle(t, taskOpener = true) {
-  const first = t.messages[0];
+  const first = t.messages[0], proof = currentRoomViewer();
   const attribution = first
-    ? `${first.sender_short} → ${first.recipient_short || "—"}`
+    ? `${speakerName(first, "sender", proof)} → ${speakerName(first, "recipient", proof) || "—"}`
       + ` · ${ago(first.occurred_at)}`
     : "";
   // One recognition per message; the kicker, title, ribbon and rows share it.
@@ -508,8 +566,8 @@ function threadArticle(t, taskOpener = true) {
     const decisionLine = permissionDecisionLine(m);
     return `
     <div class="msg" data-msg-id="${esc(m.msg_id)}">
-      <div class="who"><b>${esc(m.sender_short)}</b>
-        <span class="to">→ ${esc(m.recipient_short || "—")}</span>
+      <div class="who"><b>${esc(speakerName(m, "sender", proof))}</b>
+        <span class="to">→ ${esc(speakerName(m, "recipient", proof) || "—")}</span>
         ${CLASS_TAGS.has(m.message_class)
           ? `<span class="tag ${esc(m.message_class)}">`
             + `${reason !== null ? "task update request" : esc(m.message_class.replace("_", " "))}</span>` : ""}
@@ -531,10 +589,12 @@ function threadArticle(t, taskOpener = true) {
       ${taskButton}${xfleet}<span class="t-meta">${esc(attribution)}</span></div>
     ${ladder(t, conversation)}
     ${msgs}`;
+  renderSafeMarkdownIn(document, el);
   return el;
 }
 
-const ROOM_TASK_EVENTS = { accepted: "Task accepted", completed: "Task completed" };
+// The task records Rooms shows as event lines (their words: workspace-display.js taskEventLine).
+const ROOM_TASK_EVENTS = new Set(["accepted", "escalated", "reassigned", "completed"]);
 const roomSource = key => /^([a-z][a-z0-9-]{0,31})::/.exec(key)?.[1] || "";
 function roomEntries(threads, includeTaskEvents = true) {
   const entries = new Map(), statuses = new Map();
@@ -548,10 +608,13 @@ function roomEntries(threads, includeTaskEvents = true) {
     // participant attribution in the channel projection.
     if (!includeTaskEvents || conversationFocus.bot || !conversationTaskLink(thread)) continue;
     for (const event of thread.task_events || []) {
-      if (!Object.hasOwn(ROOM_TASK_EVENTS, event.event) || !Number.isSafeInteger(event.ingest_seq) || event.ingest_seq <= 0
+      if (!ROOM_TASK_EVENTS.has(event.event) || !Number.isSafeInteger(event.ingest_seq) || event.ingest_seq <= 0
           || event.work_item_id !== thread.work_item_id
-          || (event.event === "accepted" ? !event.assignment_id : thread.terminal !== "completed")) continue;
-      const status = JSON.stringify([source, thread.work_item_id, event.event, event.event === "accepted" ? event.assignment_id : null]);
+          || (event.event === "accepted" ? !event.assignment_id
+            : event.event === "completed" && thread.terminal !== "completed")) continue;
+      // One accepted line per assignment and one completion per task; each escalation and handover is its own step.
+      const once = event.event === "accepted" ? event.assignment_id : event.event === "completed" ? null : event.ingest_seq;
+      const status = JSON.stringify([source, thread.work_item_id, event.event, once]);
       if (statuses.get(status)?.seq <= event.ingest_seq) continue;
       statuses.set(status, {id:`task:${source}:${event.ingest_seq}`, source, thread, event,
         seq: event.ingest_seq, at: Date.parse(event.occurred_at)});
@@ -580,8 +643,7 @@ function roomEntries(threads, includeTaskEvents = true) {
   }
   return ordered;
 }
-function roomParticipant(message, side, proof) {
-  const label = roomAddress(message, side);
+function roomParticipant(message, side, proof, label = roomAddress(message, side, proof)) {
   const peer = directPeerByAlias(proof, message[side + "_alias"]);
   return peer ? `<button class="room-participant-name" type="button" data-room-peer="${esc(peer.uid)}"
     aria-label="Open your chat with ${esc(label)}">${esc(label)}</button>` : esc(label);
@@ -592,11 +654,13 @@ function roomRow(entry, proof) {
   row.dataset.key = entry.id;
   if (event) {
     row.className = "room-task-event";
-    row.innerHTML = `<span class="tag">${ROOM_TASK_EVENTS[event.event]}</span>
-      <span>${esc(threadTitle(thread, null))}</span><time>${esc(ago(event.occurred_at))}</time>`;
+    const {label, text} = taskEventLine(event, threadTitle(thread, null));
+    row.innerHTML = `<span class="tag">${esc(label)}</span>
+      <span>${esc(text)}</span><time>${esc(ago(event.occurred_at))}</time>`;
     return row;
   }
-  const decisionLine = permissionDecisionLine(m);
+  // A decision or a recheck is a machine notice: a plain event line, never a person's bubble.
+  const decisionLine = permissionDecisionLine(m) || recheckLine(m, thread);
   if (decisionLine) {
     // An event, not a chat bubble. The ids stay in message info.
     row.className = "room-task-event room-decision-event room-message";
@@ -610,18 +674,40 @@ function roomRow(entry, proof) {
     return row;
   }
   const reason = nudgeReason(m, thread);
-  const human = humanSender(m);
+  const step = reason === null ? stepSummary(m, thread) : null;
+  if (step) {
+    // Bot-to-bot traffic: one plain line, the full message in place behind Show message.
+    const open = openSteps.has(m.msg_id);
+    row.className = "msg room-message room-step";
+    row.dataset.msgId = m.msg_id;
+    const route = `${roomParticipant(m, "sender", proof, step.sender)} → ${roomParticipant(m, "recipient", proof, step.recipient)}`;
+    const kind = step.kind ? ` · <span class="room-step-kind">${esc(step.kind)}</span>` : "";
+    const trouble = step.trouble ? ` <span class="room-step-trouble">${esc(step.trouble)}</span>` : "";
+    row.innerHTML = `<div class="room-step-line"><span class="room-step-text"><b class="room-step-route">${route}</b>${kind}: ${esc(step.text)}${trouble}</span>
+      <time>${esc(ago(m.occurred_at))}</time>
+      <button class="room-step-toggle" type="button" aria-expanded="${open}" aria-label="Full message: ${esc(step.line)}">${open ? "Hide message" : "Show message"}</button>
+      <button class="room-message-info-button" type="button" data-message-info aria-label="Message info for: ${esc(step.line)}">ⓘ</button></div>
+    <div class="room-step-full"${open ? `>${stepMessage(m)}` : " hidden>"}</div>`;
+    renderSafeMarkdownIn(document, row);
+    return row;
+  }
+  const human = humanSender(m), mine = viewerSide(m, "sender", proof);
   row.className = "msg room-message";
   row.dataset.msgId = m.msg_id;
   if (human) row.dataset.humanSender = "true";
   row.innerHTML = `<div class="who"><span class="message-route"><b>${roomParticipant(m, "sender", proof)}</b>
-      ${human ? '<small class="message-origin">Human</small>' : ""}
+      ${human && !mine ? '<small class="message-origin">Human</small>' : ""}
       <span class="to">→ ${roomParticipant(m, "recipient", proof)}</span></span><time>${esc(ago(m.occurred_at))}</time>
       <button class="room-message-info-button" type="button" data-message-info
-        aria-label="Message info from ${esc(roomAddress(m, "sender"))} to ${esc(roomAddress(m, "recipient"))}">ⓘ</button></div>
+        aria-label="Message info from ${esc(roomAddress(m, "sender", proof))} to ${esc(roomAddress(m, "recipient", proof))}">ⓘ</button></div>
     ${bodyBlock(m, reason)}
     ${deliveryLine(m, reason !== null)}`;
+  renderSafeMarkdownIn(document, row);
   return row;
+}
+// A step's full message, drawn only when it is opened.
+function stepMessage(m) {
+  return bodyBlock(m) + deliveryLine(m);
 }
 let roomInfo = null, roomMessages = new Map();
 function roomTaskButton(thread, title) {
@@ -655,10 +741,10 @@ function paintRoomInfo() {
   if (!entry) return closeRoomInfo();
   const {message:m,thread} = entry, reason = nudgeReason(m, thread);
   const link = conversationTaskLink(thread), title = link ? threadTitle(thread, null) : "";
-  const at = new Date(m.occurred_at);
+  const at = new Date(m.occurred_at), proof = currentRoomViewer();
   const content = `<dl class="room-info-facts">
-    <dt>From</dt><dd>${esc(roomAddress(m, "sender"))}</dd>
-    <dt>To</dt><dd>${esc(roomAddress(m, "recipient"))}</dd>
+    <dt>From</dt><dd>${esc(roomAddress(m, "sender", proof))}</dd>
+    <dt>To</dt><dd>${esc(roomAddress(m, "recipient", proof))}</dd>
     <dt>Time</dt><dd>${esc(!m.occurred_at || Number.isNaN(at.getTime()) ? "Time not recorded" : at.toLocaleString())}</dd>
     <dt>Delivery</dt><dd>${deliveryLine(m, reason !== null) || "No delivery status recorded"}</dd>
     ${link ? `<dt>Related task</dt><dd>${esc(title)} ${roomTaskButton(thread, title)}</dd>` : ""}
@@ -763,6 +849,25 @@ function placeRoomRows(el, rows) {
 // Keyed render: unchanged threads keep their existing DOM node (open
 // machinery <details>, text selection, layout) — a full innerHTML rebuild
 // collapsed all of it every refresh (gauntlet; §16 preserved-focus).
+const CHECKIN_TITLES = {ask:'Asked for your input', dispatch:'Selected work to dispatch', nothing:'Chose not to start more work'};
+const checkinTitle = row => CHECKIN_TITLES[row.action] || 'Decision unavailable';
+// The header names the team only: a computer's internal id before the team name ("c-1a2b3c4d / web-app") is dropped.
+// A connected view keys each computer as 'c-' plus its reference id in base 36 (connected-workspace.js); people see the team.
+const checkinTeam = fleet => String(fleet ?? '').replace(/^c-[0-9a-z]{20,25}\s*\/\s*/, '');
+// Consecutive check-ins with the same title become one entry: the newest, with how many earlier ones it repeats. A
+// request for input is never folded away, and only the same bot on the same team folds.
+function foldCheckins(rows) {
+  const sorted = rows.map((row, index) => ({row, index}))
+    .sort((a, b) => (Date.parse(b.row.occurred_at) || 0) - (Date.parse(a.row.occurred_at) || 0) || a.index - b.index).map(x => x.row);
+  const out = [];
+  for (const row of sorted) {
+    const last = out.at(-1);
+    if (last && row.action !== 'ask' && last.row.action === row.action && checkinTitle(last.row) === checkinTitle(row)
+        && last.row.actor_uid === row.actor_uid && checkinTeam(last.row.fleet) === checkinTeam(row.fleet)) last.earlier++;
+    else out.push({row, earlier:0});
+  }
+  return out;
+}
 function checkinArticle(data) {
   const rows = data.checkins || [], asks = rows.filter(row => row.action === 'ask').length;
   const el = document.createElement('article'); el.className = 'thread';
@@ -770,9 +875,9 @@ function checkinArticle(data) {
   el.innerHTML = `<details${asks ? ' open' : ''}><summary>Recent check-ins${asks ? ` · ${asks} asked for input` : ''}</summary>
     <p>Recorded decisions, not a list of unanswered requests. Message the lead to follow up.</p>
     ${data.checkins_state === 'unavailable' ? '<p>Some check-in history is unavailable. Other activity may still be available.</p>' : ''}
-    ${rows.map(row => `<div class="msg"><div class="who"><b>${esc(row.actor_short)}</b><span>${esc(row.fleet)}</span>
+    ${foldCheckins(rows).map(({row, earlier}) => `<div class="msg"><div class="who"><b>${esc(row.actor_short)}</b><span>${esc(checkinTeam(row.fleet))}</span>
       <time>${esc(ago(row.occurred_at))}</time></div>
-      <strong>${esc(({ask:'Asked for your input', dispatch:'Selected work to dispatch', nothing:'Chose not to start more work'})[row.action] || 'Decision unavailable')}</strong>
+      <strong>${esc(checkinTitle(row))}</strong>${earlier ? `<p class="note">Same as ${earlier} earlier check-in${earlier === 1 ? '' : 's'}</p>` : ''}
       <pre class="task-record-body">${esc(row.reason || 'The reason was not captured.')}</pre>
       ${row.rationale && row.rationale !== row.reason ? `<p>${esc(row.rationale)}</p>` : ''}
       ${row.truncated ? '<p>The recorded detail was cut short.</p>' : ''}
@@ -822,6 +927,8 @@ function renderActivityRecovery(env, restoreFocus) {
   if (restoreFocus) activityRecovery.button.focus();
 }
 function renderChannel(env) {
+  env = rideChannel(env);
+  paintRideLine();
   if (env?.state === "ok") conversationSnapshot = env;
   else conversationSnapshot = null;
   const proof = currentRoomViewer();
@@ -839,7 +946,7 @@ function renderChannel(env) {
   const retryFocused = !!activityRecovery && activityRecovery.button === document.activeElement;
   // One team's empty chat says what will appear in it; All teams keeps the general words.
   const idleCopy = activeRoom() !== "all"
-    ? {label:"No messages yet", detail:"Your goal and your team’s replies will appear here."} : null;
+    ? {label:"No messages yet", detail:"Your team’s messages appear here. A new team’s lead says hello first."} : null;
   if (renderState(el, env, { idleCopy, idleWhenEmpty: (d) => !directConversation && !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
     retireRoomRead();
     if (env?.state === "ok") conversationSnapshot = env;
@@ -866,7 +973,7 @@ function renderChannel(env) {
     // The relative label comes from the record's own time. A kept row is rebuilt when that label moves on,
     // so no row keeps the age it had when the page first saw it.
     const recorded = m ? JSON.stringify([roomMessageStamp(entry), directPeerByAlias(proof, m.sender_alias)?.uid,
-      directPeerByAlias(proof, m.recipient_alias)?.uid, ago(m.occurred_at)])
+      directPeerByAlias(proof, m.recipient_alias)?.uid, proof?.alias, ago(m.occurred_at)])
       : JSON.stringify([entry.event.event, entry.thread.title, ago(entry.event.occurred_at)]);
     if (previous && previous.dataset.room === room && previous.dataset.receipts === recorded) return previous;
     // A refresh won't replace selected text or a control being used.
@@ -926,6 +1033,40 @@ function renderChannel(env) {
   roomTail = tail;
   roomControls(el);
   renderActivityRecovery(env, retryFocused);
+}
+// An update restarts the computer's services, the chat's server last and briefly. Meanwhile connected-workspace.js
+// checks the connection again by itself (its ride): the chat keeps the conversation it last read for this room, and one
+// plain line says what is happening, until a read answers again. Nothing is sent or approved from the kept copy: the
+// composer still follows the real reads (workLoop.updateChannel). Each copy names its room; a pause drops both (onPause).
+let rideWords = "", keptChannel = null, lastChannelEnv = null, rideLine = null;
+function rideChannel(env) {
+  if (env !== keptChannel?.env) lastChannelEnv = {room:activeRoom(), env}; // a repaint of the kept copy is not a read
+  if (env?.state === "ok") { keptChannel = {room:activeRoom(), env}; return env; }
+  return rideWords && !sessionPaused && keptChannel?.room === activeRoom() ? keptChannel.env : env;
+}
+function paintRideLine() {
+  if (!rideWords && !rideLine) return;
+  const shown = !!rideWords && !sessionPaused, channel = $("channel");
+  if (shown && channel?.parentNode && rideLine?.parentNode !== channel.parentNode) {
+    if (!rideLine) {
+      rideLine = document.createElement("p"); rideLine.className = "note room-ride"; rideLine.setAttribute("role", "status");
+    }
+    channel.parentNode.insertBefore(rideLine, channel);
+  }
+  if (rideLine) { rideLine.hidden = !shown; rideLine.textContent = shown ? rideWords : ""; }
+}
+// The interaction API's snapshot: "Restarting your team…" while a ride follows a change the computer said restarts the
+// team, "Reconnecting…" for any other ride, "" for none. A ride that ends ready leaves the kept conversation until the
+// next read replaces it; one that gives up shows the last read as it was. Only this room's last read is painted again.
+// With several computers, one still ready leaves the kept copy until the next read: reads go on for it.
+function connectionRideChanged(snapshot) {
+  const computers = snapshot?.computers || [];
+  const words = computers.some(c => c.restarting) ? "Restarting your team…" : computers.some(c => c.riding) ? "Reconnecting…" : "";
+  if (words === rideWords) return;
+  rideWords = words;
+  if (typeof workLoop !== "undefined") workLoop?.setRide?.(words);
+  if (lastChannelEnv?.room === activeRoom() && (words || !computers.some(c => c.state === "ready"))) renderChannel(lastChannelEnv.env);
+  else paintRideLine();
 }
 
 // WHY a card needs you, and what clears it — assignment arms plus the
@@ -1820,6 +1961,23 @@ function toggleMessageBody(e) {
   }
 }
 $("channel").addEventListener("click", toggleMessageBody);
+// Show message opens a summarised step's full message in place; the choice outlives the row's rebuilds.
+$("channel").addEventListener("click", (e) => {
+  const button = e.target.closest("button.room-step-toggle");
+  const row = button?.closest(".room-step");
+  const full = row?.querySelector(".room-step-full");
+  if (!full) return;
+  const open = full.hidden, entry = roomMessages.get(row.dataset.key);
+  if (open && !full.firstElementChild) {
+    if (!entry) return;
+    full.innerHTML = stepMessage(entry.message);
+    renderSafeMarkdownIn(document, full);
+  }
+  full.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "Hide message" : "Show message";
+  if (open) openSteps.add(row.dataset.msgId); else openSteps.delete(row.dataset.msgId);
+});
 $("task-detail").addEventListener("click", toggleMessageBody);
 
 // ONE delegated listener for the strip's cards (re-rendered on every refresh;
@@ -1999,6 +2157,7 @@ async function refreshBoards() {
     panel("/api/identities" + q, value => {
       renderFleet(value); renderFleetTabs();
       if (typeof syncRoomProof === "function") syncRoomProof();
+      if (typeof syncTeamBots === "function") syncTeamBots();
     }),
     panel("/api/summary", renderSummary),
   ]);
@@ -2186,10 +2345,15 @@ function channelUrl() {
 // cleared (onConnectionAttentionCleared below), or, if the fold is not showing yet then, as soon as it is. It stays
 // open once the person has used it: a pointer press, a wheel or trackpad scroll or keyboard focus in it, or a close of
 // their own. A drawer the person opened is never closed for them, and outside the fold nothing closes it.
+// The Hosts page holds that drawer (phone-layout.js mountWorkspaceTabs); its tab says in words, " · Check", while the
+// computer asks for attention.
 let computersAttention = null;   // null, or "raised"/"cleared" for a drawer the page opened for attention
+function markHostsAttention(raised) {
+  const mark = $("view-nav")?.querySelector?.('[data-tab="hosts"] .tab-attention');
+  if (mark) mark.hidden = !raised;
+}
 function openComputersForAttention() {
-  const options = $("room-options");
-  if (options) options.textContent = "Connection & filters";
+  markHostsAttention(true);
   const details = $("computers-details");
   if (details && !details.open) { details.open = true; computersAttention = "raised"; }
   else if (computersAttention === "cleared") computersAttention = "raised";
@@ -2228,8 +2392,7 @@ function closeComputersAfterAttention() {
   if (!details.contains(document.activeElement)) details.open = false;
 }
 function attentionCleared() {
-  const options = $("room-options");
-  if (options) options.textContent = "Filters & teams";
+  markHostsAttention(false);
   if (computersAttention === "raised") computersAttention = "cleared";
   closeComputersAfterAttention();
 }
@@ -2257,7 +2420,7 @@ function renderFleetTabs() {
       : meta.connection_state === 'not_connected' ? 'not connected' : meta.source_state : `${meta.bots} recorded`)}</small>`
       : `<small>${typeof interactionApi.dispose === "function" ? "sources" : "host"}</small>`;
     return `<span class="fleet-tab-choice"><button class="pill ghost ${f === currentFleet || currentFleet === null && fleets.length === 1 && meta ? "on" : ""}"`
-      + ` data-fleet="${esc(f)}" type="button">${esc(meta?.display_label || f)} ${n}</button>`
+      + ` data-fleet="${esc(f)}" data-label="${esc(meta?.display_label || f)}"${meta && hidden.has(meta.uid) && f !== currentFleet && !(fleets.length === 1 && currentFleet === null) ? ' data-team-hidden="true"' : ''} type="button">${esc(meta?.display_label || f)} ${n}</button>`
       + (meta && typeof meta.uid === 'string' && meta.uid.trim() ? `<button class="pill ghost fleet-hide" data-hide-team="${esc(meta.uid)}" type="button" aria-label="${hidden.has(meta.uid) ? 'Show' : 'Hide'} ${esc(meta.display_label || f)} in my view">${hidden.has(meta.uid) ? 'Unhide' : 'Hide'}</button>` : '') + '</span>';
   }).join("") + (hiddenCount ? `<button class="pill ghost fleet-visibility" type="button" aria-pressed="${showHiddenTeams}">${showHiddenTeams ? 'Hide hidden teams' : 'Show hidden teams'} (${hiddenCount})</button><small class="fleet-visibility-note">Hidden only in this browser; the selected team stays visible. Combined activity and totals still include hidden teams.</small>` : '');
   el.querySelectorAll("[data-fleet]").forEach((b) =>
@@ -2576,7 +2739,8 @@ function setView(view) {
   $("trust").hidden = view !== "trust";
   $("fleet-room").hidden = view !== "fleet";
   if (view === "fleet") pollFleet();
-  document.querySelectorAll("#view-nav button").forEach((b) =>
+  // The tabs (Rooms, Tasks and the pages) are marked by phone-layout.js mountWorkspaceTabs; here only More's views.
+  document.querySelectorAll("#view-nav button[data-view]:not([data-tab])").forEach((b) =>
     b.classList.toggle("on", b.dataset.view === view));
   clearInterval(gridTimer);
   if (agentDirectoryVisible()) {
@@ -2615,10 +2779,10 @@ async function pollTrust() {
   if (gen !== trustGen || currentView !== "trust" || document.hidden) return;
   renderTrust(env);
 }
-$("room-options")?.setAttribute("aria-controls", "room-focus rail-fleet search");
+$("room-options")?.setAttribute("aria-controls", "room-focus search");
 setRoomOptions(false);
 $("room-options")?.addEventListener("click", event => setRoomOptions(event.currentTarget.getAttribute("aria-expanded") !== "true"));
-document.querySelectorAll("#view-nav button").forEach((b) =>
+document.querySelectorAll("#view-nav button[data-view]").forEach((b) =>
   b.addEventListener("click", () => setView(b.dataset.view)));
 
 function openFocus(bot, fleet) {
@@ -2896,6 +3060,7 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onConnectionAttentionCleared: attentionCleared,
       onPause() {
         sessionPaused = true;
+        keptChannel = lastChannelEnv = null; // a kept conversation never outlives its session
         if (typeof resetConversationFocus === "function") resetConversationFocus();
         if (typeof resetTaskFilters === "function") resetTaskFilters();
         activityRecovery?.paint();
@@ -2917,8 +3082,26 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       onResume: resumeOwnerReads,
       onActionPause(scope, kind, recipient) { workLoop.invalidate(undefined, scope, kind, recipient); },
       onActionSourceChange(source) { workLoop.refreshActions(source); },
+      // A team start finished (its goal is recorded, its team has rooms): the summary that names the rooms and the chat
+      // read now, not at their next minute.
+      onTeamStarted() { overviewDueAt = 0; scheduleRefresh(); },
+      // Start team was approved: the view goes to Rooms in place (its tab's own press), which says the team is starting
+      // until its chat opens and the lead asks what to work on.
+      onTeamHanded() { const rooms = $("tab-rooms"); if (rooms && !rooms.hidden && !rooms.disabled) rooms.click(); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
+if (ownerSession && typeof interactionApi.subscribe === "function") interactionApi.subscribe(connectionRideChanged);
+// Rooms is the chat alone at every width, and each of the workspace's other parts is a page of its own behind a tab;
+// on a phone the tabs sit behind Menu. Both are presentation only: if either fails, the page keeps its plain layout
+// and everything else still runs.
+try {
+  teamBots = createTeamBots({ document, read: fleet => jget("/api/inventory?fleet=" + encodeURIComponent(fleet)) });
+  const roster = $("fleet");
+  if (roster?.parentNode) roster.parentNode.insertBefore(teamBots.element, roster.nextSibling);
+} catch (error) { teamBots = null; console.error("team bots", error); }
+// The Bots tab reads as it opens; each board refresh (identities) checks it again for the team chosen.
+try { mountWorkspaceTabs({ document, onTab: syncTeamBots }); } catch (error) { console.error("workspace tabs", error); }
+try { mountPhoneLayout({ document }); } catch (error) { console.error("phone layout", error); }
 for (const [type, handler] of [["toggle", computersToggled], ["pointerdown", keepComputersOpen], ["wheel", keepComputersOpen],
   ["focusin", keepComputersOpen]]) $("computers-details")?.addEventListener(type, handler, { passive: true });
 for (const type of ["pointerdown", "wheel"]) $("rail-fleet")?.addEventListener(type, keepComputersOpenOnLine, { passive: true });

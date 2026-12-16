@@ -1403,9 +1403,12 @@ def summary(record, now=None):
     failed = bool(record.get("stage_error") or record["phase"] == "done" and errors
                   or isinstance(dispatch, dict) and dispatch.get("state") == "finished" and record["phase"] != "done"
                   or found["outcome"] in {"unfinished", "refused"} and record["phase"] != "done")
+    # refused_edit: a reviewed configuration edit the updater refused before it
+    # changed anything (its record rules: done, nothing committed, no consent), so
+    # the installation stays on its last good install.
     return {"request_id": record["request_id"], "kind": kind, "phase": record["phase"], "target": record["target"],
             "maintenance": record["maintenance"], "dispatched": dispatch is not None, "failed": failed,
-            "health_errors": sorted(errors), **found}
+            "health_errors": sorted(errors), **found, "refused_edit": record.get("mission_refused") is True}
 
 
 def unfinished(update):
@@ -1443,7 +1446,7 @@ def launch(runner, env, python, found, *arguments, timeout=15):
                    "host", "update", *arguments], env=env, timeout=timeout)
 
 
-def read_record(runner, env, python, found):
+def read_record(runner, env, python, found, confirm=False):
     # Probe only read-only status. Argparse exit 2 means the installed updater
     # predates the requested option. A refused or malformed read stays refused.
     for option in (("--browser-status",), ("--full",), ()):
@@ -1469,9 +1472,21 @@ def read_record(runner, env, python, found):
                 raise ValueError()
             if update is not None:
                 update["units"] = units
-        return update
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
+    if (confirm and projected and update is not None and update["phase"] == "done" and update["failed"]
+            and not update["dispatched"] and not update["health_errors"] and runner.remaining() > 8):
+        # A refused edit ends so, and the projection leaves mission_refused out: the
+        # whole record, read briefly, says; a read that cannot say leaves it false.
+        # At least 4 s stay for the rest of the answer.
+        try:
+            result = launch(runner, env, python, found, "status", "--full", "--json", timeout=4)
+            whole = summary(json.loads(result.stdout, object_pairs_hook=unique)["update"])
+            update["refused_edit"] = (not result.returncode and whole["request_id"] == update["request_id"]
+                                      and whole["refused_edit"])
+        except (ValueError, KeyError, TypeError, UnicodeError, Refusal):
+            pass
+    return update
 
 
 def ancestor(runner, env, source, older, newer):
@@ -1875,7 +1890,7 @@ def update_execute(action, value, deadline):
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         head, source = found["head"], found["source"]
-        update = read_record(runner, env, python, found)
+        update = read_record(runner, env, python, found, confirm=action == "update-status")
         if action == "update-status":
             answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
                       "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
