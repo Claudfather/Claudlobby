@@ -254,6 +254,13 @@ roster. Verify the manager pane changed. The fourth legacy pulse must
 submit both alerts to the replacement. Require four events per missing
 resource and only the original `send_unsubmitted` across all four pulses.
 
+For expiry without a restart, repeat pulses one to three in a fresh
+fixture. Wait just over two seconds. Set `FLEET_PULSE_HELD_PUSH_FLOOR_S=1`
+for pulse four alone, or leave it unset and wait over 30 minutes from
+the end of pulse one to check the default. Both alerts should arrive
+once on pulse four and neither on pulse five. Require the original
+panes, five events per fault and just the first failed push.
+
 Use the original CLI for fault and sweep commands. `claudlobby canary crash ID`
 asks only the offline worker to exit. Confirm loss with the private CLI's
 `fleet reconcile`. Run `claudlobby canary tick ID` to invoke the generated

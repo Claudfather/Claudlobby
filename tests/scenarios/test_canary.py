@@ -21,6 +21,9 @@ from tests.conftest import ScratchPlaneEnv, constructed_env
 
 pytestmark = pytest.mark.harness
 
+REMINDER_INTERVAL = "FLEET_PULSE_RENOTIFY_AFTER_S"
+RETRY_INTERVAL = "FLEET_PULSE_HELD_PUSH_FLOOR_S"
+
 
 class ChangingInventory(RuntimeError):
     """A reconcile read straddled a launchd activity transition."""
@@ -84,13 +87,12 @@ def fleet(test_cli, request):
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
-        def pulse(*, scope=fixture["fleet"], reminder=False):
+        def pulse(*, scope=fixture["fleet"], shorten=None):
             command_env = env
-            if reminder:
-                # Make the prior submission overdue even on a whole-second clock.
-                # Shorten the interval for this pulse only.
+            if shorten is not None:
+                # Make this pulse overdue even on a whole-second clock.
                 time.sleep(2.1)
-                command_env = dict(env, FLEET_PULSE_RENOTIFY_AFTER_S="1")
+                command_env = {**env, shorten: "1"}
             return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
         call.pulse = pulse
@@ -582,8 +584,8 @@ def recover_worker(fleet, before):
     assert after["worker"]["pane"] != before["worker"]["pane"]
 
 
-def pulse_two_alerts(fleet, count):
-    assert fleet("fleet", "pulse", scope="legacy")["tick"] == "completed"
+def pulse_two_alerts(fleet, count, *, shorten=None):
+    assert fleet.pulse(scope="legacy", shorten=shorten)["tick"] == "completed"
     events = fleet("event", "list", "--source", "pulse", scope="legacy")
     assert events["next_cursor"] is None
     for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
@@ -611,8 +613,11 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
         verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
 
 
-@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
-def test_unresponsive_manager_waits_once_until_replacement(fleet):
+def failed_pushes(fleet):
+    return fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"]
+
+
+def check_unresponsive_manager(fleet):
     before = fleet.exercise("servers")["servers"]
     fleet.prime_manager()
     fleet.exercise("manager", "ignore-input")
@@ -622,7 +627,7 @@ def test_unresponsive_manager_waits_once_until_replacement(fleet):
     # A single payload may arrive in multiple reads. Count waits in the Plane.
     assert ignored[:len(start)] == start
     assert set(ignored[len(start):]) == {"ignored input"}
-    failed, = fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"]
+    failed, = failed_pushes(fleet)
     assert failed["bot"] in {"absent", "worker"}
     assert failed["data"]["reason"] == "payload-not-shown"
     assert failed["data"]["session"] == "manager"
@@ -636,11 +641,28 @@ def test_unresponsive_manager_waits_once_until_replacement(fleet):
     # The same instance must still be quiet even when it accepts input again.
     pulse_two_alerts(fleet, 3)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ready
+    return before, failed
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_retry_interval_expiry_delivers_both_to_same_manager(fleet):
+    before, failed = check_unresponsive_manager(fleet)
+    verify_manager_receipts(fleet, before, ["listening"])
+    pulse_two_alerts(fleet, 4, shorten=RETRY_INTERVAL)
+    verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+    pulse_two_alerts(fleet, 5)
+    verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+    assert failed_pushes(fleet) == [failed]
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_unresponsive_manager_waits_once_until_replacement(fleet):
+    before, failed = check_unresponsive_manager(fleet)
     manager = restart_alert_recipient(fleet, before, ["listening"])
     pulse_two_alerts(fleet, 4)
     verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]},
                             ["listening", "listening", UNIT_ALERT])
-    assert fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"] == [failed]
+    assert failed_pushes(fleet) == [failed]
 
 
 def manager_starts(*options):
@@ -650,8 +672,8 @@ def manager_starts(*options):
 
 @manager_starts("--with-legacy-pulse")
 def test_pulse_resolves_socket_independently_of_service(fleet):
-    def check_pulse(column, count, *, reminder=False):
-        pulse = fleet.pulse(scope="legacy", reminder=reminder)
+    def check_pulse(column, count, *, shorten=None):
+        pulse = fleet.pulse(scope="legacy", shorten=shorten)
         assert pulse["tick"] == "completed"
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
         assert ["manager", "up", "ok"] in rows  # no service to check
@@ -684,7 +706,7 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     before = fleet.exercise("servers")["servers"]
     assert before["manager"] == original
     verify_manager_receipts(fleet, before, delivered)
-    check_pulse("up", 4, reminder=True)
+    check_pulse("up", 4, shorten=REMINDER_INTERVAL)
     reminded = delivered + [UNIT_ALERT]
     verify_manager_receipts(fleet, before, reminded)
     check_pulse("up", 5)
@@ -735,8 +757,8 @@ SESSION_REMINDER = MANAGER_START_AND_ALERT + [SESSION_ALERT]
 SESSION_RECEIPTS = SESSION_REMINDER + MANAGER_START_AND_ALERT
 
 
-def check_session_pulse(fleet, state, count=None, *, reminder=False):
-    pulse = fleet.pulse(reminder=reminder)
+def check_session_pulse(fleet, state, count=None, *, shorten=None):
+    pulse = fleet.pulse(shorten=shorten)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
     if count is not None:
@@ -812,7 +834,7 @@ def check_session_alert_recipient(fleet, original):
         check_session_pulse(fleet, "DOWN", count)
     before = {"manager": original, "worker": None}
     verify_manager_receipts(fleet, before, MANAGER_START_AND_ALERT)
-    check_session_pulse(fleet, "DOWN", 4, reminder=True)
+    check_session_pulse(fleet, "DOWN", 4, shorten=REMINDER_INTERVAL)
     verify_manager_receipts(fleet, before, SESSION_REMINDER)
     check_session_pulse(fleet, "DOWN", 5)
     manager = restart_alert_recipient(fleet, before, SESSION_REMINDER)
