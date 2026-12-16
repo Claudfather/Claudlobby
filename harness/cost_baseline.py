@@ -103,9 +103,15 @@ def prime_recipient(cli, env, root):
     if response["ok"] and response["data"]["delivery"] == "received":
         return
     data = response["data"] or {}
-    if ((response["error"] or {}).get("code") != "delivery_unknown" or data.get("delivery") != "submitted"
+    code = (response["error"] or {}).get("code")
+    if (code != "delivery_unknown" or data.get("delivery") != "submitted"
             or data.get("receipt_observation") != "no_history"):
-        raise RuntimeError("canary control was not submitted")
+        # A send can be submitted but lack proof. Report the public outcome
+        # without dumping the request, the installation or the CLI output.
+        fields = ("recording", "delivery", "transport_reason", "receipt_observation", "integrity_verdict")
+        details = [f"code={code}"]
+        details.extend(f"{key}={data[key]!r}" for key in fields if data.get(key) is not None)
+        raise RuntimeError(f"canary control send unverified ({', '.join(details)})")
     deadline = time.monotonic() + 15
     # No history returns immediately. Once the hook stages its proof,
     # let the public read wait for ingest within the same observation window.
