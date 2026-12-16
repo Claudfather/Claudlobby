@@ -34,6 +34,18 @@ from .plane.ids import ID_PATTERNS
 
 REPLY_SECONDS = 10
 
+# Keep advice local. Even a well-formed refusal can precede the identity check.
+_HINTS = {
+    "release_mismatch": ("check the selected route and installed version of the stable launcher "
+                         "for operator stdio support before reviewing with host add"),
+    "launcher": "verify SSH access and use host add NAME --cli ABSOLUTE_PATH for the stable launcher",
+    "unavailable": "verify SSH access to the selected route and check its stable launcher",
+    "incomplete": "reply incomplete or malformed, check the stable launcher and its output",
+    "timeout": "check reachability and the selected launcher before repeating a read",
+    "conflict": ("verify the operator account and installation before using host add, "
+                 "keeping the original route for pending requests"),
+}
+
 
 @dataclass(frozen=True)
 class HostBinding:
@@ -85,8 +97,10 @@ def bound_host(host: str) -> HostBinding:
     except HostDirectoryError as exc:
         raise CommandFailure("invalid_argument", str(exc)) from exc
     if not target:
-        raise CommandFailure("not_found", "unknown host", hint=f"run claudlobby host add {host}")
+        raise CommandFailure("not_found", "unknown host",
+                             hint=f"check claudlobby host list before running claudlobby host add {host}")
     content = _contents(approval, private=True)
+    reason = "no private approval" if content is None else "invalid private approval"
     if content:
         try:
             record = json.loads(content, object_pairs_hook=unique_object)
@@ -95,9 +109,12 @@ def bound_host(host: str) -> HostBinding:
                 binding = HostBinding(host, target, **identity)
                 if record["fingerprint"] == binding.fingerprint:
                     return binding
+                reason = "private approval no longer matches the route"
         except (KeyError, TypeError, ValueError, RecursionError):
             pass
-    raise CommandFailure("conflict", "host route needs review", hint=f"run claudlobby host add {host}")
+    raise CommandFailure("conflict", "host route needs review",
+                         hint=f"{reason}. Keep the original route for pending requests. "
+                              f"Review in a terminal with claudlobby host add {host}")
 
 
 def confirm(prompt: str) -> bool:
@@ -219,7 +236,8 @@ def _pump(process, payload, deadline):
                         continue
                     reply.extend(chunk)
                     if len(reply) > OUTPUT_LIMIT:
-                        raise CommandFailure("unavailable", "remote result exceeds the reply limit")
+                        raise CommandFailure("unavailable", "remote result exceeds the reply limit",
+                                             hint=_HINTS["incomplete"])
     status = process.wait(timeout=max(0, deadline - time.monotonic()))
     if status == 255 and re.search(
             rb"(?:connection timed out|operation timed out|connection timeout|timed out during banner exchange)\s*$",
@@ -244,9 +262,11 @@ def _ssh(target, payload, extra_wait=0):
                 if process.poll() is None:
                     process.kill()
     except (TimeoutError, subprocess.TimeoutExpired) as exc:
-        raise CommandFailure("timeout", "remote operator reply timed out") from exc
+        raise CommandFailure("timeout", "remote operator reply timed out",
+                             hint=_HINTS["timeout"]) from exc
     except OSError as exc:
-        raise CommandFailure("unavailable", "SSH operation unavailable") from exc
+        raise CommandFailure("unavailable", "SSH operation unavailable",
+                             hint=_HINTS["unavailable"]) from exc
 
 
 def _exchange(target, command, params, expected):
@@ -261,14 +281,16 @@ def _exchange(target, command, params, expected):
     else:
         status, raw = _ssh(target, payload)
     if status == 2 and not raw:
-        raise CommandFailure("release_mismatch", "destination CLI does not support operator stdio")
+        raise CommandFailure("release_mismatch", "destination CLI does not support operator stdio",
+                             hint=_HINTS["release_mismatch"])
     if status in (126, 127, 255) or not raw:
         raise CommandFailure("unavailable", "remote launcher unavailable",
-                             hint="verify SSH access and use host add --cli with the stable launcher path")
+                             hint=_HINTS["launcher" if status in (126, 127) else "unavailable"])
     try:
         result = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as exc:
-        raise CommandFailure("unavailable", "incomplete operator reply") from exc
+        raise CommandFailure("unavailable", "incomplete operator reply",
+                             hint=_HINTS["incomplete"]) from exc
     try:
         if (type(result["schema_version"]) is not int or result["schema_version"] != 1
                 or result["command"] != "host.operator-stdio"):
@@ -279,8 +301,7 @@ def _exchange(target, command, params, expected):
                             "release_mismatch", "timeout"):
                 code = "unavailable"
             retryable = result["error"].get("retryable") is True and command in ("fleet.list", "bot.list")
-            hint = ("retry the same inventory read" if retryable else
-                    "review the installation and operator using host add" if code == "conflict" else None)
+            hint = "retry the same inventory read" if retryable else _HINTS.get(code)
             raise CommandFailure(code, f"destination refused {command}", retryable=retryable, hint=hint)
         reply = result["data"]
         if (status or result["ok"] is not True or result["error"] is not None
@@ -293,9 +314,11 @@ def _exchange(target, command, params, expected):
                            for op in reply["operations"]) or not isinstance(reply["data"], dict)):
             raise ValueError
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
-        raise CommandFailure("release_mismatch", "expected a compatible operator reply") from exc
+        raise CommandFailure("release_mismatch", "expected a compatible operator reply",
+                             hint=_HINTS["release_mismatch"]) from exc
     if expected is not None and expected != reply["identity"]:
-        raise CommandFailure("conflict", "destination identity changed; review the host again")
+        raise CommandFailure("conflict", "destination identity changed; review the host again",
+                             hint=_HINTS["conflict"])
     return reply
 
 
@@ -353,7 +376,8 @@ def _validate_directory(command, params, data):
                            for k in ("absent", "unknown"))):
                 raise ValueError
     except (ValueError, KeyError, TypeError) as exc:
-        raise CommandFailure("release_mismatch", "remote directory version or scope mismatch") from exc
+        raise CommandFailure("release_mismatch", "remote directory version or scope mismatch",
+                             hint=_HINTS["release_mismatch"]) from exc
 
 
 def remote_operation(host, command, params, *, binding=None):
@@ -362,7 +386,8 @@ def remote_operation(host, command, params, *, binding=None):
         raise CommandFailure("invalid_argument", "review an identity using host add")
     selected = bound_host(host)
     if binding is not None and selected != binding:
-        raise CommandFailure("conflict", "reviewed host binding changed")
+        raise CommandFailure("conflict", "reviewed host binding changed",
+                             hint=_HINTS["conflict"])
     reply = _exchange(selected.target, command, params, selected.identity)
     data = reply["data"]
     if command in MESSAGE_OPERATIONS:

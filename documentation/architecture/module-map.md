@@ -20,6 +20,7 @@ claudlobby/
   supervision_runtime.py — Shared native quiet evidence and start-budget primitives, independent of release/activation journals. Callers own scope, lifecycle ordering and readiness.
   native_session.py — Exact process-bound Claude SessionStart metadata, account/cwd/session binding and bounded transcript continuation proof; no model requests or newest-transcript discovery.
   active_config.py   — Exact committed Git fleet inputs, native placement, canonical identities and generated-output ownership. Current reads use this snapshot; a failed consumer does not invalidate other configuration reads.
+  config_evidence.py — Private experiment comparing fleet job schedules and policy digests from independently identified snapshot generations. No writer or update admission.
   task_permissions.py — Canonical task-scoped permission requests, explicit human decisions and exact bot/scope checks over existing Plane facts; `commands/task_permissions.py` owns CLI admission and local terminal confirmation. No effect execution. Reference: `documentation/architecture/task-permissions.md`.
   host_directory.py   — Offline per-account aliases, fleet label validation and the rows displayed by commands/host_list.py. Generated callers see only published references.
   host_backup.py      — Managed Git private database/configuration export and inactive replacement restore; reuses SQLite backup, preserves inert recovery evidence, and excludes credential/owner authority. Historical backups remain inspectable; restored data is not a runnable installation.

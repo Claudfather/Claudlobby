@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 
+from .canary_agent import MANAGER_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
 from .resources import get_resources
@@ -430,13 +431,16 @@ def _teardown(canary, adapter):
     shutil.rmtree(canary.base)
 
 
-def up(*, with_undeclared_dir=False, worker_activity=None, with_legacy_pulse=False):
+def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
+       with_legacy_pulse=False, with_projects=False, with_env_tiers=False, slow_manager=False):
     from .active_config import publish_current_config
 
     # Original pulse keeps episode and pane clocks per bot name, even
-    # across fleets in one installation. Keep the legacy check standalone.
-    if with_legacy_pulse and (with_undeclared_dir or worker_activity):
-        raise CanaryError("legacy pulse needs a separate canary with no other fixture options")
+    # across fleets in one installation. Only the prompt delay can be
+    # combined with the otherwise standalone legacy check.
+    if with_legacy_pulse and any((with_undeclared_dir, worker_activity, manager_dialog,
+                                  with_projects, with_env_tiers)):
+        raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
     resources = get_resources()
     canary = Canary(secrets.token_hex(10))
     canary.base.mkdir(mode=0o700)
@@ -460,7 +464,9 @@ def up(*, with_undeclared_dir=False, worker_activity=None, with_legacy_pulse=Fal
                 raise CanaryError("unit directory belongs to another user")
             snapshot = prepare(canary.base, canary.prefix, resources, native.placement(),
                                with_undeclared_dir=with_undeclared_dir, worker_activity=worker_activity,
-                               with_legacy_pulse=with_legacy_pulse)
+                               manager_dialog=manager_dialog, slow_manager=slow_manager,
+                               with_legacy_pulse=with_legacy_pulse, with_projects=with_projects,
+                               with_env_tiers=with_env_tiers)
             native.absent(canary, adapter, before=True)
             publish_current_config(snapshot, installation=canary.install, expected_previous=None,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))
@@ -493,18 +499,23 @@ def listing():
             continue
 
 
-def _crash_worker(canary, *, repeat=False):
-    pipe = canary.base / "worker-exit"
-    fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+def _request_control(canary, control, *, repeat=False, missing=None):
+    pipe = canary.base / control.name
+    try:
+        fd = os.open(pipe, os.O_NONBLOCK | os.O_WRONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        if missing is None:
+            raise
+        raise CanaryError(missing) from exc
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise CanaryError("invalid offline worker control")
+            raise CanaryError("invalid offline agent control")
         fault = canary.base / "repeat-exit"
         if repeat:
             fault.touch(mode=0o600, exist_ok=False)
         try:
-            os.write(fd, b"x")
+            os.write(fd, control.token)
         except BaseException:
             if repeat:
                 fault.unlink(missing_ok=True)
@@ -668,7 +679,7 @@ def _stop_worker_server(canary, adapter, files):
             raise CanaryError("private server stop was not confirmed")
 
 
-def exercise(identifier, action, *, repeat=False, server=False):
+def exercise(identifier, action, *, repeat=False, server=False, activity=False, control=None):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked() as lock, _isolated(canary):
@@ -680,10 +691,22 @@ def exercise(identifier, action, *, repeat=False, server=False):
         if action == "servers":
             servers, _ = _servers(canary, adapter, files)
             return {"id": identifier, "servers": servers}
+        if action == "manager":
+            if control not in MANAGER_CONTROLS:
+                raise CanaryError("unknown offline manager control")
+            _request_control(canary, MANAGER_CONTROLS[control],
+                             missing="manager control requires --with-legacy-pulse")
+            return {"id": identifier, "outcome": f"manager {control} requested"}
         if watchdog is None:
             raise CanaryError("create a new canary with watchdog support")
         fault = canary.base / "repeat-exit"
         if action == "clear":
+            if activity:
+                if os.path.lexists(fault):
+                    raise CanaryError("clear the recurring fault before resetting activity")
+                _request_control(canary, WORKER_IDLE,
+                                 missing="activity reset requires a held or stalled worker")
+                return {"id": identifier, "outcome": "worker idle requested"}
             from .canary_agent import locked_fault
             with locked_fault(fault) as (_, count):
                 fault.unlink()
@@ -694,7 +717,7 @@ def exercise(identifier, action, *, repeat=False, server=False):
                     raise CanaryError("clear the recurring fault before stopping a server")
                 _stop_worker_server(canary, adapter, files)
                 return {"id": identifier, "outcome": "worker server stop requested"}
-            _crash_worker(canary, repeat=repeat)
+            _request_control(canary, WORKER_EXIT, repeat=repeat)
             return {"id": identifier, "outcome": "worker exit requested"}
         if action != "tick":
             raise CanaryError("unknown exercise")

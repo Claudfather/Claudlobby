@@ -22,7 +22,9 @@ def dispatch(args):
                                  or ("No disposable canaries.",))
         if args.canary_action == "up":
             data = canary.up(with_undeclared_dir=args.with_undeclared_dir, worker_activity=args.worker_activity,
-                             with_legacy_pulse=args.with_legacy_pulse)
+                             manager_dialog=args.manager_dialog, slow_manager=args.slow_manager,
+                             with_env_tiers=args.with_env_tiers,
+                             with_legacy_pulse=args.with_legacy_pulse, with_projects=args.with_projects)
             return CommandOutput(data, lines=(f"Canary {data['id']} running at {data['root']}",
                                               f"Private CLI {data['cli']}",
                                               f"Remove with claudlobby canary down {data['id']}"))
@@ -31,9 +33,10 @@ def dispatch(args):
             lines = tuple(f"{name}  socket={row['socket']}  pane={row['pane']}" if row else f"{name}  closed"
                           for name, row in data["servers"].items())
             return CommandOutput(data, lines=lines)
-        if args.canary_action in {"crash", "clear", "tick"}:
+        if args.canary_action in {"crash", "clear", "manager", "tick"}:
             data = canary.exercise(args.id, args.canary_action, repeat=getattr(args, "repeat", False),
-                                   server=getattr(args, "server", False))
+                                   server=getattr(args, "server", False), activity=getattr(args, "activity", False),
+                                   control=getattr(args, "control", None))
             return CommandOutput(data, lines=(f"Canary {args.id} {data['outcome']}",))
         return CommandOutput(canary.down(args.id), lines=(f"Removed canary {args.id}",))
     except (FileNotFoundError, NotADirectoryError) as exc:

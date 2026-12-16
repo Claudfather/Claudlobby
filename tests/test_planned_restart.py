@@ -1,0 +1,246 @@
+"""A send that finds its recipient restarting for an update is held, then delivered once."""
+
+from functools import partial
+import json
+import os
+import stat
+import time
+from uuid import uuid4
+
+import pytest
+
+from claudlobby import message_operations as messages
+from claudlobby import planned_restart
+from claudlobby.message_transport import SESSION_ABSENT, TransportOutcome
+from claudlobby.plane.ids import mint_msg_id
+from tests.test_message_operations import _call, _receipt, estate  # noqa: F401
+
+
+def _update(root, request_id, phase="quiesce"):
+    (root / "state").mkdir(exist_ok=True)
+    (root / "state/update.json").write_text(json.dumps({"request_id": request_id, "phase": phase},
+                                                       separators=(",", ":")))
+
+
+def _worker_dir(route):
+    path = route.peer_context.paths.bot_runtime("worker")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def test_a_marker_counts_only_while_its_own_update_is_still_running(tmp_path):
+    bot = tmp_path / "bot"
+    bot.mkdir()
+    update = str(uuid4())
+    marker = planned_restart.write_marker(bot, request_id=update, reason="projects change")
+    assert marker["by"] == "update" and marker["reason"] == "projects change"
+    assert planned_restart.active(bot, tmp_path) is None, "no update record: says nothing"
+    _update(tmp_path, update)
+    assert planned_restart.active(bot, tmp_path)["request_id"] == update
+    _update(tmp_path, str(uuid4()))
+    assert planned_restart.active(bot, tmp_path) is None, "another update's marker is stale"
+    _update(tmp_path, update, phase="done")
+    assert planned_restart.active(bot, tmp_path) is None, "a finished update holds nothing"
+    _update(tmp_path, update)
+    assert planned_restart.active(bot, tmp_path, now=time.time() + planned_restart.MAX_AGE_S) is None
+    (tmp_path / "state/update.json").write_text("{not json")
+    assert planned_restart.active(bot, tmp_path) is None
+    assert planned_restart.clear_marker(bot) and not planned_restart.clear_marker(bot)
+
+
+def test_held_messages_are_private_and_listed_in_the_order_held(tmp_path):
+    (tmp_path / "state").mkdir()
+    ids = [str(uuid4()) for _ in range(3)]
+    messages_ = [mint_msg_id() for _ in ids]
+    for request_id, message_id in zip(ids, messages_):
+        planned_restart.hold(tmp_path, {"request_id": request_id, "message_id": message_id})
+    held = planned_restart.held(tmp_path)
+    assert [item["request_id"] for _, item in held] == ids
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path, _ in held)
+    assert stat.S_IMODE((tmp_path / planned_restart.HELD).stat().st_mode) == 0o700
+    assert planned_restart.held_message_ids(tmp_path) == set(messages_)
+    for bad in ({"request_id": "../escape", "message_id": messages_[0]},
+                {"request_id": "-" * 36, "message_id": messages_[0]},
+                {"request_id": ids[0], "message_id": "../msg"}):
+        with pytest.raises(ValueError):
+            planned_restart.hold(tmp_path, bad)
+
+
+def test_the_lead_reads_one_plain_line():
+    assert planned_restart.lead_notice(0, 0, reason="projects change") == (
+        "Your team restarted for the projects change and is back. Carry on with your work.")
+    assert planned_restart.lead_notice(2, 0, reason="update") == (
+        "Your team restarted for an update and is back. 2 messages sent during the restart "
+        "reached their teammates. Carry on with your work.")
+    one = planned_restart.lead_notice(1, 1, reason="projects change")
+    assert "1 message sent during the restart reached its teammate." in one
+    assert "1 message sent during the restart could not be confirmed; ask the teammate before sending again." in one
+
+
+def _gone(*args, **kwargs):
+    return TransportOutcome("failed", reason=SESSION_ABSENT)
+
+
+def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(estate):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="projects change")
+    request_id = str(uuid4())
+    held = _call(route, package, request_id, transport=_gone)
+    # Not a failure: the request keeps its UUID and message ID, and the sender is told to wait.
+    assert (held.delivery, held.code, held.ok, held.exit_code) == ("held", planned_restart.HELD_CODE, True, 0)
+    [(_, record)] = planned_restart.held(root)
+    assert (record["request_id"], record["message_id"]) == (request_id, held.message_id)
+    assert record["sender_bot"] == "caller" and record["recipient"] == "bot:example/worker"
+    assert record["update_request_id"] == update and record["body"] == "Private SECRET body"
+    assert planned_restart.held_message_ids(root) == {held.message_id}
+
+    # The restore clears the marker, then delivers it through the ordinary send path.
+    planned_restart.clear_marker(_worker_dir(route))
+    calls = []
+    def back(*args, **kwargs):
+        calls.append(kwargs["message_id"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+    send = partial(messages.send_message, transport=back, notify=lambda *a, **k: None,
+                   clear=lambda *a, **k: None)
+    resolved = []
+    def resolve(frozen, **kwargs):
+        resolved.append(kwargs)
+        assert frozen == route.receipt_binding()
+        return route
+    report = planned_restart.deliver_held(root, package, resolve=resolve, send=send)
+    assert report == {"example": {"delivered": ["worker"], "undelivered": []}}
+    assert calls == [held.message_id], "delivered once, under the same message ID"
+    assert resolved[0]["sender_bot"] == "caller" and resolved[0]["human_alias"] is None
+    saved = _receipt(route, request_id)
+    assert [attempt.observation.status for attempt in saved.message_attempts] == ["failed", "submitted"]
+    assert planned_restart.held(root) == [] and planned_restart.held_message_ids(root) == set()
+    # Nothing is held any more, so a second pass sends nothing.
+    assert planned_restart.deliver_held(root, package, resolve=resolve, send=send) == {}
+    assert calls == [held.message_id]
+
+
+def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    planned_restart.write_marker(_worker_dir(route), request_id=str(uuid4()), reason="update")
+    failed = _call(route, package, str(uuid4()), transport=_gone)
+    assert (failed.delivery, failed.code, failed.ok) == ("failed", "transport_failed", False)
+    assert planned_restart.held(root) == []
+    # Any other refusal is never held, even mid-update.
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    refused = _call(route, package, str(uuid4()),
+                    transport=lambda *a, **k: TransportOutcome("failed", reason="recipient menu open"))
+    assert refused.code == "transport_failed" and planned_restart.held(root) == []
+
+
+def test_one_held_message_that_cannot_go_is_reported_and_never_tried_again(tmp_path, capfd):
+    (tmp_path / "state").mkdir()
+    for name in ("first", "second"):
+        planned_restart.hold(tmp_path, {"request_id": str(uuid4()), "message_id": mint_msg_id(),
+                                        "fleet_uid": "fleet", "selected_fleet": "example",
+                                        "recipient": "bot:example/" + name, "body": "text"})
+    report = planned_restart.deliver_held(tmp_path, None, resolve=None, send=None)
+    assert report == {"example": {"delivered": [], "undelivered": ["first", "second"]}}
+    assert planned_restart.held(tmp_path) == []
+    err = capfd.readouterr().err
+    assert "one held message was not delivered" in err and "text" not in err
+
+
+def test_the_shell_reads_the_same_marker(tmp_path):
+    import subprocess
+    from tests.package_fixtures import source_package
+    bot = tmp_path / "bot"
+    bot.mkdir()
+    update = str(uuid4())
+    planned_restart.write_marker(bot, request_id=update, reason="update")
+    lib = source_package().native / "lib-common.sh"
+    def shell():
+        return subprocess.run(["/bin/bash", "-c", '. "$1" >/dev/null 2>&1; bot_planned_restart "$2" "$3"',
+                               "t", str(lib), str(bot), str(tmp_path)],
+                              env={"PATH": os.environ["PATH"]}).returncode
+    assert shell() == 1, "no update record"
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state/update.json").write_text(json.dumps(
+        {"phase": "quiesce", "request_id": update}, sort_keys=True, separators=(",", ":")))
+    assert shell() == 0
+    (tmp_path / "state/update.json").write_text(json.dumps(
+        {"phase": "done", "request_id": update}, sort_keys=True, separators=(",", ":")))
+    assert shell() == 1
+    (tmp_path / "state/update.json").write_text(json.dumps(
+        {"phase": "restore", "request_id": update}, sort_keys=True, separators=(",", ":")))
+    planned_restart.write_marker(bot, request_id=update, reason="update", now=time.time() - 3700)
+    assert shell() == 1, "an hour-old marker is stale"
+
+
+def test_the_sweeps_read_a_planned_restart_before_calling_a_bot_down():
+    """CI runs pytest only: the bash readers are pinned at the source, the helper above by subprocess."""
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
+    reconcile = (scripts / "reconcile-fleet.sh").read_text()
+    assert reconcile.index('bot_planned_restart "$bot_dir"; then restarting=') < reconcile.index('unsup_down="$unsup_down $b"')
+    assert "restarting for an update; back on its own (nothing to start)" in reconcile
+    pulse = (scripts / "fleet-pulse.sh").read_text()
+    loop = pulse.index('for bot_dir in "$BOTS_DIR"/*/; do')
+    assert loop < pulse.index('if bot_planned_restart "$bot_dir"; then') < pulse.index("_resolve_manager_token", loop)
+    summary = pulse.index('for _s_bot_dir in "$BOTS_DIR"/*/; do')
+    assert summary < pulse.index('if bot_planned_restart "$_s_bot_dir"; then')
+
+
+def test_the_sender_is_told_plainly_to_wait(monkeypatch):
+    from claudlobby import application_messages
+    from claudlobby.application_result import ApplicationOutcome
+    from claudlobby.commands import message_write
+    data = {"message_id": "msg_x", "recording": "committed", "delivery": "held",
+            "delivery_note": planned_restart.describe("worker") + "; this message reaches it then"}
+    monkeypatch.setattr(application_messages, "deliver_bound_message",
+                        lambda *a, **k: ApplicationOutcome(data))
+    output = message_write.deliver_bound_message(object(), request_id="r")
+    assert output.lines == ("msg_x\trecording=committed\tdelivery=held",
+                            "worker is restarting for an update and will be back on its own; this message "
+                            "reaches it then. Do not resend it or escalate.")
+
+
+def test_a_fleet_that_keeps_metadata_only_keeps_no_held_text(estate):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    (root / "state/plane").mkdir(parents=True, exist_ok=True)
+    (root / "state/plane/capture.json").write_text(json.dumps({"*": "metadata"}))
+    failed = _call(route, package, str(uuid4()), transport=_gone)
+    assert (failed.delivery, failed.code) == ("failed", "transport_failed")
+    assert planned_restart.held(root) == []
+
+
+def test_a_hold_written_as_the_restore_finishes_is_withdrawn(estate, monkeypatch):
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    real = planned_restart.hold
+    def hold_then_restore_finishes(*args):
+        path = real(*args)
+        _update(root, update, phase="done")
+        return path
+    monkeypatch.setattr(planned_restart, "hold", hold_then_restore_finishes)
+    failed = _call(route, package, str(uuid4()), transport=_gone)
+    assert failed.code == "transport_failed" and planned_restart.held(root) == []
+
+
+def test_a_stranded_copy_stops_saying_its_message_waits(tmp_path):
+    (tmp_path / "state").mkdir()
+    message_id = mint_msg_id()
+    path = planned_restart.hold(tmp_path, {"request_id": str(uuid4()), "message_id": message_id})
+    assert planned_restart.held_message_ids(tmp_path) == {message_id}
+    old = f"{time.time_ns() - (planned_restart.MAX_AGE_S + 60) * 10**9:020d}" + path.name[20:]
+    path.rename(path.with_name(old))
+    assert planned_restart.held_message_ids(tmp_path) == set()
+    os.chmod(tmp_path / planned_restart.HELD, 0o755)
+    assert planned_restart.held(tmp_path) == [], "a loose directory is not trusted"

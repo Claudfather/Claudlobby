@@ -826,6 +826,22 @@ def test_new_then_remove_a_project_on_one_card_each(running):
     assert _owner_rows(computer) == owners
 
 
+def test_new_then_remove_from_the_installed_checkout_and_its_candidate_worktree(running, monkeypatch,
+                                                                                tmp_path):  # noqa: F811
+    """As on a computer: the prepare stage reads the installed checkout, the render a fresh worktree of
+    the same revision made under another umask, beside a previous update's (projects_edit's own test)."""
+    from tests.test_projects_edit import from_git_checkouts
+
+    computer = running
+    _, outcomes = from_git_checkouts(computer.case, computer.case.native.package, tmp_path / "checkouts",
+                                     monkeypatch)
+    assert _project(computer, "new_project", "notes")["state"] == "projects_changing"
+    assert computer.case.run_job()["phase"] == "done" and _declared(computer) == ["first-project", "notes"]
+    assert _project(computer, "remove_project", "notes")["state"] == "projects_changing"
+    assert computer.case.run_job()["phase"] == "done" and _declared(computer) == ["first-project"]
+    assert outcomes == [None, None]
+
+
 def test_add_puts_core_s_guard_on_a_hand_made_repository(running, monkeypatch):
     computer = running
     scratch = _hand_made(Path.home().resolve(), "scratch")
@@ -888,6 +904,24 @@ def test_a_team_waiting_for_its_goal_refuses_goal_unsent(tmp_path, monkeypatch):
     before = read_update(computer.case.installation)
     _refused(computer, "new_project", "notes", "goal_unsent")
     assert read_update(computer.case.installation) == before and not (computer.projects / "notes.git").exists()
+
+
+def test_a_team_started_with_no_goal_and_not_finished_refuses_goal_unsent(tmp_path, monkeypatch):  # noqa: F811
+    """``unfinished`` waits like ``goal_unsent``: before the card, and again under the update lock."""
+    from claudlobby.plane import team_projects
+    from tests.test_team_run import _linux, _run
+    from tests.test_team_start import Started
+    computer = Started(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    _run(computer, {})
+    computer.case.run_job()
+    assert computer.team()["state"] == "unfinished"
+    before = read_update(computer.case.installation)
+    _refused(computer, "new_project", "notes", "goal_unsent")
+    assert read_update(computer.case.installation) == before and not (computer.projects / "notes.git").exists()
+    # The check under the update lock, with the first one out of the way.
+    monkeypatch.setattr(team_projects, "_waiting", lambda access, installation: None)
+    _refused(computer, "new_project", "notes", "ready_goal_unsent")
 
 
 def test_a_change_after_the_card_lapses_and_makes_nothing(running, monkeypatch):
