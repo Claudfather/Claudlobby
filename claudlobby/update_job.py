@@ -95,11 +95,8 @@ def update_job_definition(installation, *, manager, domain, install_directory, n
     return UpdateJob(manager, target, installation.bin / name, installed_directory / name, content)
 
 
-def _definition(installation, adapter, install_directory, *, native_target=None, check_catalog=None):
-    catalog = adapter.read("svc_inventory_catalog")
-    if check_catalog is not None:
-        check_catalog(catalog)
-    manager, domain, directories, names, loaded = _catalog(catalog)
+def _definition(installation, adapter, install_directory, *, native_target=None, parse_catalog=_catalog):
+    manager, domain, directories, names, loaded = parse_catalog(adapter.read("svc_inventory_catalog"))
     if Path(install_directory) not in directories:
         raise UpdateError("updater native directory is absent from the observed search path")
     job = update_job_definition(installation, manager=manager, domain=domain, install_directory=install_directory,

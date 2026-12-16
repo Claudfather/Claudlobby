@@ -1485,21 +1485,28 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
     independent_targets = {}
 
-    def check_forecast_catalog(updated):
-        # The independent updater checks its own placement mid-inventory.
-        # Movement on any of its reads counts even if the final list matches.
+    def check_linux_catalog(updated):
         if updated == catalog:
             return
+        # Compare only the rows used by the parser. Name the units that moved.
+        old, new = _consumer_rows(catalog), _consumer_rows(updated)
+        if old != new:
+            raise CatalogChanged("installed/loaded catalog changed during inventory: "
+                                 + _catalog_change(old, new))
+
+    def forecast_catalog(updated):
+        # The independent updater checks its own placement mid-inventory.
+        # Movement on any of its reads counts even if the final list matches.
         if manager == "Linux":
-            if _consumer_rows(updated) != _consumer_rows(catalog):
-                raise CatalogChanged("installed/loaded catalog changed during inventory")
-            return
+            check_linux_catalog(updated)
+            return _catalog(updated)
         jobs = {}
         observed = _catalog(updated, launchd_jobs=jobs, declared=expected)
         if observed[:3] != (manager, domain, directories) or observed[4].keys() != loaded.keys():
             raise CatalogChanged("loaded launchd jobs changed during inventory")
         if jobs != opening_jobs:
             raise CatalogChanged("declared launchd PID or status changed during inventory")
+        return observed
 
     def independent_updater(name, *, native_target=None, observed_properties=None):
         if name != independent_name:
@@ -1512,7 +1519,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             raise InventoryError("independent updater has no unique installed definition")
         native_target = native_target if native_target is not None else independent_targets.get(name)
         job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target,
-                          check_catalog=check_forecast_catalog if forecast else None)
+                          parse_catalog=forecast_catalog if forecast else _catalog)
         if (job.manager != manager or str(job.installed) != snapshots[0].path
                 or native_target is not None and job.target != native_target):
             raise InventoryError("independent updater native placement differs")
@@ -1811,10 +1818,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     try:
         result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
         updated = adapter.read("svc_inventory_catalog")
-        if forecast:
-            check_forecast_catalog(updated)
         if manager == "Darwin":
-            next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
+            next_manager, next_domain, next_directories, next_names, next_loaded = (
+                forecast_catalog(updated) if forecast else _catalog(updated))
             if (next_manager, next_domain, next_directories) != (manager, domain, directories):
                 raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
@@ -1833,13 +1839,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                             raise InventoryError("new loaded ownership is unobservable")
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
-        elif only_names is None and updated != catalog:
-            # Only what `_catalog` read is compared, and the refusal names what moved.
-            old, new = _consumer_rows(catalog), _consumer_rows(updated)
-            if old != new:
-                raise CatalogChanged("installed/loaded catalog changed during inventory: "
-                                     + _catalog_change(old, new))
-        elif only_names is not None:
+        elif only_names is None:
+            check_linux_catalog(updated)
+        else:
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if ((next_manager, next_domain, next_directories) != (manager, domain, directories)
                     or (next_names & only_names) != names
