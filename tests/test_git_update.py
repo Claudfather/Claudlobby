@@ -3799,6 +3799,17 @@ def test_browser_status_v2_shares_the_live_verdict_and_separates_private_binding
     assert stale["state"] == "unknown" and stale["next"] == "inspect" and not stale["wait"]
 
 
+def test_browser_status_v2_requires_a_representable_attempt():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    frame = _frame(record)
+    frame["attempt"] = 2**63 - 1
+    assert updater._browser_status_v2(record, frame)["progress"]["attempt"] == 2**63 - 1
+    frame["attempt"] += 1
+    with pytest.raises(updater.UpdateError, match="binding unavailable"):
+        updater._browser_status_v2(record, frame)
+
+
 def test_browser_status_v2_reads_only_the_expected_request_even_under_lock(update):
     from claudlobby import git_update as updater
     installation, _, target, _ = update
