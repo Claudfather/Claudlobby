@@ -32,7 +32,7 @@ from pathlib import Path
 import os
 
 from .supervision_inventory import (Adapter, InventoryError, launchd_list_rows, systemd_show_blocks,
-                                    template_of_instance, UnitDeclaration, _catalog, _launchd_header)
+                                    template_of_instance, UnitDeclaration, _catalog, _SYSTEMD_NAME)
 
 _STATE = {"failed": "failed", "activating": "running", "deactivating": "running", "reloading": "running"}
 _SYSTEMD_FIELDS = ("ActiveState", "SubState", "Result", "ExecMainStatus")
@@ -75,6 +75,8 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
     head, newline, body = adapter.read("svc_inventory_failed").partition("\n")
     if not newline or head not in ("manager\tLinux", "manager\tDarwin"):
         raise InventoryError("the supervision adapter named no manager")
+    if body and not body.endswith("\n"):
+        raise InventoryError("incomplete failed-unit output")
     if head != f"manager\t{manager}":
         raise InventoryError("failed-unit native manager changed during observation")
     # read_current_config already validates every metadata/installation
@@ -92,6 +94,8 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
             if not block.get("Id") or not block.get("ActiveState"):
                 raise InventoryError("a systemctl show block has no Id or ActiveState")
             name, active = block["Id"], block["ActiveState"]
+            if not _SYSTEMD_NAME.fullmatch(name):
+                raise InventoryError("invalid systemd unit name")
             template = template_of_instance(name)
             declaration = declared.get(name) or declared.get(template or "")
             if declaration is None or active in ("active", "inactive"):
@@ -102,9 +106,6 @@ def read_failed_units(root: Path, *, adapter: Adapter | None = None) -> dict:
                               " ".join(f"{key}={block[key]}" for key in _SYSTEMD_FIELDS if key in block),
                               declaration.source.name if declaration.source.name != name else None))
     else:
-        # A later header would let launchd_list_rows skip earlier failures.
-        if not _launchd_header(body.partition("\n")[0]):
-            raise InventoryError("launchctl list printed no header at the start")
         for pid, status, label in launchd_list_rows(body):
             declaration = declared.get(label + ".plist")
             if declaration is not None and status != "0":
