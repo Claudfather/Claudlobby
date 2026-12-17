@@ -176,12 +176,26 @@ _TIER_A_KEYS = (
 )
 
 
-def _tier_a_findings(bot_id: str, settings: dict) -> list[Finding]:
+def _tier_a_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths, settings: dict) -> list[Finding]:
     """Flag any Tier-A settings key not composed per-bot (would be global-inherited)."""
+    from .publication_review import review_required
+
+    bot_id = bot.bot_id
     findings: list[Finding] = []
     for key in _TIER_A_KEYS:
         value = settings.get(key)
-        # enabledPlugins present-but-empty is as inert as absent on a fresh box.
+        if key == "enabledPlugins" and review_required(paths.root):
+            from .plugin_review import installed_for_bot
+            from .composer import reviewed_plugin_masks
+
+            masks = reviewed_plugin_masks(bot, fleet, paths)
+            if (not isinstance(value, dict) or set(value) != masks
+                    or any(flag is not False for flag in value.values())
+                    or not installed_for_bot(bot, fleet, paths)):
+                findings.append(Finding(bot_id, "missing_tier_a", FAIL,
+                                        "enabledPlugins requires matching account installs and project masks"))
+            continue
+        # Outside reviewed installations an empty map provides no local enablement.
         if value is None or (key == "enabledPlugins" and not value):
             findings.append(
                 Finding(
@@ -718,7 +732,7 @@ def audit_bot(
         Finding(bot.bot_id, kind, sev, f"{grant} {_GRANT_KINDS[kind][1]}")
         for kind, sev, grant in triples
     ]
-    findings.extend(_tier_a_findings(bot.bot_id, settings))
+    findings.extend(_tier_a_findings(bot, fleet, paths, settings))
     findings.extend(_isolation_findings(bot, fleet, paths, home=home))
     findings.extend(_path_findings(bot, fleet, paths))
     findings.extend(_value_findings(bot, fleet, paths))

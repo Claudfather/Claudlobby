@@ -493,3 +493,71 @@ def test_shell_matches_python_enrollment_even_if_dangling(tmp_path, marker):
                                 env=constructed_env(CLAUDLOBBY_ROOT=tmp_path), timeout=10)
         assert result.returncode == (0 if expected else 1)
         assert review_required(tmp_path) == expected
+
+
+def test_reviewed_account_validation_and_runtime_audit_agree(host):
+    """An enrolled bot inherits its verified user install, even with no masks."""
+    from claudlobby.config import BotConfig, FleetConfig, PluginsConfig
+    from claudlobby.freshbox import audit_bot
+    from claudlobby.paths import Paths
+    from claudlobby.validator import ValidationReport, _validate_fleet
+    from tests.package_fixtures import git_package
+
+    host.publish()
+    paths = Paths(root=host.root, fleet_dir=host.root, package=git_package(host.root))
+    bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"], channels=[])
+    fleet = FleetConfig(manager="worker", name="team", service_prefix="demo", bots={"worker": bot},
+                        accounts={"default": str(host.profile)},
+                        plugins=PluginsConfig(required=[REF], include_defaults=False, startup_policy="verify-existing"))
+    host.decision.unlink()  # Static checks also run before the operator authorizes startup.
+    host.calls.clear()
+
+    def check(ready):
+        report = ValidationReport()
+        _validate_fleet(fleet, report, paths)
+        assert report.warning_categories == ({} if ready else {"plugin-uninstalled": 1})
+        found = [f.kind for f in audit_bot(bot, fleet, paths) if f.kind == "missing_tier_a"]
+        assert found == ([] if ready else ["missing_tier_a"])
+        assert not host.calls and not host.decision.exists()
+
+    check(True)
+    write(host.profile / "settings.json", {"enabledPlugins": {REF: False, "extra@market": True}})
+    check(False)
+    write(host.profile / "settings.json", {"enabledPlugins": {REF: True, "extra@market": True}})
+    check(True)
+    fleet.accounts["default"] = str(host.root / "other")
+    check(False)
+    fleet.accounts["default"] = str(host.profile)
+    bot.channels.append("plugin:channel@source")
+    check(False)
+    bot.channels.clear()
+    index = json.loads(host.index.read_text())
+    index["plugins"][REF].append(dict(index["plugins"][REF][0], scope="local"))
+    write(host.index, index)
+    check(False)
+    index["plugins"][REF].pop()
+    write(host.index, index)
+    write(host.known, {"fixtures": {"installLocation": str(host.root / "unreviewed")}})
+    check(False)
+
+
+def test_reviewed_versioned_launcher_keeps_claude_ancestry(tmp_path):
+    """The exact pinned path may be versioned. Its hook must still find the pane PID."""
+    import shlex
+
+    native = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
+    source = (native / "start-bot.sh").read_text()
+    step = source[source.index('if [ "$_sb_plugin_startup_policy" = reviewed ]'):source.index("# Update third-party")]
+    binary = tmp_path / "versioned provider"
+    binary.symlink_to("/bin/bash")
+    # The real query must identify the process running this fixture, without a PATH lookup.
+    probe = 'printf "%s\\n" "$$"; "$LOOKUP" --from "$$"; printf "%s\\n" "$@"'
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SESSION_NAME": "test",
+           "_sb_plugin_startup_policy": "reviewed", "_sb_binary": str(binary),
+           "LOOKUP": str(native / "claude-session-pid.sh"), "BOT_ENV_FILE": str(tmp_path / "bot.env"),
+           "CLAUDE_FLAGS": "-c " + shlex.quote(probe) + " test"}
+    result = subprocess.run(["/bin/bash", "-ec", step + '\nexec /bin/bash -c "$CLAUDE_CMD"'],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    pid, observed, *args = result.stdout.splitlines()
+    assert pid == observed and args == ["--name", "test"], result.stderr
