@@ -3942,6 +3942,17 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
         "quieted": 1, "restored": 1, "uncertain": 0, "longest_quiet_s": 19, "release_unconfirmed": 0}
     assert frame["schedules"]["success_after_restore"] is None
 
+    premature = deepcopy(record)
+    premature["coverage"]["committing"].update(at=102, monotonic=12)
+    refused = _frame(premature)
+    assert refused["coverage"] is None and refused["next"] == frame["next"]
+
+    lost = deepcopy(record)
+    del lost["coverage"]["units"][key]
+    for step, expected in (("done", 1), ("pending", 1), ("files", 0)):
+        lost["consumers"][key]["restore"] = step
+        assert _frame(lost)["coverage"]["schedules"]["release_unconfirmed"] == expected
+
     missing = deepcopy(record)
     del missing["coverage"]["units"][key]["installing_hold"]
     incomplete = _frame(missing)
