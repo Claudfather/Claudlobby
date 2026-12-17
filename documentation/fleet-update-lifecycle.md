@@ -90,7 +90,9 @@ After a healthy update, CLI progress can include `schedules.jobs`. For each
 supported job, `expected` counts enrolled fleets. `verified` counts complete
 results in the latest recorded checks since restore. For example,
 `keepalive 1/2` means one of two fleets has verified checks. Inspect the
-other fleet at the next scheduled run. Never trigger a catch-up from this display.
+other fleet at the next scheduled run. A continuation can verify new work
+after restore even if the earlier pause duration remains unknown. Never
+trigger a catch-up from this display.
 
 * Keepalive requires a verdict for every member except a verified, unchanged
   stop with no installed unit. Pulse must check each bot under its published

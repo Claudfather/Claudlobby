@@ -4196,6 +4196,22 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     assert "keepalive 1/1" in updater._progress_text(frame)
     assert "jobs" not in updater._browser_status_v2(record, frame)["progress"]["schedules"]
 
+    # A continuation can restore a committed update without owning its pause.
+    record["job_clock"].update(pending_at=116, entered_at=117)
+    record["runner_progress"]["entered"] = dict(at=117, monotonic=27)
+    for edge in ("committing", "committed"):
+        record["coverage"][edge].update(attempt=1, entry_seq=2)
+    for events in record["coverage"]["units"].values():
+        for edge in ("pausing", "quiet"):
+            events[edge].update(attempt=1, entry_seq=2)
+    assert updater.closed_update_pauses(record, now) == {}
+    assert _frame(record, "inactive")["state"] == "healthy"
+    assert all(item["verified"] == 1 for item in counts().values())
+    with monkeypatch.context() as m:
+        schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+        m.setitem(record["consumers"][schedule], "restore", "pending")
+        assert counts()["keepalive"]["verified"] == 0
+
     def full(*args, **kwargs):
         raise OSError("no space left")
 

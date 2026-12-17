@@ -3034,7 +3034,7 @@ def _elapsed(point, now, *predecessors):
     return int(elapsed)
 
 
-def closed_update_pauses(record, now, *, restored=None):
+def closed_update_pauses(record, now):
     """Historical UTC intervals only. No native observation, worker or recovery verdict.
 
     Require one completed entry for the entire observation chain. A retry
@@ -3061,11 +3061,11 @@ def closed_update_pauses(record, now, *, restored=None):
     _frozen_consumers(record)
     _require_quiet(record)
     closed = {}
-    _coverage_view(record, facts, now, entered=entered, closed=closed, verified_units=restored)
+    _coverage_view(record, facts, now, entered=entered, closed=closed)
     return closed
 
 
-def _coverage_view(record, frame, now, *, entered, closed=None, verified_units=None):
+def _coverage_view(record, frame, now, *, entered, closed=None):
     """Report only observed boundaries. An open interval never ends at the read clock."""
     coverage = record.get("coverage")
     if not coverage or coverage["request_id"] != record["request_id"]:
@@ -3168,8 +3168,6 @@ def _coverage_view(record, frame, now, *, entered, closed=None, verified_units=N
             counts["restored"] += 1
             if closed is not None and view["fenced_at"] and resume:
                 _elapsed(restored, frame["stage_started"])
-                if verified_units is not None:
-                    verified_units.add(key)
                 # Epochs are truncated. Exclude the second of the quiet
                 # observation and stop before any attempt to resume.
                 start = quiet["at"] + 1
@@ -3423,9 +3421,13 @@ def _job_result(path, record, row, expected, now):
 
 def _job_summary(installation, record, now):
     """Counts of complete, post-restore invocations. No native calls or schedule inference."""
-    restored = set()
-    closed_update_pauses(record, now, restored=restored)
-    if not restored:
+    # The caller verified a healthy final entry. A continuation can finish
+    # restore without proving the duration of the preceding pause.
+    _require_quiet(record)
+    restored = {key for key, item in record["consumers"].items()
+                if _active_schedule(key, item["intent"]) and item.get("stop") == "done"
+                and _unit_done(item, "restore")}
+    if not restored or record["coverage"]["request_id"] != record["request_id"]:
         return None
     policy = _installation_policy()
     snapshot = policy._committed_snapshot(installation)
