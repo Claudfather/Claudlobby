@@ -52,6 +52,7 @@ class InputAsset:
 class _AssetCapture:
     directory: bool
     files: dict[str, InputAsset] = field(default_factory=dict)
+    links: list[tuple[Path, dict]] = field(default_factory=list)
 
 
 def path_state(path: Path, *, source: bool = False,
@@ -80,9 +81,12 @@ def path_state(path: Path, *, source: bool = False,
                     raise ConfigInputChanged(f"selected asset link changed during capture: {node}")
                 if target in ancestors:
                     raise PlanError(f"cyclic source link: {node}")
-                # A relay outside this tree can change the package mode policy
-                # without changing the link text, file bytes or source mode.
-                state["resolved"] = str(target)
+                if node == path:
+                    state["resolved"] = str(target)
+                elif capture is not None:
+                    # The installed predecessor compares directory nodes exactly.
+                    # Bind the origin as a separate link input, without copying its tree.
+                    capture.links.append((node, {"resolved": str(target), "node": state.copy()}))
                 state["content"] = visit(target, ancestors | {target}, name)
             return state
         if capture is not None and not name and capture.directory != stat.S_ISDIR(info.st_mode):
@@ -260,8 +264,14 @@ class ConfigPlanBuilder:
 
     def input(self, path: Path, *, follow_links: bool = True,
               capture: _AssetCapture | None = None) -> None:
+        self._record_input(path, follow_links, path_state(path, source=follow_links, capture=capture))
+        if capture is not None:
+            for link, state in capture.links:
+                self._record_input(link, False, state)
+
+    def _record_input(self, path: Path, follow_links: bool, observed: dict) -> None:
         target = str(_absolute(path))
-        state = {"follow_links": follow_links, "state": path_state(path, source=follow_links, capture=capture)}
+        state = {"follow_links": follow_links, "state": observed}
         if target in self.inputs and self.inputs[target] != state:
             raise ConfigInputChanged(f"input changed during rendering: {target}")
         self.inputs[target] = state

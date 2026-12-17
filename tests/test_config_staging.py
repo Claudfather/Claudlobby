@@ -631,11 +631,18 @@ def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path):
     builder = ConfigPlanBuilder(tmp_path, effects={})
     assert builder.input_assets(skill)["alias"].resolved == outside
     plan = builder.freeze("a" * 40)
+    # The predecessor compares these recursive nodes exactly before cutover.
+    nested = plan.inputs[str(skill)]["state"]["node"]["entries"]["alias"]
+    assert set(nested) == {"kind", "target", "content"}
+    assert plan.inputs[str(skill / "alias")]["state"]["resolved"] == str(outside)
     plan.check_fresh()
     relay.unlink()
     relay.symlink_to(inside)
     with pytest.raises(ConfigInputChanged):
         plan.check_fresh()
+    relay.unlink()
+    relay.symlink_to(outside)
+    plan.check_fresh()
 
 
 def test_selected_root_link_cannot_record_one_origin_and_read_another(tmp_path, monkeypatch):
