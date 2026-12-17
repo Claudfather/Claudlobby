@@ -3173,7 +3173,8 @@ def _browser_status_v2(record, frame):
     result = {"browser_status_version": 2, "read_only": True, "binding": None, "progress": None}
     if record is None:
         return result
-    if frame["request_id"] != record["request_id"]:
+    if (frame["request_id"] != record["request_id"]
+            or frame["attempt"] is not None and not 0 < frame["attempt"] < 2**63):
         raise UpdateError("update binding unavailable")
     result["binding"] = {"request_id": frame["request_id"], "target": record["target"]}
     scope = record.get("initialization_scope")
