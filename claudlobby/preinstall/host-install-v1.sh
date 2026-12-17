@@ -2065,15 +2065,13 @@ def update_execute(action, value, deadline):
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         head, source = found["head"], found["source"]
-        if modern:
-            update = read_browser_status(runner, env, python, found, value.get("expected_update"))
-        else:
-            update = read_record(runner, env, python, found, confirm=action == "update-status")
         if action == "update-status":
+            status = (read_browser_status(runner, env, python, found, value.get("expected_update"))
+                      if modern else read_record(runner, env, python, found, confirm=True))
             answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
                       "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
                       "binding_sha256": found["binding"], "setup": found["setup"],
-                      "interpreter": found["interpreter"], status_key: update}
+                      "interpreter": found["interpreter"], status_key: status}
             if "compare_revision" in value:
                 compare = value["compare_revision"]
                 answer["relation"] = ("same" if compare == head else "ahead"
@@ -2088,6 +2086,7 @@ def update_execute(action, value, deadline):
                 # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
+        update = read_record(runner, env, python, found)
         if action == "update":
             target = value["target_revision"]
             code = update_refusal(update, head, value["expected_installed_revision"], target,
