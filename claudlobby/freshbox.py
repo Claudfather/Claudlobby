@@ -709,12 +709,8 @@ def reap_orphan_units(
     return removed
 
 
-def audit_bot(
-    bot: BotConfig, fleet: FleetConfig, paths: Paths, *, home: Path | None = None
-) -> list[Finding]:
-    """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
-    injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
-    default leaves a personal home untouched."""
+def _settings_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[Finding]:
+    """Keep unrelated checks available even when plugin settings prevent composition."""
     try:
         settings = compose_settings_local(bot, fleet, paths)
         tier_a = _tier_a_findings(bot, fleet, paths, settings)
@@ -735,6 +731,16 @@ def audit_bot(
         for kind, sev, grant in triples
     ]
     findings.extend(tier_a)
+    return findings
+
+
+def audit_bot(
+    bot: BotConfig, fleet: FleetConfig, paths: Paths, *, home: Path | None = None
+) -> list[Finding]:
+    """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
+    injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
+    default leaves a personal home untouched."""
+    findings = _settings_findings(bot, fleet, paths)
     findings.extend(_isolation_findings(bot, fleet, paths, home=home))
     findings.extend(_path_findings(bot, fleet, paths))
     findings.extend(_value_findings(bot, fleet, paths))

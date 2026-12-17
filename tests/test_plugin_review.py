@@ -497,7 +497,7 @@ def test_shell_matches_python_enrollment_even_if_dangling(tmp_path, marker):
 
 def test_reviewed_account_validation_and_runtime_audit_agree(host):
     """An enrolled bot inherits its verified user install, even with no masks."""
-    from claudlobby.config import BotConfig, FleetConfig, PluginsConfig
+    from claudlobby.config import BotConfig, FleetConfig, IsolationConfig, PluginsConfig
     from claudlobby.freshbox import audit_bot
     from claudlobby.paths import Paths
     from claudlobby.validator import ValidationReport, _validate_fleet
@@ -505,7 +505,8 @@ def test_reviewed_account_validation_and_runtime_audit_agree(host):
 
     host.publish()
     paths = Paths(root=host.root, fleet_dir=host.root, package=git_package(host.root))
-    bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"], channels=[])
+    bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"], channels=[],
+                    isolation=IsolationConfig(shared_config=True))
     fleet = FleetConfig(manager="worker", name="team", service_prefix="demo", bots={"worker": bot},
                         accounts={"default": str(host.profile)},
                         plugins=PluginsConfig(required=[REF], include_defaults=False, startup_policy="verify-existing"))
@@ -523,6 +524,9 @@ def test_reviewed_account_validation_and_runtime_audit_agree(host):
     check(True)
     write(host.profile / "settings.json", {"enabledPlugins": []})
     check(False)
+    (host.profile / "settings.json").write_bytes(b"\xff")
+    check(False)
+    assert "isolation_not_composed" in {f.kind for f in audit_bot(bot, fleet, paths)}
     write(host.profile / "settings.json", {"enabledPlugins": {REF: False, "extra@market": True}})
     check(False)
     write(host.profile / "settings.json", {"enabledPlugins": {REF: True, "extra@market": True}})
@@ -533,6 +537,10 @@ def test_reviewed_account_validation_and_runtime_audit_agree(host):
     bot.channels.append("plugin:channel@source")
     check(False)
     bot.channels.clear()
+    fleet.bots["peer"] = BotConfig(bot_id="peer", name="peer", expertise=["eng"], channels=["plugin:channel@source"])
+    assert not review.masks_match({"extra@market": False}, bot, fleet, paths)
+    assert review.masks_match({"extra@market": False, "channel@source": False}, bot, fleet, paths)
+    del fleet.bots["peer"]
     index = json.loads(host.index.read_text())
     index["plugins"][REF].append(dict(index["plugins"][REF][0], scope="local"))
     write(host.index, index)
@@ -559,8 +567,8 @@ def test_reviewed_versioned_launcher_keeps_claude_ancestry(tmp_path, pane_shell)
            "_sb_plugin_startup_policy": "reviewed", "_sb_binary": str(binary),
            "PANE_SHELL": pane_shell, "LOOKUP": str(native / "claude-session-pid.sh"), "BOT_ENV_FILE": str(tmp_path / "bot.env"),
            "CLAUDE_FLAGS": "-c " + shlex.quote(probe) + " test"}
-    result = subprocess.run(["/bin/bash", "-ec", step + '\nexec "$PANE_SHELL" -c "$CLAUDE_CMD"'],
+    result = subprocess.run(["/bin/bash", "-ec", step + '\necho "$$"; exec "$PANE_SHELL" -c "$CLAUDE_CMD"'],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    pid, observed, *args = result.stdout.splitlines()
-    assert pid == observed and args == ["--name", "test"], result.stderr
+    pane, pid, observed, *args = result.stdout.splitlines()
+    assert pane == pid == observed and args == ["--name", "test"], result.stderr
