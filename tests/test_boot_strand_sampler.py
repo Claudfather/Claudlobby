@@ -1196,6 +1196,11 @@ class TestBootPlan:
         assert 0 <= int(seed) < 2**30
         assert self._plan(*args, "--seed", seed) == (seed, arms, plan)
 
+    def test_large_seed_replays_bash_signed_overflow(self):
+        # The original sampler swapped positions (2, 0), then (1, 0).
+        _, _, plan = self._plan("-n", "1", "--arms", "1 2 3", "--seed", "10000000002")
+        assert [row[3] for row in plan[1:]] == ["2", "3", "1"]
+
     def test_leading_zero_seed_replays_bash_octal_order(self):
         args = ("-n", "4", "--arms", "0.3 1.5 6")
         seed, _, plan = self._plan(*args, "--seed", "012")

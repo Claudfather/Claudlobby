@@ -58,6 +58,11 @@ def parse_arms(axis: str, values: str) -> list[str]:
     return arms
 
 
+def _bash_remainder(value: int, divisor: int) -> int:
+    """Bash division truncates toward zero, including after signed overflow."""
+    return value % divisor if value >= 0 else -(-value % divisor)
+
+
 def build_boot_plan(
     blocks: int, arms: list[str], state: int
 ) -> Iterator[tuple[str, ...]]:
@@ -72,8 +77,12 @@ def build_boot_plan(
         # declaration order, but the same LCG advances across all blocks.
         order = arms.copy()
         for i in range(len(order) - 1, 0, -1):
-            state = (state * 1103515245 + 12345) % 2147483648
-            j = state % (i + 1)
+            # The first step can overflow Bash's signed 64-bit arithmetic
+            # when replaying a user-supplied seed. Later steps fit.
+            raw = state * 1103515245 + 12345
+            signed = (raw + 2**63) % 2**64 - 2**63
+            state = _bash_remainder(signed, 2**31)
+            j = _bash_remainder(state, i + 1)
             order[i], order[j] = order[j], order[i]
         label = " ".join(order)
         for pos, arm in enumerate(order):
