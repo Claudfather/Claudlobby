@@ -1073,9 +1073,6 @@ else
     touch "$BOT_DIR/data/.observed-since" "$BOT_DIR/data/.observed"
 fi
 
-# Only a settled verdict counts. The fleet owner still has to finish.
-job_observation "${BOT_DIR##*/}"
-
 UNKNOWN_COUNTER="$BOT_DIR/.keepalive-unknown-count"
 UNKNOWN_THRESHOLD="${KEEPALIVE_UNKNOWN_THRESHOLD:-3}"
 
@@ -1105,6 +1102,8 @@ esac
 # it changes neither marker; it does end the empty stamp below, which only a
 # readable capture renews.
 if [ "$_pane_read" = 1 ]; then
+    # An unreadable pane can still emit UNKNOWN, but cannot verify the sweep.
+    job_observation "${BOT_DIR##*/}"
     if pane_is_held "$pane_content" || pane_box_end_held "$pane_content"; then
         if pane_is_busy "$pane_content"; then
             touch "$BOT_DIR/data/.held-turn"
