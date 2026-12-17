@@ -67,17 +67,25 @@ fi
 
 [ "$(uname -s)" = "Linux" ] || { echo "Linux only (/proc sampling)" >&2; exit 2; }
 
+# Keep the same interpreter after entering the checkout, even with a
+# relative checkout or PATH entry. A working venv needs no system Python.
+[[ "$SRC" == /* ]] || SRC="$PWD/$SRC"
+PY="$SRC/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+    PY="$(type -P python3)" || { echo "python3 not found" >&2; exit 2; }
+    [[ "$PY" == /* ]] || PY="$PWD/$PY"
+fi
+
 # A work folder that cannot be made ends the run here: with WORK empty the
 # canary root was /root.
 SCRATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/scratch_dir.py" || exit 3
-WORK_RECEIPT="$(python3 -I "$SCRATCH" make)" || exit 3
+WORK_RECEIPT="$("$PY" -I "$SCRATCH" make)" || exit 3
 WORK="${WORK_RECEIPT#* }"
 [[ "$WORK" == /*/tmp.?* ]] || exit 3
 # Before the daemon trap is safe to install, a preflight refusal owns only WORK.
-trap 'python3 -I "$SCRATCH" remove "$WORK_RECEIPT"' EXIT
+trap '"$PY" -I "$SCRATCH" remove "$WORK_RECEIPT"' EXIT
 ROOT="$WORK/root"
 PASS=0; FAIL=0
-PY="$SRC/.venv/bin/python"; [ -x "$PY" ] || PY="python3"
 # The ARM is the checkout under test, and `python -m claudlobby` resolves the
 # package from the working directory before the venv's editable install. Run
 # from the checkout, and refuse if the interpreter still imports another one:
@@ -126,7 +134,7 @@ cleanup() {
     [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2>/dev/null
     [ -n "$RO_PID" ] && kill "$RO_PID" 2>/dev/null
     pkill -f "plane-durability-driver.py --socket $CANARY_SOCK" 2>/dev/null
-    python3 -I "$SCRATCH" remove "$WORK_RECEIPT"
+    "$PY" -I "$SCRATCH" remove "$WORK_RECEIPT"
 }
 trap cleanup EXIT INT TERM
 

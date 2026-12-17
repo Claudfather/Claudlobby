@@ -12,10 +12,10 @@ import hashlib
 import json
 import os
 import secrets
-import shutil
 import stat
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -45,21 +45,23 @@ def refusal(raw: str, started_in: Path | None = None) -> str | None:
     return None
 
 
-def _identity(path: Path) -> list:
-    info = path.lstat()
+def _identity(path: Path, info: os.stat_result) -> list:
     return [str(path), info.st_dev, info.st_ino]
 
 
 def make(template: str | None = None) -> str:
     """Return 'token physical-path'. The directory alone never licenses removal."""
     started_in = Path.cwd()
+    plane = template is None
     if template is None:
         template = str(Path(os.environ.get("TMPDIR") or "/tmp") / "tmp.XXXXXX")
     spec = Path(template)
     if not spec.is_absolute() or not spec.name.endswith("XXXXXX"):
         raise ValueError("expected an absolute directory template ending in XXXXXX")
     parent = spec.parent.resolve(strict=True)
-    prefix = spec.name[:-6] + secrets.token_hex(4)
+    # Plane's socket must still fit wherever mktemp -d fit. Leave room
+    # for tempfile's eight characters within the old ten-character suffix.
+    prefix = spec.name[:-6] + secrets.token_hex(1 if plane else 4)
     # Explicit dir prevents tempfile silently falling back on a full disk.
     raw = tempfile.mkdtemp(prefix=prefix, dir=parent)
     if why := refusal(raw, started_in):
@@ -67,16 +69,72 @@ def make(template: str | None = None) -> str:
     path = Path(raw)
     if path.parent != parent or not path.name.startswith(prefix) or "\n" in raw:
         raise ValueError("unexpected temporary directory")
+    if plane and len(os.fsencode(path.name)) > len("tmp.XXXXXXXXXX"):
+        raise ValueError("temporary directory name exceeds the Plane socket budget")
     data = json.dumps(
         {
             "start": str(started_in),
-            "owner": _identity(path),
+            "owner": _identity(path, path.lstat()),
             "nonce": secrets.token_hex(16),
         }
     ).encode()
     with (path / MARKER).open("xb") as marker:
         marker.write(data)
     return f"{hashlib.sha256(data).hexdigest()} {raw}"
+
+
+@contextmanager
+def _directory(name, *, dir_fd=None):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _empty(directory: int) -> None:
+    """Walk only the verified descriptor. Keep its receipt until the end."""
+    for root, dirs, files, fd in os.fwalk(topdown=False, dir_fd=directory):
+        for name in files:
+            if root != "." or name != MARKER:
+                os.unlink(name, dir_fd=fd)
+        for name in dirs:
+            # fwalk lists links to directories here but does not follow them.
+            if stat.S_ISLNK(os.lstat(name, dir_fd=fd).st_mode):
+                os.unlink(name, dir_fd=fd)
+            else:
+                os.rmdir(name, dir_fd=fd)
+
+
+def _remove_owned(path: Path, token: str) -> None:
+    with _directory(path.parent) as parent, _directory(path.name, dir_fd=parent) as fd:
+        info = os.fstat(fd)
+
+        def open_marker(name, flags):
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+
+        with open(MARKER, "rb", opener=open_marker) as marker:
+            if not stat.S_ISREG(os.fstat(marker.fileno()).st_mode):
+                raise ValueError("invalid scratch marker")
+            data = marker.read()
+        if token != hashlib.sha256(data).hexdigest():
+            raise ValueError("scratch marker changed")
+        owner = json.loads(data)
+        if owner["owner"] != _identity(path, info):
+            raise ValueError("scratch ownership changed")
+        if why := refusal(str(path), Path(owner["start"]).resolve(strict=True)):
+            raise ValueError(why)
+
+        def check_name():
+            if not os.path.samestat(info, os.lstat(path.name, dir_fd=parent)):
+                raise ValueError("scratch directory replaced")
+
+        check_name()
+        _empty(fd)
+        check_name()
+        os.unlink(MARKER, dir_fd=fd)
+        check_name()
+        os.rmdir(path.name, dir_fd=parent)
 
 
 def remove(*receipts: str) -> int:
@@ -93,20 +151,7 @@ def remove(*receipts: str) -> int:
                     continue
             if why := refusal(raw):
                 raise ValueError(why)
-            marker = path / MARKER
-            if not stat.S_ISREG(marker.lstat().st_mode):
-                raise ValueError("invalid scratch marker")
-            data = marker.read_bytes()
-            if token != hashlib.sha256(data).hexdigest():
-                raise ValueError("scratch marker changed")
-            owner = json.loads(data)
-            if owner["owner"] != _identity(path):
-                raise ValueError("scratch ownership changed")
-            if why := refusal(raw, Path(owner["start"]).resolve(strict=True)):
-                raise ValueError(why)
-            if not shutil.rmtree.avoids_symlink_attacks:
-                raise ValueError("safe directory removal unavailable")
-            shutil.rmtree(path)
+            _remove_owned(path, token)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
             print(f"scratch: refusing to remove {raw!r}: {exc}", file=sys.stderr)
             status = 1

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby.plane.daemon import MAX_SOCKET_PATH_BYTES, socket_path
 from harness import scratch_dir as scratch
 from tests.conftest import constructed_env
 
@@ -125,6 +126,14 @@ def test_a_script_that_cannot_make_its_temporary_directory_stops_there(
 
 def test_plane_preflight_refusal_cleans_its_physical_tmpdir_after_cd(tmp_path):
     """Stop at the import check, before any daemon, sampler or process cleanup."""
+    _plane_preflight(tmp_path, use_venv=True)
+
+
+def test_plane_preflight_uses_path_python_if_no_checkout_venv(tmp_path):
+    _plane_preflight(tmp_path, use_venv=False)
+
+
+def _plane_preflight(tmp_path, *, use_venv):
     stand_ins = tmp_path / "bin"
     arm = tmp_path / "arm"
     base = tmp_path / "scratch space"
@@ -134,12 +143,18 @@ def test_plane_preflight_refusal_cleans_its_physical_tmpdir_after_cd(tmp_path):
         directory.mkdir(parents=True)
     _stub(stand_ins, "uname", "echo Linux\n")
     (stand_ins / "dirname").symlink_to(shutil.which("dirname"))
-    (stand_ins / "python3").symlink_to(sys.executable)
-    _stub(arm / ".venv/bin", "python", 'echo "/wrong-checkout/claudlobby"\n')
+    # Only one Python is available, with a relative name before the cd.
+    # Exercise both real helper calls but refuse the checkout import.
+    _stub(
+        arm / ".venv/bin" if use_venv else stand_ins,
+        "python" if use_venv else "python3",
+        f'if [ "$1" = -I ]; then exec "{sys.executable}" "$@"; fi\n'
+        'echo "/wrong-checkout/claudlobby"\n',
+    )
     result = subprocess.run(
         [shutil.which("bash"), str(REPO / PLANE)],
         cwd=tmp_path,
-        env=constructed_env(PATH=stand_ins, CLAUDLOBBY_ROOT=arm, TMPDIR=alias),
+        env=constructed_env(PATH="bin", CLAUDLOBBY_ROOT=arm.name, TMPDIR=alias),
         capture_output=True,
         text=True,
         timeout=30,
@@ -153,11 +168,14 @@ def test_plane_preflight_refusal_cleans_its_physical_tmpdir_after_cd(tmp_path):
 def recording_rm(monkeypatch):
     calls = []
 
-    def record(path):
+    def record(path, **kwargs):
         calls.append(path)
+        raise AssertionError(f"unexpected removal of {path}")
 
     record.avoids_symlink_attacks = True
-    monkeypatch.setattr(scratch.shutil, "rmtree", record)
+    monkeypatch.setattr(shutil, "rmtree", record)
+    monkeypatch.setattr(os, "unlink", record)
+    monkeypatch.setattr(os, "rmdir", record)
     return calls
 
 
@@ -166,6 +184,22 @@ def _path(receipt: str) -> Path:
 
 
 class TestScratchDir:
+    def test_plane_scratch_keeps_the_mktemp_socket_budget(self, tmp_path, monkeypatch):
+        alias = tmp_path / "alias"
+        physical = tmp_path.resolve() / "physical scratch space"
+        physical.mkdir()
+        alias.symlink_to(physical)
+        monkeypatch.setenv("TMPDIR", str(alias))
+        receipt = scratch.make()
+        sock = socket_path(_path(receipt) / "root")
+        # Model the longest physical TMPDIR that fit with mktemp -d
+        # (tmp. plus ten characters), regardless of pytest's own path.
+        previous = "tmp.XXXXXXXXXX/root/state/plane/ingest.sock"
+        budget = MAX_SOCKET_PATH_BYTES - len(previous) - 1
+        suffix = os.fsencode(sock.relative_to(physical))
+        assert budget + 1 + len(suffix) <= MAX_SOCKET_PATH_BYTES
+        assert scratch.remove(receipt) == 0 and not list(physical.iterdir())
+
     def test_it_names_a_new_physical_directory(self, tmp_path, monkeypatch):
         link = tmp_path / "alias"
         link.symlink_to(tmp_path)
@@ -331,19 +365,23 @@ class TestScratchRemove:
         made = _path(receipt)
         (made / "file").touch()
         (made / "link").symlink_to(home)
+        (home / "keep").touch()
+        (made / "nested").mkdir()
+        (made / "nested" / scratch.MARKER).touch()
+        (made / "nested" / "dangling").symlink_to(home / "absent")
         assert scratch.remove(receipt, f"unused {tmp_path}/absent") == 0
         assert not made.exists()
-        assert here.is_dir() and home.is_dir()
+        assert here.is_dir() and (home / "keep").is_file()
 
-    def test_a_refusal_does_not_keep_the_other_paths(self, places, recording_rm):
+    def test_a_refusal_does_not_keep_the_other_paths(self, places):
         here, home = places
         receipt = scratch.make()
         assert scratch.remove("", receipt) == 1
-        assert recording_rm == [_path(receipt)]
+        assert not _path(receipt).exists()
         assert here.is_dir() and home.is_dir()
 
     def test_it_refuses_the_checkout_its_own_file_is_in(
-        self, tmp_path, recording_rm, monkeypatch, capsys
+        self, tmp_path, monkeypatch, capsys
     ):
         checkout = tmp_path / "holder" / "checkout"
         (checkout / "harness").mkdir(parents=True)
@@ -351,11 +389,11 @@ class TestScratchRemove:
         for target in (checkout, tmp_path / "holder", checkout / "harness" / ".."):
             assert scratch.remove(f"bogus {target}") == 1
             assert "the checkout this helper is in" in capsys.readouterr().err
-            assert not recording_rm
+            assert checkout.is_dir()
         assert scratch.refusal(str(checkout / "harness"), tmp_path) is None
         receipt = scratch.make(str(checkout / "harness" / "mine.XXXXXX"))
         assert scratch.remove(receipt) == 0
-        assert recording_rm == [_path(receipt)]
+        assert not _path(receipt).exists()
 
     def test_the_real_checkout_is_refused(self, tmp_path):
         for target in (REPO, REPO.parent):
@@ -421,6 +459,45 @@ class TestScratchRemove:
         monkeypatch.setenv("HOME", str(child))
         assert scratch.remove(receipt) == 1
         assert not recording_rm
+
+    def test_replacement_after_ownership_check_is_untouched(
+        self, places, tmp_path, monkeypatch
+    ):
+        receipt = scratch.make()
+        made, original = _path(receipt), tmp_path / "original"
+        refusal = scratch.refusal
+
+        def swap_after_check(raw, started_in=None):
+            reason = refusal(raw, started_in)
+            if started_in is not None:
+                made.rename(original)
+                made.mkdir()
+                (made / "keep").write_text("other owner")
+            return reason
+
+        monkeypatch.setattr(scratch, "refusal", swap_after_check)
+        assert scratch.remove(receipt) == 1
+        assert (made / "keep").read_text() == "other owner"
+        assert (original / scratch.MARKER).is_file()
+
+    def test_replacement_during_cleanup_keeps_even_an_empty_replacement(
+        self, places, tmp_path, monkeypatch
+    ):
+        receipt = scratch.make()
+        made, original = _path(receipt), tmp_path / "original"
+        (made / "payload").touch()
+        unlink = os.unlink
+
+        def swap_during_unlink(name, *, dir_fd=None):
+            if name == "payload":
+                made.rename(original)
+                made.mkdir()
+            unlink(name, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "unlink", swap_during_unlink)
+        assert scratch.remove(receipt) == 1
+        assert made.is_dir() and not list(made.iterdir())
+        assert (original / scratch.MARKER).is_file()
 
     def test_receipt_round_trip_after_chdir(self, tmp_path, places):
         here, home = places
