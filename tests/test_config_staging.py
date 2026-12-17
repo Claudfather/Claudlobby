@@ -619,7 +619,8 @@ def test_skill_copy_keeps_link_names_and_reads_the_recorded_target(staging_case)
         assert change.after["files"][name]["mode"] == 0o755
 
 
-def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path):
+@pytest.mark.parametrize("direct_first", [False, True])
+def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path, direct_first):
     # The relay sits outside the skill tree. Only the resolved location
     # changes, which determines whether staging preserves a committed mode.
     skill = tmp_path / "library/skill"
@@ -629,7 +630,12 @@ def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path):
     relay.symlink_to(outside)
     (skill / "alias").symlink_to(relay)
     builder = ConfigPlanBuilder(tmp_path, effects={})
-    assert builder.input_assets(skill)["alias"].resolved == outside
+    if direct_first:
+        builder.input_asset(skill / "alias")
+    linked = builder.input_assets(skill)["alias"]
+    assert linked.resolved == outside
+    # The same link can also be selected separately as a shared partial.
+    assert builder.input_asset(skill / "alias") == linked
     plan = builder.freeze("a" * 40)
     # The predecessor compares these recursive nodes exactly before cutover.
     nested = plan.inputs[str(skill)]["state"]["node"]["entries"]["alias"]

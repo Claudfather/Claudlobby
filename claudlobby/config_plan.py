@@ -81,13 +81,13 @@ def path_state(path: Path, *, source: bool = False,
                     raise ConfigInputChanged(f"selected asset link changed during capture: {node}")
                 if target in ancestors:
                     raise PlanError(f"cyclic source link: {node}")
+                state["content"] = visit(target, ancestors | {target}, name)
                 if node == path:
                     state["resolved"] = str(target)
                 elif capture is not None:
                     # The installed predecessor compares directory nodes exactly.
-                    # Bind the origin as a separate link input, without copying its tree.
-                    capture.links.append((node, {"resolved": str(target), "node": state.copy()}))
-                state["content"] = visit(target, ancestors | {target}, name)
+                    # Share the same full input a direct selection would record.
+                    capture.links.append((node, {"resolved": str(target), "node": state}))
             return state
         if capture is not None and not name and capture.directory != stat.S_ISDIR(info.st_mode):
             raise ConfigInputChanged(f"selected asset changed type: {node}")
@@ -267,7 +267,7 @@ class ConfigPlanBuilder:
         self._record_input(path, follow_links, path_state(path, source=follow_links, capture=capture))
         if capture is not None:
             for link, state in capture.links:
-                self._record_input(link, False, state)
+                self._record_input(link, True, state)
 
     def _record_input(self, path: Path, follow_links: bool, observed: dict) -> None:
         target = str(_absolute(path))
