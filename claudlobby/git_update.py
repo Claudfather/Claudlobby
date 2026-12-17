@@ -2601,10 +2601,12 @@ def _unfinished_text(root, record, failure):
         cause = f"{len(errors)} unit(s) reported a health error; {first}: {clip(errors[first])}"
     else:
         cause = "it stopped before it finished"
-    return (f"FLEET ALERT: host update {record['request_id']} did not finish "
+    request = record["request_id"]
+    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    return (f"FLEET ALERT: host update {request} did not finish "
             f"(root {root}, phase {record['phase']}): {cause}. Whatever it stopped and has not "
             "restored stays down: read claudlobby host update status, then run claudlobby host "
-            "update continue from a shell outside any bot session.")
+            f"update continue{pin} from a shell outside any bot session.")
 
 
 def _notice_door(store, record):

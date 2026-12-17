@@ -1453,7 +1453,7 @@ def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incide
     first, second = [row[-1] for row in _posted(installation)]
     assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
     assert "restore failed" in second and "planned pause" not in second
-    assert all("host update continue" in text for text in (first, second))
+    assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
     with UpdateStore(installation) as store:
         record = store.load()
         record["health_errors"] = {}
@@ -1571,7 +1571,7 @@ def test_an_update_job_that_ends_unfinished_tells_the_alert_chat_once(update, mo
     assert text.startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                            f"(root {installation.data_root}, phase {record['phase']}): ")
     assert text.endswith("read claudlobby host update status, then run claudlobby host update continue "
-                         "from a shell outside any bot session.")
+                         f"--expected-request {record['request_id']} from a shell outside any bot session.")
     assert "posted that this update did not finish (scan:bot:worker)" in stderr
     if ending == "interrupted":
         assert record["stage_error"] == {"stage": "restore", "detail":
