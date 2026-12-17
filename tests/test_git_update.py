@@ -1315,7 +1315,7 @@ printf '%s|%s|%s|%s\\n' "$TELEGRAM_GROUP_CHAT_ID" "$TELEGRAM_STATE_DIR" "${TELEG
 
 
 def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None, retained=False, damaged=(),
-                units=("example.service",)):
+                units=("example.service",), consumers=None):
     """An update in phase restore whose job runs `restore` as the target's restore stage.
 
     The target checkout carries the real alert door (lib-common.sh and the
@@ -1376,7 +1376,7 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
                                   f'export TELEGRAM_GROUP_CHAT_ID="{CHAT}"\n'
                                   f'export TELEGRAM_STATE_DIR="{channel}"\n')
     with UpdateStore(installation) as store:
-        prepare(store, target, consumers={unit: {"intent": {
+        prepare(store, target, consumers=consumers or {unit: {"intent": {
             "installed": [{"path": str(installation.data_root / unit)}], "bot_binding": None}} for unit in units})
         if retained:
             record = store.load()
@@ -1399,6 +1399,115 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
 def _posted(installation):
     capture = installation.data_root / "telegram-capture"
     return [line.split("|", 3) for line in capture.read_text().splitlines()] if capture.exists() else []
+
+
+def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incident(update, monkeypatch):
+    from claudlobby import git_update as updater
+    rows = _progress_record()["consumers"]
+    rows["second.timer"] = deepcopy(rows["sample.timer"])
+    rows["idle.timer"] = deepcopy(rows["sample.timer"])
+    rows["idle.timer"]["intent"]["restore_native"] = "disabled loaded inactive"
+    installation, _ = _notice_job(update, monkeypatch, "", retained=True, damaged=("tg-post.sh",), consumers=rows)
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record.update(phase="quiesce", config_committed=False)
+        updater.record_coverage(record, "fenced")
+        store.save(record)
+
+    def interrupted(store):
+        record = store.load()
+        attempt = record["job_dispatch"]["attempt"]
+        if attempt == 1:
+            for key in ("sample.timer", "second.timer", "sample.service", "idle.timer", "sample.timer"):
+                updater.record_coverage(record, "pausing", key)
+                record["quiet"][key] = {"identity": record["scope"][key], "evidence_sha256": SHA}
+                updater.record_coverage(record, "quiet", key)
+            store.save(record)
+        if attempt == 3:
+            record.update(phase="done", health_errors={"lead.service": "restore failed"})
+            store.save(record)
+            return
+        raise UpdateError(f"incident {attempt}")
+
+    monkeypatch.setattr(updater, "run_prepared_update", interrupted)
+    refusal = installation.data_root / "telegram-refuses"
+    refusal.touch()
+    with pytest.raises(UpdateError, match="incident 1"):
+        updater._run_native_update(installation)
+    assert not _posted(installation)
+    assert "carrier_accepted" not in read_update(installation)["schedule_pause_notice"]
+    refusal.unlink()
+    with UpdateStore(installation) as store:
+        updater._dispatch_update_job(store)
+    with pytest.raises(UpdateError, match="incident 2"):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    notice = record["schedule_pause_notice"]
+    assert notice["carrier_accepted"] is True and notice["count"] == 2
+    assert (notice["request_id"], notice["reason"], notice["audience"]) == (
+        record["request_id"], "scheduled_pause", "host")
+    assert "schedule_pause_notice" not in updater.status_view(record)["update"]
+    with UpdateStore(installation) as store:
+        updater._dispatch_update_job(store)
+    updater._run_native_update(installation)
+    first, second = [row[-1] for row in _posted(installation)]
+    assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
+    assert "restore failed" in second and "planned pause" not in second
+    assert all("host update continue" in text for text in (first, second))
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record["health_errors"] = {}
+        store.save(record)
+        replacement = store.prepare(record["target"], request_id="00000000-0000-4000-8000-000000000002",
+                                    config_fingerprint=SHA, scope=record["scope"])
+        assert "schedule_pause_notice" not in replacement
+
+
+def test_schedule_pause_notice_needs_exact_proof_and_never_replaces_a_failure(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["job_dispatch"]["state"] = "finished"
+    record["runner_progress"]["outcome"] = record["job_outcome"] = {"attempt": 2, "at": 110, "result": "unfinished"}
+    key = "sample.timer"
+    record["quiet"] = {key: {"identity": record["scope"][key], "evidence_sha256": SHA}}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 94, "monotonic": 4})
+    updater.record_coverage(record, "fenced")
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 110, "monotonic": 20})
+    updater.record_coverage(record, "pausing", key)
+    updater.record_coverage(record, "quiet", key)
+    texts = _notices(monkeypatch)
+    store = SimpleNamespace(root="/root", installation=SimpleNamespace(native="/native"),
+                            _runner_entry=updater._entry_identity(record))
+    failure = UpdateError("real failure")
+    for defect in (
+        lambda r: r.pop("coverage"),
+        lambda r: r.pop("job_outcome"),
+        lambda r: r["coverage"].update(request_id="foreign"),
+        lambda r: r["consumers"][key]["intent"].update(target="other.timer"),
+        lambda r: r["quiet"][key].update(identity="a" * 64),
+        lambda r: r["quiet"].clear(),
+        lambda r: r["consumers"][key].update(stop="pending"),
+        lambda r: r["coverage"]["units"][key].pop("pausing"),
+        lambda r: r["coverage"]["units"][key]["quiet"].update(entry_seq=99),
+        lambda r: r["coverage"]["units"][key]["quiet"].update(monotonic=1),
+    ):
+        changed = deepcopy(record)
+        defect(changed)
+        store.load = lambda: changed
+        updater._notify_unfinished(store, failure)
+        assert texts.pop() == updater._unfinished_text(store.root, changed, failure)
+        assert "schedule_pause_notice" not in changed
+    store.load = lambda: deepcopy(record)
+    store.save = lambda _: (_ for _ in ()).throw(OSError("unavailable"))
+    updater._notify_unfinished(store, failure)
+    assert "real failure" in texts[0] and "planned pause for 1 schedule." in texts[0]
+    assert "schedule pause notice was not recorded" in capsys.readouterr().err
+    saved = []
+    snapshots = iter((deepcopy(record), {**record, "stage_error": {"stage": "quiesce"}}))
+    store.load, store.save = lambda: next(snapshots), saved.append
+    updater._notify_unfinished(store, failure)
+    assert not saved
 
 
 def _attempts(installation):
