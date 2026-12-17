@@ -25,9 +25,9 @@ say() { printf 'coldstart: %s\n' "$*"; }
 
 snap_launch_units() {
     if [ "$_OS" = "Darwin" ]; then
-        { launchctl list 2>/dev/null || true; } | awk 'NR>1 {print $3}' | sort -u
+        launchctl list | awk 'NR>1 {print $3}' | sort -u
     else
-        { systemctl --user list-unit-files --no-legend --no-pager 2>/dev/null || true; } \
+        systemctl --user list-unit-files --no-legend --no-pager \
             | awk '{print $1}' | sort -u
     fi
 }
@@ -47,10 +47,12 @@ instrument() {
 }
 
 with_inventory() {
-    local command="$1" sockets
+    local command="$1" sockets labels
     shift
     sockets="$(tmux_socket_dir)" || return 1
-    snap_launch_units | instrument "$command" "$sockets" "$@"
+    # A failed producer must stop before the consumer can publish any state.
+    labels="$(snap_launch_units)" || { echo "coldstart: supervisor inventory failed" >&2; return 1; }
+    instrument "$command" "$sockets" "$@" <<< "$labels"
 }
 
 stop_socket() {
@@ -65,11 +67,18 @@ stop_socket() {
 }
 
 stop_unit() {
-    local unit="$1"
+    local unit="$1" labels label
     if [ "$_OS" = "Darwin" ]; then
-        launchctl bootout "gui/$(id -u)/$unit" 2>/dev/null || true
+        launchctl bootout "gui/$(id -u)/$unit" || return 1
+        labels="$(snap_launch_units)" || return 1
+        while IFS= read -r label; do
+            if [ "$label" = "$unit" ]; then
+                echo "coldstart: still loaded: $unit" >&2
+                return 1
+            fi
+        done <<< "$labels"
     else
-        systemctl --user disable --now "$unit" 2>/dev/null || true
+        systemctl --user disable --now "$unit" || return 1
     fi
 }
 
@@ -93,7 +102,7 @@ cmd_reap() {
             "") continue ;;
             unit)
                 say "${pfx}bootout unit: $item"
-                [ "$dry" -eq 1 ] || stop_unit "$item" ;;
+                [ "$dry" -eq 1 ] || stop_unit "$item" || return 1 ;;
             file)
                 say "${pfx}remove unit file: $item"
                 [ "$dry" -eq 1 ] || rm -f "$UNIT_DIR/$item" ;;
@@ -112,23 +121,40 @@ cmd_reap() {
     done <<< "$plan"
 
     [ "$dry" -eq 1 ] && return 0
-    instrument stop-processes
+    instrument stop-processes || return 1
     # Put back changed/deleted pre-existing files before the daemon rereads them.
-    instrument restore
-    systemctl --user daemon-reload 2>/dev/null || true
+    instrument restore || return 1
+    if [ "$_OS" != "Darwin" ]; then
+        systemctl --user daemon-reload || return 1
+    fi
     if [ "$keep_tree" -eq 0 ]; then
-        instrument remove-tree
-        with_inventory complete
+        instrument remove-tree || return 1
+        with_inventory complete || return 1
     fi
     say "reap complete — verify with: $SCRIPT_DIR/coldstart-harness.sh status"
 }
+
+with_run_lock() (
+    # The parent subshell holds the open file description across inventory,
+    # Python helpers and native operations. Exit releases it even on failure.
+    local command="$1" state
+    shift
+    state="$(instrument state-dir "$command")" || return 1
+    exec 9< "$state"
+    instrument lock || return 1
+    if [ "$command" = prepare ]; then
+        with_inventory prepare "$@"
+    else
+        cmd_reap "$@"
+    fi
+)
 
 main() {
     [ $# -ge 1 ] || die "usage: coldstart-harness.sh {prepare|status|reap|transcript} [options]"
     local cmd="$1"; shift
     case "$cmd" in
-        prepare|status) with_inventory "$cmd" "$@" ;;
-        reap)           cmd_reap "$@" ;;
+        prepare|reap)   with_run_lock "$cmd" "$@" ;;
+        status)         with_inventory status "$@" ;;
         transcript)     instrument transcript ;;
         *)              die "unknown command: $cmd" ;;
     esac

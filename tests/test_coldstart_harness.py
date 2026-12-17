@@ -7,6 +7,7 @@ not remove it and the capture survives. Identity is the wrong grain; only
 content closes it.
 """
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -48,7 +49,9 @@ def host(tmp_path):
     uname.chmod(0o755)
     for tool in ("systemctl", "tmux", "launchctl", "pgrep", "sudo"):
         p = bin_dir / tool
-        p.write_text("#!/bin/bash\nexit 1\n")
+        # A successful empty inventory differs from a failed supervisor.
+        code = 0 if tool in ("systemctl", "launchctl") else 1
+        p.write_text(f"#!/bin/bash\nexit {code}\n")
         p.chmod(0o755)
 
     # Two pre-existing production host units — the population reap must never
@@ -446,6 +449,66 @@ class TestColdExport:
         assert (previous / "run.env").read_bytes() == former
         assert (previous / "snapshot/hostunits" / unit).is_file()
         assert not (host["state"] / "snapshot/hostunits" / unit).exists()
+
+
+def test_exclusive_run_ownership_covers_both_prepare_and_reap(host, repo, tmp_path):
+    host["state"].mkdir()
+    directory = os.open(host["state"], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        blocked = _prepare(host, "--dir", tmp_path / "another")
+        assert blocked.returncode != 0 and "busy" in blocked.stderr
+        assert not (tmp_path / "another").exists()
+        fcntl.flock(directory, fcntl.LOCK_UN)
+        assert _prepare(host).returncode == 0
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        blocked = _call(host, "main reap")
+        assert blocked.returncode != 0 and "busy" in blocked.stderr
+        assert (tmp_path / "claudlobby-coldstart/tree/README.md").exists()
+    finally:
+        os.close(directory)
+
+
+def test_supervisor_inventory_runs_inside_the_state_lock(host, repo):
+    _stub(host, "systemctl", """python3 - <<'PY'
+import fcntl, os
+fd = os.open(os.environ["COLDSTART_STATE_DIR"], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    pass
+else:
+    raise SystemExit("inventory ran outside the state lock")
+PY""")
+    prepared = _prepare(host)
+    assert prepared.returncode == 0, prepared.stderr
+    reaped = _call(host, "main reap")
+    assert reaped.returncode == 0, reaped.stderr
+
+
+def test_failed_inventory_never_becomes_an_empty_snapshot(host, repo):
+    _stub(host, "systemctl", "exit 1")
+    assert _prepare(host).returncode != 0
+    assert not (host["state"] / "run.env").exists()
+    assert not (host["state"] / "snapshot").exists()
+
+
+@pytest.mark.parametrize("stop_rc", [0, 1])
+def test_a_still_loaded_agent_keeps_its_file_and_snapshot(host, repo, stop_rc):
+    _stub(host, "uname", "echo Darwin")
+    agents = host["home"] / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    assert _prepare(host).returncode == 0
+    target = agents / "cold-test.plist"
+    target.touch()
+    _stub(host, "launchctl", f"""
+        if [ "$1" = bootout ]; then exit {stop_rc}; fi
+        printf 'PID Status Label\\n- 0 cold-test\\n'
+    """)
+    assert _call(host, "main reap").returncode != 0
+    assert target.exists()
+    assert not (host["state"] / "snapshot/reaped").exists()
+    assert _prepare(host, "--dir", host["tmp"] / "other").returncode != 0
 
 
 def test_legacy_record_cannot_authorize_deletion_of_a_new_directory(host, repo, tmp_path):

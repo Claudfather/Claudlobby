@@ -8,6 +8,7 @@ still work after the tree disappears. The shell owns the native supervisor.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -185,6 +186,17 @@ def reaped() -> bool:
             and done.read_bytes() == RECORD.read_bytes())
 
 
+def state_directory(source: Path, command: str) -> None:
+    if (not STATE.is_absolute() or ":" in str(STATE) or STATE.is_symlink()
+            or not str(STATE).isprintable() or encloses(STATE.resolve(), HOME, Path.cwd(), source)):
+        raise ValueError(f"refusing unsafe state path: {STATE}")
+    if command == "prepare":
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    elif not STATE.is_dir():
+        raise ValueError("no snapshot — run 'prepare' first")
+    print(STATE)
+
+
 def prepare(source: Path, units: Path, now: dict[str, set[str]], args: list[str]) -> None:
     parser = argparse.ArgumentParser(prog=f"{SHELL.name} prepare", allow_abbrev=False)
     parser.add_argument("--ref", default="HEAD")
@@ -193,9 +205,6 @@ def prepare(source: Path, units: Path, now: dict[str, set[str]], args: list[str]
     options = parser.parse_args(args)
     tree = options.dir
     check_tree(tree, source)
-    if (not STATE.is_absolute() or ":" in str(STATE) or STATE.is_symlink()
-            or encloses(STATE.resolve(), HOME, Path.cwd(), source)):
-        raise ValueError(f"refusing unsafe state path: {STATE}")
     git = ["git", "-C", str(source)]
     ref = subprocess.run([*git, "rev-parse", "--verify", "--end-of-options", options.ref],
                          text=True, capture_output=True)
@@ -354,7 +363,16 @@ def transcript() -> None:
 
 
 def main(source: str, units: str, command: str, *args: str) -> None:
-    if command == "transcript":
+    if command == "state-dir":
+        state_directory(Path(source), args[0])
+    elif command == "lock":
+        if not os.path.samestat(os.fstat(9), STATE.stat()):
+            raise ValueError("cold-start state directory changed")
+        try:
+            fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("cold-start state busy") from error
+    elif command == "transcript":
         transcript()
     elif command == "restore":
         restore(Path(units))
