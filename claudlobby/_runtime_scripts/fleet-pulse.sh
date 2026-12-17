@@ -846,6 +846,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # session_missing is for a session gone under an active unit (the case
     # keepalive heals) or on a bot with no service configured.
     _svc_down=0
+    _svc_observed=1
     if [ "$_svc_checked" -eq 1 ] && [ "$_svc_starting" -eq 0 ] && [ "$_svc_crashloop" -eq 0 ] \
         && ! service_is_active "$BOT_SERVICE"; then
         _svc_down=1
@@ -896,6 +897,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
             else
                 state=$(systemctl --user show -p ActiveState --value "$BOT_SERVICE" 2>/dev/null | tr -d '[:cntrl:]' || echo "unknown")
             fi
+            # The live predicate also fails on a refused lookup. Keep the
+            # incident, but only a positive state can verify a down unit.
+            case "$state" in
+                inactive|failed|deactivating|maintenance) ;;
+                *) _svc_observed=0 ;;
+            esac
             if [ "$_session_alive" -eq 1 ]; then
                 _sd_session=up; _sd_text="tmux session '$session_name' is up"
             else
@@ -1304,7 +1311,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             fi
         fi
     fi
-    if [ "$_unit_missing" -eq 0 ] && [ -n "$BOT_SERVICE" ]; then
+    if [ "$_svc_observed" -eq 1 ] && [ "$_unit_missing" -eq 0 ] && [ -n "$BOT_SERVICE" ]; then
         job_observation "$bot_id:$BOT_SERVICE"
     fi
 done

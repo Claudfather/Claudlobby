@@ -228,7 +228,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
     assert host.recorded() == [] and host.pages() == [] and host.keys("F.units_failed") == []
 
 
-@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped"])
+@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "service_read"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -240,6 +240,9 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     observed = host.tmp / "observed"
     with (host.lib / "lib-common.sh").open("a") as common:
         common.write(f'\nexec 9>>{shlex.quote(str(observed))}\nCLAUDLOBBY_JOB_FD=9\n')
+        # The global failed-unit read still succeeds if one live lookup fails.
+        failure = "com.t.b1" if refused == "service_read" else ""
+        common.write(f'service_is_active() {{ [ "$1" != "{failure}" ]; }}\n')
     if refused == "all_stopped":
         for bot in ("b1", "b2"):
             (units / f"com.t.{bot}.{suffix}").unlink()
@@ -251,13 +254,22 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         return
     if refused == "missing_conf":
         (host.root / "local/F/runtime/bots/b1/bot.conf").unlink()
-    elif refused:
+    elif refused in ("--escalation", "--escalated"):
         (host.lib / "plane-lookup.py").write_text(
             f"import sys\nsys.exit(3 if {refused!r} in sys.argv else 0)\n")
     result = host.sweep("F")
     lines = observed.read_text().splitlines()
-    if refused == "missing_conf":
+    if refused == "service_read":
+        assert host.recorded("service_down")
+    if refused in ("missing_conf", "service_read"):
         assert lines == ["b2:com.t.b2", "done"], result.stderr[-1000:]
+        if refused == "service_read" and platform.system() == "Linux":
+            # The same incident with a positive state is a completed check.
+            (host.bin / "systemctl").write_text(
+                '#!/bin/sh\ncase "$*" in *"show -p ActiveState --value com.t.b1") echo failed ;; *) exit 3 ;; esac\n')
+            observed.write_text("")
+            host.sweep("F")
+            assert observed.read_text().splitlines() == ["b1:com.t.b1", "b2:com.t.b2", "done"]
         return
     assert lines == ["b1:com.t.b1", "b2:com.t.b2"] + ([] if refused else ["done"]), result.stderr[-1000:]
     if refused:
