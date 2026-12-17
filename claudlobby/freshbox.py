@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .composer import (
+    AccountSettingsError,
     BASE_TOOLS,
     _resolve_channel_permissions,
     _resolve_expertise_permissions,
@@ -185,13 +186,9 @@ def _tier_a_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths, settings:
     for key in _TIER_A_KEYS:
         value = settings.get(key)
         if key == "enabledPlugins" and review_required(paths.root):
-            from .plugin_review import installed_for_bot
-            from .composer import reviewed_plugin_masks
+            from .plugin_review import installed_for_bot, masks_match
 
-            masks = reviewed_plugin_masks(bot, fleet, paths)
-            if (not isinstance(value, dict) or set(value) != masks
-                    or any(flag is not False for flag in value.values())
-                    or not installed_for_bot(bot, fleet, paths)):
+            if not masks_match(value, bot, fleet, paths) or not installed_for_bot(bot, fleet, paths):
                 findings.append(Finding(bot_id, "missing_tier_a", FAIL,
                                         "enabledPlugins requires matching account installs and project masks"))
             continue
@@ -718,7 +715,12 @@ def audit_bot(
     """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
     injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
     default leaves a personal home untouched."""
-    settings = compose_settings_local(bot, fleet, paths)
+    try:
+        settings = compose_settings_local(bot, fleet, paths)
+        tier_a = _tier_a_findings(bot, fleet, paths, settings)
+    except AccountSettingsError:
+        return [Finding(bot.bot_id, "missing_tier_a", FAIL,
+                        "enabledPlugins cannot be verified in the selected account settings")]
     perms = settings.get("permissions", {})
     triples = classify_grants(
         allow=perms.get("allow", []),
@@ -732,7 +734,7 @@ def audit_bot(
         Finding(bot.bot_id, kind, sev, f"{grant} {_GRANT_KINDS[kind][1]}")
         for kind, sev, grant in triples
     ]
-    findings.extend(_tier_a_findings(bot, fleet, paths, settings))
+    findings.extend(tier_a)
     findings.extend(_isolation_findings(bot, fleet, paths, home=home))
     findings.extend(_path_findings(bot, fleet, paths))
     findings.extend(_value_findings(bot, fleet, paths))

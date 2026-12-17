@@ -700,6 +700,10 @@ def account_settings_path(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> P
     return directory / "settings.json"
 
 
+class AccountSettingsError(ValueError):
+    """The selected account cannot provide a usable plugin map."""
+
+
 def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> set[str]:
     """Plugin keys inherited from the selected account, never another account."""
     source = account_settings_path(bot, fleet, paths)
@@ -707,16 +711,16 @@ def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -
         settings = json.loads(source.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return set()
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot read selected account settings at {source}: {exc}") from exc
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise AccountSettingsError(f"cannot read selected account settings at {source}: {exc}") from exc
     if not isinstance(settings, dict):
-        raise ValueError(f"selected account settings at {source} must be an object")
+        raise AccountSettingsError(f"selected account settings at {source} must be an object")
     enabled = settings.get("enabledPlugins", {})
     if not isinstance(enabled, dict) or any(
         not isinstance(key, str) or not isinstance(value, bool)
         for key, value in enabled.items()
     ):
-        raise ValueError(f"selected account enabledPlugins at {source} must map names to booleans")
+        raise AccountSettingsError(f"selected account enabledPlugins at {source} must map names to booleans")
     return set(enabled)
 
 

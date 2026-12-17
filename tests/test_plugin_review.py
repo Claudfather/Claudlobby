@@ -521,6 +521,8 @@ def test_reviewed_account_validation_and_runtime_audit_agree(host):
         assert not host.calls and not host.decision.exists()
 
     check(True)
+    write(host.profile / "settings.json", {"enabledPlugins": []})
+    check(False)
     write(host.profile / "settings.json", {"enabledPlugins": {REF: False, "extra@market": True}})
     check(False)
     write(host.profile / "settings.json", {"enabledPlugins": {REF: True, "extra@market": True}})
@@ -541,7 +543,8 @@ def test_reviewed_account_validation_and_runtime_audit_agree(host):
     check(False)
 
 
-def test_reviewed_versioned_launcher_keeps_claude_ancestry(tmp_path):
+@pytest.mark.parametrize("pane_shell", sorted({"/bin/bash", shutil.which("dash") or "/bin/sh"}))
+def test_reviewed_versioned_launcher_keeps_claude_ancestry(tmp_path, pane_shell):
     """The exact pinned path may be versioned. Its hook must still find the pane PID."""
     import shlex
 
@@ -554,9 +557,9 @@ def test_reviewed_versioned_launcher_keeps_claude_ancestry(tmp_path):
     probe = 'printf "%s\\n" "$$"; "$LOOKUP" --from "$$"; printf "%s\\n" "$@"'
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SESSION_NAME": "test",
            "_sb_plugin_startup_policy": "reviewed", "_sb_binary": str(binary),
-           "LOOKUP": str(native / "claude-session-pid.sh"), "BOT_ENV_FILE": str(tmp_path / "bot.env"),
+           "PANE_SHELL": pane_shell, "LOOKUP": str(native / "claude-session-pid.sh"), "BOT_ENV_FILE": str(tmp_path / "bot.env"),
            "CLAUDE_FLAGS": "-c " + shlex.quote(probe) + " test"}
-    result = subprocess.run(["/bin/bash", "-ec", step + '\nexec /bin/bash -c "$CLAUDE_CMD"'],
+    result = subprocess.run(["/bin/bash", "-ec", step + '\nexec "$PANE_SHELL" -c "$CLAUDE_CMD"'],
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     pid, observed, *args = result.stdout.splitlines()
