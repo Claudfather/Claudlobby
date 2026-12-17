@@ -1,133 +1,113 @@
 """A harness instrument that cannot make its temporary directory removes nothing.
 
-On 2026-11-21 a test run lost its whole checkout. The disk was full, so the
-`mktemp -d` in the now retired harness/rehearse-held-push.sh printed nothing. The
-script ran without `set -e`, and its next line, `ROOT="$(cd "$ROOT" && pwd -P)"`,
-turned the empty value into the directory the script was started in: `cd ""`
-succeeds in bash without moving. Its EXIT trap then ran `rm -rf "$ROOT"`.
-pytest starts these instruments from the checkout, so the checkout was the
-directory removed. Started from a home directory, it would have removed that.
-
-harness/scratch-dir.sh is the one place a harness script makes and removes such
-a directory now. What is pinned here:
-
-1. scratch_dir stops the script unless mktemp really made a directory that is
-   not the current one.
-2. scratch_remove refuses a path that is empty, relative, the filesystem root,
-   or that is or holds the home directory, the current directory, the
-   directory the script was started in or the checkout the helper is in. Those
-   refusals run against a stand-in `rm` that only records its arguments, so a
-   broken guard cannot remove anything from this test either. The root and the
-   real checkout are asked of scratch_refusal, which only prints.
-3. The other scripts whose unchecked `mktemp -d` fed a removal, a `pkill -f` or
-   an export root stop there too. An empty value pointed them at the filesystem
-   root: `rm -rf /log`, `pkill -f "/bin/claude"`, an export into `/root`.
+On 2026-11-21 a full disk caused mktemp to return no path. Bash's cd "" left
+a rehearsal in its starting directory, so the EXIT trap deleted a checkout.
+Exercise both instruments without starting a service and test the Python
+owner with a recording remover for every protected target.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from harness import scratch_dir as scratch
 from tests.conftest import constructed_env
 
 REPO = Path(__file__).resolve().parents[1]
-HELPER = REPO / "harness" / "scratch-dir.sh"
-# (script, arguments, a uname that says Linux, which mktemp calls fail). The last is
-# None for every call, with nothing else on PATH but dirname: the code before the
-# fix went on with an empty variable, and without rm, pkill, mkdir or tar it can do
-# nothing with one. ab-comms-eval.sh keeps the whole PATH and loses only its own two
-# directories: it sources lib-common.sh first, which makes one of its own, and it ran
-# under set -e, so the code before the fix stopped as well, without saying why.
+PLANE = "harness/rehearse-plane-durability.sh"
+AB = "harness/ab-comms-eval.sh"
 ALSO_STOP = [
-    ("harness/rehearse-plane-durability.sh", (), True, None),
-    ("harness/ab-comms-eval.sh", ("--dry-run",), False, "ab-comms-eval"),
-    ("tests/test_alert_recipient.sh", (), False, None),
-    ("tests/test_err_trap_errtrace.sh", (), False, None),
-    ("library/skills/gitguardian/test.sh", (), False, None),
+    (PLANE, (), "tmp."),
+    (AB, ("--dry-run",), "ab-comms-eval."),
+    (AB, ("--dry-run",), "ab-comms-eval-sock."),
+    ("tests/test_alert_recipient.sh", (), None),
+    ("tests/test_err_trap_errtrace.sh", (), None),
+    ("library/skills/gitguardian/test.sh", (), None),
 ]
-FULL_DISK = "mktemp: mkdtemp failed on /full/tmp.XXXXXXXXXX: No space left on device"
 
 
-def _stub(directory: Path, name: str, body: str) -> Path:
-    directory.mkdir(exist_ok=True)
+def _stub(directory: Path, name: str, body: str) -> None:
     stub = directory / name
     stub.write_text("#!/bin/bash\n" + body)
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return directory
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
 
 
-def _path(*stub_dirs: Path) -> str:
-    return os.pathsep.join([*(str(d) for d in stub_dirs), os.environ["PATH"]])
+# Run the real Python entry point with just the allocation fault injected.
+# Redirect A/B's fixed /tmp templates into this test's private TMPDIR so
+# even a successful first allocation stays disposable if the second fails.
+_FAULT = """
+import errno, os, runpy, sys, tempfile
+from pathlib import Path
 
+sys.argv = sys.argv[1:]
+if sys.argv[1] != "make":
+    Path(os.environ["UNEXPECTED"]).touch()
+    sys.exit(99)
+if len(sys.argv) > 2:
+    sys.argv[2] = str(Path(os.environ["TMPDIR"]) / Path(sys.argv[2]).name)
 
-@pytest.fixture
-def failing_mktemp(tmp_path: Path) -> Path:
-    """mktemp as a full disk leaves it: the reason on stderr, nothing on stdout, rc 1.
-    With MKTEMP_FAILS_FOR set, only a call naming that text fails; the rest are real."""
-    return _stub(
-        tmp_path / "mktemp-fails",
-        "mktemp",
-        'if [ -n "${MKTEMP_FAILS_FOR:-}" ]; then\n'
-        '    case "$*" in\n'
-        '        *"$MKTEMP_FAILS_FOR"*) ;;\n'
-        f'        *) exec {shutil.which("mktemp")} "$@" ;;\n'
-        "    esac\n"
-        "fi\n"
-        f"echo '{FULL_DISK}' >&2\nexit 1\n",
-    )
+def full_disk(*, prefix, dir):
+    raise OSError(errno.ENOSPC, "No space left on device")
 
-
-@pytest.fixture
-def recording_rm(tmp_path: Path) -> Path:
-    """An rm that removes nothing and writes down what it was asked to remove."""
-    return _stub(tmp_path / "rm-records", "rm", 'printf \'%s\\n\' "$@" >> "$RM_LOG"\n')
-
-
-def _probe(
-    tmp_path: Path, body: str, *, cwd: Path, helper: Path = HELPER, **env
-) -> subprocess.CompletedProcess:
-    """Source the helper as the instruments do (set -u, no -e) and run `body`."""
-    probe = tmp_path / "probe.sh"
-    probe.write_text(f'set -uo pipefail\n. "{helper}"\n{body}\n')
-    return subprocess.run(
-        ["bash", str(probe)],
-        cwd=cwd,
-        env=constructed_env(**env),
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+if len(sys.argv) == 2 or Path(sys.argv[2]).name.startswith(os.environ["FAIL_PREFIX"]):
+    tempfile.mkdtemp = full_disk
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 @pytest.mark.parametrize(
-    "script, arguments, says_linux, fails_for", ALSO_STOP, ids=[c[0] for c in ALSO_STOP]
+    "script, arguments, fails_for",
+    ALSO_STOP,
+    ids=[
+        c[0] + ("-socket" if c[2] == "ab-comms-eval-sock." else "") for c in ALSO_STOP
+    ],
 )
 def test_a_script_that_cannot_make_its_temporary_directory_stops_there(
-    script, arguments, says_linux, fails_for, tmp_path, failing_mktemp
+    script, arguments, fails_for, tmp_path
 ):
-    stand_ins = failing_mktemp
-    (stand_ins / "dirname").symlink_to(shutil.which("dirname"))
-    if says_linux:
-        _stub(stand_ins, "uname", "echo Linux\n")
+    stand_ins = tmp_path / "bin"
     started_in, under_test = tmp_path / "started-in", tmp_path / "checkout-under-test"
-    started_in.mkdir()
-    under_test.mkdir()
+    for directory in stand_ins, started_in, under_test:
+        directory.mkdir()
     (started_in / "kept.txt").write_text("kept\n")
-    env = (
-        constructed_env(PATH=_path(stand_ins), MKTEMP_FAILS_FOR=fails_for)
-        if fails_for
-        else constructed_env(PATH=stand_ins, CLAUDLOBBY_ROOT=under_test)
-    )
+    (stand_ins / "dirname").symlink_to(shutil.which("dirname"))
+    if script == PLANE:
+        _stub(stand_ins, "uname", "echo Linux\n")
+    if fails_for:
+        _stub(
+            stand_ins,
+            "python3",
+            f'shift\nexec "{sys.executable}" -I -c {shlex.quote(_FAULT)} "$@"\n',
+        )
+        for tool in ("pkill", "tmux", "claude"):
+            _stub(stand_ins, tool, ': > "$UNEXPECTED"\nexit 99\n')
+    else:
+        _stub(
+            stand_ins, "mktemp", 'echo "mktemp: No space left on device" >&2\nexit 1\n'
+        )
+    # A/B sources lib-common and needs its normal tools for the private
+    # _LC_TMPDIR. Its independent EXIT hook owns that one directory.
+    path = f"{stand_ins}:{os.environ['PATH']}" if script == AB else stand_ins
+    unexpected = tmp_path / "unexpected"
     result = subprocess.run(
         [shutil.which("bash"), str(REPO / script), *arguments],
         cwd=started_in,
-        env=env,
+        env=constructed_env(
+            PATH=path,
+            CLAUDLOBBY_ROOT=under_test,
+            TMPDIR=tmp_path,
+            UNEXPECTED=unexpected,
+            FAIL_PREFIX=fails_for,
+        ),
         capture_output=True,
         text=True,
         timeout=120,
@@ -137,85 +117,158 @@ def test_a_script_that_cannot_make_its_temporary_directory_stops_there(
     assert "Nothing was removed" in result.stderr
     assert sorted(p.name for p in started_in.iterdir()) == ["kept.txt"]
     assert not any(under_test.iterdir())
+    assert not unexpected.exists()
+    if fails_for == "ab-comms-eval-sock.":
+        (made,) = tmp_path.glob("ab-comms-eval.*")
+        assert (made / scratch.MARKER).is_file()
+
+
+def test_plane_preflight_refusal_cleans_its_physical_tmpdir_after_cd(tmp_path):
+    """Stop at the import check, before any daemon, sampler or process cleanup."""
+    stand_ins = tmp_path / "bin"
+    arm = tmp_path / "arm"
+    base = tmp_path / "scratch space"
+    alias = tmp_path / "alias"
+    alias.symlink_to(base)
+    for directory in stand_ins, arm / ".venv/bin", base:
+        directory.mkdir(parents=True)
+    _stub(stand_ins, "uname", "echo Linux\n")
+    (stand_ins / "dirname").symlink_to(shutil.which("dirname"))
+    (stand_ins / "python3").symlink_to(sys.executable)
+    _stub(arm / ".venv/bin", "python", 'echo "/wrong-checkout/claudlobby"\n')
+    result = subprocess.run(
+        [shutil.which("bash"), str(REPO / PLANE)],
+        cwd=tmp_path,
+        env=constructed_env(PATH=stand_ins, CLAUDLOBBY_ROOT=arm, TMPDIR=alias),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "imports claudlobby from '/wrong-checkout/claudlobby'" in result.stderr
+    assert alias.is_symlink() and not list(base.iterdir())
+
+
+@pytest.fixture
+def recording_rm(monkeypatch):
+    calls = []
+
+    def record(path):
+        calls.append(path)
+
+    record.avoids_symlink_attacks = True
+    monkeypatch.setattr(scratch.shutil, "rmtree", record)
+    return calls
+
+
+def _path(receipt: str) -> Path:
+    return Path(receipt.partition(" ")[2])
 
 
 class TestScratchDir:
-    def test_it_names_a_new_physical_directory(self, tmp_path):
-        here = tmp_path / "here"
-        here.mkdir()
-        result = _probe(
-            tmp_path,
-            "scratch_dir MADE\nprintf '%s\\n' \"$MADE\"\n"
-            '(cd "$MADE" && pwd -P)\nrmdir "$MADE"',
-            cwd=here,
-        )
-        assert result.returncode == 0, result.stderr
-        made, physical = result.stdout.splitlines()
-        assert made == physical and made.startswith("/")
-        assert Path(made) != here.resolve() and not Path(made).exists()
+    def test_it_names_a_new_physical_directory(self, tmp_path, monkeypatch):
+        link = tmp_path / "alias"
+        link.symlink_to(tmp_path)
+        monkeypatch.setenv("TMPDIR", str(link))
+        receipt = scratch.make()
+        made = _path(receipt)
+        assert made.is_dir() and made == made.resolve()
+        assert made.parent == tmp_path.resolve()
+        assert stat.S_IMODE(made.stat().st_mode) == 0o700
+        assert scratch.remove(receipt) == 0 and not made.exists()
 
     def test_it_passes_a_template_to_mktemp(self, tmp_path):
-        base = tmp_path / "base"
+        base = tmp_path / "a base with spaces"
         base.mkdir()
-        result = _probe(
-            tmp_path,
-            f'scratch_dir MADE "{base}/named.XXXXXX"\nprintf \'%s\\n\' "$MADE"',
-            cwd=tmp_path,
-        )
-        assert result.returncode == 0, result.stderr
-        made = Path(result.stdout.strip())
-        assert (
-            made.parent == base.resolve()
-            and made.name.startswith("named.")
-            and made.is_dir()
-        )
+        made = _path(scratch.make(str(base / "named.XXXXXX")))
+        assert made.is_dir() and made.parent == base.resolve()
+        assert made.name.startswith("named.")
 
-    def test_a_failed_mktemp_stops_the_script(self, tmp_path, failing_mktemp):
-        result = _probe(
-            tmp_path,
-            "scratch_dir MADE\necho REACHED",
-            cwd=tmp_path,
-            PATH=_path(failing_mktemp),
-        )
-        assert result.returncode == 3, result.stdout + result.stderr
-        assert "REACHED" not in result.stdout
-        assert (
-            "No space left on device" in result.stderr
-            and "Nothing was removed" in result.stderr
-        )
+    def test_a_failed_mktemp_stops_the_script(
+        self, tmp_path, monkeypatch, capsys, recording_rm
+    ):
+        def fail(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        monkeypatch.setattr(scratch.tempfile, "mkdtemp", fail)
+        assert scratch.main(["make"]) == 3
+        out = capsys.readouterr()
+        assert not out.out and not recording_rm
+        assert "No space left on device" in out.err and "Nothing was removed" in out.err
+
+    def test_a_failed_marker_stops_the_script(
+        self, tmp_path, monkeypatch, capsys, recording_rm
+    ):
+        original = Path.open
+
+        def full(self, *args, **kwargs):
+            if self.name == scratch.MARKER:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        monkeypatch.setattr(Path, "open", full)
+        assert scratch.main(["make"]) == 3
+        out = capsys.readouterr()
+        assert not out.out and not recording_rm
+        assert "No space left on device" in out.err and "Nothing was removed" in out.err
 
     @pytest.mark.parametrize(
-        "printed, why",
+        "printed",
         [
-            ("", "mktemp -d made no directory"),
-            ("/nonexistent/claudlobby-scratch-dir-test", "mktemp -d made no directory"),
-            (".", "the current directory"),
+            "",
+            "/nonexistent/claudlobby-scratch-dir-test",
+            ".",
+            "child",
+            "{here}",
+            "{other}",
+            "{link}",
+            "{file}",
+            "/",
         ],
-        ids=["nothing", "a-missing-path", "the-current-directory"],
+        ids=[
+            "nothing",
+            "a-missing-path",
+            "the-current-directory",
+            "relative",
+            "current-absolute",
+            "unrelated",
+            "symlink",
+            "file",
+            "root",
+        ],
     )
     def test_a_mktemp_that_exits_zero_without_a_new_directory_stops_the_script(
-        self, tmp_path, printed, why
+        self, tmp_path, printed, monkeypatch, capsys, recording_rm
     ):
-        """Exit status alone is not trusted: the value is what gets removed later."""
-        lying = _stub(tmp_path / "mktemp-lies", "mktemp", f"echo '{printed}'\nexit 0\n")
-        here = tmp_path / "here"
-        here.mkdir()
-        result = _probe(
-            tmp_path, "scratch_dir MADE\necho REACHED", cwd=here, PATH=_path(lying)
-        )
-        assert result.returncode == 3, result.stdout + result.stderr
-        assert "REACHED" not in result.stdout
-        assert why in result.stderr and "Nothing was removed" in result.stderr
+        here, other = tmp_path / "here", tmp_path / "unrelated"
+        (here / "child").mkdir(parents=True)
+        other.mkdir()
+        link, regular = tmp_path / "link", tmp_path / "file"
+        link.symlink_to(other)
+        regular.touch()
+        monkeypatch.chdir(here)
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        bogus = printed.format(here=here, other=other, link=link, file=regular)
+        monkeypatch.setattr(scratch.tempfile, "mkdtemp", lambda **kwargs: bogus)
+        assert scratch.main(["make"]) == 3
+        out = capsys.readouterr()
+        assert not out.out and not recording_rm
+        assert "Nothing was removed" in out.err
+        assert not list(tmp_path.rglob(scratch.MARKER))
 
 
 class TestScratchRemove:
     @pytest.fixture
-    def places(self, tmp_path):
-        """A current directory with a child, a home, and a link to the current directory."""
+    def places(self, tmp_path, monkeypatch):
         here, home = tmp_path / "here", tmp_path / "home"
         (here / "child").mkdir(parents=True)
         home.mkdir()
         (tmp_path / "link-to-here").symlink_to(here)
+        monkeypatch.chdir(here)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
         return here, home
 
     @pytest.mark.parametrize(
@@ -241,137 +294,141 @@ class TestScratchRemove:
             "home",
         ],
     )
-    def test_it_refuses(self, tmp_path, places, recording_rm, target, why):
+    def test_it_refuses(self, tmp_path, places, recording_rm, target, why, capsys):
         here, home = places
         target = target.format(here=here, home=home, tmp=tmp_path)
-        log = tmp_path / "rm.log"
-        result = _probe(
-            tmp_path,
-            'scratch_remove "$TARGET"\necho "rc=$?"',
-            cwd=here,
-            PATH=_path(recording_rm),
-            HOME=home,
-            RM_LOG=log,
-            TARGET=target,
-        )
-        assert "rc=1" in result.stdout, result.stdout + result.stderr
-        assert "refusing to remove" in result.stderr and why in result.stderr
-        assert not log.exists(), f"rm was run: {log.read_text()}"
+        assert scratch.remove(f"bogus {target}") == 1
+        reason = capsys.readouterr().err
+        assert "refusing to remove" in reason and why in reason
+        assert not recording_rm
 
     def test_it_refuses_the_directory_the_script_was_started_in(
-        self, tmp_path, places, recording_rm
+        self, places, recording_rm, monkeypatch
     ):
-        """The current directory is read when the helper is sourced, so a later cd hides nothing."""
         here, home = places
-        log = tmp_path / "rm.log"
-        result = _probe(
-            tmp_path,
-            f'cd "{here}/child"\nscratch_remove "{here}"\necho "rc=$?"',
-            cwd=here,
-            PATH=_path(recording_rm),
-            HOME=home,
-            RM_LOG=log,
-        )
-        assert "rc=1" in result.stdout, result.stdout + result.stderr
-        assert (
-            "the current directory" in result.stderr
-            or "was started in" in result.stderr
-        )
-        assert not log.exists()
-        result = _probe(
-            tmp_path,
-            f'cd "{home}"\nscratch_remove "{here}"\necho "rc=$?"',
-            cwd=here,
-            PATH=_path(recording_rm),
-            HOME=tmp_path / "absent",
-            RM_LOG=log,
-        )
-        assert "rc=1" in result.stdout, result.stdout + result.stderr
-        assert "was started in" in result.stderr
-        assert not log.exists()
+        receipt = scratch.make()
+        monkeypatch.chdir(here / "child")
+        assert "the current directory" in scratch.refusal(str(here), here)
+        monkeypatch.chdir(home)
+        assert "was started in" in scratch.refusal(str(here), here)
+        assert "was started in" in scratch.refusal(str(here), here / "child")
+        # The original name now leads inside the owned tree. The cleanup
+        # process must use the saved start, even with an authentic receipt.
+        here.rename(here.with_name("original"))
+        here.symlink_to(_path(receipt))
+        assert scratch.remove(receipt) == 1
+        assert not recording_rm
 
     def test_the_filesystem_root_is_refused(self, tmp_path):
-        """Asked of scratch_refusal, which only prints: nothing here may reach rm."""
-        result = _probe(tmp_path, "scratch_refusal /\nscratch_refusal //", cwd=tmp_path)
-        assert result.stdout.splitlines() == ["it is the filesystem root"] * 2, (
-            result.stdout
-        )
+        for raw in ("/", "//"):
+            assert scratch.refusal(raw, tmp_path) == "it is the filesystem root"
 
     def test_it_removes_a_directory_scratch_dir_made_and_passes_over_an_absent_one(
         self, tmp_path, places
     ):
         here, home = places
-        result = _probe(
-            tmp_path,
-            f'scratch_dir MADE "{tmp_path}/made.XXXXXX"\ntouch "$MADE/file"\n'
-            f'scratch_remove "$MADE" "{tmp_path}/absent"\necho "rc=$?"\n'
-            '[ -e "$MADE" ] && echo STILL_THERE',
-            cwd=here,
-            HOME=home,
-        )
-        assert "rc=0" in result.stdout and "STILL_THERE" not in result.stdout, (
-            result.stdout + result.stderr
-        )
-        assert result.stderr == ""
+        receipt = scratch.make(str(tmp_path / "made.XXXXXX"))
+        made = _path(receipt)
+        (made / "file").touch()
+        (made / "link").symlink_to(home)
+        assert scratch.remove(receipt, f"unused {tmp_path}/absent") == 0
+        assert not made.exists()
         assert here.is_dir() and home.is_dir()
 
-    def test_a_refusal_does_not_keep_the_other_paths(self, tmp_path, places):
+    def test_a_refusal_does_not_keep_the_other_paths(self, places, recording_rm):
         here, home = places
-        mine = tmp_path / "mine"
-        mine.mkdir()
-        result = _probe(
-            tmp_path, f'scratch_remove "" "{mine}"\necho "rc=$?"', cwd=here, HOME=home
-        )
-        assert "rc=1" in result.stdout and not mine.exists(), (
-            result.stdout + result.stderr
-        )
+        receipt = scratch.make()
+        assert scratch.remove("", receipt) == 1
+        assert recording_rm == [_path(receipt)]
         assert here.is_dir() and home.is_dir()
 
-    def test_it_refuses_the_checkout_its_own_file_is_in(self, tmp_path, recording_rm):
-        """Against a copy of the helper in a stand-in checkout: this test never
-        hands the real checkout to scratch_remove."""
+    def test_it_refuses_the_checkout_its_own_file_is_in(
+        self, tmp_path, recording_rm, monkeypatch, capsys
+    ):
         checkout = tmp_path / "holder" / "checkout"
         (checkout / "harness").mkdir(parents=True)
-        copy = checkout / "harness" / "scratch-dir.sh"
-        shutil.copy(HELPER, copy)
-        elsewhere, log = tmp_path / "elsewhere", tmp_path / "rm.log"
-        elsewhere.mkdir()
+        monkeypatch.setattr(scratch, "CHECKOUT", checkout)
         for target in (checkout, tmp_path / "holder", checkout / "harness" / ".."):
-            result = _probe(
-                tmp_path,
-                f'scratch_remove "{target}"\necho "rc=$?"',
-                cwd=elsewhere,
-                helper=copy,
-                PATH=_path(recording_rm),
-                HOME=tmp_path / "absent",
-                RM_LOG=log,
-            )
-            assert "rc=1" in result.stdout, result.stdout + result.stderr
-            assert "the checkout this helper is in" in result.stderr
-            assert not log.exists(), f"rm was run: {log.read_text()}"
-        result = _probe(
-            tmp_path,
-            f'scratch_remove "{checkout}/harness"\necho "rc=$?"',
-            cwd=elsewhere,
-            helper=copy,
-            PATH=_path(recording_rm),
-            HOME=tmp_path / "absent",
-            RM_LOG=log,
-        )
-        assert "rc=0" in result.stdout and log.exists(), (
-            "a directory inside the checkout is not the checkout"
-        )
+            assert scratch.remove(f"bogus {target}") == 1
+            assert "the checkout this helper is in" in capsys.readouterr().err
+            assert not recording_rm
+        assert scratch.refusal(str(checkout / "harness"), tmp_path) is None
+        receipt = scratch.make(str(checkout / "harness" / "mine.XXXXXX"))
+        assert scratch.remove(receipt) == 0
+        assert recording_rm == [_path(receipt)]
 
     def test_the_real_checkout_is_refused(self, tmp_path):
-        """Asked of scratch_refusal, which only prints. The reason is pinned by
-        the test above; here a test directory inside the checkout may come first."""
-        result = _probe(
-            tmp_path,
-            f'scratch_refusal "{REPO}"\nscratch_refusal "{REPO.parent}"',
-            cwd=tmp_path,
-            HOME=tmp_path / "absent",
-        )
-        lines = result.stdout.splitlines()
-        assert len(lines) == 2 and all(
-            line.startswith("it is or holds") for line in lines
-        ), result.stdout + result.stderr
+        for target in (REPO, REPO.parent):
+            assert scratch.refusal(str(target), tmp_path).startswith("it is or holds")
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "missing-marker",
+            "modified-marker",
+            "symlink-marker",
+            "wrong-token",
+            "replaced-dir",
+            "symlink-dir",
+            "symlink-parent",
+            "file",
+            "loop",
+        ],
+    )
+    def test_a_path_is_not_proof_of_ownership(
+        self, change, tmp_path, places, recording_rm
+    ):
+        base = tmp_path / "base"
+        base.mkdir()
+        receipt = scratch.make(str(base / "test.XXXXXX"))
+        made = _path(receipt)
+        marker = made / scratch.MARKER
+        other = tmp_path / "elsewhere"
+        if change == "missing-marker":
+            marker.rename(other)
+        elif change == "modified-marker":
+            marker.write_bytes(marker.read_bytes() + b" ")
+        elif change == "symlink-marker":
+            marker.rename(other)
+            marker.symlink_to(other)
+        elif change == "wrong-token":
+            receipt = f"incorrect {made}"
+        elif change == "replaced-dir":
+            made.rename(other)
+            made.mkdir()
+            shutil.copyfile(other / scratch.MARKER, marker)
+        elif change == "symlink-dir":
+            made.rename(other)
+            made.symlink_to(other)
+        elif change == "symlink-parent":
+            base.rename(other)
+            base.symlink_to(other)
+        elif change == "file":
+            made.rename(other)
+            made.touch()
+        elif change == "loop":
+            made.rename(other)
+            made.symlink_to(made)
+        assert scratch.remove(receipt) == 1
+        assert not recording_rm
+
+    def test_an_owned_directory_holding_home_is_refused(
+        self, places, recording_rm, monkeypatch
+    ):
+        receipt = scratch.make()
+        child = _path(receipt) / "home"
+        child.mkdir()
+        monkeypatch.setenv("HOME", str(child))
+        assert scratch.remove(receipt) == 1
+        assert not recording_rm
+
+    def test_receipt_round_trip_after_chdir(self, tmp_path, places):
+        here, home = places
+        cli = [sys.executable, "-I", scratch.__file__]
+        env = constructed_env(TMPDIR=tmp_path)
+        receipt = subprocess.check_output(
+            [*cli, "make"], cwd=here, env=env, text=True
+        ).rstrip("\n")
+        assert _path(receipt).is_dir()
+        subprocess.run([*cli, "remove", receipt], cwd=home, env=env, check=True)
+        assert not _path(receipt).exists()

@@ -69,9 +69,12 @@ fi
 
 # A work folder that cannot be made ends the run here: with WORK empty the
 # canary root was /root.
-# shellcheck source=harness/scratch-dir.sh
-. "$(dirname "${BASH_SOURCE[0]}")/scratch-dir.sh" || exit 3
-scratch_dir WORK
+SCRATCH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/scratch_dir.py" || exit 3
+WORK_RECEIPT="$(python3 -I "$SCRATCH" make)" || exit 3
+WORK="${WORK_RECEIPT#* }"
+[[ "$WORK" == /*/tmp.?* ]] || exit 3
+# Before the daemon trap is safe to install, a preflight refusal owns only WORK.
+trap 'python3 -I "$SCRATCH" remove "$WORK_RECEIPT"' EXIT
 ROOT="$WORK/root"
 PASS=0; FAIL=0
 PY="$SRC/.venv/bin/python"; [ -x "$PY" ] || PY="python3"
@@ -123,7 +126,7 @@ cleanup() {
     [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2>/dev/null
     [ -n "$RO_PID" ] && kill "$RO_PID" 2>/dev/null
     pkill -f "plane-durability-driver.py --socket $CANARY_SOCK" 2>/dev/null
-    case "$WORK" in /tmp/*) scratch_remove "$WORK" ;; esac
+    python3 -I "$SCRATCH" remove "$WORK_RECEIPT"
 }
 trap cleanup EXIT INT TERM
 
