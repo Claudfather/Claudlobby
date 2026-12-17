@@ -159,6 +159,18 @@ def test_each_probe_requires_its_own_evidence(tmp_path, tool, reply, failure):
     _replay(tmp_path, _tools(tool), dict(_RESULT, result=reply), failures=(failure,))
 
 
+def test_object_content_cannot_hide_a_denial_or_uncovered_tool(tmp_path):
+    denied = {"type": "user", "message": {"content": {
+        "a": {"type": "tool_result", "is_error": True, "content": "Requires approval"},
+    }}}
+    write = {"type": "assistant", "message": {"content": {
+        "b": {"type": "tool_use", "name": "Write"},
+    }}}
+    _replay(tmp_path, _tools("Bash"), write, denied, _RESULT, failures=(
+        "zero permission prompts", "transcript tool-set ⊆ composed allow-list",
+    ))
+
+
 def test_earlier_denial_uncovered_tool_and_last_result_error(tmp_path):
     denied = {"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": [{"text": "Requires approval"}]}

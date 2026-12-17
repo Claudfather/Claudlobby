@@ -66,7 +66,10 @@ def transcript_checks(settings_path: str, stream_path: str, rc: str, timeout: st
             saw_probe |= probe in reply
             saw_recall |= recall in reply
         elif role in ("assistant", "user"):
-            for block in row.get("message", {}).get("content") or []:
+            # As in jq's .content[]?, inspect values of objects as well as arrays.
+            content = row.get("message", {}).get("content") or []
+            blocks = content.values() if isinstance(content, dict) else content
+            for block in blocks:
                 if not isinstance(block, dict):
                     continue
                 if role == "assistant" and block.get("type") == "tool_use":
