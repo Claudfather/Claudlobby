@@ -24,6 +24,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `send-size-probe.sh` — how much of a large pane send reaches the reader
 - `rehearse-staged-claude-update.sh` — canary for the staged Claude Code update
 - `rehearse-plane-durability.sh` — canary that gates changes to the plane daemon's checkpointing
+- `rehearse_plane_durability.py` — checks Plane ingestion and recovery with an isolated Linux daemon
 - `plane-durability-driver.py` — that canary's client and loss witness
 - `plane-canary-sampler.py` — that canary's passive daemon sampler
 - `plane-canary-compare.py` — that canary's comparator (self-tested)
