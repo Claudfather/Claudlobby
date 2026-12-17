@@ -243,7 +243,7 @@ def test_operator_runtime_stages_two_versions_then_rejects_a_successful_stub_ins
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import host_update
     from tests.test_update_claude_code_staged import EXE_REL, FLOOR, NPM_STUB, healthy_big
-    from tests.test_update_claude_code_verify import SUDO_STUB, broken_stub
+    from tests.test_update_claude_code_verify import SUDO_STUB, _path_without, broken_stub
 
     root, installation, _, host = current_runtime
     flag = "CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED"
@@ -251,24 +251,26 @@ def test_operator_runtime_stages_two_versions_then_rejects_a_successful_stub_ins
     home = tmp_path / "operator"
     tools = home / ".local/bin"
     tools.mkdir(parents=True)
-    _write_exec(tools / "npm", NPM_STUB)
-    _write_exec(tools / "sudo", SUDO_STUB)
+    for name, body in (("npm", NPM_STUB), ("sudo", SUDO_STUB)):
+        _write_exec(tools / name, body)
     bodies = tmp_path / "bodies"
     bodies.mkdir()
     a, b, c = "2.1.280", "2.1.281", "2.1.282"
-    for version in (a, b):
-        _write_exec(bodies / version, healthy_big(version))
-    _write_exec(bodies / c, broken_stub("stderr"))
+    for version, body in ((a, healthy_big(a)), (b, healthy_big(b)), (c, broken_stub("stderr"))):
+        _write_exec(bodies / version, body)
 
     # No real installer, provider, alert credentials or operator environment.
+    # PATH holds no real npm or sudo, so only the stubs are reachable.
     env = constructed_env(
+        PATH=_path_without(tmp_path / "hostbin"), TG_CAPTURE=tmp_path / "tg-capture",
         HOME=home, CLAUDLOBBY_INSTALLATION=installation.directory,
         CLAUDE_UPDATE_FLEET_PATH=tools, CLAUDE_MIN_BINARY_BYTES=FLOOR,
         NPM_BODIES=bodies, NPM_CALLS=tmp_path / "npm.calls",
         SUDO_CALLS=tmp_path / "sudo.calls",
     )
     env[flag] = "0"  # The root setting must win over the caller.
-    args = SimpleNamespace(public_command="host.update.runtime", root=str(root), fleet=None, seed=None)
+    args = SimpleNamespace(public_command="host.update.runtime", root=str(root), fleet=None, seed=None,
+                           dry_run=False)
     versions = root / "state/claude/versions"
     link = root / "state/bin/claude"
     with patch.dict(os.environ, env, clear=True):
@@ -290,6 +292,7 @@ def test_operator_runtime_stages_two_versions_then_rejects_a_successful_stub_ins
     rollback = versions / a / EXE_REL
     assert rollback.read_bytes() == (bodies / a).read_bytes()
     assert (versions / ".previous").read_text().strip() == str(rollback)
-    assert not (versions / c).exists() and not list(versions.glob(".staging-*"))
+    assert not (versions / c).exists()
+    assert not list(versions.glob(".staging-*"))
     assert not (tmp_path / "sudo.calls").exists()
     assert "claude native binary not installed" in (root / "state/claude-update.log").read_text()
