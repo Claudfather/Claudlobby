@@ -48,11 +48,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..context import resolve_paths
+from ..planned_restart import held_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module
 from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
+from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
 from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
 
@@ -493,6 +495,8 @@ _DELIVERY_PHRASE = {
     "unconfirmed": "sent, not yet confirmed",
     "altered": "ARRIVED ALTERED",
 }
+# A message held while its recipient restarts for an update (planned_restart).
+HELD_PHRASE = "Waiting — teammate restarting"
 
 
 def _delivery_phrase(row: dict) -> str | None:
@@ -659,6 +663,15 @@ def _recent_checkins(conn, fleet):
             "checkins_truncated": len(rows) > limit}
 
 
+def _mark_held(channel: dict, held: frozenset[str]) -> dict:
+    """A held message's recipient is restarting for an update, which delivers it once when it is back."""
+    for thread in channel.get("threads", ()) if held else ():
+        for message in thread["messages"]:
+            if message["msg_id"] in held and message["delivery"] != "delivered":
+                message["delivery"], message["delivery_state"] = "unconfirmed", HELD_PHRASE
+    return channel
+
+
 def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
                    fleet: str | None = None, *, report_task: str | None = None) -> dict:
     cols = ("ingest_seq, msg_id, occurred_at, sender_alias,"
@@ -771,9 +784,16 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         # server-side — the raw id never rides the wire to the page.
         c.pop("recipient_raw", None)
         c["body_words"] = body_words(c["body"])
-        if c["message_class"] == "report" and c["emitter"] == TASK_EMITTER:
-            decoded = decode_report_body(c["body"], privacy=c["privacy"],
-                                         truncated=bool(c["truncated"]))
+        linked = c["message_class"] == "report" and c["emitter"] == TASK_EMITTER
+        # `fleet reports submit` records a bot's typed report to its manager as
+        # an ordinary chat. Read it only when it decodes whole; anything else
+        # stays the message it was.
+        unlinked = (c["message_class"] == "chat" and c["emitter"] == MESSAGE_EMITTER
+                    and c["sender_fleet"] is not None)
+        decoded = (decode_report_body(c["body"], privacy=c["privacy"],
+                                      truncated=bool(c["truncated"]))
+                   if linked or unlinked else None)
+        if linked or (unlinked and decoded.state == "captured"):
             c["report"] = {"state": decoded.state}
             if decoded.payload is not None:
                 report = decoded.payload
@@ -2156,8 +2176,9 @@ def create_app(
     def channel(limit: int = 120, fleet: str | None = None):
         limit = max(1, min(int(limit), _CHANNEL_LIMIT_MAX))
         names = _channel_names(root)
+        held = frozenset(held_message_ids(root))
         return JSONResponse(
-            envelope(lambda c: _fetch_channel(c, names, limit, fleet), snapshot=True))
+            envelope(lambda c: _mark_held(_fetch_channel(c, names, limit, fleet), held), snapshot=True))
 
     @app.get("/api/tasks")
     def tasks(fleet: str | None = None, cursor: str | None = None):
@@ -2462,8 +2483,8 @@ def create_app(
     # the redeploy window it was built for (gauntlet round 2). Ten stats
     # per page load — index() already reads the file per request.
     _UI_FILES = ("index.html", "app.js", "panel-state.js", "api-client.js",
-                 "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js", "team-start.js",
-                 "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
+                 "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js", "team-bots.js",
+                 "phone-layout.js", "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
 
     def asset_token() -> str:
         stamp = ":".join(
@@ -2508,7 +2529,8 @@ def create_app(
 
     @app.get("/app.js")
     def app_js():
-        return _busted_js("app.js", ("panel-state.js", "api-client.js", "work-loop.js", "workspace-display.js", "mission-form.js"))
+        return _busted_js("app.js", ("panel-state.js", "api-client.js", "work-loop.js", "workspace-display.js", "mission-form.js", "phone-layout.js",
+                                     "team-bots.js"))
 
     @app.get("/work-loop.js")
     def work_loop_js():
@@ -2547,7 +2569,7 @@ def create_app(
 
     @app.get("/workspace-parts.js")
     def workspace_parts_js():
-        return _busted_js("workspace-parts.js", ("claude-signin.js", "team-chart.js", "team-start.js"))
+        return _busted_js("workspace-parts.js", ("claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js"))
 
     @app.get("/connected-workspace.js")
     def connected_workspace_js():

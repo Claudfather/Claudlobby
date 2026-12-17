@@ -876,8 +876,10 @@ UNRESOLVED = {
     "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
     "claudlobby/conformance.py": 1, "claudlobby/credential_check.py": 1, "claudlobby/doctor.py": 1,
-    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1, "claudlobby/git_update.py": 3,
-    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2, "claudlobby/installation.py": 7,
+    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
+    "claudlobby/git_update.py": 4,  # plan also runs the installed environment's Python for inspection
+    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
+    "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
     "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
     "claudlobby/plane/sampler.py": 1,

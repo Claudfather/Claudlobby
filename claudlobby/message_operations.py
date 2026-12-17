@@ -24,7 +24,10 @@ from .message_payload import (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER, Messag
                               native_message_envelope, native_unlinked_report_envelope)
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
-from .message_transport import TransportOutcome, send as native_send
+from .message_transport import SESSION_ABSENT, TransportOutcome, send as native_send
+from . import planned_restart
+from .planned_restart import HELD_CODE
+from .plane.capture_policy import capture_mode
 from .plane.db import connect_ro, db_file
 from .plane.emit_api import _load_capture_config, emit_batch, validate_item
 from .plane.fleet_events import fleet_event_request
@@ -51,7 +54,7 @@ class MessageIdentityUnavailable(RuntimeError):
 class MessageSendResult:
     request_id: str
     message_id: str
-    delivery: str                 # submitted, failed, unknown; never receiver-verified
+    delivery: str                 # submitted, held, failed, unknown; never receiver-verified
     recording: str                # committed, unrecorded, unknown
     request_persisted: bool
     replayed: bool
@@ -405,6 +408,40 @@ def send_committed_native_attempt(route: MessageRoute, package: PackageResources
                                    transport=transport, strict=True)
 
 
+def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, request_id: str,
+                      message_id: str, kind: str, parent_message_id: str | None,
+                      body: MessageBody, modes: dict) -> bool:
+    """Hold a send whose recipient's session was gone because an update is restarting it.
+
+    Only the transport's own "session not found" counts, and only while the
+    recipient's planned-restart marker names the update still running. The
+    restore delivers the held copy once; anything that cannot be kept is the
+    ordinary failure it was. A fleet that keeps message metadata only keeps no
+    held text either: its sends fail as before.
+    """
+    if (result.delivery != "failed" or result.observation is None
+            or result.observation.reason != SESSION_ABSENT
+            or capture_mode(modes, route.selected.fleet.name) != "full"):
+        return False
+    root = route.selected.paths.root
+    bot_dir = route.peer_context.paths.bot_runtime(planned_restart.bot_of(route.peer.alias))
+    marker = planned_restart.active(bot_dir, root)
+    if marker is None:
+        return False
+    record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
+                                         parent_message_id=parent_message_id, body=body.text, marker=marker)
+    try:
+        path = planned_restart.hold(root, record)
+    except (OSError, ValueError):
+        return False
+    # The restore may have cleared the marker and listed the held messages meanwhile:
+    # then nothing would deliver this copy, so it stays the failure it was.
+    if planned_restart.active(bot_dir, root) is None:
+        path.unlink(missing_ok=True)
+        return False
+    return True
+
+
 def send_message(route: MessageRoute, package: PackageResources, body: MessageBody, *,
                  request_id: str, kind: str = "chat", retry_uncertain: bool = False,
                  parent_message_id: str | None = None,
@@ -635,10 +672,16 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                 pass
         code = ("recording_degraded" if degraded else
                 "submitted" if delivery == "submitted" else "transport_" + delivery)
+        # Only a fresh, clean, retained message send is held; a report or a replay never is.
+        if (not degraded and _report is None and reservation.new and store is not None
+                and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
+                                      kind=kind, parent_message_id=parent_message_id, body=body,
+                                      modes=modes)):
+            delivery, code = "held", HELD_CODE
+        accepted = not degraded and delivery in ("submitted", "held")
         return MessageSendResult(request_id, message_id, delivery, recording,
-                                 persistence[0], native_result.replayed,
-                                 not degraded and delivery == "submitted",
-                                 code, 11 if degraded else (0 if delivery == "submitted" else 5),
+                                 persistence[0], native_result.replayed, accepted,
+                                 code, 11 if degraded else (0 if accepted else 5),
                                  alert=alert,
                                  native_returncode=(native_result.observation.native_returncode
                                                     if native_result.observation else None),
@@ -692,7 +735,7 @@ def send_unlinked_report(route: MessageRoute, package: PackageResources, report:
 
 
 def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, body: MessageBody, *,
-                          request_id: str, parent_message_id: str) -> MessageSendResult:
+                          request_id: str, parent_message_id: str | None) -> MessageSendResult:
     """Record a bot's answer to its human sender; carry it nowhere (#2068).
 
     A human has no pane, so nothing is submitted and no transmission is
@@ -700,6 +743,10 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
     communication, linked to its question, which the asking session reads
     with `message wait --for reply`. With no carrier to fall back on, the
     request is durable before any write, and an unproven recording fails.
+
+    With no parent (None) it is the lead's one opening to the person who holds
+    its team's message grant (``message open``, ``resolve_owner_opening_route``):
+    an ordinary ``message.send`` of kind chat, recorded the same way.
     """
     if not isinstance(route, HumanReplyRoute) or not isinstance(body, MessageBody):
         raise MessageConflict("frozen human reply route and validated body required")
@@ -711,15 +758,19 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
             raise ValueError("noncanonical")
     except (ValueError, AttributeError) as exc:
         raise MessageConflict("canonical request UUID required") from exc
-    if not isinstance(parent_message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], parent_message_id):
+    opening = parent_message_id is None
+    if not opening and (not isinstance(parent_message_id, str)
+                        or not re.fullmatch(ID_PATTERNS["msg"], parent_message_id)):
         raise MessageConflict("reply requires an exact parent message ID")
+    operation = "message.send" if opening else "message.reply"
     try:
         if (root / "state/host-uid").read_text().strip() != route.host_uid:
             raise MessageConflict("active host identity differs from frozen route")
     except OSError as exc:
         raise MessageConflict("active host identity is unavailable") from exc
     modes = _load_capture_config(root)  # Invalid capture policy is a refusal.
-    semantic = semantic_digest({"body": body.text.encode("utf-8"), "kind": "answer",
+    semantic = semantic_digest({"body": body.text.encode("utf-8"), "kind": "chat"} if opening else
+                               {"body": body.text.encode("utf-8"), "kind": "answer",
                                 "parent_message_id": parent_message_id})
     parties = {route.caller.alias: route.caller.uid, route.peer.alias: route.peer.uid}
     binding = route.receipt_binding(parent_message_id)
@@ -729,7 +780,7 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
         existing = store.load()
         if existing is not None:
             old = existing.intent
-            if (old.operation != "message.reply" or old.operation_version != 1
+            if (old.operation != operation or old.operation_version != 1
                     or old.host_uid != route.host_uid or old.fleet_uid != route.selected_fleet_uid
                     or old.caller_uid != route.caller.uid or old.recipient_uid != route.peer.uid
                     or old.semantic_sha256 != semantic or not same_native_route(old.route, binding)
@@ -739,7 +790,7 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
         else:
             message_id, event_id = mint_msg_id(), mint_event_id()
         frozen = existing.intent.route if existing is not None else binding
-        draft = RequestIntent("message.reply", 1, route.host_uid, route.selected_fleet_uid,
+        draft = RequestIntent(operation, 1, route.host_uid, route.selected_fleet_uid,
                               route.caller.uid, route.peer.uid, semantic, (StagePlan("recording"),),
                               message_id=message_id, route=frozen)
         raw = encode_communication(draft, body, request_id=request_id, event_id=event_id,
@@ -753,7 +804,7 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
             receipt = existing
         else:
             receipt = store.prepare(RequestIntent(
-                "message.reply", 1, route.host_uid, route.selected_fleet_uid, route.caller.uid,
+                operation, 1, route.host_uid, route.selected_fleet_uid, route.caller.uid,
                 route.peer.uid, semantic, (StagePlan("recording", facts),),
                 message_id=message_id, route=frozen))
         if receipt.stages[0].status != "committed":
@@ -801,7 +852,7 @@ class HeldDeliveryRepair:
         first = next((attempt for attempt in self.attempts if attempt.pressed), None)
         if first is None or first.match is None:
             return None
-        return "chip" if first.match.startswith("chip") else "text"
+        return "chip" if first.match.startswith("chip") else first.match
 
     def as_dict(self) -> dict:
         return {"pressed": self.pressed, "match": self.match, "recording": self.recording,
@@ -874,7 +925,7 @@ def _record_enter_repair(route: MessageRoute, message_id: str,
         "delivery_enter_repaired", fleet=route.peer_destination.fleet, subject_kind="actor",
         subject=route.peer.alias, source="message",
         data={"msg_id": message_id, "sender": route.caller.alias,
-              "match": "chip" if chip else "text", "chip": chip,
+              "match": "chip" if chip else pressed.match, "chip": chip,
               "enters": sum(1 for attempt in attempts if attempt.pressed),
               "attempts": [asdict(attempt) for attempt in attempts],
               "receipt": getattr(observed, "receipt_observation", None)},

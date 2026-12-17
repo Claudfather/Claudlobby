@@ -1093,7 +1093,7 @@ test('actual app supports one ready host, zero-of-one loss and recovery without 
   overview=await api.jget('/api/overview');
   assert.equal(overview.state,'unavailable');
   assert.deepEqual(overview.data.coverage,{total:1,reachable:0,partial:true});
-  assert.match(overview.remediation,/a: .*Computers & status/);
+  assert.match(overview.remediation,/a: .*Open Hosts/);
   assert.equal(h.c.currentFleet,null); // Canonical single-fleet auto selection is unchanged.
   assert.equal(h.c.fleets[0].source_state,'denied');
   assert.ok(h.paints.slice(-2).every(v=>v.state!=='ok'));
@@ -1305,7 +1305,7 @@ test('held old one-source detail cannot paint private bytes after disposal or co
 // public demo's root adapter, or create a second owner-handle module instance.
 test('canonical module graph stays inside its release directory', async () => {
   const files = ['app.js', 'panel-state.js', 'api-client.js', 'browser-owner-transport.js', 'work-loop.js', 'permission-panel.js', 'mission-form.js',
-    'action-state.js', 'connected-actions.js', 'owner-api-client.js', 'two-source-read.js', 'connected-read-client.js', 'connected-workspace.js', 'workspace-enrollment.js', 'workspace-display.js', 'guided-setup.js', 'claude-signin.js', 'workspace-parts.js', 'team-chart.js', 'team-start.js'];
+    'action-state.js', 'connected-actions.js', 'owner-api-client.js', 'two-source-read.js', 'connected-read-client.js', 'connected-workspace.js', 'workspace-enrollment.js', 'workspace-display.js', 'phone-layout.js', 'guided-setup.js', 'claude-signin.js', 'workspace-parts.js', 'team-chart.js', 'team-start.js', 'team-projects.js', 'team-bots.js'];
   for (const prefix of ['https://plane.example.test/', 'https://plane.example.test/connected-assets/release/']) {
     for (const name of files) {
       const source = await readFile(new URL('../claudlobby/plane/ui/' + name, import.meta.url), 'utf8');

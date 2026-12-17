@@ -15,8 +15,8 @@ from .activation_identity import read_current_identity_bindings
 from .activation_state import ActivationError
 from .context import Context
 from .message_transport import TransportDestination
-from .operation_context import caller_session_uid, resolve_operation_scope
-from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding
+from .operation_context import bind_task_context, caller_session_uid, resolve_operation_scope
+from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding, same_native_route
 from .resources import PackageResources
 from .supervision import build_supervision_spec
 from .task_operations import TaskActor, TaskOperationContext
@@ -150,6 +150,35 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
     any recording or transport.
     """
     selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
+    return _route(target, selected, origin, caller_context,
+                  session_uid=caller_session_uid() if origin is not None else None)
+
+
+def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: PackageResources,
+                       selected_fleet: str, sender_fleet: str | None, sender_bot: str | None,
+                       human_alias: str | None) -> MessageRoute:
+    """Resolve again the route of a message held while its recipient restarted for an update.
+
+    The sender is the one the held request recorded, not this process's environment, so
+    the result must name every party and native target the request froze; anything else
+    refuses. It authorizes nothing the original send had not.
+    """
+    selected = resolve_active_context(root=root, fleet=selected_fleet, package=package)
+    if sender_bot is not None:
+        origin = resolve_active_context(root=root, fleet=sender_fleet, bot=sender_bot, package=package)
+        caller_context = None
+    else:
+        origin, caller_context = None, bind_task_context(selected, operator_alias=human_alias)
+    target = frozen.recipient_alias.removeprefix("bot:")
+    # The updater has no session of its own to attribute to the recorded sender.
+    route = _route(target, selected, origin, caller_context, session_uid=None)
+    if not same_native_route(frozen, route.receipt_binding()):
+        raise MessageContextError("held message route differs from its frozen request")
+    return route
+
+
+def _route(target: str, selected: Context, origin: Context | None,
+           caller_context: TaskOperationContext | None, *, session_uid: str | None) -> MessageRoute:
     if origin is None:
         if (not isinstance(caller_context, TaskOperationContext)
                 or not caller_context.caller.alias.startswith("human:")
@@ -208,7 +237,7 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
                         selected_ids["fleet_uid"], peer_ids["fleet_uid"], caller,
                         recipient, manager, _transport(peer, bot_id),
                         _transport(selected, manager_id), selection["revision"], selection["config_fingerprint"],
-                        session_uid=caller_session_uid() if origin is not None else None)
+                        session_uid=session_uid)
 
 
 @dataclass(frozen=True)
@@ -270,3 +299,112 @@ def resolve_human_reply_route(sender: TaskActor, *, root: Path | None = None,
                            selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                            ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"],
                            session_uid=caller_session_uid())
+
+
+class OwnerNotReady(MessageContextError):
+    """No person may message this team yet: its start's finish has not let them (or cannot be read yet)."""
+
+
+class NotGoallessStart(MessageContextError):
+    """This team was not started from the workspace with no goal, so its lead has no opening."""
+
+
+class AlreadyOpened(MessageContextError):
+    """This team's lead already opened with its person (recorded beside the team's start)."""
+
+
+@dataclass(frozen=True)
+class TeamOpening:
+    """What a lead's opening rests on, read from the owner's records: the team start it greets for
+    (``start_request_id``), the team and lead the start's finish recorded, and the person it let in."""
+
+    start_request_id: str
+    fleet_uid: str
+    lead_uid: str | None
+    person: TaskActor
+
+
+def team_person(root: Path, fleet_uid: str) -> TaskActor | None:
+    """The person who holds ``fleet_uid``'s message grant under the active paired owner (the name a
+    team start's finish recorded), or None. Reads the owner's access database only."""
+    from .plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess
+    try:
+        owner, grants = OwnerAccess(root).local_status()
+    except (AccessDenied, AccessUnavailable, OSError, ValueError):
+        return None
+    if owner is None or not owner.active:
+        return None
+    held = next((grant for grant in grants if grant.fleet_uid == fleet_uid), None)
+    if held is None or not re.fullmatch(r"human:[^\s:/]+", held.actor_alias):
+        return None
+    return TaskActor(held.actor_uid, held.actor_alias)
+
+
+def team_opening(root: Path, fleet: str) -> TeamOpening:
+    """The opening team ``fleet``'s lead may send, from the owner's records only.
+
+    ``NotGoallessStart`` unless the team's newest start here carried no goal; ``AlreadyOpened`` once
+    its opening is recorded beside that start; ``OwnerNotReady`` until the start's finish let a person
+    message the team and that person still holds the team's message grant."""
+    import sqlite3
+    from .plane import team_start
+    from .plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess
+    try:
+        start = team_start.goalless_start(OwnerAccess(root), fleet)
+    except (AccessDenied, AccessUnavailable, OSError, ValueError, sqlite3.Error) as exc:
+        raise OwnerNotReady("the team's start cannot be read yet") from exc
+    if start is None:
+        raise NotGoallessStart("only the lead of a team started with no goal opens with its person")
+    if start["opening"] is not None:
+        raise AlreadyOpened("this team's lead already opened with its person")
+    messages = start["messages"] if isinstance(start["messages"], dict) else {}
+    if messages.get("state") != "allowed" or not isinstance(messages.get("fleet_uid"), str):
+        raise OwnerNotReady("no person can message this team yet")
+    person = team_person(root, messages["fleet_uid"])
+    if person is None or (person.uid, person.alias) != (messages.get("actor_uid"), messages.get("alias")):
+        raise OwnerNotReady("no person can message this team yet")
+    return TeamOpening(start["request_id"], messages["fleet_uid"], messages.get("lead_uid"), person)
+
+
+def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None = None,
+                                package: PackageResources | None = None) -> tuple[HumanReplyRoute, TeamOpening]:
+    """Freeze a team lead's one opening message to its person, without Plane (``message open``).
+
+    Only the generated manager of its own fleet, run from its own runtime (``BOT_DIR`` and
+    ``FLEET_ROOT`` both present and the lead's own: a provenance check, not authentication), and only
+    for a team whose start here carried no goal and let a person message it (``team_opening``). The
+    recipient is that person, whom core reads: never a target the caller names, so `message send` to a
+    human stays refused.
+    """
+    import os
+    selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
+    if origin is None or origin.bot_id is None:
+        raise MessageContextError("only a generated bot opens with its team's person")
+    if (origin.paths.root != selected.paths.root or origin.paths.package != selected.paths.package
+            or origin.fleet.name != selected.fleet.name):
+        raise MessageContextError("an opening stays in the caller's own fleet")
+    if origin.bot_id != selected.fleet.manager:
+        raise MessageContextError("only the team's lead opens with its person")
+    # resolve_operation_scope checks BOT_DIR and FLEET_ROOT only when they are set: here both must be.
+    for key, expected in (("BOT_DIR", origin.paths.bot_runtime(origin.bot_id)),
+                          ("FLEET_ROOT", origin.paths.fleet_config_dir)):
+        declared = os.environ.get(key, "").strip()
+        if not declared or Path(declared).expanduser().resolve() != expected.resolve() or not expected.is_dir():
+            raise MessageContextError("an opening runs only from its lead's own runtime")
+    selection = _current_selection(selected.paths)
+    ids = read_current_identity_bindings(selected.paths.root, selected.fleet.name,
+                                          package=selected.paths.package)
+    if (ids["manager"] != selected.fleet.manager or set(ids["bots"]) != set(selected.fleet.bots)
+            or origin.bot_id not in ids["bots"]):
+        raise MessageContextError(f"active identity bindings differ from frozen fleet {selected.fleet.name}")
+    opening = team_opening(selected.paths.root, selected.fleet.name)
+    caller = TaskActor(ids["bots"][origin.bot_id], f"bot:{origin.fleet.name}/{origin.bot_id}")
+    if opening.fleet_uid != ids["fleet_uid"] or opening.lead_uid != caller.uid:
+        raise MessageContextError("the team's start names another team or lead")
+    if _current_selection(selected.paths) != selection:
+        raise MessageContextError("active host selection changed during message resolution")
+    route = HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
+                            selection["release_id"], ids["host_uid"], ids["fleet_uid"],
+                            ids["fleet_uid"], caller, opening.person, selection["revision"],
+                            selection["config_fingerprint"], session_uid=caller_session_uid())
+    return route, opening

@@ -838,11 +838,35 @@ body.plane-workspace { padding:0 24px 24px; }
 #channel .room-task-event { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 8px;
   color:var(--dim); margin:8px 0; font-size:12px; overflow-wrap:anywhere; }
 #channel .room-task-event .tag { color:var(--ink); font-size:12px; }
-/* A decision event shares the message-info hook but is an event line, not a bubble. */
-#channel .room-decision-event.room-message { width:auto; min-width:0; max-width:none; margin:8px 0; border:0; border-radius:0; background:none; cursor:default; }
+/* A decision event and a bot-to-bot step share the message-info hook but are lines, not bubbles. A step is one plain
+   line at every width; Show message opens the message under it, in place. */
+#channel :is(.room-decision-event,.room-step).room-message { width:auto; min-width:0; max-width:none; margin:8px 0; border:0; border-radius:0; background:none; cursor:default; }
+#channel .room-step.room-message { margin:0 0 6px; padding:3px 4px 3px 10px; border-left:2px solid var(--edge); }
+#channel .room-step-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; color:var(--ink); font-size:12.5px; line-height:1.45; }
+#channel .room-step-text { flex:1 1 14rem; min-width:0; overflow-wrap:anywhere; }
+#channel .room-step-route { font-weight:600; }
+#channel .room-step-route .room-participant-name { font-weight:600; }
+#channel .room-step-kind { color:var(--dim); font-weight:600; }
+#channel .room-step-trouble { color:var(--bad); font-weight:600; }
+#channel .room-step-line time { color:var(--dim); font-size:11px; }
+#channel .room-step-toggle { padding:2px 4px; border:0; border-radius:4px; background:none; color:var(--accent); font-size:12px; cursor:pointer; }
+#channel .room-step-full { margin:6px 0 2px; padding:6px 10px; border:1px solid color-mix(in srgb, var(--ink) 15%, var(--edge));
+  border-radius:8px; background:var(--panel); }
+#channel .room-step-full .body { margin:0; }
 #work-receipts > summary { width:fit-content; color:var(--ink); font-size:12px; cursor:pointer; }
 .plane-workspace.rooms-view .work-receipt-records { max-height:min(26dvh,168px); overflow:auto; padding:2px 5px; }
 .plane-workspace.rooms-view .pending-action { flex-wrap:wrap; gap:7px; }
+/* The person's own sends wait as their own bubbles: the shape, side and tint of a sent message in Rooms. */
+#work-pending:empty { display:none; }
+#work-pending .outbox-message {
+  box-sizing:border-box; width:fit-content; min-width:min(18rem,100%); max-width:min(90%,42rem);
+  flex-flow:row wrap; align-items:center; justify-content:flex-end; gap:6px; margin:0 0 9px auto; padding:7px 12px;
+  border:1px solid color-mix(in srgb, var(--ink) 20%, var(--edge)); border-left:3px solid var(--accent); border-radius:10px;
+  background:color-mix(in srgb, var(--accent) 13%, var(--chip));
+}
+#work-pending .outbox-message > div { flex:1 1 100%; min-width:0; }
+#work-pending .outbox-message .outbox-body { margin:0 0 4px; color:var(--ink); font-size:13px; line-height:1.5; white-space:pre-wrap; }
+#work-pending .outbox-message .delivery { display:block; font-size:11px; }
 #work-scope:empty { display:none; }
 @media(min-width:761px) {
   .room-heading { margin-bottom:10px; }
@@ -1070,14 +1094,14 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .part-claude-step { min-width:0; }
 .part-claude[hidden], .part-claude-step[hidden], .part-claude-line[hidden] { display:none; }
 /* The parts view sits beside the setup panel, not inside it, so the Claude box's buttons and the Bots step's (not the disabled Create a bot) take the setup panel's button look here. */
-.plane-workspace .workspace-parts .part-claude .pill, .plane-workspace .workspace-parts .part-team-start .pill, .plane-workspace .workspace-parts .part-requests .pill { box-sizing:border-box; min-height:36px; padding:8px 16px; border-radius:8px; font-size:13px; font-weight:600;
+.plane-workspace .workspace-parts .part-claude .pill, .plane-workspace .workspace-parts .part-team-start .pill, .plane-workspace .workspace-parts .part-requests .pill, .plane-workspace .workspace-parts .part-projects .pill { box-sizing:border-box; min-height:36px; padding:8px 16px; border-radius:8px; font-size:13px; font-weight:600;
   line-height:1.3; text-decoration:none; white-space:normal; cursor:pointer; }
-.plane-workspace .workspace-parts .part-claude .pill.setup-primary, .plane-workspace .workspace-parts .part-team-start .pill.setup-primary, .plane-workspace .workspace-parts .part-requests .pill.setup-primary { border:1px solid var(--accent); background:var(--accent); color:var(--panel); }
-.plane-workspace .workspace-parts .part-claude .pill.setup-primary:hover:not(:disabled), .plane-workspace .workspace-parts .part-team-start .pill.setup-primary:hover:not(:disabled), .plane-workspace .workspace-parts .part-requests .pill.setup-primary:hover:not(:disabled) { opacity:.9; }
-.plane-workspace .workspace-parts .part-claude .pill.ghost, .plane-workspace .workspace-parts .part-team-start .pill.ghost, .plane-workspace .workspace-parts .part-requests .pill.ghost { border:1px solid var(--edge); background:var(--panel); color:var(--ink); }
-.plane-workspace .workspace-parts .part-claude .pill.ghost:hover:not(:disabled), .plane-workspace .workspace-parts .part-team-start .pill.ghost:hover:not(:disabled), .plane-workspace .workspace-parts .part-requests .pill.ghost:hover:not(:disabled) { border-color:var(--accent); }
-.plane-workspace .workspace-parts .part-claude .pill:focus-visible, .plane-workspace .workspace-parts .part-team-start .pill:focus-visible, .plane-workspace .workspace-parts .part-requests .pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-.workspace-parts .part-claude .pill:disabled, .workspace-parts .part-team-start .pill:disabled, .workspace-parts .part-requests .pill:disabled { cursor:not-allowed; }
+.plane-workspace .workspace-parts .part-claude .pill.setup-primary, .plane-workspace .workspace-parts .part-team-start .pill.setup-primary, .plane-workspace .workspace-parts .part-requests .pill.setup-primary, .plane-workspace .workspace-parts .part-projects .pill.setup-primary, .plane-workspace #tab-page .pill.setup-primary { border:1px solid var(--accent); background:var(--accent); color:var(--panel); }
+.plane-workspace .workspace-parts .part-claude .pill.setup-primary:hover:not(:disabled), .plane-workspace .workspace-parts .part-team-start .pill.setup-primary:hover:not(:disabled), .plane-workspace .workspace-parts .part-requests .pill.setup-primary:hover:not(:disabled), .plane-workspace .workspace-parts .part-projects .pill.setup-primary:hover:not(:disabled), .plane-workspace #tab-page .pill.setup-primary:hover { opacity:.9; }
+.plane-workspace .workspace-parts .part-claude .pill.ghost, .plane-workspace .workspace-parts .part-team-start .pill.ghost, .plane-workspace .workspace-parts .part-requests .pill.ghost, .plane-workspace .workspace-parts .part-projects .pill.ghost { border:1px solid var(--edge); background:var(--panel); color:var(--ink); }
+.plane-workspace .workspace-parts .part-claude .pill.ghost:hover:not(:disabled), .plane-workspace .workspace-parts .part-team-start .pill.ghost:hover:not(:disabled), .plane-workspace .workspace-parts .part-requests .pill.ghost:hover:not(:disabled), .plane-workspace .workspace-parts .part-projects .pill.ghost:hover:not(:disabled) { border-color:var(--accent); }
+.plane-workspace .workspace-parts .part-claude .pill:focus-visible, .plane-workspace .workspace-parts .part-team-start .pill:focus-visible, .plane-workspace .workspace-parts .part-requests .pill:focus-visible, .plane-workspace .workspace-parts .part-projects .pill:focus-visible, .plane-workspace #tab-page .pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.workspace-parts .part-claude .pill:disabled, .workspace-parts .part-team-start .pill:disabled, .workspace-parts .part-requests .pill:disabled, .workspace-parts .part-projects .pill:disabled { cursor:not-allowed; }
 @media(max-width:650px) { .plane-workspace .workspace-parts .part-claude .pill { flex:1 1 auto; justify-content:center; text-align:center; min-height:40px; } }
 /* The request banner (workspace-parts.js): one button at the head of the strip, and under it the list it opens. Fills are
    orange with black text; the count is words, never only colour. Buttons take 44px and the full width on a phone (340px). */
@@ -1091,21 +1115,39 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .part-request-task { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
 .part-request .setup-actions { margin-top:0; display:flex; flex-wrap:wrap; gap:8px; }
 .part-request .setup-actions .pill { flex:1 1 120px; }
-/* The Bots step (team-start.js): the starter team, Link Claude, then the goal with Start team right under it; or where
-   a team start stands, in words, with its details in a drawer. Its buttons take the Claude part's look, at 44px.
-   The step's own box takes no place in the layout: each of its parts sits in the Bots row as the starter team always
-   has, so a computer with no team start lays out exactly as before. */
+/* The team's projects (team-projects.js), its own full-width block below the status rows: a title, one line per project, then New project and Add a
+   project; a status line says in words when a change runs or why nothing can change. Buttons take 44px and wrap two to
+   a line on a phone (340px); names wrap anywhere. Existing colour names only. */
+.workspace-parts .part-projects { grid-column:1 / -1; width:100%; box-sizing:border-box; display:grid; gap:8px; min-width:0; margin-top:10px; }
+.part-projects[hidden], .part-projects [hidden] { display:none; }
+.part-projects-title { margin:0; color:var(--ink); font-size:14px; font-weight:600; }
+.part-projects-line { margin:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
+.part-projects-list { display:grid; gap:6px; margin:0; padding:0; list-style:none; min-width:0; }
+.part-project { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-width:0; padding:8px 0; }
+.part-project + .part-project { border-top:1px solid var(--edge); }
+.part-project-name { flex:1 1 160px; min-width:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
+.part-projects-note, .part-projects-here-title { flex:1 1 100%; margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.part-projects-notes, .part-projects-new, .part-projects-here, .part-projects-wait { display:grid; gap:8px; min-width:0; }
+.part-projects .setup-actions, .part-projects .setup-field { margin-top:0; }
+.part-projects .setup-actions .pill { flex:1 1 120px; }
+.part-projects .setup-field-label { font-size:14px; }
+/* 16px text: no phone or tablet zooms in on the field. */
+.part-projects .part-projects-field { font-size:16px; }
+.part-projects-hint { margin:0; color:var(--dim); font-size:13px; line-height:1.5; }
+.part-projects-hint[data-invalid="true"] { color:var(--status-warn-ink); font-weight:600; }
+.plane-workspace .workspace-parts .part-projects .pill { min-height:44px; padding:10px 18px; font-size:14px; justify-content:center; text-align:center; overflow-wrap:anywhere; }
+.part-projects .pill:disabled { opacity:.6; }
+/* The Bots step (team-start.js): the starter team, then (once Claude is linked) Start team with one line under it
+   saying what it does; or where a team start stands, in words, with its details in a drawer. Its buttons take the
+   Claude part's look, at 44px. The step's own box takes no place in the layout: each of its parts sits in the Bots row
+   as the starter team always has. */
 .workspace-parts .part-team-start { display:contents; }
 .workspace-parts .part-team-start > * { grid-column:2 / -1; min-width:0; margin-top:6px; }
-.part-team-form, .part-team-goal, .part-team-state { display:grid; gap:8px; min-width:0; }
+.part-team-form, .part-team-state { display:grid; gap:8px; min-width:0; }
 .part-team-start[hidden], .part-team-start [hidden] { display:none; }
-.part-team-start .setup-field, .part-team-start .setup-actions { margin-top:0; }
-.part-team-start .setup-field-label { font-size:14px; }
-/* 16px text: no phone or tablet zooms in on the field. */
-.part-team-start textarea.part-team-field { min-height:88px; font-size:16px; line-height:1.5; }
+.part-team-start .setup-actions { margin-top:0; }
 .part-team-line { margin:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
-.part-team-extra, .part-team-later, .part-team-counter, .part-team-detail { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
-.part-team-start .part-team-hint { margin:0; color:var(--status-warn-ink); font-size:13px; }
+.part-team-extra, .part-team-later, .part-team-detail { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
 .part-team-details > summary { display:flex; align-items:center; min-height:44px; color:var(--dim); font-size:13px; cursor:pointer; }
 .part-team-detail-lines { display:grid; gap:4px; }
 .plane-workspace .workspace-parts .part-team-start .pill { min-height:44px; padding:10px 18px; font-size:14px; scroll-margin-bottom:24px; }
@@ -1162,6 +1204,153 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .room-participant-name { border:0; background:none; color:inherit; font:inherit; padding:0; cursor:pointer;
   text-align:left; text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
 @media(max-width:760px) { #room-history-view { min-height:44px; } }
+
+/* The bar's parts (phone-layout.js): a status word with its mark, and Menu on phones. */
+.room-status, .phone-menu-button, .room-pins { display:none; }
+.room-status { align-items:center; gap:6px; min-width:0; color:var(--ink); font-size:12px; font-weight:600; white-space:nowrap; }
+.room-status-dot { flex:none; width:8px; height:8px; border:1.5px solid var(--status-idle-edge); border-radius:50%; background:var(--status-idle-bg); }
+.room-status[data-tone="ok"] .room-status-dot { border-color:var(--status-ok-edge); background:var(--status-ok-ink); }
+.room-status[data-tone="ok"] { color:var(--status-ok-ink); }
+.room-status[data-tone="active"] .room-status-dot { border-color:var(--status-active-edge); background:var(--status-active-bg); }
+.room-status[data-tone="attention"] .room-status-dot { border-color:var(--status-warn-edge); background:var(--status-warn-bg); }
+.room-status[data-tone="attention"] { color:var(--status-warn-ink); }
+.room-status[data-tone="bad"] .room-status-dot { border-color:var(--status-bad-edge); background:var(--status-bad-bg); }
+.room-status[data-tone="bad"] { color:var(--status-bad-ink); }
+
+/* Menu's shade, behind the drawer. */
+.phone-menu-scrim { position:fixed; inset:0; background:#14231980; }
+
+/* The request bar, pinned above the messages: the same banner and list, a bar wide. */
+.room-pins .part-requests { margin:0; }
+.plane-workspace .room-pins .part-requests-banner { display:flex; width:100%; min-height:44px; align-items:center; justify-content:space-between; gap:10px;
+  padding:10px 14px; border:1px solid var(--status-warn-edge); border-radius:10px; background:var(--status-warn-bg); color:var(--ink);
+  font-size:14px; font-weight:600; text-align:left; cursor:pointer; }
+.plane-workspace .room-pins .part-requests-banner::after { content:"Review ›" / ""; flex:none; color:var(--status-warn-ink); font-size:13px; }
+.plane-workspace .room-pins .part-requests-banner[aria-expanded="true"]::after { content:"▴" / ""; }
+.room-pins .part-requests-list { max-height:min(55dvh,420px); overflow:auto; overscroll-behavior:contain; padding:2px; }
+.plane-workspace .room-pins .part-requests-list .pill { box-sizing:border-box; min-height:44px; padding:10px 18px; border-radius:8px; font-size:14px;
+  font-weight:600; justify-content:center; text-align:center; cursor:pointer; }
+.plane-workspace .room-pins .part-requests-list .pill.setup-primary { border:1px solid var(--accent); background:var(--accent); color:var(--panel); }
+.plane-workspace .room-pins .part-requests-list .pill.ghost { border:1px solid var(--edge); background:var(--panel); color:var(--ink); }
+.room-pins .part-request { background:var(--panel); }
+
+/* Phones (phone-layout.js sets data-phone-layout below its breakpoint, never over the setup form): the chat is the
+   view. A slim bar, the messages taking the rest of the height as the one scroll, and the composer at the bottom.
+   The page is pinned to the visible area (its height and, when a phone scrolls the page under the keyboard, its
+   offset), so the bar stays on screen while typing. */
+html[data-phone-layout="messenger"] body.plane-workspace,
+html[data-phone-layout="messenger"] body.plane-workspace.rooms-view,
+html[data-phone-layout="messenger"] body.plane-workspace.rooms-view.room-options-open {
+  display:flex; flex-direction:column; box-sizing:border-box; height:var(--phone-viewport-height,100dvh); min-height:0; overflow:hidden; padding:0;
+  position:fixed; top:var(--phone-viewport-top,0px); left:0; right:0; margin:0; }
+html[data-phone-layout="messenger"] .plane-workspace > header { display:none; }
+html[data-phone-layout="messenger"] .plane-workspace main,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view main,
+html[data-phone-layout="messenger"] .plane-workspace.agent-directory-view main {
+  display:flex; flex-direction:column; flex:1 1 0; height:auto; min-height:0; gap:0; padding:0; overflow:hidden; }
+/* The reconnect card, when the connection needs it, stays above the chat (its rules above choose what shows). */
+html[data-phone-layout="messenger"] .plane-workspace main > #rail-fleet { flex:none; max-height:45%; overflow:auto; padding:10px 12px; border-bottom:1px solid var(--edge); }
+html[data-phone-layout="messenger"] .plane-workspace main > #rail-channel,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view main > #rail-channel {
+  position:relative; display:flex; flex-direction:column; flex:1 1 0; width:100%; height:auto; min-height:0; }
+/* The bar. */
+html[data-phone-layout="messenger"] .plane-workspace .room-heading {
+  flex:none; flex-wrap:nowrap; align-items:center; gap:8px; min-height:52px; margin:0; box-sizing:border-box;
+  padding:6px 8px 6px 14px;
+  border-bottom:1px solid var(--edge); background:var(--panel); }
+html[data-phone-layout="messenger"] .plane-workspace .room-title-group { flex:1 1 auto; min-width:0; }
+html[data-phone-layout="messenger"] .plane-workspace .room-type { display:block; font-size:11px; line-height:1.3; }
+html[data-phone-layout="messenger"] .plane-workspace .room-title-group h2 { overflow:hidden; font-size:16px; line-height:1.3; white-space:nowrap; text-overflow:ellipsis; }
+html[data-phone-layout="messenger"] .plane-workspace .room-status:not([hidden]) { display:inline-flex; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; }
+html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button { display:inline-flex; flex:none; align-items:center; justify-content:center;
+  width:44px; height:44px; padding:0; border:0; border-radius:10px; background:transparent; color:var(--ink); }
+html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button:is(:hover,[aria-expanded="true"]) { background:var(--chip); }
+.phone-menu-icon, .phone-menu-icon::before, .phone-menu-icon::after { display:block; width:20px; height:2px; border-radius:1px; background:currentColor; }
+.phone-menu-icon { position:relative; }
+.phone-menu-icon::before, .phone-menu-icon::after { content:""; position:absolute; left:0; }
+.phone-menu-icon::before { top:-6px; } .phone-menu-icon::after { top:6px; }
+.phone-menu-check { display:none; }
+html[data-phone-layout="messenger"] .plane-workspace .phone-menu-button:has(.phone-menu-check:not([hidden])) { width:auto; gap:6px; padding:0 10px; }
+html[data-phone-layout="messenger"] .phone-menu-check:not([hidden]) { display:inline; color:var(--status-warn-ink); font-size:13px; font-weight:600; }
+.phone-menu-label { position:absolute; width:1px; height:1px; margin:-1px; padding:0; border:0; overflow:hidden; white-space:nowrap; }
+html[data-phone-layout="messenger"] .plane-workspace #room-history-status { flex:none; margin:0; padding:6px 14px; border-bottom:1px solid var(--edge); }
+/* The request bar, pinned under it. */
+html[data-phone-layout="messenger"] .plane-workspace .room-pins:not([hidden]) { display:block; flex:none; padding:8px 10px; border-bottom:1px solid var(--edge); background:var(--bg); }
+/* The messages: the one scroll, edge to edge. */
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #channel,
+html[data-phone-layout="messenger"] .plane-workspace #search-results {
+  flex:1 1 0; min-height:0; overflow:auto; overscroll-behavior:contain; margin:0; padding:10px 10px 14px 10px; }
+html[data-phone-layout="messenger"] .plane-workspace :is(#rail-right,#grid,#fleet-room,#trust) {
+  flex:1 1 0; min-height:0; overflow:auto; padding:12px; }
+html[data-phone-layout="messenger"] #channel .room-message { max-width:86%; min-width:0; }
+html[data-phone-layout="messenger"] #channel :is(.room-step,.room-decision-event).room-message { max-width:none; }
+html[data-phone-layout="messenger"] #work-pending .outbox-message { max-width:86%; min-width:0; }
+/* Jump to latest: a small round button just above the composer, only while the reader has scrolled up. */
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view .room-latest {
+  position:absolute; z-index:5; right:12px; bottom:calc(var(--phone-composer-height,96px) + 12px);
+  display:flex; flex-wrap:nowrap; align-items:center; gap:8px; margin:0; }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #rail-channel[data-at-latest="true"] .room-latest,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view .room-latest:has(#room-latest[hidden]) { display:none; }
+html[data-phone-layout="messenger"] #room-latest-status:not(:empty) { padding:6px 10px; border:1px solid var(--edge); border-radius:999px; background:var(--panel);
+  box-shadow:0 2px 8px #1423191f; font-size:12px; }
+html[data-phone-layout="messenger"] .plane-workspace #room-latest { display:inline-flex; align-items:center; justify-content:center; width:44px; height:44px;
+  min-height:44px; padding:0; border:1px solid var(--edge); border-radius:50%; background:var(--panel); color:var(--ink); font-size:0; box-shadow:0 2px 10px #14231929; }
+html[data-phone-layout="messenger"] .plane-workspace #room-latest::before { content:"↓" / ""; font-size:20px; line-height:1; }
+/* The composer: To, the text field that grows to about five lines, and Send. */
+html[data-phone-layout="messenger"] .plane-workspace #work-loop,
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop {
+  flex:none; max-height:55%; overflow:auto; margin:0; padding:6px 10px 8px 10px;
+  border:0; border-top:1px solid var(--edge); border-radius:0; background:var(--panel); }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop { overflow:visible; }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop #work-form:not([hidden]) { grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; }
+:root[data-workspace-tab="rooms"] #work-loop .work-target,
+html[data-phone-layout="messenger"] #work-loop .work-target { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+:root[data-workspace-tab="rooms"] #work-recipient,
+html[data-phone-layout="messenger"] #work-recipient { position:relative; flex:0 1 auto; }
+:root[data-workspace-tab="rooms"] #work-recipient > legend,
+html[data-phone-layout="messenger"] #work-recipient > legend,
+:root[data-workspace-tab="rooms"] #work-recipient:not(.phone-picking) #work-recipient-choices,
+html[data-phone-layout="messenger"] #work-recipient:not(.phone-picking) #work-recipient-choices { display:none; }
+.phone-recipient { display:none; }
+:root[data-workspace-tab="rooms"] .phone-recipient,
+html[data-phone-layout="messenger"] .phone-recipient { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-height:32px; padding:4px 10px;
+  border:1px solid var(--edge); border-radius:999px; background:var(--bg); color:var(--ink); font-size:13px; font-weight:600; cursor:pointer; }
+.phone-recipient-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.phone-recipient-arrow { color:var(--dim); font-size:11px; }
+.phone-recipient:disabled { cursor:not-allowed; opacity:.55; }
+:root[data-workspace-tab="rooms"] #work-recipient.phone-picking #work-recipient-choices,
+html[data-phone-layout="messenger"] #work-recipient.phone-picking #work-recipient-choices {
+  position:absolute; z-index:6; bottom:calc(100% + 6px); left:0; display:flex; flex-direction:column; gap:2px; width:max-content; min-width:180px;
+  max-width:min(320px,calc(100vw - 24px)); max-height:min(50dvh,320px); overflow:auto; padding:6px; border:1px solid var(--edge); border-radius:12px;
+  background:var(--panel); box-shadow:0 8px 24px #14231933; }
+html[data-phone-layout="messenger"] #work-recipient.phone-picking .work-recipient-pill span { min-height:44px; line-height:30px; border:0; border-radius:8px; }
+html[data-phone-layout="messenger"] .plane-workspace.rooms-view #work-loop #work-body {
+  min-height:40px; max-height:132px; padding:9px 12px; overflow:auto; border-radius:20px; font-size:16px; line-height:1.4; }
+html[data-phone-layout="messenger"] #work-loop #work-send { min-height:40px; padding:8px 14px; border-radius:20px; }
+html[data-phone-layout="messenger"] #work-loop :is(#work-notice,#work-unavailable,#work-mode-note) { margin-top:4px; font-size:12px; }
+
+/* The drawer Menu opens: from the right, over a shade; it holds the tabs, one a line, and More. */
+.phone-menu-scrim { z-index:50; }
+.phone-menu { position:fixed; z-index:51; top:0; right:0; bottom:0; box-sizing:border-box; display:flex; flex-direction:column;
+  width:min(360px,88vw); overflow:auto; overscroll-behavior:contain;
+  padding:8px 14px 16px 14px;
+  border-left:1px solid var(--edge); background:var(--bg); color:var(--ink); box-shadow:-10px 0 30px #1423192e; animation:phone-menu-in .18s ease-out; }
+@keyframes phone-menu-in { from { right:calc(-1 * min(360px,88vw)); } }
+.phone-menu-head { position:sticky; top:-8px; z-index:1; display:flex; align-items:center; justify-content:space-between;
+  gap:12px; margin:0 -14px; padding:6px 14px 10px; border-bottom:1px solid var(--edge); background:var(--bg); }
+.plane-workspace .phone-menu-title { padding:0; color:var(--ink); font-size:17px; font-weight:650; letter-spacing:0; text-transform:none; }
+.plane-workspace .phone-menu .pill { box-sizing:border-box; min-height:44px; padding:10px 14px; border-radius:10px; font-size:14px; color:var(--ink); }
+.phone-menu-section { display:grid; gap:10px; padding:14px 0; border-bottom:1px solid var(--edge); min-width:0; }
+.phone-menu-section:empty, .phone-menu-section:not(:has(> :not([hidden]))) { display:none; }
+.phone-menu-section:last-child { border-bottom:0; }
+.plane-workspace .phone-menu #view-nav { display:flex; flex-direction:column; align-items:stretch; gap:4px; }
+.plane-workspace .phone-menu #view-nav > .pill { justify-content:flex-start; font-size:15px; }
+.plane-workspace .phone-menu #view-nav > .pill:not(.on) { border-color:transparent; background:transparent; }
+.phone-menu .workspace-tools { flex:none; }
+.phone-menu .workspace-tools > summary { display:flex; align-items:center; min-height:44px; padding:0 4px; font-size:14px; font-weight:600; }
+.phone-menu .workspace-tools[open] { gap:8px; }
+.phone-menu .workspace-tools[open] > summary { flex:1 1 100%; }
+
 /* The starter team as an org chart (team-chart.js): "You", the lead under it, the workers under the lead, joined by
    borders. Nothing here looks running: no presence dots and no status colours, and every card says "Not started" in
    words. Existing colour names only, so a later skin restyles it with the rest. */
@@ -1218,3 +1407,180 @@ textarea.setup-input { min-height:96px; resize:vertical; }
   .team-chart-branch { margin-left:6px; padding-left:10px; }
   .team-chart-branch > .team-chart-node::before { left:-10px; width:8px; }
 }
+
+/* The workspace's tabs (phone-layout.js mountWorkspaceTabs). <html data-workspace-tab> names the tab shown: Rooms is
+   the chat alone, as in a messenger, at every width; Tasks is its lists; and Fleets, Hosts, Projects, Bots and
+   Connectors are each a page of the view's own parts (data-workspace-page), shown where they already are. More's
+   views, the setup form and first-team setup have no tab, so the rules above stay theirs.
+   Across the top on wide screens; in Menu on phones. */
+.tab-attention { color:var(--status-warn-ink); font-weight:600; }
+.plane-workspace > header > #view-nav { flex-wrap:wrap; justify-content:flex-end; row-gap:6px; }
+.plane-workspace > header > #view-nav > button[id^="tab-"] { min-height:32px; padding:4px 12px; font-size:13px; }
+.plane-workspace #view-nav > [aria-current="page"] { font-weight:600; }
+/* A page's heading and its one line. */
+#tab-page { flex:none; margin:6px 0 14px; }
+.plane-workspace #tab-page-title { margin:0; padding:0; color:var(--ink); font-size:22px; font-weight:650; letter-spacing:0; text-transform:none; }
+#tab-page-lede { margin:4px 0 0; color:var(--dim); font-size:14px; line-height:1.5; }
+#tab-page-empty { margin:14px 0 0; padding:14px 16px; border:1px dashed var(--edge); border-radius:10px; color:var(--ink); font-size:14px; }
+/* The team's name with ▾ beside it: the way to another team. */
+.room-team-switch { display:none; }
+:root[data-workspace-tab] .plane-workspace .room-title-group { display:flex; flex:0 1 auto; flex-wrap:wrap; align-items:baseline; column-gap:2px; min-width:0; }
+:root[data-workspace-tab] .plane-workspace .room-heading { justify-content:flex-start; }
+:root[data-workspace-tab] .plane-workspace .room-title-group > .room-type { flex-basis:100%; }
+:root[data-workspace-tab] .plane-workspace .room-title-group > h2 { flex:0 1 auto; min-width:0; }
+:root[data-workspace-tab] .plane-workspace .room-team-switch:not([hidden]) { display:inline-flex; flex:none; align-items:center; justify-content:center;
+  min-width:32px; min-height:28px; padding:0 6px; border:0; border-radius:8px; background:transparent; color:var(--ink); font-size:16px; line-height:1; }
+:root[data-workspace-tab] .plane-workspace .room-team-switch:hover { background:var(--chip); }
+:root[data-workspace-tab] .plane-workspace .room-status:not([hidden]) { display:inline-flex; }
+/* ▾'s menu, in place under the team's name: one row per team, the current one marked with ✓ as well as its fill. */
+.room-team-menu { display:none; }
+:root[data-workspace-tab] .plane-workspace .room-title-group { position:relative; }
+:root[data-workspace-tab] .plane-workspace .room-team-menu:not([hidden]) { position:absolute; z-index:20; top:calc(100% + 4px); left:0;
+  display:flex; flex-direction:column; gap:2px; box-sizing:border-box; min-width:200px; max-width:min(320px, calc(100vw - 32px));
+  max-height:min(320px, 60vh); overflow:auto; padding:6px; border:1px solid var(--edge); border-radius:12px; background:var(--panel);
+  box-shadow:0 12px 32px #14231933; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice { display:flex; align-items:center; gap:8px; min-height:40px; padding:8px 12px;
+  border:0; border-radius:8px; background:transparent; color:var(--ink); font:inherit; font-size:15px; text-align:left; cursor:pointer; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice::before { content:""; flex:none; width:14px; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice[aria-checked="true"] { background:#e5ecdd; font-weight:600; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice[aria-checked="true"]::before { content:"✓"; }
+:root[data-workspace-tab] .plane-workspace .room-team-choice:is(:hover, :focus-visible) { background:var(--chip); }
+
+/* What each tab shows. Rooms and Tasks: the chat or the lists, with the connection's card above them only while it
+   asks to be reconnected. */
+:root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) #rail-channel > #setup-focus { display:none !important; }
+:root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace #rail-fleet:not(:has(#owner-session[data-reconnect-required])),
+:root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace #rail-fleet > :not(#computers-details),
+:root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace #computers-details > :not(#owner-session) { display:none !important; }
+:root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace .room-pins:not([hidden]) { display:block; flex:none; }
+/* The pages: the bar, the page's heading, and the view's own part it is about. */
+:root[data-workspace-page] #rail-channel > :not(#setup-focus, #tab-page, .room-heading),
+:root[data-workspace-page] .room-heading > :not(.room-title-group, .room-status, .phone-menu-button) { display:none !important; }
+:root:is([data-workspace-tab="fleets"],[data-workspace-tab="bots"],[data-workspace-tab="projects"],[data-workspace-tab="connectors"]) #rail-channel > #setup-focus,
+:root:is([data-workspace-tab="projects"],[data-workspace-tab="connectors"]) .plane-workspace #rail-fleet,
+:root[data-workspace-tab="fleets"] .plane-workspace #rail-fleet > :not(#fleet-tabs),
+:root[data-workspace-tab="hosts"] .plane-workspace #rail-fleet > :not(#computers-details),
+:root[data-workspace-tab="bots"] .plane-workspace #rail-fleet > :not(.sidebar-bots),
+:root[data-workspace-tab="bots"] .plane-workspace .sidebar-bots > summary { display:none !important; }
+:root:is([data-workspace-tab="projects"],[data-workspace-tab="connectors"]) #rail-channel > #setup-focus { display:block !important; }
+/* The Bots page's cards (team-bots.js), under the team's bots: only on that page, never in the drawer. */
+.bot-cards, .bot-cards [hidden] { display:none; }
+:root[data-workspace-tab="bots"] .plane-workspace .bot-cards:not([hidden]) { display:grid; gap:10px; margin-top:12px; min-width:0; }
+.bot-cards-list { display:grid; gap:10px; margin:0; padding:0; list-style:none; min-width:0; }
+.bot-card-about { display:grid; gap:4px; min-width:0; padding:12px 14px; border:1px solid var(--edge); border-radius:8px; background:var(--panel); }
+.bot-card-title { margin:0; color:var(--ink); font-size:15px; font-weight:600; }
+.bot-card-line, .bot-card-told-text { margin:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
+.bot-card-meta, .bot-card-told-title, .bot-cards-line { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.bot-card-told { display:grid; gap:4px; margin-top:6px; min-width:0; }
+.bot-card-told-text { white-space:pre-line; }
+.plane-workspace .bot-cards .pill.bot-card-more { justify-self:start; min-height:44px; padding:10px 18px; font-size:14px; }
+/* Inside the computer's parts: Hosts is the computer, its bots and its helper; Projects the team's projects;
+   Connectors the sign-ins (Claude's). The request bar is pinned in Rooms. */
+:root[data-workspace-tab="hosts"] #setup-focus :is(.part-requests, .part-projects, .part[data-part="provider"]),
+:root[data-workspace-tab="projects"] #setup-focus .workspace-parts > :not(.part-projects),
+:root[data-workspace-tab="connectors"] #setup-focus .workspace-parts > :not(.parts-list),
+:root[data-workspace-tab="connectors"] #setup-focus .parts-list > :not([data-part="provider"]) { display:none !important; }
+:root[data-workspace-tab="projects"] #setup-focus .part-projects { margin:0; padding:0; border:0; }
+
+/* A page lays its part out in full: the one-team, one-computer fold's single line is for the chat above. */
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus { flex:none; overflow:visible; margin:0 0 12px; }
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .workspace-parts { padding:16px 20px; border-radius:12px; }
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .parts-list { display:grid; gap:0; }
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .part {
+  display:grid; grid-template-columns:14px minmax(0,1fr) auto; column-gap:12px; row-gap:4px; align-items:baseline; padding:12px 0; }
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .part + .part { border-top:1px solid var(--edge); }
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .part-name { font-size:15px; }
+:root[data-workspace-tab] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .part-status { font-size:13px; text-align:right; }
+:root[data-workspace-tab="connectors"] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus .part[data-part="provider"] { padding-top:0; border-top:0; }
+/* Shown even where Rooms' own phone rules hide the teams list (the page is still app.js's Rooms view underneath). */
+:root:is([data-workspace-tab="fleets"],[data-workspace-tab="hosts"],[data-workspace-tab="bots"]) .plane-workspace main > #rail-fleet {
+  display:block !important; width:auto; height:auto; max-height:none; overflow:visible; margin:0; padding:0; border:0; }
+:root:is([data-workspace-tab="fleets"],[data-workspace-tab="hosts"],[data-workspace-tab="bots"]) .plane-workspace main > #rail-fleet > :is(details, #fleet-tabs) {
+  box-sizing:border-box; width:100%; margin:0; padding:16px 20px; border:1px solid var(--edge); border-radius:12px; background:var(--panel); }
+:root[data-workspace-tab="fleets"] .plane-workspace #fleet-tabs { flex-direction:column; align-items:stretch; gap:8px; }
+:root[data-workspace-tab="fleets"] .plane-workspace .fleet-tab-choice > [data-fleet] { flex:1 1 100%; min-height:44px; padding:10px 14px; font-size:14px; }
+:root[data-workspace-page] .plane-workspace main > #rail-channel { order:-1; }
+/* On a page the bar comes first, then the page's heading, then its part; the bar names the team, not the chat. */
+:root[data-workspace-tab] .plane-workspace #rail-channel > .room-heading { order:-3; }
+:root[data-workspace-tab] .plane-workspace #rail-channel > #tab-page { order:-2; }
+:root[data-workspace-page] .room-title-group > .room-type { display:none; }
+
+/* Before a team (data-setup-focus="start": a started computer whose parts say no team yet, connected-workspace.js). Rooms
+   and Tasks are pages with one plain line, Rooms with one button (#tab-page-go); Bots is the starter team, the parts'
+   Bots row alone; Hosts is the computer, without that row; and the bar names no team, since there is none. */
+:root[data-workspace-tab="bots"] #rail-channel[data-setup-focus="start"] > #setup-focus { display:block !important; }
+:root[data-workspace-tab="bots"] #rail-channel[data-setup-focus="start"] #setup-focus .workspace-parts > :not(.parts-list),
+:root[data-workspace-tab="bots"] #rail-channel[data-setup-focus="start"] #setup-focus .parts-list > :not([data-part="bots"]),
+:root[data-workspace-tab="bots"] .plane-workspace main:has(> #rail-channel[data-setup-focus="start"]) > #rail-fleet,
+:root[data-workspace-tab="hosts"] #rail-channel[data-setup-focus="start"] #setup-focus .part[data-part="bots"],
+:root[data-workspace-tab] #rail-channel[data-setup-focus="start"] > .room-heading > .room-title-group { display:none !important; }
+:root[data-workspace-tab="bots"] .plane-workspace main > #rail-channel[data-setup-focus="start"] > .setup-focus .part[data-part="bots"] { padding-top:0; border-top:0; }
+/* The page title is the heading: the Bots row repeats it, so only its status shows, at the left. */
+:root[data-workspace-tab="bots"] #rail-channel[data-setup-focus="start"] #setup-focus .part[data-part="bots"] .part-name { display:none; }
+:root[data-workspace-tab="bots"] #rail-channel[data-setup-focus="start"] #setup-focus .part[data-part="bots"] .part-status { text-align:left; }
+#tab-page-title:focus { outline:none; }
+#tab-page-title:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
+.plane-workspace #tab-page .pill.tab-page-go { box-sizing:border-box; min-height:44px; margin-top:12px; padding:10px 18px; border-radius:8px;
+  font-size:14px; font-weight:600; cursor:pointer; }
+
+/* Wide screens: one column under the tabs. Rooms is a chat window: the bar, the messages filling the height and the
+   message box always at the bottom; the pages scroll. */
+@media(min-width:701px) {
+  :root[data-workspace-tab] body.plane-workspace { display:flex; flex-direction:column; height:100dvh; overflow:hidden; padding:0 24px; }
+  :root[data-workspace-tab] .plane-workspace main,
+  :root[data-workspace-tab] .plane-workspace.agent-directory-view main {
+    display:flex; flex-direction:column; align-items:stretch; flex:1 1 0; gap:12px; width:100%; max-width:1040px; height:auto; min-height:0;
+    margin:0 auto; padding:14px 0; overflow:hidden; }
+  :root[data-workspace-page] .plane-workspace main { overflow:auto; }
+  :root[data-workspace-page] .plane-workspace main > #rail-channel { flex:none; height:auto; }
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace main > #rail-fleet { flex:none; height:auto; max-height:30%; overflow:auto; }
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace main > #rail-channel {
+    flex:1 1 0; height:auto; min-height:0; overflow:hidden; border:1px solid var(--edge); border-radius:14px; background:var(--panel); }
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace .room-heading {
+    flex:none; flex-wrap:wrap; gap:6px 10px; min-height:56px; margin:0; padding:8px 14px; border-bottom:1px solid var(--edge); }
+  :root[data-workspace-page] .plane-workspace .room-heading { margin:0; }
+  /* Before a team Rooms and Tasks are pages too, laid out as the others are, not in the chat's window. */
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"])[data-workspace-page] .plane-workspace main > #rail-channel {
+    overflow:visible; border:0; border-radius:0; background:transparent; }
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"])[data-workspace-page] .plane-workspace .room-heading { min-height:0; padding:0; border-bottom:0; }
+  :root[data-workspace-tab] .plane-workspace #room-history-view { margin-left:auto; }
+  :root[data-workspace-tab] .plane-workspace #room-options { margin-left:0; }
+  :root[data-workspace-tab] .plane-workspace .room-heading #search { flex:1 1 100%; order:10; width:auto; max-width:none; }
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace .room-pins:not([hidden]) { padding:8px 14px; border-bottom:1px solid var(--edge); background:var(--bg); }
+  :root:is([data-workspace-tab="rooms"],[data-workspace-tab="tasks"]) .plane-workspace :is(#room-history-status, #room-focus, .room-bot-inspector) {
+    flex:none; margin:0; padding:8px 14px; border:0; border-bottom:1px solid var(--edge); border-radius:0; }
+  :root[data-workspace-tab="rooms"] .plane-workspace.rooms-view #channel,
+  :root[data-workspace-tab="rooms"] .plane-workspace #search-results { flex:1 1 0; min-height:0; overflow:auto; margin:0; padding:14px 16px; }
+  :root[data-workspace-tab="tasks"] .plane-workspace #rail-right { flex:1 1 0; min-height:0; overflow:auto; padding:14px 16px; }
+  :root[data-workspace-tab="rooms"] .plane-workspace.rooms-view #work-loop {
+    flex:none; margin:0; padding:8px 14px 10px; border:0; border-top:1px solid var(--edge); border-radius:0; background:var(--panel); }
+  :root[data-workspace-tab="rooms"] .plane-workspace.rooms-view #work-loop #work-body {
+    min-height:42px; max-height:160px; padding:10px 14px; border-radius:21px; font-size:15px; line-height:1.4; }
+  :root[data-workspace-tab="rooms"] #work-loop #work-send { min-height:42px; padding:8px 18px; border-radius:21px; }
+  :root[data-workspace-tab] .plane-workspace #rail-channel[data-at-latest="true"] .room-latest,
+  :root[data-workspace-tab] .plane-workspace .room-latest:has(#room-latest[hidden]) { display:none; }
+}
+html[data-phone-layout="messenger"][data-workspace-tab] .plane-workspace .room-title-group { flex:1 1 0; }
+
+/* Phones: the bar stays at the top of every tab, with Menu, and the chat's own filters sit in a slim row under it:
+   My messages, Filter ▾ (search and the conversation's choices, opened in place) and Team settings. Menu's drawer
+   holds the tabs. */
+html[data-phone-layout="messenger"][data-workspace-tab="rooms"] .plane-workspace .room-heading { flex-wrap:wrap; row-gap:2px; padding-bottom:6px; }
+html[data-phone-layout="messenger"][data-workspace-tab="rooms"] .plane-workspace .room-heading::after { content:""; order:3; flex-basis:100%; height:0; }
+html[data-phone-layout="messenger"][data-workspace-tab] .plane-workspace .room-heading > .room-status { order:1; }
+html[data-phone-layout="messenger"][data-workspace-tab] .plane-workspace .room-heading > .phone-menu-button { order:2; }
+/* Before a team the bar names no team, so Menu keeps to the right on its own. */
+html[data-phone-layout="messenger"][data-workspace-tab] #rail-channel[data-setup-focus="start"] > .room-heading > .phone-menu-button { margin-left:auto; }
+html[data-phone-layout="messenger"][data-workspace-tab="rooms"] .plane-workspace .room-heading > :is(#room-history-view, #room-options, #team-settings) {
+  order:4; min-height:34px; margin:0; padding:4px 12px; border-radius:999px; font-size:13px; }
+html[data-phone-layout="messenger"][data-workspace-tab="rooms"] .plane-workspace .room-heading > #search { order:5; flex:1 1 100%; width:auto; max-width:none; min-height:40px; margin-top:4px; font-size:16px; }
+html[data-phone-layout="messenger"][data-workspace-tab="rooms"] .plane-workspace #room-focus { flex:none; margin:0; padding:6px 12px; border-bottom:1px solid var(--edge); }
+html[data-phone-layout="messenger"][data-workspace-tab="rooms"] .plane-workspace.rooms-view.room-options-open #channel { min-height:120px; }
+/* The pages scroll under the bar. */
+html[data-phone-layout="messenger"][data-workspace-page] .plane-workspace main { overflow:auto; }
+html[data-phone-layout="messenger"][data-workspace-page] .plane-workspace main > #rail-channel { flex:none; }
+html[data-phone-layout="messenger"][data-workspace-page] .plane-workspace .room-heading { position:sticky; top:0; z-index:3; }
+html[data-phone-layout="messenger"][data-workspace-page] .plane-workspace #tab-page,
+html[data-phone-layout="messenger"][data-workspace-page] .plane-workspace main > #rail-channel[data-setup-focus] > .setup-focus { margin-left:12px; margin-right:12px; }
+html[data-phone-layout="messenger"]:is([data-workspace-tab="fleets"],[data-workspace-tab="hosts"],[data-workspace-tab="bots"]) .plane-workspace main > #rail-fleet { flex:none; max-height:none; margin:0 12px 16px; padding:0; border-bottom:0; }
+html[data-phone-layout="messenger"][data-workspace-tab] .plane-workspace #tab-page { margin-top:14px; }

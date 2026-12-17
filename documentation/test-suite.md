@@ -128,13 +128,17 @@ The `macos-on-draft` label requests macOS on any PR. Use it when you want macOS 
 docs-only PR or on a long-lived draft that other PRs merge into. A fresh workflow event, such as
 a push, picks up label changes. Re-running an older run uses its original draft flag and labels
 and can cancel a newer run in the same concurrency group. When you merge a PR whose run is still
-going, cancel the PR run to free its macOS slots. A full run needs all five of the account's
-slots. When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
+going, cancel the PR run to free its macOS slots. A full run needs three of the account's
+five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 
-**CI's shards.** Each supported platform's suite runs in `TEST_SPLITS` shard jobs (`test.yml`),
-`supported (ubuntu-latest, py3.10) shard 1` to `shard 4` and the same for macOS, and pytest-split
-hands each one a share by the recorded times in `.test_durations`. Each shard first lists the
+**CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
+`supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
+`supported (macos-latest, py3.11) shard 1` and `shard 2`. A macOS shard runs three tests at a time
+(pytest-xdist, `-n 3`, with a short `--basetemp` because xdist's nested worker directories push
+Unix socket paths past macOS's 104-byte limit); nothing else passes `-n`, so local runs and
+Linux stay serial. pytest-split
+hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
 py3.11)`, and passes only when every shard passed, every shard listed the same suite, the shards'
@@ -147,10 +151,12 @@ ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine
 harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
-make the shards uneven but never skip a test. Its times are macOS's: the slowest platform's
-shards decide how long a pull request waits. Judge drift over several green runs, not one:
+make the shards uneven but never skip a test. The file's times are macOS's, from before
+the macOS shards ran under xdist (which cannot store times). The artifact now holds the Linux
+shards' times, which put tests that are quick on Linux but slow on macOS into one macOS shard,
+so refresh only when a shard is a long way behind. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter
-apart run after run, take the `test-durations` artifact of a green `tests` run that ran macOS (the
-newest nightly run on main, say) and commit it at the repository root: `rm .test_durations`, since `gh run download`
+apart run after run, take the `test-durations` artifact of a green `tests` run (the
+newest on main, say) and commit it at the repository root: `rm .test_durations`, since `gh run download`
 will not overwrite it, then `gh run download <run-id> -n test-durations`.

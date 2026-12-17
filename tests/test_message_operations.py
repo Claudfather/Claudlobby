@@ -828,6 +828,49 @@ def test_assignment_delivery_records_intent_then_sends_once_even_after_task_clos
     assert b"Private assignment body" not in path.read_bytes()
 
 
+@pytest.mark.parametrize("failure", ["before_commit", "lost_ack", "legacy"])
+def test_assignment_delivery_preserves_first_committer_on_resume(estate, monkeypatch, failure):
+    ctx, route, package, conn, _, assignment = _manager_delivery(estate)
+    request_id = str(uuid4())
+    calls = []
+
+    def transport(*args, **kwargs):
+        calls.append(kwargs["body"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+
+    def send(session):
+        return deliveries.deliver(
+            replace(ctx, session_uid=session), replace(route, session_uid=session),
+            package, request_id, assignment.assignment_id, MessageBody("Delivery"),
+            transport=transport)
+
+    first, second = "sess_" + "a" * 32, "sess_" + "b" * 32
+    if failure == "legacy":
+        send(None)
+        expected = None
+    else:
+        emit = messages.emit_batch
+
+        def interrupt(*args, **kwargs):
+            if failure == "lost_ack":
+                emit(*args, **kwargs)
+            raise RuntimeError("interrupted recording")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(messages, "emit_batch", interrupt)
+            with pytest.raises(RuntimeError, match="interrupted recording"):
+                send(first)
+        assert not calls
+        expected = second if failure == "before_commit" else first
+
+    intent = _receipt(route, request_id).intent
+    resumed = send(second)
+    assert resumed.message_id == intent.message_id and resumed.delivery == "submitted"
+    assert _receipt(route, request_id).intent == intent
+    assert len(calls) == 1 and _counts(conn) == (1, 1)
+    assert [row[0] for row in conn.execute("SELECT sender_session_uid FROM communications")] == [expected]
+
+
 def test_assignment_delivery_retry_across_release_keeps_receipt_and_native_target(estate):
     ctx, route, package, conn, task, assignment = _manager_delivery(estate)
     request_id = str(uuid4())

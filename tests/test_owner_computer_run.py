@@ -1267,3 +1267,62 @@ def test_installed_ending_maps_as_dispatch_does():
     assert ending(RuntimeError()) == "installed_internal_error"
     assert ending(StdioRefused("a" * 86)) == "installed_" + "a" * 86  # 96 characters, the client's bound
     assert ending(StdioRefused("a" * 87)) == ending(StdioRefused("Bad")) == "installed_internal_error"
+
+
+# The project intent: routed to its own run, counted in the one-intent rule, and an intent-first start.
+PROJECT = {"intent": "new_project", "fleet": "web-app", "name": "notes"}
+
+
+def _routed(tmp_path, monkeypatch):
+    from claudlobby.command_result import CommandOutput
+    from claudlobby.plane import owner_setup
+    computer = Computer(tmp_path, monkeypatch)
+    computer.run()
+    computer.case.run_job()
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+    seen = []
+
+    def project_run(paths, store, package, state, project, *, consent, ssh):
+        seen.append((state, project, ssh))
+        return CommandOutput({"state": "projects_changing", "request_id": "33333333-3333-4333-8333-333333333333"})
+    monkeypatch.setattr(guide, "_project_run", project_run)
+    monkeypatch.setattr(guide, "_answer_run", lambda *a, **k: pytest.fail("routed to the answer run"))
+    monkeypatch.setattr(guide, "_team_run", lambda *a, **k: pytest.fail("routed to the team run"))
+
+    def run(**args):
+        computer.channel = Channel(computer.codes)
+        return guide.run_computer(SimpleNamespace(update_record=None, **args), computer.paths(), computer.access,
+                                  consent=StdioGuideConsent(computer.channel), profile=computer.profile)
+    return computer, seen, run
+
+
+def test_the_project_intent_goes_to_its_own_run(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    assert run(project=PROJECT).data["state"] == "projects_changing"
+    assert seen == [("started", PROJECT, None)] and computer.channel.cards == []
+    # Anything but an object is no project intent: the plain run.
+    for value in (None, True, "notes", [PROJECT]):
+        with lasting_service(computer):
+            assert run(project=value).data["state"] == "computer_ready"
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("other", [{"link_claude": True}, {"start_team": {}},
+                                   {"answer": {"permission_id": "perm_" + "0" * 32, "decision": "approve"}}])
+def test_the_project_intent_never_goes_with_another(tmp_path, monkeypatch, other):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    with pytest.raises(StdioRefused, match="^invalid_request$"):
+        run(project=PROJECT, **other)
+    assert seen == [] and computer.channel.cards == []
+
+
+def test_an_intent_first_project_run_is_admitted_by_the_computer_s_own_reads(tmp_path, monkeypatch):
+    computer, seen, run = _routed(tmp_path, monkeypatch)
+    with lasting_service(computer) as requests:
+        assert run(project=PROJECT, intent_first=True).data["state"] == "projects_changing"
+    assert seen == [("started", PROJECT, None)] and requests == [("/owner", "host.example.test")]
+    # Without a running service the intent-first run stops before the project run.
+    monkeypatch.setattr(guide, "INTENT_FIRST_READY_SECONDS", 0)
+    with pytest.raises(StdioRefused, match="^start_failed$"):
+        run(project=PROJECT, intent_first=True)
+    assert len(seen) == 1

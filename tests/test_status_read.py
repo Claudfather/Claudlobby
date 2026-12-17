@@ -73,6 +73,105 @@ def test_uptime_refuses_unavailable_plane_before_reporting_zero(active, monkeypa
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_uptime_joins_only_the_current_fleet_monitors(active, monkeypatch, manager):
+    """Real composed commands and committed configuration, synthetic native observations."""
+    from datetime import datetime, timezone
+    import json
+    import os
+    from pathlib import Path
+    from claudlobby import active_config, brief, composer, config_units, git_update, uptime
+    from tests.test_git_update import _completed_coverage
+
+    root, host = active
+    context = active_config.load_active_context(root, "example", package=host.package)
+    timers = context.paths.runtime_fleet / "timers"
+    recorder = root / "runtime/_host/timers"
+    for directory in (timers, recorder):
+        directory.mkdir(parents=True, exist_ok=True)
+    composer._write_timer_units(timers, "com.example.keepalive", "keepalive",
+                                {"type": "interval", "seconds": 60, "startup": 60},
+                                "$CLAUDLOBBY_NATIVE_DIR/keepalive-all.sh", "oneshot", "example", context.paths)
+    composer._write_service_units(recorder, "private-recorder", "plane-daemon",
+                                  "$CLAUDLOBBY_NATIVE_DIR/plane-daemon.sh", context.paths)
+    snapshot = host.snapshot
+    previous = snapshot["fingerprint"]
+    domain = "" if manager == "Linux" else f"user/{os.getuid()}"
+    snapshot["supervision"].update(manager=manager, domain=domain)
+    consumers = {}
+    for directory, scope, phase, fleet in ((timers, "fleet", "producers", "example"),
+                                           (recorder, "host", "ingest", None)):
+        files = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777) for p in directory.iterdir()}
+        units = config_units.unit_family(files, destination=directory, scope=scope, phase=phase, fleet=fleet)
+        snapshot["units"].extend(units)
+        for unit in units:
+            digest = unit["sha256"]
+            snapshot["owned_outputs"].append(dict(target=unit["source"],
+                state=dict(kind="file", mode=unit["mode"], sha256=digest)))
+            if unit["platform"] != manager:
+                continue
+            source = Path(unit["source"])
+            key = source.name if not domain else domain + "/" + source.stem
+            intent = dict(target=key, phase=phase, manager=manager, bot_binding=None,
+                          scheduled=bool(fleet and source.suffix != ".timer"), restore_native="enabled loaded active",
+                          generated=dict(sha256=digest),
+                          installed=[dict(path=str(host.directory / source.name), sha256=digest)],
+                          declaration={k: unit[k] for k in
+                                       ("scope", "source", "fleet", "bot", "service", "working_directory")})
+            consumers[key] = dict(intent=intent, publication=digest, publication_complete=True)
+    snapshot["fingerprint"] = active_config._fingerprint(snapshot)
+    active_config.publish_current_config(snapshot, installation=host.installation, expected_previous=previous)
+    record = _completed_coverage(git_update.read_update(host.installation), consumers)
+    record["candidate_config"] = snapshot
+    path = root / "state/update.json"
+    path.write_text(json.dumps(record))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(150, timezone.utc)
+
+    monkeypatch.setattr(uptime, "datetime", Clock)
+    monkeypatch.setattr(git_update, "_point", lambda: dict(at=150, monotonic=60))
+    readers = SimpleNamespace(keepalive_entries=lambda *_: [], PlaneUnreachable=ValueError)
+    plane = SimpleNamespace(pr=readers, conn=None, fleet="example", close=lambda: None)
+    monkeypatch.setattr(brief, "plane_session", lambda *_: (plane, None))
+    args = SimpleNamespace(root=root, fleet="example", seed=False, public_command="fleet.uptime",
+                           bot="worker", window="24h")
+
+    def overlap():
+        result = status_read.dispatch(args)
+        assert "private-recorder" not in str(result) and record["request_id"] not in str(result)
+        metrics = result.data["bots"]["worker"]["24h"]
+        assert metrics["observed_seconds"] == 0 and metrics["uptime_pct"] is None
+        return metrics["update_overlap_seconds"]
+
+    assert overlap() == 19  # The recorder pause lies inside the schedule pause.
+    schedule = next(key for key in record["coverage"]["units"] if "keepalive" in key)
+    with monkeypatch.context() as generated:
+        generated.setenv("BOT_ID", "worker")
+        generated.setenv("CLAUDLOBBY_ROOT", str(root))
+        generated.setenv("FLEET_NAME", "example")
+        assert overlap() == 19
+        generated.setenv("FLEET_NAME", "another")
+        assert overlap() is None
+        generated.setenv("FLEET_NAME", "example")
+        del record["coverage"]["units"][schedule]["restored"]
+        path.write_text(json.dumps(record))
+        assert overlap() is None  # No host-wide recorder evidence for a generated reader.
+    assert overlap() == 10
+    original = snapshot["fleets"]["example"]["fleet"]
+    record["candidate_config"]["fleets"]["example"]["fleet"] += "\n"
+    path.write_text(json.dumps(record))
+    assert overlap() is None  # Retained digest alone is insufficient.
+    record["candidate_config"]["fleets"]["example"]["fleet"] = original
+    path.write_text(json.dumps(record))
+    assert overlap() == 10
+    readers.keepalive_entries = lambda *_: path.write_text("private-recorder") and []
+    assert overlap() is None  # Record turnover during the Plane read.
+    assert overlap() is None  # An unreadable next record leaves the Plane metrics available.
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 @pytest.mark.parametrize("evidence", ["complete", "unknown", "wrong_placement"])
 def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(tmp_path, monkeypatch, manager, evidence):
     from dataclasses import replace
@@ -110,7 +209,7 @@ def test_git_native_status_uses_exact_inventory_placement_and_preserves_unknown(
 
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — private selected root
 from tests.test_releases import installed  # noqa: F401 — cold dependency
-from tests.test_task_read_cli import active  # noqa: F401 — real current fleet identities
+from tests.test_task_read_cli import active as active  # real current fleet identities
 
 
 def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_selection(active, monkeypatch):

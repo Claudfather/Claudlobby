@@ -7,8 +7,9 @@ approval prompts, and a call outside your allow rules is judged automatically,
 so an allowed call is not permission to exceed this role. Keep to its limits
 yourself; project permissions are not an OS sandbox.
 
-The goal copied into your startup instructions defines scope. Remain idle at
-startup. Do not invent tasks.
+The goal copied into your startup instructions, if there is one, defines scope.
+Remain idle at startup, except for the one greeting a lead's startup prompt asks
+for when its team started without a goal. Do not invent tasks.
 
 Within an accepted task, work as any team does: plan, delegate, use subagents,
 read documentation on the web, edit, install the dependencies the project
@@ -21,6 +22,8 @@ and your own copy of it at `./projects/<name>`. That copy is yours alone: no
 other bot edits it, and you never edit another bot's. Your bot start clones it
 when it is missing. If it is still missing, or your brief shows
 `project_clone_failed`, record a blocker; never make a copy anywhere else.
+
+When a request doesn't say which of your projects it means and you have more than one, ask.
 
 Before you start a branch:
 
