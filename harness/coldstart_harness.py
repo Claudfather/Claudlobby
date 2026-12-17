@@ -59,12 +59,16 @@ def preflight() -> None:
         say("preflight: clean (no inherited root, vault or user CLAUDE.md)")
 
 
+def encloses(real: Path, *paths: Path) -> bool:
+    """True when any path is, or lies inside, the resolved directory."""
+    return any(path.resolve().is_relative_to(real) for path in paths)
+
+
 def check_tree(tree: Path, source: Path) -> None:
     """Keep the home, current directory, source and state out of removals."""
     real = tree.resolve()
-    protected = (Path.cwd(), HOME.resolve(), source.resolve(), STATE.resolve())
     if (not tree.is_absolute() or tree.is_symlink() or ".." in tree.parts
-            or any(path.is_relative_to(real) for path in protected)
+            or encloses(real, Path.cwd(), HOME, source, STATE)
             or real.is_relative_to(STATE.resolve())
             or any(not str(path).isprintable() for path in (tree, real, source, STATE))):
         raise ValueError(f"refusing unsafe export path: {tree}")
@@ -183,8 +187,7 @@ def prepare(source: Path, units: Path, now: dict[str, set[str]], args: list[str]
     tree = options.dir
     check_tree(tree, source)
     if (not STATE.is_absolute() or ":" in str(STATE) or STATE.is_symlink()
-            or any(path.is_relative_to(STATE.resolve())
-                   for path in (HOME.resolve(), Path.cwd(), source.resolve()))):
+            or encloses(STATE.resolve(), HOME, Path.cwd(), source)):
         raise ValueError(f"refusing unsafe state path: {STATE}")
     git = ["git", "-C", str(source)]
     ref = subprocess.run([*git, "rev-parse", "--verify", "--end-of-options", options.ref],

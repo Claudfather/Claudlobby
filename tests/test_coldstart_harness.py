@@ -1,14 +1,10 @@
 """Exercise the cold-start instrument under an isolated host inventory.
 
-Why the harness needs its own belt when Layer 1 exists: the harness runs an
-ARBITRARY ref by design, and that tree may predate the enrollment guard. It
-cannot rely on the code under test defending itself.
-
-Why a name-only snapshot cannot do it: the directory listing records unit
-NAMES. `reap` removes what is ABSENT from that list, which is correct — a
-pre-existing production unit must never be deleted. But an overwritten unit is
-still present, so it is correctly not removed, and the capture survives the
-reap. Identity is the wrong grain for this; only content closes it.
+The harness runs an ARBITRARY ref by design, and that tree may predate the
+enrollment guard, so it must undo a host-unit capture itself. A name-only
+snapshot cannot: an overwritten unit is still present, so reap correctly does
+not remove it and the capture survives. Identity is the wrong grain; only
+content closes it.
 """
 
 import os
@@ -319,6 +315,7 @@ class TestStatusDoesNotTripTheErrorTrap:
             'emit_script_error() { printf "SCRIPT_ERROR %s\\n" "$4" >&2; }; main status',
         )
         assert "processes referencing the tree: 0" in r.stdout, r.stdout + r.stderr
+        assert r.returncode == 0, r.stderr
         assert "SCRIPT_ERROR" not in r.stderr, r.stderr
 
     def test_processes_referencing_the_tree_are_counted(self, host, tmp_path):
