@@ -619,94 +619,6 @@ arm_knobs_json() {
         | from_entries'
 }
 
-# ── interleaved blocks (--arms) ───────────────────────────────────────────────
-#
-# Pre-registration v2 §4 BASELINE: "Pairing: interleaved blocks, randomized arm
-# order within block. One block = one boot per arm." What it rules out by name
-# is running every boot of arm A and then every boot of arm B, because ambient
-# load on a shared host swings 9.7 -> 17.7 within minutes unaided, so that
-# design hands each arm a different hour of conditions and reports the
-# difference as a treatment effect.
-
-# _lcg_next — advance the generator IN PLACE.
-#
-# It mutates _LCG_STATE rather than echoing, and that is load-bearing rather
-# than style: command substitution forks a subshell, so `j=$(_lcg_next)` would
-# discard every advance and hand back one fixed value forever. The shuffle
-# would then return a single permutation for every block while block/pos went
-# on labelling the rows interleaved — a broken interleave wearing a correct
-# label, which is the exact defect class this mode exists to make detectable.
-# No caller may wrap it in $( ).
-#
-# A specified LCG rather than bash $RANDOM, also deliberate: bash changed its
-# own PRNG at 5.1, so a recorded seed would replay one order on this host and a
-# different one anywhere else, and an arm order that cannot be restated from
-# the artifact is a covariate the run cannot evidence. Constants are the glibc
-# ones; the modulus keeps every intermediate inside signed 64-bit.
-_LCG_STATE=0
-_lcg_next() {
-    _LCG_STATE=$(( (_LCG_STATE * 1103515245 + 12345) % 2147483648 ))
-    return 0
-}
-
-# shuffle_arms <arm>... — Fisher-Yates over the arguments, driven by _lcg_next.
-# Result lands in _SHUFFLED (space separated) for the same subshell reason.
-_SHUFFLED=""
-shuffle_arms() {
-    local a=("$@")
-    local n=${#a[@]} i j tmp
-    i=$((n - 1))
-    while [ "$i" -gt 0 ]; do
-        _lcg_next
-        j=$(( _LCG_STATE % (i + 1) ))
-        tmp="${a[$i]}"; a[$i]="${a[$j]}"; a[$j]="$tmp"
-        i=$((i - 1))
-    done
-    _SHUFFLED="${a[*]}"
-    return 0
-}
-
-# build_boot_plan <blocks> <arm>... — the whole run as one ordered list, in
-# _BOOT_PLAN. Each entry is kind, block, pos, arm, arm-order, _FS separated;
-# an empty arm means "do not touch the knob", which is what keeps single-arm
-# mode byte-identical to its pre-interleave behaviour.
-#
-# One loop drives both modes rather than two loops that could drift apart: the
-# mode difference is entirely in the plan, so classification, teardown and row
-# emission cannot come to mean two things.
-_BOOT_PLAN=()
-build_boot_plan() {
-    local blocks="$1"; shift
-    local arms=("$@")
-    local b=0 p n=1 a ord
-    _BOOT_PLAN=()
-    if [ "${#arms[@]}" -eq 0 ]; then
-        _BOOT_PLAN+=("warmup$_FS$_FS$_FS$_FS")
-        while [ "$n" -le "$blocks" ]; do
-            _BOOT_PLAN+=("sample$_FS$_FS$_FS$_FS")
-            n=$((n + 1))
-        done
-        return 0
-    fi
-    # ONE warm-up for the whole run. It absorbs first-boot cost (plugin
-    # install, cold caches), which is arm-independent — paying it per
-    # invocation is exactly what makes a per-block driver cost 6 boots for 3
-    # samples and doubles the matrix. It runs at the first arm and is excluded
-    # from the sample, so the choice cannot bias a rate.
-    _BOOT_PLAN+=("warmup$_FS$_FS$_FS${arms[0]}$_FS")
-    while [ "$b" -lt "$blocks" ]; do
-        shuffle_arms "${arms[@]}"
-        ord="$_SHUFFLED"
-        p=0
-        for a in $ord; do
-            _BOOT_PLAN+=("sample$_FS$b$_FS$p$_FS$a$_FS$ord")
-            p=$((p + 1))
-        done
-        b=$((b + 1))
-    done
-    return 0
-}
-
 # knob_disclosure — one line stating the effective fate of every pane knob the
 # child boot could consume, so a run artifact self-documents which knob a
 # ladder actually varied. An override whose fate is knowable only by reading
@@ -839,69 +751,30 @@ main() {
     case "$DEADLINE" in ''|*[!0-9]*) printf 'bad --deadline: %s\n' "$DEADLINE" >&2; exit 1 ;; esac
     case "$LOAD_BURNERS" in ''|*[!0-9]*) printf 'bad --load: %s\n' "$LOAD_BURNERS" >&2; exit 1 ;; esac
 
-    # ── interleave mode: validate the ladder before anything expensive ────────
-    local arm_list=() a b
-    if [ -n "$ARMS" ]; then
-        # One fact, two sources. In interleave mode the boot loop OWNS
-        # PANE_SEND_SETTLE_S; a caller value would be overwritten on every boot
-        # while knob_disclosure still called it forwarded — a disclosure that
-        # describes a number governing nothing is the #1084 class.
-        # The refusal names the knob THIS axis owns. On the trace axis the loop
-        # owns PANE_VERIFY_TRACE and leaves settle alone, so guarding settle
-        # there would refuse a legitimate run and miss the real collision.
-        if [ "$ARM_AXIS" = "trace" ]; then
-            if [ -n "${PANE_VERIFY_TRACE:-}" ]; then
-                printf 'REFUSED: --trace-arms sweeps PANE_VERIFY_TRACE, but it is also set in the environment (%s).\n' \
-                    "$PANE_VERIFY_TRACE" >&2
-                printf '  One fact, two sources. Unset it, or drop --trace-arms.\n' >&2
-                exit 1
-            fi
-        elif [ -n "${PANE_SEND_SETTLE_S:-}" ]; then
-            printf 'REFUSED: --arms sweeps PANE_SEND_SETTLE_S, but it is also set in the environment (%s).\n' \
-                "$PANE_SEND_SETTLE_S" >&2
-            printf '  One fact, two sources. Unset it, or drop --arms to sample that single arm.\n' >&2
-            exit 1
-        fi
-        for a in $(printf '%s' "$ARMS" | tr ',' ' '); do
-            if [ "$ARM_AXIS" = "trace" ]; then
-                case "$a" in
-                    on|off) ;;
-                    *) printf 'bad --trace-arms value: %s (expected "on off")\n' "$a" >&2; exit 1 ;;
-                esac
-            else
-            case "$a" in
-                ''|*[!0-9.]*|*.*.*|.)
-                    printf 'bad --arms value: %s (settle seconds, e.g. "0.3 1.5 6.0")\n' "$a" >&2; exit 1 ;;
-            esac
-            # Normalised through the same numeric reading the summary uses, so
-            # "6 6.0" cannot be two arms here and one arm in the analysis.
-            a="$(awk -v v="$a" 'BEGIN { printf "%g", v + 0 }')"
-            fi
-            for b in ${arm_list[@]+"${arm_list[@]}"}; do
-                [ "$b" = "$a" ] || continue
-                printf 'REFUSED: --arms repeats %s. One block is one boot per arm, so a repeat makes that unverifiable.\n' "$a" >&2
-                exit 1
-            done
-            arm_list+=("$a")
-        done
-        if [ "${#arm_list[@]}" -lt 2 ]; then
-            printf 'REFUSED: --arms needs at least 2 arms — there is nothing to interleave with one.\n' >&2
-            printf '  Drop --arms and set PANE_SEND_SETTLE_S to sample a single arm.\n' >&2
-            exit 1
-        fi
-        # A seed is always recorded, chosen or not: an arm order nobody can
-        # restate is a covariate the artifact cannot evidence.
-        [ -n "$SEED" ] || SEED=$(( RANDOM * 32768 + RANDOM ))
-        case "$SEED" in ''|*[!0-9]*) printf 'bad --seed: %s\n' "$SEED" >&2; exit 1 ;; esac
-        _LCG_STATE="$SEED"
+    # Capture the complete plan before booting. A process substitution would
+    # hide the planner's exit status and could run a partial or refused sample.
+    if ! command -v python3 >/dev/null 2>&1; then
+        knob_disclosure
+        printf 'SKIP: python3 not found\n'
+        exit 2
     fi
-    build_boot_plan "$BOOTS" ${arm_list[@]+"${arm_list[@]}"}
+    local plan entry arm_list=() _BOOT_PLAN=()
+    plan="$(python3 "$HARNESS_DIR/boot_strand_plan.py" "$BOOTS" "$ARM_AXIS" "$ARMS" "$SEED")" || exit $?
+    {
+        if [ -n "$ARMS" ]; then
+            IFS= read -r SEED
+            read -r -a arm_list
+        fi
+        while IFS= read -r entry; do
+            _BOOT_PLAN+=("$entry")
+        done
+    } <<<"$plan"
 
     # Before the gates: an aborted run must still carry its knob state (#1109).
     knob_disclosure
 
     # Preconditions — skip (2), never fail, when a heavy dep is absent.
-    for dep in "$CLAUDE_BIN" jq python3 tmux claudron; do
+    for dep in "$CLAUDE_BIN" jq tmux claudron; do
         command -v "$dep" >/dev/null 2>&1 || { printf 'SKIP: %s not found\n' "$dep"; exit 2; }
     done
     [ -f "$HOST_CREDS" ] || { printf 'SKIP: no host auth at %s to seed\n' "$HOST_CREDS"; exit 2; }
@@ -1152,7 +1025,7 @@ YAML
     local i=0 kind session outcome t_startbot t_submit rc pane pids p log_off
     local events_before events_after="" retry_fired parity boot_art
     local glyph_at_inject t_glyph boot_la
-    local entry blk pos arm ord
+    local blk pos arm ord
     session="$(tmux_session_name "$BOT_DIR")"
     while [ "$i" -lt "$plan_n" ]; do
         entry="${_BOOT_PLAN[$i]}"
