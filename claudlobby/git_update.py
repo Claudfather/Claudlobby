@@ -8,7 +8,7 @@ commands supplied by a record. Its installed status entry survives src/env loss.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -3624,6 +3624,38 @@ def _mission_status_cli(installation, argv):
 
 
 _PLAN_SECONDS = 5.0
+# A test names a file here to receive when each forecast step ended, in ms
+# after _inspect_update started. Unset, the forecast records nothing.
+_FORECAST_MARKS = "CLAUDLOBBY_FORECAST_MARKS"
+_CHILD_STEPS = frozenset({"enter", "stamps", "package", "gate", "settle", "record", "inputs",
+                          "target", "final", "checked", "stop_timeout", "stop_error"})
+_forecast_marks = {}
+
+
+def _mark(step):
+    if _forecast_marks:
+        _forecast_marks["parent"].append([step, round((time.monotonic() - _forecast_marks["t0"]) * 1000)])
+
+
+def _keep_child_marks(found):
+    """Keep only known child step names at times near the start, never other child text."""
+    t0 = _forecast_marks["t0"]
+    for entry in found[:64] if type(found) is list else ():
+        if (type(entry) is list and len(entry) == 2 and type(entry[0]) is str
+                and entry[0] in _CHILD_STEPS and type(entry[1]) in (int, float)
+                and -60 < entry[1] - t0 < 60):
+            _forecast_marks["child"].append([entry[0], round((entry[1] - t0) * 1000)])
+
+
+def _emit_marks():
+    path = os.environ.get(_FORECAST_MARKS)
+    if path and _forecast_marks:
+        marks = {"t0": round(_forecast_marks["t0"] * 1000), "parent": _forecast_marks["parent"],
+                 "child": _forecast_marks["child"]}
+        with suppress(OSError):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with open(fd, "w", encoding="ascii") as stream:
+                stream.write(json.dumps(marks) + "\n")
 
 
 @contextmanager
@@ -3664,6 +3696,8 @@ def _inspect_update(installation, target, inputs):
     # Reserve the last 250 ms for reaping a timed-out reader and closing
     # its inherited locks before the outer deadline can interrupt cleanup.
     deadline = time.monotonic() + _PLAN_SECONDS - 0.25
+    if os.environ.get(_FORECAST_MARKS):
+        _forecast_marks.update(t0=deadline - (_PLAN_SECONDS - 0.25), parent=[], child=[])
     state = installation.data_root / "state"
     # Match operation_context.is_generated_caller before importing application code.
     if any(key in os.environ for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE",
@@ -3671,9 +3705,11 @@ def _inspect_update(installation, target, inputs):
         return {"plan_version": 1, "read_only": True, "blockers": ["operator_required"]}
     with (_inspection_lock(state / "update.lock") as lock,
           _inspection_lock(state / "runtime-use.lock") as runtime):
+        _mark("locks")
         if not _plain(installation.source / ".git").is_dir():
             raise UpdateError("plan requires a complete checkout")
         head = installation.preflight(_inspection_deadline=deadline)
+        _mark("preflight")
         python = installation.environment / "bin/python"
         env = _application_environment(installation, python)
         # Native probes have their own process groups. Let the application
@@ -3683,19 +3719,31 @@ def _inspect_update(installation, target, inputs):
                    str(runtime), head, target, inputs or "default", str(deadline - 0.35)]
         with subprocess.Popen(command, env=env, cwd=installation.data_root, pass_fds=(lock, runtime),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            _mark("spawn")
             try:
                 output, _ = child.communicate(timeout=_remaining(deadline))
             finally:
                 if child.poll() is None:
                     child.kill()
+                    _mark("killed")
+        _mark(f"exit{child.returncode}" if child.returncode >= 0 else f"signal{-child.returncode}")
         if child.returncode:
+            if _forecast_marks:
+                with suppress(ValueError):
+                    found = json.loads(output)
+                    _keep_child_marks(found.get("marks") if isinstance(found, dict) else None)
             raise UpdateError("installed inspection unavailable")
         installation.preflight(expected_revision=head, _inspection_deadline=deadline)
+        _mark("preflight2")
         report = json.loads(output, object_pairs_hook=_unique_update_fields)
+        if _forecast_marks and isinstance(report, dict):
+            _keep_child_marks(report.pop("marks", None))
         if (not isinstance(report, dict) or report.get("plan_version") != 1
                 or report.get("read_only") is not True or not report.get("blockers")):
             raise UpdateError("no complete inspection")
+        _mark("report")
     _remaining(deadline)
+    _mark("done")
     return report
 
 
@@ -3736,14 +3784,18 @@ def _plan_cli(installation, argv):
     if len(args.inputs or ()) > 1 or args.json > 1:
         parser.error("plan options may appear only once")
     inputs = args.inputs[0] if args.inputs else None
+    _forecast_marks.clear()
     try:
         with _plan_deadline():
             report = _inspect_update(installation, args.target, inputs)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        _mark("end_ok")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        _mark("end_timeout" if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)) else "end_error")
         # Even the installed interpreter can be unavailable. Never relay child
         # diagnostics, paths, raw input values or a partial response.
         report = {"plan_version": 1, "read_only": True, "blockers": ["inspection_unavailable"]}
     print(json.dumps(report, sort_keys=True) if args.json else _plan_text(report))
+    _emit_marks()
     return 6  # A forecast cannot yet prove the effective settings or exact effects.
 
 

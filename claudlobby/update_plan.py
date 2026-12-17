@@ -6,7 +6,10 @@ the prepared remote would return. No result here can authorize an update.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -15,7 +18,7 @@ import time
 
 from .command_result import CommandFailure
 from .commands.operator_context import _read_operator_context
-from .git_update import (UpdateError, _digest, _git_tool, _lock_bytes, _pending,
+from .git_update import (_FORECAST_MARKS, UpdateError, _digest, _git_tool, _lock_bytes, _pending,
                          _record_stamp, _remaining, prepared_source, read_update)
 from .paths import _iter_fleet_dirs
 from .resources import get_resources
@@ -163,11 +166,32 @@ def _stamps(installation):
 
 
 def summarize(installation, head, requested, inputs, deadline):
+    """Add when each step ended for a test that names a marks file; unset, add nothing."""
+    marks = [["enter", time.monotonic()]]
+
+    def mark(step):
+        marks.append([step, time.monotonic()])
+
+    if not os.environ.get(_FORECAST_MARKS):
+        return _summarize(installation, head, requested, inputs, deadline, mark)
+    try:
+        report = _summarize(installation, head, requested, inputs, deadline, mark)
+    except Exception as exc:
+        mark("stop_timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else "stop_error")
+        with suppress(OSError):
+            print(json.dumps({"marks": marks}), flush=True)
+        raise
+    return {**report, "marks": marks}
+
+
+def _summarize(installation, head, requested, inputs, deadline, mark):
     """Bracket the forecast with installed authorization and fresh observations."""
     root = installation.data_root
     header = {"plan_version": 1, "read_only": True}
     stamps = _stamps(installation)
+    mark("stamps")
     package = get_resources(installation=installation, _inspection_deadline=deadline)
+    mark("package")
     if package.source_revision != head:
         return {**header, "blockers": ["source_changed"]}
 
@@ -183,9 +207,11 @@ def summarize(installation, head, requested, inputs, deadline):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            return gate()
-        result = gate(settle_end)
-        _remaining(settle_end)  # A late reply cannot establish a settled view.
+            result = gate()
+        else:
+            result = gate(settle_end)
+            _remaining(settle_end)  # A late reply cannot establish a settled view.
+        mark("gate" if attempts == 1 else "settle")
         return result
 
     try:
@@ -204,6 +230,7 @@ def summarize(installation, head, requested, inputs, deadline):
             blocker = "operator_evidence_unavailable"
         return {**header, "blockers": [blocker]}
     record = read_update(installation)
+    mark("record")
     if _pending(record):
         if stamps != _stamps(installation):
             return {**header, "blockers": ["observation_changed"]}
@@ -213,18 +240,22 @@ def summarize(installation, head, requested, inputs, deadline):
     observed = observe_inputs(current)
     fleets, extra, _, blockers = observed
     services, stops = forecast(current, inventory)
+    mark("inputs")
     availability, dependencies, unresolved = inspect_target(installation, head, requested, deadline)
+    mark("target")
     # Repeat the whole native read. A change across observations is unknown,
     # even if the later catalog would settle for another invocation.
     try:
         latest, native = gate()
     except CommandFailure:
         return {**header, "blockers": ["observation_changed"]}
+    mark("final")
     if (latest != current or not _same_native(inventory, native)
             or (services, stops) != forecast(latest, native)
             or observed != observe_inputs(latest) or stamps != _stamps(installation)):
         return {**header, "blockers": ["observation_changed"]}
     _remaining(deadline)
+    mark("checked")
     if services["unknown_bots"]:
         blockers.append("bot_state_unknown")
     if current["identities"] is None:

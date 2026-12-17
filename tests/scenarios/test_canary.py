@@ -1212,7 +1212,37 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     assert_watchdog_samples(fleet, 1, 1)
 
 
-def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
+_MARK_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
+
+
+def _forecast_outcome(stdout):
+    """One word for how a forecast ended, naming nothing it printed."""
+    try:
+        frame = json.loads(stdout)
+        if frame["blockers"] == ["inspection_unavailable"]:
+            return "outcome=unavailable"
+        return "outcome=full" if "fleets" in frame else "outcome=early"
+    except Exception:
+        return "outcome=unparsed"
+
+
+def _forecast_steps(marks, started):
+    """Step names and ms from a forecast's marks file, or marks=none."""
+    try:
+        found = json.loads(marks.read_text(encoding="ascii"))
+        if type(found["t0"]) is not int:
+            return "marks=none"
+        words = [f"start={found['t0'] - round(started * 1000)}"]
+        for side in ("parent", "child"):
+            steps = [f"{name}:{ms}" for name, ms in found[side]
+                     if _MARK_NAME.fullmatch(name) and type(ms) is int]
+            words.append(f"{side}={','.join(steps) or 'none'}")
+        return " ".join(words)
+    except Exception:
+        return "marks=none"
+
+
+def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet, capsys, tmp_path):
     from claudlobby.canary import Canary
     from claudlobby.git_update import UpdateStore
     from claudlobby.installation import install_updater
@@ -1237,13 +1267,39 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
         return {f: (f.stat().st_ino, f.stat().st_mtime_ns, f.read_bytes()) if f.exists() else None
                 for f in tracked}
 
+    marks = tmp_path / "forecast-marks.json"
+    state = {"stopped": "no", "pending": "no", "checks": "failed"}
+
+    def tell(words):
+        # Straight to the job log as it happens, whether the test passes or not.
+        with capsys.disabled():
+            print(f"\nforecast-mark {words}", flush=True)
+
+    def timed(kind):
+        words = f"kind={kind} stopped={state['stopped']} pending={state['pending']}"
+        if kind == "repeat":
+            words += f" checks={state['checks']}"
+        try:
+            marks.unlink(missing_ok=True)
+            started = time.monotonic()
+            read = subprocess.run([install.cli, "--root", root, "host", "update", "plan", revision,
+                                   "--inputs", "published", "--json"], cwd=fixture.base,
+                                  env={**fixture.environment(), "CLAUDLOBBY_FORECAST_MARKS": str(marks)},
+                                  capture_output=True, text=True, timeout=10)
+            elapsed = time.monotonic() - started
+        except Exception as exc:
+            tell(f"{words} error={type(exc).__name__}")
+            if kind == "own":
+                raise
+            return None, None
+        tell(f"{words} total={round(elapsed * 1000)} rc={read.returncode} "
+             f"{_forecast_outcome(read.stdout)} {_forecast_steps(marks, started)}")
+        return read, elapsed
+
     def forecast(*, stopped):
         before = observe()
-        started = time.monotonic()
-        read = subprocess.run([install.cli, "--root", root, "host", "update", "plan", revision,
-                               "--inputs", "published", "--json"], cwd=fixture.base, env=fixture.environment(),
-                              capture_output=True, text=True, timeout=10)
-        print(f"installed forecast stopped={stopped}: {time.monotonic() - started:.3f} s")
+        read, elapsed = timed("own")
+        print(f"installed forecast stopped={stopped}: {elapsed:.3f} s")
         assert read.returncode == 6 and not read.stderr
         frame = json.loads(read.stdout)
         assert frame["read_only"] and "plan_id" not in frame
@@ -1266,13 +1322,23 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
     assert all(bot["session"] == "ready" for bot in bots.values())
     before = fleet.exercise("servers")["servers"]
     assert before["manager"] and before["worker"]
-    forecast(stopped=False)
-    assert fleet.exercise("servers")["servers"] == before
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
-    with manifest.open("a") as f:
-        f.write("\n# pending author edit\n")
-    forecast(stopped=True)
-    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+    try:
+        forecast(stopped=False)
+        assert fleet.exercise("servers")["servers"] == before
+        state["stopped"] = "unknown"
+        assert fleet("bot", "stop", "worker")["state"] == "stopped"
+        state["stopped"] = "yes"
+        state["pending"] = "unknown"
+        with manifest.open("a") as f:
+            f.write("\n# pending author edit\n")
+        state["pending"] = "yes"
+        forecast(stopped=True)
+        assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
+        state["checks"] = "passed"
+    finally:
+        # One job's spread: 20 more timed forecasts that assert nothing.
+        for _ in range(20):
+            timed("repeat")
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):
