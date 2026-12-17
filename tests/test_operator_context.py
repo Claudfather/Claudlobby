@@ -248,30 +248,61 @@ def test_the_gate_never_reads_again_when_another_issue_is_beside_the_unobservabl
     assert len(reads) == 1 and waits == []
 
 
-def test_the_unobservable_rereads_stop_at_their_window_when_reads_take_time(monkeypatch, tmp_path):
-    """Each read takes 2 s: the window runs from the first refusal, each wait is cut to the time left, and
-    a refusal once the window is spent stands."""
+def _slow_reads(monkeypatch, seconds):
+    """The settled read's clock, moved by its waits and by ``seconds`` for each whole read of the gate (after
+    ``_gate_stand_ins``); returns the time (a one-item list), the waits and the time each read starts."""
     from claudlobby import supervision_inventory
-    from claudlobby.commands.operator_context import UNOBSERVABLE_REREAD_S
-    refusal = _unobservable_refusal(tmp_path)
-    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
-    now, waits = [0.0], []
-    monkeypatch.setattr(supervision_inventory, "_clock", lambda: now[0])
-
-    def sleep(seconds):
-        waits.append(seconds)
-        now[0] += seconds
-    monkeypatch.setattr(supervision_inventory, "_sleep", sleep)
+    now, starts = [0.0], []
+    waits = settle_clock(monkeypatch, now)
     collect = supervision_inventory.collect_enrollment
 
     def slow(*args, **kwargs):
-        now[0] += 2.0
+        starts.append(now[0])
+        now[0] += seconds
         return collect(*args, **kwargs)
     monkeypatch.setattr(supervision_inventory, "collect_enrollment", slow)
+    return now, waits, starts
+
+
+def test_the_unobservable_rereads_stop_at_their_window_when_reads_take_time(monkeypatch, tmp_path):
+    """Each read takes 2 s: the window runs from the first refusal, each wait is cut to the time left, and
+    a refusal once the window is spent stands."""
+    from claudlobby.commands.operator_context import UNOBSERVABLE_REREAD_S
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
+    now, waits, starts = _slow_reads(monkeypatch, 2.0)
     with pytest.raises(CommandFailure) as refused:
         require_operator_context(tmp_path)
     assert "3 reads" in refused.value.error.hint
     assert len(reads) == 3 and waits == [1.0, 2.0] and sum(waits) <= UNOBSERVABLE_REREAD_S
+    assert starts == [0.0, 3.0, 7.0] and now[0] == 9.0
+
+
+def test_a_caller_s_settle_budget_bounds_the_unobservable_rereads(monkeypatch, tmp_path):
+    """Each read takes 2 s and the caller passes 5 s, as the owner action gate does: no re-read starts once those
+    are spent, though the window from the first refusal has time left, so the refusal comes at 5 s, within the
+    budget plus one read."""
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
+    now, waits, starts = _slow_reads(monkeypatch, 2.0)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert "2 reads" in refused.value.error.hint
+    assert len(reads) == 2 and waits == [1.0] and starts == [0.0, 3.0] and now[0] == 5.0
+
+
+def test_a_moving_catalog_and_unobservable_jobs_share_one_settle_budget(monkeypatch, tmp_path):
+    """The catalog moves for the whole budget, then the read at its end finds only unobservable jobs: that
+    refusal stands at once, at the budget plus that one read, and no re-read starts after the budget."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    changed = CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed during inventory")
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [changed, changed, changed, refusal])
+    now, waits, starts = _slow_reads(monkeypatch, 0.5)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert refused.value.__cause__ is refusal and "could not be observed" in refused.value.error.hint
+    assert len(reads) == 4 and waits == [1.0, 2.0, 0.5] and starts == [0.0, 1.5, 4.0, 5.0] and now[0] == 5.5
 
 
 def test_a_moving_catalog_still_takes_the_settled_reads_path_through_the_gate(monkeypatch):

@@ -112,8 +112,10 @@ def _unattended_finish(root):
     selected root; no terminal is opened. ``run`` then refuses anything but a card-approved Launch's
     finish (``_completed``) or a team start's (``_team_finished``). The whole of it, gate included,
     runs under ``unattended_deadline``. The gate reads itself again while only the unit catalog
-    changes under it (the Launch's or the team's units still loading), for at most
-    ``supervision_inventory.SETTLE_S``; any other refusal stands at once."""
+    changes under it (the Launch's or the team's units still loading), and at most 3 times within
+    5 s while it finds only loaded jobs it could not observe; no re-read starts after
+    ``supervision_inventory.SETTLE_S`` (120 s), so it answers within that plus one read. Any other
+    refusal stands at once."""
     from .operator_context import require_operator_context
     from .host_owner_setup import unattended_deadline
     with unattended_deadline():
