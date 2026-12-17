@@ -1321,6 +1321,19 @@ def recovery_file(root, row):
     return root / "state" / ("job-" + key)
 
 
+def job_descriptor(env):
+    """Ignore stale or unrelated descriptors, including inherited stamps from a parent."""
+    if env.get(UNIT_STARTED_ENV, "").partition(" ")[0] != str(os.getpid()):
+        return None
+    try:
+        fd = int(env["CLAUDLOBBY_JOB_FD"])
+        if fd > 2 and os.get_inheritable(fd) and stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except (KeyError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
 def _job_observation(installation, row, snapshot, update):
     """One replaceable observation per unit. Late writes go to the old inode.
     No observation can grant admission or turn a skipped tick into work.

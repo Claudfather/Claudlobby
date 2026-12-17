@@ -1303,8 +1303,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
             fi
         fi
     fi
-    if [ -n "${CLAUDLOBBY_JOB_FD:-}" ] && [ "$_unit_missing" -eq 0 ]; then
-        printf '%s\n' "$bot_id" >&"$CLAUDLOBBY_JOB_FD" || true
+    if [ "$_unit_missing" -eq 0 ]; then
+        job_observation "$bot_id"
     fi
 done
 
@@ -1915,6 +1915,6 @@ _events_reader_guard || true
 
 cat "$_summary_file"
 
-if [ -n "${CLAUDLOBBY_JOB_FD:-}" ] && [ "$_overdue_reader_rc" -eq 0 ]; then
-    printf 'done\n' >&"$CLAUDLOBBY_JOB_FD" || true
+if [ "$_overdue_reader_rc" -eq 0 ]; then
+    job_observation done
 fi

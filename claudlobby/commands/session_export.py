@@ -16,6 +16,7 @@ def tick(args) -> int:
             "session-export: OFF here (SESSION_EXPORT_ENABLED=0); nothing is exported"
         )
         return 0
+    from ..installation import job_descriptor
     from ..operation_context import resolve_operation_scope
     from ..session_export import BotOutcome, export_bot
 
@@ -52,7 +53,8 @@ def tick(args) -> int:
             print(f"session-export: {bot}: {detail}")
             if args.dry_run:
                 print(json.dumps(result.records))
-    if not args.dry_run and "CLAUDLOBBY_JOB_FD" in os.environ:
+    descriptor = job_descriptor(os.environ)
+    if not args.dry_run and descriptor is not None:
         # A clean empty poll checks a member. Only committed or duplicate
         # records with a successful acknowledgement prove export output.
         rows = []
@@ -66,7 +68,7 @@ def tick(args) -> int:
             else:
                 rows.append(item["bot"])
         try:
-            os.write(int(os.environ["CLAUDLOBBY_JOB_FD"]), ("\n".join([*rows, "done", ""])).encode())
+            os.write(descriptor, ("\n".join([*rows, "done", ""])).encode())
         except (OSError, ValueError):
             pass
     if getattr(args, "json", False):

@@ -5143,3 +5143,17 @@ def test_plan_outer_deadline_includes_slow_admission(monkeypatch, tmp_path, caps
     assert git_update._plan_cli(SimpleNamespace(data_root=tmp_path), args) == 6
     assert json.loads(capsys.readouterr().out)["blockers"] == ["inspection_unavailable"]
     assert time.monotonic() - start < 3
+
+
+def test_browser_progress_uses_the_request_that_appeared_during_the_read(update, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, _, target, _ = update
+    snapshots = iter((None, dict(request_id=REQUEST, target=target, phase="prepare", maintenance=False)))
+    stamps = iter((None, (1, 2, 3)))
+    monkeypatch.setattr(UpdateStore, "load", lambda _: next(snapshots))
+    monkeypatch.setattr(updater, "update_record_stamp", lambda _: next(stamps))
+    result = updater._read_progress(installation, None, browser=True)
+    assert result["binding"] == {"request_id": REQUEST, "target": target}
+    assert result["progress"]["state"] == "preparing"
+    assert result["progress"]["worker"] == "unknown"

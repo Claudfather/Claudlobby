@@ -241,3 +241,12 @@ def test_the_validator_bounds_timeout_s(value, warns):
         SimpleNamespace(fleet_pulse=FleetPulseConfig(timeout_s=value)), report
     )
     assert bool(report.warnings) == warns, report.warnings
+
+
+@pytest.mark.parametrize("descriptor", ["bad", "123456789", "1"])
+def test_pulse_ignores_an_unusable_optional_job_descriptor(tmp_path, descriptor):
+    env = {"CLAUDLOBBY_JOB_FD": descriptor, "CLAUDLOBBY_UNIT_STARTED": f"{os.getpid()} {time.monotonic()}"}
+    stdout, _, code = fleet_pulse._sweep(
+        ["/bin/sh", "-c", 'test -z "$CLAUDLOBBY_JOB_FD" && echo swept'], env,
+        summary_path=tmp_path / "summary")
+    assert code == 0 and stdout == "swept\n"

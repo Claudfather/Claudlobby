@@ -142,6 +142,6 @@ else
     echo "$TS PAUSED — a host update's fence turned away: $paused" >>"$LOG"
 fi
 
-if [ -n "${CLAUDLOBBY_JOB_FD:-}" ] && [ "$attempted" -gt 0 ] && [ -z "$paused" ]; then
-    printf 'done\n' >&"$CLAUDLOBBY_JOB_FD" || true
+if [ "$attempted" -gt 0 ] && [ -z "$paused" ]; then
+    job_observation done
 fi

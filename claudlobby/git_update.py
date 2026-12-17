@@ -3506,7 +3506,8 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
         except _READ_ERRORS:
             pass  # Work evidence can disappear independently of the update.
     if stamp != update_record_stamp(installation):
-        frame, stamp = progress_view(read(), None, _point()), None
+        record, stamp = read(), None
+        frame = progress_view(record, None, _point())
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     return _browser_status_v2(record, frame) if browser else frame
@@ -3546,9 +3547,9 @@ def _progress_text(frame):
         schedules = frame["schedules"]
         parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored.')
         if jobs := schedules.get("jobs"):
-            parts.append("Work verified since restore (fleets): " + ", ".join(
+            parts.append("Latest checks after restore (verified fleets): " + ", ".join(
                 f'{name} {row["verified"]}/{row["expected"]}' +
-                (f' ({row["empty"]} empty polls)' if row["empty"] else "")
+                (f' (empty polls: {row["empty"]})' if row["empty"] else "")
                 for name, row in sorted(jobs.items())) + ".")
         else:
             parts.append("Next run unverified.")

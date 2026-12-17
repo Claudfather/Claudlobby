@@ -843,6 +843,7 @@ def test_interleaved_items_keep_next_session_order_and_each_item_order(world):
 
 
 def test_native_export_evidence_distinguishes_output_empty_and_skipped(tmp_path, monkeypatch):
+    import os
     from claudlobby.commands.session_export import tick
 
     monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
@@ -858,6 +859,8 @@ def test_native_export_evidence_distinguishes_output_empty_and_skipped(tmp_path,
     monkeypatch.setattr("claudlobby.operation_context.resolve_operation_scope", lambda **kw: (selected, None))
     monkeypatch.setattr(se, "export_bot", lambda *a, **kw: rows.pop(0))
     with (tmp_path / "result").open("w+") as result:
+        os.set_inheritable(result.fileno(), True)
+        monkeypatch.setenv("CLAUDLOBBY_UNIT_STARTED", f"{os.getpid()} 1")
         monkeypatch.setenv("CLAUDLOBBY_JOB_FD", str(result.fileno()))
         assert tick(SimpleNamespace(root=tmp_path, tick_fleet="studio", dry_run=False, json=True)) == 0
         result.seek(0)
