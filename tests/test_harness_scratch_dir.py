@@ -184,6 +184,17 @@ def _path(receipt: str) -> Path:
 
 
 class TestScratchDir:
+    def test_plane_resolves_relative_tmpdir_before_leaving_the_start(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("TMPDIR", "my temp")
+        base = tmp_path / "my temp"
+        base.mkdir()
+        receipt = scratch.make()
+        assert _path(receipt).parent == base.resolve()
+        monkeypatch.chdir(tmp_path.parent)
+        assert scratch.remove(receipt) == 0
+        assert not list(base.iterdir())
+
     def test_plane_scratch_keeps_the_mktemp_socket_budget(self, tmp_path, monkeypatch):
         alias = tmp_path / "alias"
         physical = tmp_path.resolve() / "physical scratch space"
@@ -479,6 +490,25 @@ class TestScratchRemove:
         assert scratch.remove(receipt) == 1
         assert (made / "keep").read_text() == "other owner"
         assert (original / scratch.MARKER).is_file()
+
+    def test_final_removal_does_not_unlink_a_new_public_name(self, places, tmp_path, monkeypatch):
+        receipt = scratch.make()
+        made = _path(receipt)
+        rmdir = os.rmdir
+        swapped = False
+
+        def swap_at_remove(name, *, dir_fd=None):
+            nonlocal swapped
+            if not swapped:
+                swapped = True
+                if made.exists():
+                    made.rename(tmp_path / "moved")
+                made.mkdir()
+            rmdir(name, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "rmdir", swap_at_remove)
+        assert scratch.remove(receipt) == 0
+        assert swapped and made.is_dir() and not list(made.iterdir())
 
     def test_replacement_during_cleanup_keeps_even_an_empty_replacement(
         self, places, tmp_path, monkeypatch

@@ -54,7 +54,7 @@ def make(template: str | None = None) -> str:
     started_in = Path.cwd()
     plane = template is None
     if template is None:
-        template = str(Path(os.environ.get("TMPDIR") or "/tmp") / "tmp.XXXXXX")
+        template = str(started_in / (os.environ.get("TMPDIR") or "/tmp") / "tmp.XXXXXX")
     spec = Path(template)
     if not spec.is_absolute() or not spec.name.endswith("XXXXXX"):
         raise ValueError("expected an absolute directory template ending in XXXXXX")
@@ -132,9 +132,17 @@ def _remove_owned(path: Path, token: str) -> None:
         check_name()
         _empty(fd)
         check_name()
-        os.unlink(MARKER, dir_fd=fd)
-        check_name()
-        os.rmdir(path.name, dir_fd=parent)
+        # Never rmdir the published name. Move it under a private parent
+        # and check the inode again in case a replacement won the rename.
+        stage = ".scratch-" + secrets.token_hex(16)
+        os.mkdir(stage, 0o700, dir_fd=parent)
+        with _directory(stage, dir_fd=parent) as private:
+            os.rename(path.name, "owned", src_dir_fd=parent, dst_dir_fd=private)
+            if not os.path.samestat(info, os.lstat("owned", dir_fd=private)):
+                raise ValueError(f"replacement preserved at {path.parent / stage / 'owned'}")
+            os.unlink(MARKER, dir_fd=fd)
+            os.rmdir("owned", dir_fd=private)
+        os.rmdir(stage, dir_fd=parent)
 
 
 def remove(*receipts: str) -> int:
