@@ -1,21 +1,15 @@
-"""#1094 / #1152 Layer 2 — the cold-start harness's first test wrapper.
+"""Exercise the cold-start instrument under an isolated host inventory.
 
-`coldstart-harness.sh` had no test coverage at all (#1094). This file opens it
-on the property #1152 needs: the harness must be able to undo a host-unit
-capture it cannot prevent.
-
-Why the harness needs its own belt when Layer 1 exists: the harness runs an
-ARBITRARY ref by design, and that tree may predate the enrollment guard. It
-cannot rely on the code under test defending itself.
-
-Why the existing snapshot cannot do it: `snap_unit_files` records unit
-NAMES. `reap` removes what is ABSENT from that list, which is correct — a
-pre-existing production unit must never be deleted. But an overwritten unit is
-still present, so it is correctly not removed, and the capture survives the
-reap. Identity is the wrong grain for this; only content closes it.
+The harness runs an ARBITRARY ref by design, and that tree may predate the
+enrollment guard, so it must undo a host-unit capture itself. A name-only
+snapshot cannot: an overwritten unit is still present, so reap correctly does
+not remove it and the capture survives. Identity is the wrong grain; only
+content closes it.
 """
 
+import fcntl
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -53,9 +47,11 @@ def host(tmp_path):
     uname = bin_dir / "uname"
     uname.write_text('#!/bin/bash\nprintf "Linux\\n"\n')
     uname.chmod(0o755)
-    for tool in ("systemctl", "tmux", "launchctl", "pgrep"):
+    for tool in ("systemctl", "tmux", "launchctl", "pgrep", "sudo"):
         p = bin_dir / tool
-        p.write_text("#!/bin/bash\nexit 0\n")
+        # A successful empty inventory differs from a failed supervisor.
+        code = 0 if tool in ("systemctl", "launchctl") else 1
+        p.write_text(f"#!/bin/bash\nexit {code}\n")
         p.chmod(0o755)
 
     # Two pre-existing production host units — the population reap must never
@@ -69,28 +65,69 @@ def host(tmp_path):
         "home": home,
         "units": units,
         "state": tmp_path / "state",
+        "tmp": tmp_path,
         "path": f"{bin_dir}:{os.environ.get('PATH', '')}",
     }
 
 
-def _call(host, snippet: str, *args: str) -> subprocess.CompletedProcess:
-    env = constructed_env(
+def _env(host, **overrides):
+    return constructed_env(
         HOME=str(host["home"]),
         PATH=host["path"],
+        TMPDIR=host["tmp"],
         COLDSTART_STATE_DIR=str(host["state"]),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+        **overrides,
     )
+
+
+def _call(host, snippet: str, *args: str, **overrides) -> subprocess.CompletedProcess:
+    # Socket inventory is per-user, independent of a private HOME.
+    setup = """
+CLAUDLOBBY_SRC="$TMPDIR/repo"
+tmux_socket_dir() { printf '%s' "$TMPDIR/sockets"; }
+"""
     return subprocess.run(
-        ["bash", "-c", f'. "{HARNESS}"; {snippet}', "_", *args],
+        ["bash", "-c", f'. "{HARNESS}"\n{setup}\n{snippet}', "_", *args],
         capture_output=True,
         text=True,
-        env=env,
+        env=_env(host, **overrides),
+        cwd=host["tmp"],
         timeout=60,
     )
 
 
+def _git(host, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], env=_env(host), cwd=host["tmp"] / "repo",
+        check=True, text=True, capture_output=True, timeout=15,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(host):
+    """A real Git tree, tagged without a commit, in the private test directory."""
+    source = host["tmp"] / "repo"
+    source.mkdir()
+    _git(host, "init", "--quiet")
+    (source / "README.md").write_text("tagged bytes")
+    _git(host, "add", "README.md")
+    _git(host, "update-ref", "refs/tags/cold", _git(host, "write-tree"))
+    (source / "README.md").write_text("working bytes")
+    (source / ".env").write_text("not in git")
+    return source
+
+
+def _prepare(host, *args, **overrides):
+    return _call(host, 'main prepare --ref cold "$@"', *args, **overrides)
+
+
+@pytest.mark.usefixtures("repo")
 class TestHostUnitContentIsSnapshotted:
     def test_snapshot_records_content_not_only_names(self, host):
-        r = _call(host, "write_snapshot")
+        r = _prepare(host)
         assert r.returncode == 0, r.stderr
         saved = host["state"] / "snapshot" / "hostunits"
         assert saved.is_dir(), "no content snapshot — names alone cannot restore"
@@ -99,7 +136,7 @@ class TestHostUnitContentIsSnapshotted:
         )
 
     def test_snapshot_says_how_many_host_units_it_is_guarding(self, host):
-        r = _call(host, "write_snapshot")
+        r = _prepare(host)
         out = r.stdout + r.stderr
         assert "host unit" in out.lower(), (
             "the operator must be told these exist BEFORE the blind arm runs — "
@@ -107,6 +144,7 @@ class TestHostUnitContentIsSnapshotted:
         )
 
 
+@pytest.mark.usefixtures("repo")
 class TestSnapshotSurvivesAFreshHost:
     """A missing directory is not an error — it is the fresh host, which is the
     whole point of this harness.
@@ -119,27 +157,26 @@ class TestSnapshotSurvivesAFreshHost:
     """
 
     def test_snapshot_succeeds_with_no_user_unit_directory_at_all(self, host):
-        import shutil
-
         shutil.rmtree(host["units"])
-        r = _call(host, "write_snapshot")
+        r = _prepare(host)
         assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr!r}"
         assert (host["state"] / "snapshot" / "unitfiles.txt").read_text() == ""
 
     def test_snapshot_succeeds_when_no_host_units_exist(self, host):
         for f in host["units"].glob("claudlobby-*"):
             f.unlink()
-        r = _call(host, "write_snapshot")
+        r = _prepare(host)
         assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr!r}"
 
 
+@pytest.mark.usefixtures("repo")
 class TestReapRestoresCapturedUnits:
     def test_a_unit_the_run_overwrote_is_restored_to_its_original_bytes(self, host):
-        _call(host, "write_snapshot")
+        assert _prepare(host).returncode == 0
         target = host["units"] / "claudlobby-disk-monitor.service"
         target.write_text(_host_unit(FOREIGN))  # the cold arm captures it
 
-        r = _call(host, "restore_captured_host_units")
+        r = _call(host, "instrument restore")
 
         assert r.returncode == 0, r.stderr
         assert target.read_text() == _host_unit(OWNED), "capture survived the reap"
@@ -149,11 +186,11 @@ class TestReapRestoresCapturedUnits:
         )
 
     def test_an_untouched_unit_is_left_alone_and_not_reported(self, host):
-        _call(host, "write_snapshot")
+        assert _prepare(host).returncode == 0
         target = host["units"] / "claudlobby-claude-update.service"
         before = target.stat().st_mtime_ns
 
-        r = _call(host, "restore_captured_host_units")
+        r = _call(host, "instrument restore")
 
         # rc asserted first, and deliberately: a function that does not exist
         # also touches nothing, so without this the test passes on the unfixed
@@ -166,11 +203,11 @@ class TestReapRestoresCapturedUnits:
         # Deletion is capture's sibling: the unit is equally gone from
         # production, and equally invisible to a name-based reap that only ever
         # REMOVES things.
-        _call(host, "write_snapshot")
+        assert _prepare(host).returncode == 0
         target = host["units"] / "claudlobby-disk-monitor.service"
         target.unlink()
 
-        _call(host, "restore_captured_host_units")
+        _call(host, "instrument restore")
 
         assert target.exists(), "a host unit the run deleted was not put back"
         assert target.read_text() == _host_unit(OWNED)
@@ -179,11 +216,11 @@ class TestReapRestoresCapturedUnits:
         # Restore must only ever put back what it snapshotted. A unit born
         # during the run is reap's job to REMOVE, and a restore pass that
         # recreated it would fight the existing behaviour.
-        _call(host, "write_snapshot")
+        assert _prepare(host).returncode == 0
         born = host["units"] / "claudlobby-brand-new.service"
         born.write_text(_host_unit(FOREIGN, "brand-new"))
 
-        r = _call(host, "restore_captured_host_units")
+        r = _call(host, "instrument restore")
 
         assert r.returncode == 0, r.stderr  # same reason as above
         assert born.read_text() == _host_unit(FOREIGN, "brand-new"), (
@@ -211,26 +248,15 @@ class TestTheLaunchLineLoadsNoUserSettings:
     bare `Bash` allow rule and `defaultMode: auto`, beside passwordless sudo, so a
     blind run could have changed the host as root without a single prompt."""
 
-    def test_prepare_prints_the_safe_launch_line(self, host):
-        r = _call(host, 'print_launch /tmp/some-tree')
+    def test_prepare_prints_the_safe_launch_line(self, host, repo):
+        r = _prepare(host)
         assert r.returncode == 0, r.stderr
         assert "claude --setting-sources project,local --strict-mcp-config" in r.stdout
-        assert 'cd /tmp/some-tree && PATH="' in r.stdout
+        assert f'cd {host["tmp"]}/claudlobby-coldstart/tree && PATH="' in r.stdout
         assert f'{host["state"]}/fence:$PATH' in r.stdout
 
-    def test_prepare_writes_the_fence_and_prints_the_line_that_uses_it(self, host, tmp_path):
-        # `cmd_prepare` is the one place that joins the two: a fence it did not
-        # write would leave the printed line naming a directory with no `sudo`.
-        _stub(
-            host,
-            "git",
-            """case "$*" in
-  *"rev-parse --verify"*) exit 0 ;;
-  *"rev-parse"*) echo 0123456789abcdef0123456789abcdef01234567 ;;
-  *"archive"*) tar -c -T /dev/null ;;
-esac""",
-        )
-        r = _call(host, f'cmd_prepare --dir "{tmp_path / "tree"}"')
+    def test_prepare_writes_the_fence_and_prints_the_line_that_uses_it(self, host, repo, tmp_path):
+        r = _prepare(host, "--dir", tmp_path / "tree")
         fence = host["state"] / "fence" / "sudo"
         assert r.returncode == 0, r.stderr
         assert fence.is_file() and os.access(fence, os.X_OK), "prepare did not write the fence"
@@ -238,38 +264,40 @@ esac""",
             r.stdout
         )
 
-    def test_the_fence_refuses_sudo_loudly(self, host):
+    def test_the_fence_refuses_sudo_loudly(self, host, repo):
+        assert _prepare(host).returncode == 0
         # The harness runs under `set -e`, so capture the refusal's code with `||`.
-        r = _call(host, 'write_fence; "$COLDSTART_STATE_DIR/fence/sudo" true || echo "rc=$?"')
+        r = _call(host, '"$COLDSTART_STATE_DIR/fence/sudo" true || echo "rc=$?"')
         assert "rc=1" in r.stdout
         assert "refused by the cold-start fence" in r.stderr
 
 
+@pytest.mark.usefixtures("repo")
 class TestPreflightNamesWhatALaunchWouldInherit:
     @pytest.mark.parametrize("rule", ["Bash", "Bash(*)", "Bash(:*)"])
     def test_an_allow_every_command_rule_is_warned(self, host, rule):
         _settings(host, '{"permissions": {"allow": ["Bash(git *)", "%s"]}}' % rule)
-        r = _call(host, "preflight")
+        r = _prepare(host)
         assert "allow every shell command" in r.stdout
 
     def test_bypass_permissions_as_the_default_mode_is_warned(self, host):
         _settings(host, '{"permissions": {"defaultMode": "bypassPermissions"}}')
-        r = _call(host, "preflight")
+        r = _prepare(host)
         assert "allow every shell command" in r.stdout
 
     def test_narrow_allow_rules_are_not_warned(self, host):
         _settings(host, '{"permissions": {"allow": ["Bash(git *)", "Bash(ls *)"]}}')
-        r = _call(host, "preflight")
+        r = _prepare(host)
         assert "allow every shell command" not in r.stdout
 
     def test_passwordless_sudo_is_warned(self, host):
         _stub(host, "sudo", '[ "$1" = "-n" ] && exit 0; exit 1')
-        r = _call(host, "preflight")
+        r = _prepare(host)
         assert "sudo runs here without a password" in r.stdout
 
     def test_sudo_that_needs_a_password_is_not_warned(self, host):
         _stub(host, "sudo", "exit 1")
-        r = _call(host, "preflight")
+        r = _prepare(host)
         assert "sudo runs here without a password" not in r.stdout
 
 
@@ -287,9 +315,10 @@ class TestStatusDoesNotTripTheErrorTrap:
         (host["state"] / "run.env").write_text(f"tree={tmp_path / 'gone-tree'}\n")
         r = _call(
             host,
-            'emit_script_error() { printf "SCRIPT_ERROR %s\\n" "$4" >&2; }; cmd_status',
+            'emit_script_error() { printf "SCRIPT_ERROR %s\\n" "$4" >&2; }; main status',
         )
         assert "processes referencing the tree: 0" in r.stdout, r.stdout + r.stderr
+        assert r.returncode == 0, r.stderr
         assert "SCRIPT_ERROR" not in r.stderr, r.stderr
 
     def test_processes_referencing_the_tree_are_counted(self, host, tmp_path):
@@ -299,5 +328,371 @@ class TestStatusDoesNotTripTheErrorTrap:
         for kind in ("units", "unitfiles", "sockets"):
             (snap / f"{kind}.txt").write_text("")
         (host["state"] / "run.env").write_text(f"tree={tmp_path / 'gone-tree'}\n")
-        r = _call(host, "cmd_status")
+        r = _call(host, "main status")
         assert "processes referencing the tree: 2" in r.stdout, r.stdout + r.stderr
+
+
+class TestColdExport:
+    def test_only_the_requested_ref_and_the_record_survive(self, host, repo, tmp_path):
+        tree = tmp_path / "custom-tree"
+        result = _prepare(host, "--dir", tree)
+        assert result.returncode == 0, result.stderr
+        assert [p.name for p in tree.iterdir()] == ["README.md"]
+        assert (tree / "README.md").read_text() == "tagged bytes"
+        run = (host["state"] / "run.env").read_text().splitlines()
+        assert f"ref={_git(host, 'rev-parse', 'cold')}" in run
+        assert f"tree={tree}" in run and f"tree_real={tree.resolve()}" in run
+        assert f"src={repo}" in run
+
+    def test_invalid_ref_never_removes_a_directory(self, host, repo, tmp_path):
+        tree = tmp_path / "existing"
+        tree.mkdir()
+        (tree / "kept").touch()
+        result = _prepare(host, "--dir", tree, "--ref", "does-not-exist")
+        assert result.returncode != 0
+        assert (tree / "kept").exists()
+        assert not (host["state"] / "run.env").exists()
+
+    @pytest.mark.parametrize("name", ["local", ".venv", ".env", "fleet.yaml", "runtime", "state"])
+    def test_contaminated_archive_is_refused(self, host, repo, name):
+        (repo / name).touch()
+        _git(host, "add", "-f", name)
+        result = _prepare(host, "--ref", _git(host, "write-tree"))
+        assert result.returncode != 0
+        assert "export is contaminated" in result.stderr and name in result.stderr
+        assert not (host["state"] / "run.env").exists()
+        assert "Then type /setup" not in result.stdout
+
+    def test_preflight_diagnoses_inherited_inputs(self, host, repo):
+        (host["home"] / ".claude").mkdir()
+        (host["home"] / ".claude" / "CLAUDE.md").touch()
+        result = _prepare(host, CLAUDLOBBY_ROOT=host["tmp"], CLAUDRON_VAULT_PATH=repo)
+        assert result.returncode == 0, result.stderr
+        assert "CLAUDLOBBY_ROOT is set" in result.stdout
+        assert "CLAUDRON_VAULT_PATH is set" in result.stdout
+        assert "user-level ~/.claude/CLAUDE.md" in result.stdout
+
+    def test_existing_and_protected_destinations_are_never_cleared(self, host, repo, tmp_path):
+        existing = tmp_path / "already-there"
+        existing.mkdir()
+        sentinel = existing / "preserve"
+        sentinel.touch()
+        link = tmp_path / "link"
+        link.symlink_to(existing, target_is_directory=True)
+        for dest in (existing, link, tmp_path, repo, host["home"], host["state"],
+                     host["state"] / "tree", "relative", tmp_path / "line\nbreak"):
+            result = _prepare(host, "--dir", dest)
+            assert result.returncode != 0, (dest, result.stdout)
+            assert sentinel.exists()
+            assert (repo / "README.md").read_text() == "working bytes"
+            assert not (host["state"] / "run.env").exists()
+
+    def test_paths_with_spaces_are_literal_in_the_launch_line_and_run_record(self, host, repo, tmp_path):
+        tree = tmp_path / "two words $HOME"
+        host["state"] = tmp_path / "state $HOME"
+        result = _prepare(host, "--dir", tree)
+        assert result.returncode == 0, result.stderr
+        assert f"cd '{tree}' && " in result.stdout
+        assert r'state \$HOME/fence:$PATH"' in result.stdout
+        status = _call(host, "main status")
+        assert status.returncode == 0, status.stderr
+        assert f"tree: {tree} (present)" in status.stdout
+
+    def test_state_must_be_separate_from_home_or_source(self, host, repo):
+        for path in (host["home"], repo):
+            host["state"] = path
+            result = _prepare(host)
+            assert result.returncode != 0 and "unsafe state path" in result.stderr
+            assert not (path / "fence").exists()
+
+    def test_process_lookup_quotes_regex_metacharacters(self, host, repo, tmp_path):
+        tree = tmp_path / "project [old].data+"
+        assert _prepare(host, "--dir", tree).returncode == 0
+        _stub(host, "pgrep", 'printf "%s" "$2" > "$TMPDIR/pattern"; exit 1')
+        result = _call(host, "main reap --dry-run")
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "pattern").read_text().endswith(r"/project \[old\]\.data\+")
+        assert f"remove tree: {tree}" in result.stdout
+
+    def test_dangling_contaminant_is_still_rejected(self, host, repo):
+        (repo / ".env").unlink()
+        (repo / ".env").symlink_to("missing")
+        _git(host, "add", "-f", ".env")
+        result = _prepare(host, "--ref", _git(host, "write-tree"))
+        assert result.returncode != 0 and "export is contaminated" in result.stderr
+        assert not (host["tmp"] / "claudlobby-coldstart/tree").exists()
+
+    def test_active_snapshot_is_preserved_and_completed_runs_do_not_mix(self, host, repo, tmp_path):
+        tree = tmp_path / "first"
+        assert _prepare(host, "--dir", tree).returncode == 0
+        unit = "claudlobby-disk-monitor.service"
+        (host["units"] / unit).unlink()
+        former = (host["state"] / "run.env").read_bytes()
+        assert _prepare(host).returncode != 0
+        assert (host["state"] / "run.env").read_bytes() == former
+        assert (host["state"] / "snapshot/hostunits" / unit).is_file()
+        shutil.rmtree(tree)
+        assert _prepare(host).returncode != 0
+        assert not list(host["state"].glob("previous-*"))
+        assert (host["state"] / "run.env").read_bytes() == former
+        assert _call(host, "main reap --dry-run").returncode == 0
+        assert _prepare(host).returncode != 0
+        reap = _call(host, "main reap")
+        assert reap.returncode == 0, reap.stderr
+        assert (host["units"] / unit).read_text() == _host_unit(OWNED)
+        assert "already reaped" in _call(host, "main reap --dry-run").stderr
+        # Change the host after successful cleanup. Its next snapshot must
+        # exclude this unit, while the first snapshot keeps the captured bytes.
+        (host["units"] / unit).unlink()
+        assert _prepare(host).returncode == 0
+        previous, = host["state"].glob("previous-*")
+        assert (previous / "run.env").read_bytes() == former
+        assert (previous / "snapshot/hostunits" / unit).is_file()
+        assert not (host["state"] / "snapshot/hostunits" / unit).exists()
+
+
+def test_exclusive_run_ownership_covers_both_prepare_and_reap(host, repo, tmp_path):
+    host["state"].mkdir()
+    directory = os.open(host["state"], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        blocked = _prepare(host, "--dir", tmp_path / "another")
+        assert blocked.returncode != 0 and "busy" in blocked.stderr
+        assert not (tmp_path / "another").exists()
+        fcntl.flock(directory, fcntl.LOCK_UN)
+        assert _prepare(host).returncode == 0
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        blocked = _call(host, "main reap")
+        assert blocked.returncode != 0 and "busy" in blocked.stderr
+        assert (tmp_path / "claudlobby-coldstart/tree/README.md").exists()
+    finally:
+        os.close(directory)
+
+
+def test_supervisor_inventory_runs_inside_the_state_lock(host, repo):
+    _stub(host, "systemctl", """python3 - <<'PY'
+import fcntl, os
+fd = os.open(os.environ["COLDSTART_STATE_DIR"], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    pass
+else:
+    raise SystemExit("inventory ran outside the state lock")
+PY""")
+    prepared = _prepare(host)
+    assert prepared.returncode == 0, prepared.stderr
+    reaped = _call(host, "main reap")
+    assert reaped.returncode == 0, reaped.stderr
+
+
+def test_failed_inventory_never_becomes_an_empty_snapshot(host, repo):
+    _stub(host, "systemctl", "exit 1")
+    assert _prepare(host).returncode != 0
+    assert not (host["state"] / "run.env").exists()
+    assert not (host["state"] / "snapshot").exists()
+
+
+@pytest.mark.parametrize("stop_rc", [0, 1])
+def test_a_still_loaded_agent_keeps_its_file_and_snapshot(host, repo, stop_rc):
+    _stub(host, "uname", "echo Darwin")
+    agents = host["home"] / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    assert _prepare(host).returncode == 0
+    target = agents / "cold-test.plist"
+    target.touch()
+    _stub(host, "launchctl", f"""
+        if [ "$1" = bootout ]; then exit {stop_rc}; fi
+        printf 'PID Status Label\\n- 0 cold-test\\n'
+    """)
+    assert _call(host, "main reap").returncode != 0
+    assert target.exists()
+    assert not (host["state"] / "snapshot/reaped").exists()
+    assert _prepare(host, "--dir", host["tmp"] / "other").returncode != 0
+
+
+def test_legacy_record_cannot_authorize_deletion_of_a_new_directory(host, repo, tmp_path):
+    tree = tmp_path / "tree"
+    assert _prepare(host, "--dir", tree).returncode == 0
+    record = host["state"] / "run.env"
+    record.write_text("".join(line for line in record.read_text().splitlines(True)
+                              if not line.startswith("tree_id=")))
+    tree.rename(tmp_path / "original")
+    tree.mkdir()
+    result = _call(host, "main reap --dry-run")
+    assert result.returncode != 0 and "refusing to reap" in result.stderr
+    assert "remove tree" not in result.stdout
+    assert _call(host, "main status").returncode == 0
+
+
+def test_processes_gone_after_socket_teardown_are_not_signalled(host, repo, tmp_path):
+    assert _prepare(host).returncode == 0
+    sockets = tmp_path / "sockets"
+    sockets.mkdir(exist_ok=True)
+    (sockets / "new").touch()
+    _stub(host, "pgrep", 'test -e "$TMPDIR/sockets/new" || exit 1; echo 999999999')
+    result = _call(host, """
+        stop_socket() { rm "$TMPDIR/sockets/new"; }
+        xargs() { echo stale > "$TMPDIR/signalled"; }
+        main reap""")
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "signalled").exists()
+    assert not (sockets / "new").exists()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_only_a_live_tree_reference_is_signalled(tmp_path, monkeypatch, pinned):
+    from types import SimpleNamespace
+    from harness import coldstart_harness as cold
+
+    tree = tmp_path / "test [arm]"
+    sent, closed = [], []
+    commands = {"21": "other", "22": f"cmd {tree}-neighbor", "23": f"cmd {tree}/worker"}
+    monkeypatch.setattr(cold, "processes", lambda root: list(commands))
+    monkeypatch.setattr(cold, "subprocess", SimpleNamespace(
+        run=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, commands[argv[3]]),
+    ))
+    os_stub = SimpleNamespace(getpid=lambda: 50, getppid=lambda: 51, close=closed.append,
+                              kill=lambda pid, sig: sent.append(pid))
+    signal_stub = SimpleNamespace(SIGTERM=15)
+    if pinned:
+        os_stub.pidfd_open = lambda pid: pid + 100
+        signal_stub.pidfd_send_signal = lambda fd, sig: sent.append(fd)
+    monkeypatch.setattr(cold, "os", os_stub)
+    monkeypatch.setattr(cold, "signal", signal_stub)
+    cold.stop_processes(tree)
+    assert sent == ([123] if pinned else [23])
+    assert closed == ([121, 122, 123] if pinned else [])
+
+
+def test_transcript_matches_the_project_key_for_punctuation(host, repo, tmp_path):
+    from claudlobby.isolation import transcript_slug
+
+    tree = tmp_path / "one arm.v2+test"
+    assert _prepare(host, "--dir", tree).returncode == 0
+    project = host["home"] / ".claude/projects" / transcript_slug(tree.resolve())
+    project.mkdir(parents=True)
+    (project / "punctuation.jsonl").touch()
+    result = _call(host, "main transcript")
+    assert result.returncode == 0, result.stderr
+    assert "punctuation.jsonl" in result.stdout
+
+
+def test_preview_refuses_a_replaced_tree_before_listing_actions(host, repo, tmp_path):
+    tree = tmp_path / "tree"
+    assert _prepare(host, "--dir", tree).returncode == 0
+    tree.rename(tmp_path / "original")
+    tree.mkdir()
+    (host["units"] / "new.service").touch()
+    preview = _call(host, "main reap --dry-run")
+    assert preview.returncode != 0 and "refusing to reap" in preview.stderr
+    assert "[dry-run]" not in preview.stdout
+
+
+def test_missing_snapshot_component_cannot_license_removals(host, repo):
+    assert _prepare(host).returncode == 0
+    (host["units"] / "new.service").touch()
+    (host["state"] / "snapshot/sockets.txt").unlink()
+    preview = _call(host, "main reap --dry-run")
+    assert preview.returncode != 0 and "sockets.txt" in preview.stderr
+    assert "[dry-run]" not in preview.stdout
+
+
+@pytest.mark.parametrize("command", ["status", "transcript", "reap --dry-run"])
+def test_missing_run_fails_clearly(host, command):
+    result = _call(host, f"main {command}")
+    assert result.returncode == 1 and "prepare" in result.stderr
+
+
+@pytest.mark.parametrize("darwin", [False, True])
+def test_status_and_reap_preview_only_new_resources(host, repo, tmp_path, darwin):
+    if darwin:
+        _stub(host, "uname", "echo Darwin")
+        host["units"] = host["home"] / "Library/LaunchAgents"
+        host["units"].mkdir(parents=True)
+    ext = ".plist" if darwin else ".service"
+    (host["units"] / f"present{ext}").touch()
+    (tmp_path / "sockets").mkdir()
+    (tmp_path / "sockets" / "old").touch()
+    assert _prepare(host).returncode == 0
+    for name in ("new-bot", "new-watchdog", "com.apple.unrelated"):
+        (host["units"] / (name + ext)).touch()
+    (tmp_path / "sockets" / "created").touch()
+    _stub(host, "pgrep", "printf '111\\n222\\n'")
+    labels = ("present", "new-bot", "new-watchdog", "missing-file", "com.apple.unrelated")
+    if darwin:
+        lines = ["PID Status Label", *(f"- 0 {label}" for label in labels)]
+        _stub(host, "launchctl", 'printf "%s\\n" "' + '" "'.join(lines) + '"')
+    else:
+        lines = [f"{label}.service enabled" for label in labels]
+        _stub(host, "systemctl", 'printf "%s\\n" "' + '" "'.join(lines) + '"')
+    status = _call(host, "main status")
+    assert status.returncode == 0, status.stderr
+    assert "new units      2" in status.stdout
+    assert "new unitfiles  3" in status.stdout
+    assert "new sockets    1" in status.stdout
+    preview = _call(host, "main reap --dry-run")
+    assert preview.returncode == 0, preview.stderr
+    units = [line for line in preview.stdout.splitlines() if "bootout unit" in line]
+    suffix = "" if darwin else ".service"
+    assert units == [f"coldstart: [dry-run] bootout unit: {name}{suffix}"
+                     for name in ("new-watchdog", "new-bot")]
+    assert "remove unit file: new-bot" in preview.stdout
+    assert "kill tmux server: created" in preview.stdout
+    assert "kill processes referencing the tree: 111 222" in preview.stdout
+    assert "remove tree:" in preview.stdout
+    assert "RESTORED" not in preview.stdout and "present" not in preview.stdout
+    assert "remove tree:" not in _call(host, "main reap --dry-run --keep-tree").stdout
+    assert (tmp_path / "claudlobby-coldstart/tree/README.md").exists()
+    assert (tmp_path / "sockets" / "created").exists()
+    assert (host["units"] / ("new-bot" + ext)).exists()
+
+
+def test_transcript_after_tree_disappears_prefers_physical_key_and_lists_bots(host, repo, tmp_path):
+    real = tmp_path / "physical"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    tree = alias / "tree"
+    result = _prepare(host, "--dir", tree)
+    assert result.returncode == 0, result.stderr
+    projects = host["home"] / ".claude/projects"
+    key = str(tree.resolve()).replace("/", "-")
+    physical = projects / key
+    literal = projects / str(tree).replace("/", "-")
+    bot = projects / f"{key}-bots-fake"
+    for directory in (physical, literal, bot):
+        directory.mkdir(parents=True)
+    (physical / "right.jsonl").touch()
+    (literal / "wrong.jsonl").touch()
+    shutil.rmtree(real / "tree")
+    alias.unlink()
+    result = _call(host, "main transcript")
+    assert result.returncode == 0, result.stderr
+    assert "right.jsonl" in result.stdout and "wrong.jsonl" not in result.stdout
+    assert f"bot session: {bot}" in result.stdout
+    assert (host["state"] / "snapshot/hostunits/claudlobby-disk-monitor.service").exists()
+    shutil.rmtree(physical)
+    assert "wrong.jsonl" in _call(host, "main transcript").stdout
+
+
+def test_no_transcript_match_by_basename(host, repo):
+    assert _prepare(host).returncode == 0
+    other = host["home"] / ".claude/projects/-some-other-tree"
+    other.mkdir(parents=True)
+    (other / "wrong.jsonl").touch()
+    result = _call(host, "main transcript")
+    assert result.returncode != 0 and "no transcript dir" in result.stderr
+    assert "wrong.jsonl" not in result.stdout
+
+
+def test_legacy_record_without_tree_real_still_finds_the_exact_transcript(host, tmp_path):
+    host["state"].mkdir()
+    tree = tmp_path / "former-tree"
+    (host["state"] / "run.env").write_text(f"tree={tree}\n")
+    project = host["home"] / ".claude/projects" / str(tree).replace("/", "-")
+    project.mkdir(parents=True)
+    (project / "original.jsonl").touch()
+    result = _call(host, "main transcript")
+    assert result.returncode == 0, result.stderr
+    assert "original.jsonl" in result.stdout
