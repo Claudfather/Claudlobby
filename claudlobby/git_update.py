@@ -3138,7 +3138,8 @@ def _coverage_view(record, frame, now, *, entered, closed=None):
         if group == "schedules" and intent["manager"] == "Linux":
             resume, verified = hold(events, boundary)
             # Later hold observations still matter if the first one is missing.
-            if not verified and any(step in events for step in hold_steps) and not earlier_release(events):
+            started = item.get("restore") in ("pending", "done") or any(step in events for step in hold_steps)
+            if started and not verified and not earlier_release(events):
                 counts["release_unconfirmed"] += 1
         else:
             resume = verified = point(events, "resuming", boundary)
@@ -3154,7 +3155,7 @@ def _coverage_view(record, frame, now, *, entered, closed=None):
         if not view["committed_at"]:
             counts["uncertain"] += 1
             continue
-        _elapsed(committed, now, quiet)
+        _elapsed(committing, now, quiet)
         if resume:
             elapsed = _elapsed(quiet, resume)
             counts["longest_quiet_s"] = max(counts["longest_quiet_s"] or 0, elapsed)
@@ -3162,7 +3163,6 @@ def _coverage_view(record, frame, now, *, entered, closed=None):
         if restored and _unit_done(item, "restore"):
             counts["restored"] += 1
             if closed is not None and view["fenced_at"] and resume:
-                _elapsed(committing, now, quiet)
                 _elapsed(restored, frame["stage_started"])
                 # Epochs are truncated. Exclude the second of the quiet
                 # observation and stop before any attempt to resume.
@@ -3370,8 +3370,7 @@ def _read_progress(installation, expected, bind=None):
                 bind(expected)
         return current
 
-    path = store.state / "update.json"
-    stamp = _record_stamp(path)
+    stamp = update_record_stamp(installation)
     record = read()
     observation = summary = None
     if record and record.get("job_dispatch") and record.get("runner_progress"):
@@ -3380,7 +3379,7 @@ def _read_progress(installation, expected, bind=None):
             observation = _observe_progress(store, record)
         except _READ_ERRORS:
             pass
-    if stamp != _record_stamp(path):
+    if stamp != update_record_stamp(installation):
         record, observation, summary, stamp = read(), None, None, None
     frame = progress_view(record, observation, _point(), summary=summary)
     if stamp:

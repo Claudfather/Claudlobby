@@ -119,7 +119,8 @@ class Manager:
             def properties(unit):
                 file_state, load, active = self.state[unit].split()
                 return "\n".join((f"Id={unit}", f"LoadState={load}", f"ActiveState={active}",
-                                  f"UnitFileState={file_state}", "FragmentPath=", "NeedDaemonReload=no",
+                                  f"UnitFileState={file_state}", "NeedDaemonReload=no",
+                                  f"FragmentPath={self.runtime.parent / 'units' / unit}",
                                   "DropInPaths=" + ("" if load == "masked" else " ".join(self.loaded[unit])),
                                   "Triggers=", "TriggeredBy="))
             output = "\n\n".join(properties(unit) for unit in args)
@@ -260,9 +261,76 @@ def test_release_records_the_mark_before_removal_and_never_replays_a_start(tmp_p
     assert nothing_held(tmp_path, manager) and manager.runs == []
 
 
+@pytest.mark.parametrize("cut", ["between-unlinks", "reload-reply", "before-save"])
+def test_interrupted_release_never_replays_or_invents_a_release(tmp_path, monkeypatch, cut):
+    store, manager = restore(tmp_path, monkeypatch, due=True)
+    enable_coverage(store)
+    intent = store.record["consumers"][TIMER]["intent"]
+    held = services._held_start(intent, TIMER, intent["restore_native"])
+    unlink, reload_units, save = Path.unlink, manager._reload, store.save
+
+    def unlink_hold(path, **kwargs):
+        if path == held["service_hold"]:
+            raise OSError("interrupted")
+        unlink(path, **kwargs)
+
+    def reload_without_reply():
+        reload_units()
+        if manager.calls.count("svc_activation_reload") == 2:
+            raise TimeoutError("interrupted")
+
+    def lose_save(record):
+        if record["consumers"][TIMER].get("restore") == "done":
+            raise OSError("interrupted")
+        save(record)
+
+    with monkeypatch.context() as fault:
+        if cut == "between-unlinks":
+            fault.setattr(Path, "unlink", unlink_hold)
+        elif cut == "reload-reply":
+            fault.setattr(manager, "_reload", reload_without_reply)
+        else:
+            fault.setattr(store, "save", lose_save)
+        failure = services.RuntimeEvidenceError if cut == "reload-reply" else OSError
+        with pytest.raises(failure, match="native observation failed" if cut == "reload-reply" else "interrupted"):
+            services.restore_consumer(store, TIMER, manager, {})
+
+    assert store.record["consumers"][TIMER]["restore"] == "pending"
+    assert "releasing" in store.record["coverage"]["units"][TIMER]
+    store.record["runner_progress"]["entry_seq"] += 1
+    services.restore_consumer(store, TIMER, manager, {})
+    assert manager.calls.count("svc_activation_resume") == 1
+    assert manager.runs == [] and nothing_held(tmp_path, manager)
+    events = store.record["coverage"]["units"][TIMER]
+    assert ("released" in events) == (cut == "between-unlinks")
+    assert store.record["consumers"][TIMER]["restore"] == "done"
+    manager.elapse()
+    assert manager.runs == [SERVICE]
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_release_retry_keeps_an_unexpected_marker(tmp_path, monkeypatch, redirect):
+    store, manager = restore(tmp_path, monkeypatch, due=True)
+    manager.cut = "after-the-start"
+    with pytest.raises(services.RuntimeEvidenceError):
+        services.restore_consumer(store, TIMER, manager, {})
+    intent = store.record["consumers"][TIMER]["intent"]
+    held = services._held_start(intent, TIMER, intent["restore_native"])
+    mark = held["mark"]
+    if redirect:
+        mark.symlink_to(tmp_path / "other")
+    else:
+        mark.write_text("unrelated")
+    with pytest.raises(UpdateError, match="mark differs"):
+        services.restore_consumer(store, TIMER, manager, {})
+    assert mark.is_symlink() if redirect else mark.read_text() == "unrelated"
+    assert manager.calls.count("svc_activation_resume") == 1 and not manager.runs
+
+
 @pytest.mark.parametrize("problem", [
     "still_loaded", "timeout", "malformed", "inactive_timer", "missing_timer", "missing_service",
-    "reload_timer", "reload_service",
+    "reload_timer", "reload_service", "blank_timer", "blank_service",
+    "shadow_timer", "shadow_service", "omitted_timer", "omitted_service",
 ])
 def test_timer_release_needs_both_definitions_even_when_restore_succeeds(tmp_path, monkeypatch, problem):
     store, manager = restore(tmp_path, monkeypatch, due=False)
@@ -287,8 +355,15 @@ def test_timer_release_needs_both_definitions_even_when_restore_succeeds(tmp_pat
             else:
                 response = native(function, *args, timeout=timeout)
                 blocks = response.stdout.split("\n\n")
-                index = 1 if problem == "reload_timer" else 0
-                blocks[index] = blocks[index].replace("NeedDaemonReload=no", "NeedDaemonReload=yes")
+                index = 1 if problem.endswith("_timer") else 0
+                fragment = f"FragmentPath={tmp_path / 'units' / args[index]}"
+                if problem.startswith("reload_"):
+                    blocks[index] = blocks[index].replace("NeedDaemonReload=no", "NeedDaemonReload=yes")
+                elif problem.startswith("omitted_"):
+                    blocks[index] = blocks[index].replace(fragment + "\n", "")
+                else:
+                    path = f"/other/{args[index]}" if problem.startswith("shadow_") else ""
+                    blocks[index] = blocks[index].replace(fragment, "FragmentPath=" + path)
                 response.stdout = "\n\n".join(blocks)
                 return response
         return native(function, *args, timeout=timeout)

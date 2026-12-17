@@ -97,10 +97,10 @@ def fleet_update_pauses(record, installation, stamp, fleet, *, include_recorder)
     # The record's top-level fingerprint describes the render, not config.json.
     if (record["target"] != stamp.source_revision or snapshot["revision"] != stamp.source_revision
             or snapshot["fingerprint"] != stamp.config_fingerprint
-            or _fingerprint(snapshot) != stamp.config_fingerprint or fleet not in snapshot["fleets"]):
+            or fleet not in snapshot["fleets"]):
         return ()
     closed = closed_update_pauses(record, _point())
-    if not closed:
+    if not closed or _fingerprint(snapshot) != stamp.config_fingerprint:
         return ()
     placement = snapshot["supervision"]
     linux = placement["manager"] == "Linux"
@@ -904,17 +904,18 @@ def _released_drop_ins(adapter, row, service, observe_timer):
             if len(blocks) == 2:
                 job = _hold_properties(service, blocks[0])
                 schedule = _hold_properties(timer, blocks[1])
-                paths = job["DropInPaths"].split()
-                if (schedule.get("ActiveState") != "active" or any(
-                        unit.get("LoadState") != "loaded" or unit.get("NeedDaemonReload") != "no"
-                        for unit in (job, schedule))):
-                    return paths, None
-                return paths, schedule["DropInPaths"].split()
+                installed = Path(row["installed"][0]["path"])
+                clear = (schedule.get("FragmentPath") == str(installed)
+                         and job.get("FragmentPath") == str(installed.with_name(service))
+                         and schedule.get("ActiveState") == "active" and not schedule["DropInPaths"]
+                         and all(unit.get("LoadState") == "loaded" and unit.get("NeedDaemonReload") == "no"
+                                 for unit in (job, schedule)))
+                return job["DropInPaths"].split(), clear
         except (OSError, RuntimeError, ValueError):
             pass
     # A missing or malformed joint answer proves neither identity. The
     # original service-only read retains its own full budget and authority.
-    return _drop_ins(adapter, row, service), None
+    return _drop_ins(adapter, row, service), False
 
 
 def _write_hold(path, text):
@@ -932,13 +933,24 @@ def _write_hold(path, text):
         temporary.unlink(missing_ok=True)
 
 
+def _hold_mark(mark):
+    if mark.parent.is_symlink():
+        raise UpdateError("timer hold mark directory is redirected")
+    try:
+        info = mark.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size:
+        raise UpdateError("timer hold mark differs")
+    return True
+
+
 def _hold_start(adapter, row, held):
     """Write both drop-ins and load them before the timer starts."""
     mark = held["mark"]
-    if mark.parent.is_symlink():
-        raise UpdateError("timer hold mark directory is redirected")
+    if _hold_mark(mark):
+        mark.unlink(missing_ok=True)
     mark.parent.mkdir(mode=0o700, exist_ok=True)
-    mark.unlink(missing_ok=True)
     _write_hold(held["timer_hold"], "[Timer]\nOnActiveSec=1us\nAccuracySec=1us\nRandomizedDelaySec=0\n")
     _write_hold(held["service_hold"], f"[Service]\nExecCondition=\nExecCondition=/bin/sh -c ': >{mark}; exit 1'\n")
     _native(adapter, row, "svc_activation_reload")
@@ -961,11 +973,15 @@ def _await_held_elapse(adapter, row, held):
 def _release_held_start(adapter, row, source, held, store, record):
     """Remove the hold once its elapse is marked, or while the timer is not running."""
     timer_hold, service_hold, mark = held["timer_hold"], held["service_hold"], held["mark"]
+    marked = _hold_mark(mark)
     if not (timer_hold.exists() or service_hold.exists()
             or str(service_hold) in _drop_ins(adapter, row, held["service"])
             or str(timer_hold) in _drop_ins(adapter, row, row["target"])):
+        # A lost reload reply can leave the pending timer's skip mark behind.
+        # Finish cleanup without inferring when release occurred or reloading.
+        if marked:
+            mark.unlink(missing_ok=True)
         return
-    marked = mark.exists()
     if (not marked and _native(adapter, row, "svc_activation_snapshot", source,
                                row["target"]).split()[-1] == "active"):
         raise UpdateError("restored timer has not taken its held start; its service stays held")
@@ -982,12 +998,12 @@ def _release_held_start(adapter, row, source, held, store, record):
         except OSError:
             pass  # the directory holds another drop-in
     _native(adapter, row, "svc_activation_reload")
-    service_drop_ins, timer_drop_ins = _released_drop_ins(
+    service_drop_ins, timer_clear = _released_drop_ins(
         adapter, row, held["service"], marked and record.get("coverage"))
     if str(service_hold) in service_drop_ins:
         raise UpdateError("released timer hold is still loaded")
     mark.unlink(missing_ok=True)
-    if not service_drop_ins and timer_drop_ins == []:
+    if not service_drop_ins and timer_clear:
         record_coverage(record, "released", row["target"])
 
 
