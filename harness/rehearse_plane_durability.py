@@ -120,7 +120,7 @@ def _soak(args, child, cli, env, db, sock, witness):
         else:
             print("  no reader held (attribution control)")
 
-        start = time.monotonic()
+        start_ns = time.monotonic_ns()
         sampling = pool.submit(sample, child.pid, wal, args.seconds + 1, HZ, stop)
         try:
             # Keep sending even after reaching the minimum. Kill on a fresh
@@ -132,7 +132,7 @@ def _soak(args, child, cli, env, db, sock, witness):
                     if sampling.done():
                         sampling.result()
                         raise RuntimeError("sampler ended before the kill")
-                    elapsed = time.monotonic() - start
+                    elapsed = (time.monotonic_ns() - start_ns) / 1e9
                     if (reader is not None and doctor is None and elapsed >= doctor_at
                             and wal.stat().st_size > CEILING):
                         doctor = pool.submit(_doctor, cli, env, wal)
@@ -145,6 +145,7 @@ def _soak(args, child, cli, env, db, sock, witness):
                             and (reader is None or (doctor is not None and doctor.done()))):
                         stop.set()
                         child.kill()
+                        kill_ns = time.monotonic_ns()
                         if child.wait(timeout=5) != -signal.SIGKILL:
                             raise RuntimeError("daemon death by SIGKILL unconfirmed")
                         print(f"  SIGKILL after {count} acknowledged events")
@@ -154,6 +155,9 @@ def _soak(args, child, cli, env, db, sock, witness):
         finally:
             stop.set()
         data, rate = sampling.result()
+        # A stalled sampler can truncate both streams at the same instant.
+        # Only the controller knows how long traffic actually ran.
+        data.update(start_ns=start_ns, kill_ns=kill_ns)
         named = doctor is not None and doctor.result()
     return count, data, rate, named, released
 
@@ -187,11 +191,13 @@ def _wal_covered(data, start=None):
                         for t, size in wal):
         return False
     if start is None:
-        start = calls[0][0]
+        start = data["start_ns"]
+    end = data["kill_ns"]
     stamps = [t for t, _ in wal if t >= start]
     return (len(stamps) >= 2 and stamps[0] - start <= MAX_WAL_GAP_NS
             and all(0 < b - a <= MAX_WAL_GAP_NS for a, b in pairwise(stamps))
-            and 0 <= calls[-1][0] - stamps[-1] <= MAX_WAL_GAP_NS)
+            and stamps[-1] <= calls[-1][0] <= end
+            and end - stamps[-1] <= MAX_WAL_GAP_NS)
 
 
 def _recovered(data, released):

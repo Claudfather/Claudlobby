@@ -94,21 +94,35 @@ def test_doctor_must_name_the_actual_reader_and_no_daemon(tmp_path, monkeypatch)
 ])
 def test_recovery_requires_wal_coverage(observations, expected):
     second = 10**9
-    data = {"wal": [(0, proof.CEILING + 1), *((t * second, 0) for t in observations)],
+    data = {"start_ns": 0, "kill_ns": 13 * second,
+            "wal": [(0, proof.CEILING + 1), *((t * second, 0) for t in observations)],
             "samples": [(t * 20_000_000, 1) for t in range(651)]}
     assert proof._recovered(data, second) is expected
+
+
+@pytest.mark.parametrize("first,last", [(0, 13), (4, 18)])
+def test_sampler_cannot_shorten_its_own_observation_window(first, last):
+    second = 10**9
+    data = {"start_ns": 0, "kill_ns": 18 * second,
+            "samples": [(t * 20_000_000, 1) for t in range(first * 50, last * 50 + 1)],
+            "wal": [(t * second, 0) for t in range(first, last + 1)]}
+    assert not proof._wal_covered(data)
+    if first == 0:
+        assert not proof._recovered(data, second)
 
 
 def test_recovery_requires_a_sustained_return_below_the_ceiling():
     second = 10**9
     high = proof.CEILING + 1
-    data = {"wal": [(t * second, high if t < 11 else proof.CEILING) for t in range(14)],
+    data = {"start_ns": 0, "kill_ns": 13 * second,
+            "wal": [(t * second, high if t < 11 else proof.CEILING) for t in range(14)],
             "samples": [(t * 20_000_000, 1) for t in range(651)]}
     assert proof._recovered(data, second)  # Exactly ten seconds to recover.
     assert not proof._recovered(data, None)
     # The low sample at t=11 covers the ten-second deadline, then WAL
     # sampling stops for three more seconds of the syscall observation.
-    assert not proof._recovered({**data, "samples": [(0, 1), (16 * second, 2)]}, second)
+    assert not proof._recovered({**data, "kill_ns": 16 * second,
+                                 "samples": [(0, 1), (16 * second, 2)]}, second)
     for index, size in [(13, high), (11, high), (12, -1)]:
         wal = data["wal"].copy()
         wal[index] = (index * second, size)
@@ -172,7 +186,8 @@ def test_real_client_log_against_independent_read_only_comparator(tmp_path, monk
 
     args = SimpleNamespace(no_reader=True, release_after=0, seconds=6, kill_after=2)
     rate = {"achieved_hz": 50, "seconds": 3}
-    data = {"wal": [(t * 10**9, size) for t, size in enumerate(sizes)],
+    data = {"start_ns": 0, "kill_ns": 3 * 10**9,
+            "wal": [(t * 10**9, size) for t, size in enumerate(sizes)],
             "samples": [(i * 20_000_000, 1) for i in range(150)]}
     assert proof._score(args, constructed_env(), db, witness, 2, data, rate, False, None) == expected
 
