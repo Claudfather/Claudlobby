@@ -4139,7 +4139,9 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     stopped.parent.mkdir(parents=True)
     stopped.write_text("unchanged since the validated stop")
     consumers["off"] = {"intent": dict(target="off", manager=manager, scheduled=False, installed=[],
-        bot_binding=[str(stopped.parent.parent)], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
+        bot_binding=[str(stopped.parent.parent), "team.off"], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
+    consumers["lead"] = {"intent": dict(target="lead", manager=manager, scheduled=False, installed=[{}],
+        bot_binding=[str(root / "lead"), "team.lead"], declaration=dict(source="/example/lead", fleet="studio", bot="lead"))}
     record = _completed_coverage(_progress_record(), consumers)
     record["coverage"]["stops"] = {"off": [stopped.stat().st_ino, stopped.stat().st_ctime_ns]}
     snapshot = dict(schema=1, installation=str(installation.directory), data_root=str(root),
@@ -4169,18 +4171,20 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     observe("keepalive", b"lead\ndone\n")
     assert {job: item["verified"] for job, item in counts().items()} == {
         "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
-    for bad in (b"lead\ndone\n", b"lead\nlead\ndone\n", b"lead\noff\n", b"lead\noff\ndone", b"x"*40000):
+    pulse = b"lead:team.lead\noff:team.off\ndone\n"
+    for bad in (b"lead:team.lead\ndone\n", b"lead:team.lead\nlead:team.lead\ndone\n",
+                pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
         observe("fleet-pulse", bad)
         assert counts()["fleet-pulse"]["verified"] == 0
     observe("session-export", b"lead\noff\ndone\n")
     assert counts()["session-export"] == dict(expected=1, verified=0, empty=1)
     observe("session-export", b"+lead\noff\ndone\n")
     late = native._job_observation(installation, jobs["fleet-pulse"], snapshot, record)
-    observe("fleet-pulse", b"lead\noff\ndone\n", request_id="previous")
+    observe("fleet-pulse", pulse, request_id="previous")
     with os.fdopen(late, "wb") as stream:
-        stream.write(b"lead\noff\ndone\n")
+        stream.write(pulse)
     assert counts()["fleet-pulse"]["verified"] == 0
-    path = observe("fleet-pulse", b"lead\noff\ndone\n")
+    path = observe("fleet-pulse", pulse)
     assert all(item["verified"] == 1 for item in counts().values())
     frame = _frame(record, "inactive")
     frame["schedules"]["jobs"] = counts()

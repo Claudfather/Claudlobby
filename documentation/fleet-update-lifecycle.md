@@ -93,10 +93,10 @@ results in the latest recorded checks since restore. For example,
 other fleet at the next scheduled run. Never trigger a catch-up from this display.
 
 * Keepalive requires a verdict for every member except a verified, unchanged
-  stop with no installed unit. Pulse requires the per-bot sweep and its
-  overdue, failed-unit and critical-event reads. A refused task escalation,
-  idle-worker or browser scan also leaves the sweep unverified. Detecting
-  an actual fault still counts as work.
+  stop with no installed unit. Pulse must check each bot under its published
+  service name and complete its overdue, failed-unit and critical-event
+  reads. A refused task escalation, idle-worker or browser scan also leaves
+  the sweep unverified. Detecting an actual fault still counts as work.
 * Session export checks every member, including stopped ones. It needs
   acknowledged committed or duplicate output. `empty` counts complete polls
   without output. Skips, refusals and spooled work remain unverified.

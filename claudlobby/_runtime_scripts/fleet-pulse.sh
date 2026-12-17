@@ -1304,8 +1304,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
             fi
         fi
     fi
-    if [ "$_unit_missing" -eq 0 ]; then
-        job_observation "$bot_id"
+    if [ "$_unit_missing" -eq 0 ] && [ -n "$BOT_SERVICE" ]; then
+        job_observation "$bot_id:$BOT_SERVICE"
     fi
 done
 

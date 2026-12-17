@@ -3434,7 +3434,13 @@ def _job_summary(installation, record, now):
     placement = snapshot["supervision"]
     units = {row["source"]: row for row in snapshot["units"] if row["platform"] == placement["manager"]}
     consumers = record["consumers"]
-    keys = {item["intent"]["declaration"]["source"]: key for key, item in consumers.items()}
+    keys, labels = {}, {}
+    for key, item in consumers.items():
+        intent = item["intent"]
+        declaration = intent["declaration"]
+        keys[declaration["source"]] = key
+        if intent["bot_binding"]:
+            labels[declaration["fleet"], declaration["bot"]] = intent["bot_binding"][1]
     summary = {}
     for source, row in units.items():
         job = policy.recovery_job(installation, row)
@@ -3462,6 +3468,8 @@ def _job_summary(installation, record, now):
                     unit = Path(placement["directory"]) / Path(intent["declaration"]["source"]).name
                     if ([stopped.st_ino, stopped.st_ctime_ns] == witness and not os.path.lexists(unit)):
                         expected.remove(intent["declaration"]["bot"])
+            if job == "fleet-pulse":
+                expected = {f"{bot}:{labels[fleet, bot]}" for bot in expected}
             result = _job_result(policy.recovery_file(installation.data_root, row), record, row, expected, now)
             if result == "checked" and job == "session-export":
                 counts["empty"] += 1
