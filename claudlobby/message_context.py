@@ -406,5 +406,5 @@ def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None =
     route = HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                             selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                             ids["fleet_uid"], caller, opening.person, selection["revision"],
-                            selection["config_fingerprint"])
+                            selection["config_fingerprint"], session_uid=caller_session_uid())
     return route, opening

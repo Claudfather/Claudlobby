@@ -40,7 +40,7 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 | `BOT_LABEL` | Derived | Human-readable label for the service |
 | `BOT_DIR` | Derived | Absolute path to the bot's runtime directory |
 | `CLAUDLOBBY_AGENT_CLI` | `bots.<name>.agent_cli` | Selects the bot's agent CLI. Legacy profiles that omit it use `claude`. A blank or unsupported value leaves session attribution unknown. The validator still refuses `codex` pending #2149. |
-| `CLAUDE_CODE_SESSION_ID` | Claude Code tool environment | A generated Claude caller's assignment acceptance, linked and unlinked reports, messages and replies carry the derived session UID. Missing, blank or padded IDs leave it unknown. An operator does not inherit an ambient bot session. Retrying the same request preserves the first committed attribution (#2145). |
+| `CLAUDE_CODE_SESSION_ID` | Claude Code tool environment | A generated Claude caller's assignment deliveries and acceptances, linked and unlinked reports, messages (including a team opening) and replies carry the derived session UID. Missing, blank or padded IDs leave it unknown. An operator does not inherit an ambient bot session. Retrying the same request preserves the first committed attribution (#2145). |
 | `CLAUDLOBBY_ROOT` | Detected | Absolute path to the claudlobby repository root |
 
 ## Fleet Context
