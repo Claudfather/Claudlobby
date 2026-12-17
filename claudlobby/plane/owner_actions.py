@@ -13,6 +13,7 @@ from ..context import resolve_paths
 from ..operation_context import (bind_task_context, OperationContextError,
                                  OperationContextUnavailableError)
 from ..message_payload import MessageBody
+from ..phase_timing import phase
 from ..request_receipts import ReceiptConflict, semantic_digest
 from .owner_action_authorization import action_authorization, scope_binding, scope_inputs
 from .owner_access import ACTION_DENIALS, AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
@@ -221,8 +222,9 @@ class OwnerActions:
         if type(payload) is dict and payload.get("kind") in ("nudge", "feedback", "permission"):
             return self._task_action(payload["kind"]).operation(action, reader, payload)
         try:
-            fields, context, grant, adapter, options, provenance = self._prepare_operation(
-                action, reader, payload)
+            with phase("checks"):
+                fields, context, grant, adapter, options, provenance = self._prepare_operation(
+                    action, reader, payload)
         except (AccessDenied, AccessUnavailable, OperationContextError) as exc:
             if action == "send":
                 raise ActionNotStarted(exc) from exc
@@ -231,7 +233,8 @@ class OwnerActions:
         if action == "send":
             # Every failure from adapter entry onward is potentially post-effect.
             try:
-                adapter.send(reader, **options, text=payload["body"], provenance=provenance)
+                with phase("send"):
+                    adapter.send(reader, **options, text=payload["body"], provenance=provenance)
             except (AccessDenied, AccessUnavailable):
                 raise
             except ReceiptConflict:
@@ -248,7 +251,8 @@ class OwnerActions:
                 self._recheck(reader, context, grant)
                 return {"version": 1, **{key: payload[key] for key in fields},
                         "status": "unknown"}
-            observed = adapter.inspect(reader, **options)
+            with phase("inspect"):
+                observed = adapter.inspect(reader, **options)
             if action == "send":
                 # Recovery may find an older use of this UUID after validation
                 # or activation failed before the canonical reservation check.
@@ -269,6 +273,7 @@ class OwnerActions:
             raise
         except Exception:
             pass
-        self._recheck(reader, context, grant)
+        with phase("recheck"):
+            self._recheck(reader, context, grant)
         return {"version": 1, **{key: payload[key] for key in fields},
                 "status": status}

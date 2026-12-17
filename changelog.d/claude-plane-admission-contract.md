@@ -1,0 +1,3 @@
+### Fixed — the workspace page keeps to the website's admitted markup again
+
+The workspace tabs' names and Filter's ▾ mark (`data-tab`, `aria-hidden`) were written into `claudlobby/plane/ui/index.html`, which the website does not admit, so its build stopped. The tab buttons now carry ids (`tab-rooms`, `tab-tasks`, …) and `phone-layout.js` adds those marks when the page loads (`markViewControls`, called first by `app.js`), so the view behaves as before. A new test, `tests/plane_admission_contract.test.mjs`, checks `index.html`, `style.css` and `workspace.css` against the website's admission contract (tags, attributes, the one module script, CSS functions and at-rules), so core CI catches such a change first; it takes over `tests/plane_css_functions.test.mjs`.

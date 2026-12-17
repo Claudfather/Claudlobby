@@ -2,8 +2,8 @@
 # scratch-dir.sh — sourced by harness instruments: where a harness script makes
 # its throwaway directory, and how it removes one.
 #
-# Why this exists. rehearse-held-push.sh and rehearse-debounce-recipient.sh made
-# their root with
+# Why this exists. Two retired scripts, rehearse-held-push.sh and
+# rehearse-debounce-recipient.sh, made their root with
 #     ROOT="$(mktemp -d)"
 #     ROOT="$(cd "$ROOT" && pwd -P)"
 # under `set -uo pipefail`, with no -e. On a full disk mktemp fails and prints
