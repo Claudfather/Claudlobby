@@ -157,7 +157,10 @@ class _ChangedIssue(str):
 #: The longest ``read_settled`` reads again, and its waits between reads: 1, 2, 4, 8, then 15 s each.
 SETTLE_S = 120
 _SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
-_clock, _sleep = time.monotonic, time.sleep
+#: The one clock and sleep that time every settled re-read: ``read_settled`` and the operator gate
+#: (``require_operator_context``) look them up here at each call, so a test's fake clock
+#: (``tests/settle_clock.py``) patches this pair and moves both.
+clock, sleep = time.monotonic, time.sleep
 
 
 def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = False):
@@ -176,14 +179,14 @@ def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = Fa
     # Here, not at the top: the retained update job loads this module with its own few modules only.
     from .command_result import CommandFailure
 
-    started = _clock()
+    started = clock()
     deadline = started + settle_s
     wait = _SETTLE_FIRST_S
     while True:
         try:
             return read()
         except (CommandFailure, InventoryError) as failure:
-            now = _clock()
+            now = clock()
             left = deadline - now
             if not _moved(failure) or left <= 0:
                 raise
@@ -192,12 +195,12 @@ def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = Fa
                 if delay >= left:
                     raise
                 if delay > 0:
-                    _sleep(delay)
-                started = _clock()
+                    sleep(delay)
+                started = clock()
                 if started >= deadline:
                     raise
             else:
-                _sleep(min(wait, left))
+                sleep(min(wait, left))
         wait = min(wait * 2, _SETTLE_MOST_S)
 
 

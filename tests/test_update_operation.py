@@ -2086,8 +2086,8 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
 
     head = "a" * 40
     installation = Installation(tmp_path / "install", tmp_path / "root")
-    monkeypatch.setattr(supervision_inventory, "_clock", clock.monotonic)
-    monkeypatch.setattr(supervision_inventory, "_sleep", sleep)
+    monkeypatch.setattr(supervision_inventory, "clock", clock.monotonic)
+    monkeypatch.setattr(supervision_inventory, "sleep", sleep)
     monkeypatch.setattr(update_plan, "time", clock)
     monkeypatch.setattr(git_update, "time", clock)
     monkeypatch.setattr(update_plan, "get_resources", lambda **_: SimpleNamespace(source_revision=head))
