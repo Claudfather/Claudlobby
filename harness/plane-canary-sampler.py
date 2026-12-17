@@ -10,29 +10,27 @@ cannot keep its own sample rate produces a number that looks like a
 measurement and is not one, which is the class of defect this whole issue is
 about.
 
-Purely passive: reads two procfs files and stats the WAL. Nothing is sent to
+Purely passive: reads one procfs file and stats the WAL. Nothing is sent to
 the daemon, so the instrument cannot be the load.
 """
 from __future__ import annotations
 
-import argparse, json, os, sys, time
+import argparse
+import json
+import os
+import sys
+import time
+from threading import Event
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--pid", type=int, required=True)
-    ap.add_argument("--wal", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--hz", type=float, default=50.0)
-    ap.add_argument("--seconds", type=float, default=120.0)
-    a = ap.parse_args()
-
-    period = 1.0 / a.hz
-    end = time.monotonic() + a.seconds
-    sc_path = f"/proc/{a.pid}/syscall"
+def sample(pid, wal_path, seconds, hz, stop):
+    """Run in the daemon parent's thread. Linux may deny a sibling /proc access."""
+    period = 1.0 / hz
+    started = time.monotonic()
+    sc_path = f"/proc/{pid}/syscall"
     samples, wal = [], []
     next_wal = 0.0
-    while time.monotonic() < end:
+    while not stop.is_set() and time.monotonic() - started < seconds:
         t = time.monotonic_ns()
         # A PARSE failure and a GONE process are different conditions and must
         # not share a handler. The first build caught ValueError alongside
@@ -45,26 +43,44 @@ def main() -> int:
         try:
             with open(sc_path) as f:
                 first = f.read().strip().split(" ", 1)[0]
-        except OSError:
+        except (FileNotFoundError, ProcessLookupError):
             break                                  # the daemon is gone; stop cleanly
-        try:
-            samples.append((t, int(first)))        # decimal syscall number
-        except ValueError:
-            samples.append((t, -1))                # "running" / unparseable: on-CPU
+        if stop.is_set():
+            break
+        samples.append((t, -1 if first == "running" else int(first)))
 
         now = time.monotonic()
         if now >= next_wal:
-            try: wal.append((t, os.path.getsize(a.wal)))
-            except OSError: wal.append((t, 0))
+            try:
+                size = os.path.getsize(wal_path)
+            except FileNotFoundError:
+                size = 0  # SQLite can remove the WAL on a clean close
+            wal.append((t, size))
             next_wal = now + 1.0
         slack = period - (time.monotonic_ns() - t) / 1e9
         if slack > 0:
-            time.sleep(slack)
+            stop.wait(slack)
 
-    json.dump({"samples": samples, "wal": wal}, open(a.out, "w"))
-    print(json.dumps({"n_samples": len(samples), "n_wal": len(wal),
-                      "seconds": a.seconds,
-                      "achieved_hz": round(len(samples) / a.seconds, 1) if a.seconds else 0}))
+    elapsed = time.monotonic() - started
+    return {"samples": samples, "wal": wal}, {
+        "n_samples": len(samples), "n_wal": len(wal), "seconds": elapsed,
+        "achieved_hz": len(samples) / elapsed if elapsed else 0,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pid", type=int, required=True)
+    ap.add_argument("--wal", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--hz", type=float, default=50.0)
+    ap.add_argument("--seconds", type=float, default=120.0)
+    a = ap.parse_args()
+
+    samples, rate = sample(a.pid, a.wal, a.seconds, a.hz, Event())
+    with open(a.out, "w") as f:
+        json.dump(samples, f)
+    print(json.dumps(rate))
     return 0
 
 

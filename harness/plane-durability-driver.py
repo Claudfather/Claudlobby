@@ -7,8 +7,8 @@ plane is what is lossy, asking the plane whether it lost something is worthless
 on the client's side of the socket, the instant a reply arrives — and it is
 compared against the ledger only afterwards, read-only, by a different process.
 
-Each line is `<seq> <event_id> <ok|refused|error> <monotonic_ns>`. A line
-exists only if a reply was received; an id that is written `ok` and then absent
+Each line is `<seq> <event_id> <ok|spooled|refused|error> <elapsed_ns>`.
+An id that is written `ok` and then absent
 from `ingest_ledger` is a confirmed loss with no ambiguity, because the record
 of the acknowledgment does not depend on the daemon having survived to report
 it.
@@ -26,9 +26,9 @@ would have minted, or the cross-check is comparing two different populations.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import importlib.util
 import json
-import socket
 import sys
 import time
 from pathlib import Path
@@ -61,6 +61,42 @@ def _event(seq: int, fleet: str) -> dict:
     }
 
 
+def receipt(resp, ids):
+    """An ok frame may just mean the daemon spooled the batch (#1711)."""
+    if not isinstance(resp, dict) or resp.get("ok") is not True:
+        return "refused"
+    rows = resp.get("results")
+    if (not isinstance(rows, list) or len(rows) != len(ids) or not rows
+            or any(not isinstance(row, dict) or row.get("event_id") != eid
+                   or row.get("status") not in ("committed", "duplicate", "spooled")
+                   for row, eid in zip(rows, ids))):
+        return "error"
+    return "spooled" if any(row["status"] == "spooled" for row in rows) else "ok"
+
+
+def batches(sock, witness, seconds, *, fleet="canaryfleet", batch_size=1, timeout=10.0):
+    """Yield only after the client's witness is flushed, so the caller can kill on an ack."""
+    from claudlobby.plane.daemon import send_batch
+
+    client = _shipped_client()
+    deadline = time.monotonic() + seconds
+    seq = 0
+    with open(witness, "a", buffering=1) as w:
+        while time.monotonic() < deadline:
+            events = client._finalize([_event(seq + i, fleet) for i in range(batch_size)])
+            ids = [e["event_id"] for e in events]
+            t0 = time.monotonic_ns()
+            try:
+                verdict = receipt(send_batch(Path(sock), events, timeout=timeout), ids)
+            except (OSError, ValueError):
+                verdict = "error"
+            dt = time.monotonic_ns() - t0
+            for eid in ids:
+                seq += 1
+                w.write(f"{seq} {eid} {verdict} {dt}\n")
+            yield verdict
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", required=True)
@@ -74,55 +110,11 @@ def main() -> int:
                          "non-ack rather than as the loss under test")
     args = ap.parse_args()
 
-    client = _shipped_client()
-    deadline = time.monotonic() + args.seconds
-    seq = 0
-    sent = acked = refused = errored = 0
-
-    # Line-buffered and flushed per reply: a witness that is still in a stdio
-    # buffer when the daemon is SIGKILLed has not witnessed anything, and this
-    # process is deliberately running while something nearby is being killed.
-    with open(args.witness, "a", buffering=1) as w:
-        while time.monotonic() < deadline:
-            events = [_event(seq + i, args.fleet) for i in range(args.batch_size)]
-            seq += args.batch_size
-            finalized = client._finalize(events)
-            ids = [e["event_id"] for e in finalized]
-            payload = json.dumps({"events": finalized}, ensure_ascii=False)
-
-            t0 = time.monotonic_ns()
-            verdict = "error"
-            try:
-                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                s.settimeout(args.timeout)
-                s.connect(args.socket)
-                s.sendall(payload.encode() + b"\n")
-                buf = b""
-                while not buf.endswith(b"\n"):
-                    chunk = s.recv(65536)
-                    if not chunk:
-                        break
-                    buf += chunk
-                s.close()
-                resp = json.loads(buf) if buf.strip() else {}
-                verdict = "ok" if resp.get("ok") else "refused"
-            except Exception:                      # noqa: BLE001 - recorded, never raised
-                verdict = "error"
-            dt = time.monotonic_ns() - t0
-
-            sent += 1
-            if verdict == "ok":
-                acked += 1
-            elif verdict == "refused":
-                refused += 1
-            else:
-                errored += 1
-            # ONE line per id, written the instant the reply arrived.
-            for eid in ids:
-                w.write(f"{seq} {eid} {verdict} {dt}\n")
-
-    print(json.dumps({"sent": sent, "acked": acked,
-                      "refused": refused, "errored": errored}))
+    counts = Counter(batches(args.socket, args.witness, args.seconds, fleet=args.fleet,
+                             batch_size=args.batch_size, timeout=args.timeout))
+    print(json.dumps({"sent": sum(counts.values()), "acked": counts["ok"],
+                      "spooled": counts["spooled"], "refused": counts["refused"],
+                      "errored": counts["error"]}))
     return 0
 
 
