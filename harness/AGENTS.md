@@ -22,6 +22,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `reliability_baseline.py` — summarize a saved uptime read and canary observations with missing coverage
 - `boot-strand-summary.py` — statistics for `boot-strand-sampler.sh`
 - `send-size-probe.sh` — how much of a large pane send reaches the reader
+- `send_size_probe.py` — builds payloads and scores transcript bytes and paste spans for the pane probe
 - `rehearse-staged-claude-update.sh` — canary for the staged Claude Code update
 - `rehearse-plane-durability.sh` — canary that gates changes to the plane daemon's checkpointing
 - `plane-durability-driver.py` — that canary's client and loss witness
