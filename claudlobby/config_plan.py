@@ -80,6 +80,9 @@ def path_state(path: Path, *, source: bool = False,
                     raise ConfigInputChanged(f"selected asset link changed during capture: {node}")
                 if target in ancestors:
                     raise PlanError(f"cyclic source link: {node}")
+                # A relay outside this tree can change the package mode policy
+                # without changing the link text, file bytes or source mode.
+                state["resolved"] = str(target)
                 state["content"] = visit(target, ancestors | {target}, name)
             return state
         if capture is not None and not name and capture.directory != stat.S_ISDIR(info.st_mode):
@@ -111,7 +114,10 @@ def path_state(path: Path, *, source: bool = False,
     try:
         if capture is not None:
             path = path.parent.resolve() / path.name
-        return {"resolved": str(path.resolve()), "node": visit(path, frozenset(), "")}
+        root = visit(path, frozenset(), "")
+        # Keep the existing top-level field, using the target we actually read.
+        resolved = root.pop("resolved", None) or str(path.resolve())
+        return {"resolved": resolved, "node": root}
     except (OSError, RuntimeError) as exc:
         raise PlanError(f"cannot inspect configuration path {path}: {exc}") from exc
 

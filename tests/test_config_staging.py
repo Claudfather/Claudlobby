@@ -619,6 +619,46 @@ def test_skill_copy_keeps_link_names_and_reads_the_recorded_target(staging_case)
         assert change.after["files"][name]["mode"] == 0o755
 
 
+def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path):
+    # The relay sits outside the skill tree. Only the resolved location
+    # changes, which determines whether staging preserves a committed mode.
+    skill = tmp_path / "library/skill"
+    inside = _write(skill / "run.sh", "same")
+    outside = _write(tmp_path / "other.sh", "same")
+    relay = tmp_path / "relay"
+    relay.symlink_to(outside)
+    (skill / "alias").symlink_to(relay)
+    builder = ConfigPlanBuilder(tmp_path, effects={})
+    assert builder.input_assets(skill)["alias"].resolved == outside
+    plan = builder.freeze("a" * 40)
+    plan.check_fresh()
+    relay.unlink()
+    relay.symlink_to(inside)
+    with pytest.raises(ConfigInputChanged):
+        plan.check_fresh()
+
+
+def test_selected_root_link_cannot_record_one_origin_and_read_another(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first.md", "same")
+    second = _write(tmp_path / "second.md", "same")
+    relay = tmp_path / "relay"
+    relay.symlink_to(first)
+    source = tmp_path / "partial.md"
+    source.symlink_to(relay)
+    resolve = Path.resolve
+
+    def retarget(node, *args, **kwargs):
+        target = resolve(node, *args, **kwargs)
+        if node == source and target == first:
+            relay.unlink()
+            relay.symlink_to(second)
+        return target
+
+    monkeypatch.setattr(Path, "resolve", retarget)
+    with pytest.raises(ConfigInputChanged, match="link changed during capture"):
+        ConfigPlanBuilder(tmp_path, effects={}).input_asset(source)
+
+
 def test_asset_capture_refuses_a_replacement_even_with_matching_bytes(tmp_path, monkeypatch):
     asset = _write(tmp_path / "skill.md", "Shared instructions.\n")
     replacement = _write(tmp_path / "new.md", asset.read_text())
