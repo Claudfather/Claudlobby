@@ -4171,6 +4171,10 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     observe("keepalive", b"lead\ndone\n")
     assert {job: item["verified"] for job, item in counts().items()} == {
         "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    # A failed lookup cannot establish that a stopped bot has no unit.
+    (root / "units").touch()
+    assert counts()["keepalive"]["verified"] == 0
+    (root / "units").unlink()
     pulse = b"lead:team.lead\noff:team.off\ndone\n"
     for bad in (b"lead:team.lead\ndone\n", b"lead:team.lead\nlead:team.lead\ndone\n",
                 pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
@@ -4180,6 +4184,7 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     assert counts()["session-export"] == dict(expected=1, verified=0, empty=1)
     observe("session-export", b"+lead\noff\ndone\n")
     late = native._job_observation(installation, jobs["fleet-pulse"], snapshot, record)
+    assert late >= 10 and os.get_inheritable(late)  # keep the shell's runtime-use lock on 9
     observe("fleet-pulse", pulse, request_id="previous")
     with os.fdopen(late, "wb") as stream:
         stream.write(pulse)

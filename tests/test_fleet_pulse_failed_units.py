@@ -228,7 +228,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
     assert host.recorded() == [] and host.pages() == [] and host.keys("F.units_failed") == []
 
 
-@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf"])
+@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -240,6 +240,15 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     observed = host.tmp / "observed"
     with (host.lib / "lib-common.sh").open("a") as common:
         common.write(f'\nexec 9>>{shlex.quote(str(observed))}\nCLAUDLOBBY_JOB_FD=9\n')
+    if refused == "all_stopped":
+        for bot in ("b1", "b2"):
+            (units / f"com.t.{bot}.{suffix}").unlink()
+            (host.root / f"local/F/runtime/bots/{bot}/data/.stopped").write_text(
+                '{"stopped_epoch": 1700000000, "by": "operator"}\n')
+        Host.sweep(host, "F", FLEET_PULSE_ESCALATION_CHAT_ID="")
+        # No escalation chat and no active bots. Neither event window was read.
+        assert observed.read_text().splitlines() == ["b1:com.t.b1", "b2:com.t.b2"]
+        return
     if refused == "missing_conf":
         (host.root / "local/F/runtime/bots/b1/bot.conf").unlink()
     elif refused:

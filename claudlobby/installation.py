@@ -1349,11 +1349,10 @@ def _job_observation(installation, row, snapshot, update):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, (json.dumps(header) + "\n").encode())
-        os.set_inheritable(fd, True)
-        return fd
-    except OSError:
+        # Leave single-digit shell descriptors free, including the admission lock on 9.
+        return fcntl.fcntl(fd, fcntl.F_DUPFD, 10)
+    finally:
         os.close(fd)
-        raise
 
 
 def _exec_git_unit(installation, target, environment):

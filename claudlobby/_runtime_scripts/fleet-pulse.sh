@@ -1349,10 +1349,10 @@ fi
 # never a quiet fleet: the per-bot ALERTS column says unknown and
 # _events_reader_guard pages it. (The dated event files this once read went
 # with R1; the flag + declaration that gated the plane behind them with R2b-2.)
-_EVENTS_SOURCE=plane       # plane | unreachable — flipped to unreachable by a failed read, for the rest of the sweep
+_EVENTS_SOURCE=unread      # unread | plane | unreachable. A failed read ends retries this sweep.
 _events_why=""
 _events_readable() {
-    [ "$_EVENTS_SOURCE" = plane ]
+    [ "$_EVENTS_SOURCE" != unreachable ]
 }
 # The plane's CRITICAL set inside a window, read ONCE per window per sweep into
 # a cache file (`<bot> <type> <latest>` per row); the two windows are two reads
@@ -1371,6 +1371,7 @@ _plane_critical() {   # $1 = window start (a naive local instant, or ISO), $2 = 
         echo "fleet-pulse: critical-events reader UNREACHABLE (rc=$_rc): ${_events_why} - critical events cannot be judged this pass" >&2
         rm -f "$_err" "$2"; return 1
     fi
+    _EVENTS_SOURCE=plane
     rm -f "$_err"
     return 0
 }
@@ -1918,6 +1919,6 @@ _events_reader_guard || true
 
 cat "$_summary_file"
 
-if [ "$_overdue_reader_rc" -eq 0 ] && _events_readable; then
+if [ "$_overdue_reader_rc" -eq 0 ] && [ "$_EVENTS_SOURCE" = plane ]; then
     job_observation done
 fi
