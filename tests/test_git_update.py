@@ -3949,6 +3949,207 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     assert _frame(record, "inactive")["state"] == "unknown"
 
 
+def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    assert _frame(record)["coverage"] is None
+    key = "sample.timer"
+    timer = record["consumers"][key]
+
+    def stamp(at, event, name=None):
+        monkeypatch.setattr(updater, "_point", lambda: {"at": at, "monotonic": at - 90})
+        updater.record_coverage(record, event, name)
+
+    stamp(94, "fenced")
+    stamp(101, "pausing", key)
+    stamp(103, "quiet", key)
+    first = _frame(record)["coverage"]
+    assert first["fenced_at"] == updater._utc(94) and first["committed_at"] is None
+    assert first["schedules"]["quieted"] == 1 and first["schedules"]["longest_quiet_s"] is None
+    assert first["schedules"]["release_unconfirmed"] == 0
+    assert "coverage" not in updater.status_view(record)["update"]
+    assert "sample.timer" not in json.dumps(first)
+
+    record["phase"] = record["runner_progress"]["phase"] = "restore"
+    record["runner_progress"].pop("wait")
+    record["config_committed"] = True
+    stamp(117, "committing")
+    stamp(118, "committed")
+    timer["restore"] = "pending"
+    stamp(120, "installing_hold", key)
+    stamp(121, "hold_loaded", key)
+    stamp(122, "resuming", key)
+    frame = _frame(record)
+    assert frame["coverage"]["schedules"]["release_unconfirmed"] == 1
+    assert "unconfirmed" in updater._progress_text(frame)
+    # A fresh runner may have installed the hold after an earlier runner committed.
+    from copy import deepcopy
+    retry = deepcopy(record)
+    retry["runner_progress"]["entry_seq"] += 1
+    for edge in ("installing_hold", "hold_loaded", "resuming"):
+        retry["coverage"]["units"][key][edge]["entry_seq"] += 1
+    interrupted = _frame(retry)
+    counts = interrupted["coverage"]["schedules"]
+    assert counts["release_unconfirmed"] == 1 and counts["longest_quiet_s"] is None
+    assert "unconfirmed" in updater._progress_text(interrupted)
+    retry["coverage"]["fenced"]["monotonic"] = 5000  # A reboot reset the worker clock.
+    rebooted = _frame(retry)["coverage"]
+    assert rebooted["fenced_at"] is None and rebooted["schedules"] == counts
+    stamp(125, "hold_marked", key)
+    stamp(126, "releasing", key)
+    stamp(127, "released", key)
+    stamp(129, "restored", key)
+    timer["restore"] = "done"
+    frame = _frame(record)
+    assert frame["coverage"]["committed_at"] == updater._utc(118)
+    assert frame["coverage"]["schedules"] == {
+        "quieted": 1, "restored": 1, "uncertain": 0, "longest_quiet_s": 19, "release_unconfirmed": 0}
+    assert frame["schedules"]["success_after_restore"] is None
+
+    premature = deepcopy(record)
+    premature["coverage"]["committing"].update(at=102, monotonic=12)
+    refused = _frame(premature)
+    assert refused["coverage"] is None and refused["next"] == frame["next"]
+
+    lost = deepcopy(record)
+    del lost["coverage"]["units"][key]
+    for step, expected in (("done", 1), ("pending", 1), ("files", 0)):
+        lost["consumers"][key]["restore"] = step
+        assert _frame(lost)["coverage"]["schedules"]["release_unconfirmed"] == expected
+
+    missing = deepcopy(record)
+    del missing["coverage"]["units"][key]["installing_hold"]
+    incomplete = _frame(missing)
+    assert incomplete["coverage"]["schedules"]["release_unconfirmed"] == 1
+    assert incomplete["coverage"]["schedules"]["restored"] == 0
+    assert "unconfirmed" in updater._progress_text(incomplete)
+    assert incomplete["next"] == frame["next"]
+
+    timer["restore_error"] = "PRIVATE"
+    assert _frame(record)["coverage"]["schedules"]["restored"] == 0
+    del timer["restore_error"]
+    # A new entry can see prior evidence but cannot join the two into a duration.
+    record["runner_progress"]["entry_seq"] += 1
+    record["job_clock"]["entered_at"] = 135
+    record["runner_progress"]["entered"] = record["runner_progress"]["stage_started"] = {"at": 135, "monotonic": 45}
+    partial = _frame(record)["coverage"]
+    assert partial["committed_at"] is None and partial["schedules"]["longest_quiet_s"] is None
+    assert partial["schedules"]["uncertain"] == 1 and partial["schedules"]["restored"] == 0
+    assert partial["schedules"]["release_unconfirmed"] == 0
+    # UTC alone cannot order a prior hold and a boundary in the same second.
+    for edge, at, monotonic in (("installing_hold", 94, 3.75), ("released", 135, 45.25)):
+        skewed = deepcopy(record)
+        skewed["coverage"]["units"][key][edge].update(at=at, monotonic=monotonic)
+        assert _frame(skewed)["coverage"]["schedules"]["release_unconfirmed"] == 1
+    rebooted = deepcopy(record)
+    rebooted["coverage"]["fenced"]["monotonic"] += 5000
+    for event in rebooted["coverage"]["units"][key].values():
+        event["monotonic"] += 5000
+    assert _frame(rebooted)["coverage"]["schedules"]["release_unconfirmed"] == 0
+    for edge, at in (("installing_hold", 94), ("released", 135)):
+        ambiguous = deepcopy(rebooted)
+        ambiguous["coverage"]["units"][key][edge].update(at=at, monotonic=5000 + at - 90)
+        assert _frame(ambiguous)["coverage"]["schedules"]["release_unconfirmed"] == 1
+    record["coverage"]["units"][key]["hold_marked"]["entry_seq"] += 1
+    assert _frame(record)["coverage"]["schedules"]["release_unconfirmed"] == 1
+
+
+def test_progress_coverage_rejects_foreign_or_broken_clocks_without_changing_actions():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    for fence, request in (({"at": 94, "monotonic": 4}, "different"),
+                           ({"at": 94, "monotonic": 40}, REQUEST),
+                           ({"at": 104, "monotonic": 14}, REQUEST)):
+        record["coverage"] = {"request_id": request, "fenced": fence, "units": {}}
+        frame = _frame(record)
+        assert frame["coverage"] is None
+        assert (frame["state"], frame["next"]) == ("waiting", "wait")
+    record["coverage"]["fenced"] = {"at": 94, "monotonic": 4}
+    for invalid in ("PRIVATE", {"sample.timer": "PRIVATE"}, {"sample.timer": {"pausing": "PRIVATE"}}):
+        record["coverage"]["units"] = invalid
+        updater.record_coverage(record, "pausing", "sample.timer")
+        frame = _frame(record)
+        assert frame["coverage"] is None and "PRIVATE" not in json.dumps(frame)
+        assert (frame["state"], frame["next"]) == ("waiting", "wait")
+
+
+def _completed_coverage(record, consumers):
+    """Synthetic single-entry receipts, seconds 94–140, reused by the uptime route."""
+    from claudlobby.update_services import consumer_scope
+
+    def point(at):
+        return {"at": at, "monotonic": at - 90}
+
+    def event(at):
+        return dict(point(at), attempt=2, entry_seq=3)
+
+    scope = consumer_scope([item["intent"] for item in consumers.values()])
+    outcome = {"attempt": 2, "result": "finished", "at": 140}
+    facts = dict(request_id=record["request_id"], phase="done", attempt=2, entry_seq=3,
+                 entered=point(100), stage_started=point(135), advanced=point(135), outcome=outcome)
+    coverage = dict(request_id=record["request_id"], fenced=point(94), committing=event(110),
+                    committed=event(115), units={})
+    for name, item in consumers.items():
+        item.update(stop="done", restore="done")
+        if name.endswith(".timer"):
+            edges = dict(pausing=101, quiet=105, installing_hold=120, hold_loaded=121,
+                         resuming=125, hold_marked=126, releasing=127, released=128, restored=129)
+        elif item["intent"].get("phase") == "ingest":
+            edges = dict(pausing=107, quiet=108, resuming=119, restored=120)
+        elif item["intent"]["manager"] == "Darwin" and item["intent"]["scheduled"]:
+            edges = dict(pausing=101, quiet=105, resuming=125, restored=129)
+        else:
+            continue
+        coverage["units"][name] = {edge: event(at) for edge, at in edges.items()}
+    quiet = {key: {"identity": value, "evidence_sha256": SHA} for key, value in scope.items()}
+    return dict(record, phase="done", git_complete=True, config_committed=True, health_errors={},
+                job_clock=dict(pending_at=95, entered_at=100), job_dispatch=dict(state="finished", attempt=2),
+                runner_progress=facts, job_outcome=outcome, consumers=consumers, scope=scope, quiet=quiet,
+                coverage=coverage)
+
+
+def test_historical_pause_requires_one_closed_attempt_and_checks_both_clocks(monkeypatch):
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    record = _completed_coverage(record, record["consumers"])
+    now = {"at": 150, "monotonic": 60}
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: pytest.fail("native observation"))
+    assert updater.closed_update_pauses(record, now) == {"sample.timer": (106, 125)}
+    frame = updater.progress_view(record, None, now)
+    assert frame["worker"] == "unknown" and frame["next"] == "inspect"
+    assert frame["coverage"]["schedules"] is None
+    for edge in ("pausing", "quiet", "installing_hold", "hold_loaded", "resuming", "hold_marked",
+                 "releasing", "released", "restored"):
+        changed = deepcopy(record)
+        del changed["coverage"]["units"]["sample.timer"][edge]
+        assert updater.closed_update_pauses(changed, now) == {}
+    for path, value in (
+        (("coverage", "request_id"), "another"),
+        (("runner_progress", "entry_seq"), 4),
+        (("job_clock", "pending_at"), 90),
+        (("coverage", "committed", "attempt"), 1),
+        (("coverage", "units", "sample.timer", "quiet", "entry_seq"), 2),
+        (("coverage", "units", "sample.timer", "quiet", "monotonic"), 17),
+        (("job_clock", "entered_at"), 99),
+        (("consumers", "sample.timer", "restore_error"), "private"),
+        (("job_outcome", "result"), "unfinished"),
+    ):
+        changed = deepcopy(record)
+        cursor = changed
+        for name in path[:-1]:
+            cursor = cursor[name]
+        cursor[path[-1]] = value
+        assert updater.closed_update_pauses(changed, now) == {}
+    for change in ({"monotonic": 200}, {"at": 130}, {"monotonic": 8}):
+        changed = deepcopy(record)
+        changed["coverage"]["units"]["sample.timer"]["quiet"].update(change)
+        with pytest.raises(UpdateError):
+            updater.closed_update_pauses(changed, now)
+    with pytest.raises(UpdateError):
+        updater.closed_update_pauses(record, {"at": 150, "monotonic": 3})
+
+
 def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_done(monkeypatch):
     from claudlobby import git_update as updater
     record = _progress_record()

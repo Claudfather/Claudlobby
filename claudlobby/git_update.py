@@ -615,13 +615,14 @@ def _unique_update_fields(pairs):
     return fields
 
 
-def read_update(installation):
+def read_update(installation, *, reader=None):
     """Source/environment-independent metadata read; creates no files or locks."""
     state = _plain(installation.data_root / "state")
     path = state / "update.json"
     try:
         _plain(path)
-        return _validate(installation, json.loads(path.read_bytes(), object_pairs_hook=_unique_update_fields))
+        raw = path.read_bytes() if reader is None else reader(path)
+        return _validate(installation, json.loads(raw, object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError) as exc:
@@ -1115,6 +1116,44 @@ def _entry_identity(record):
 
 def _point():
     return {"at": _epoch(), "monotonic": time.monotonic()}
+
+
+def _active_schedule(key, intent):
+    saved = intent.get("restore_native") or ""
+    if key.endswith(".timer") or intent["manager"] == "Darwin" and intent["scheduled"]:
+        return saved.endswith(" active") if intent["manager"] == "Linux" else " loaded " in saved
+    return False
+
+
+def _coverage_group(key, intent):
+    if _active_schedule(key, intent):
+        return "schedules"
+    if intent.get("phase") == "ingest" and (intent.get("restore_native") or "").endswith(" active"):
+        return "recorders"
+
+
+def record_coverage(record, event, key=None):
+    """First observations only, bounded by the frozen roster. Never used as native authority."""
+    if event == "fenced":
+        # The record save itself fences native admission, before dispatch.
+        record["coverage"] = {"request_id": record["request_id"], "fenced": _point(), "units": {}}
+        return
+    coverage = record.get("coverage")
+    facts = record.get("runner_progress")
+    if (not isinstance(coverage, dict) or not isinstance(facts, dict) or "entered" not in facts
+            or coverage.get("request_id") != record.get("request_id") or not isinstance(coverage.get("units"), dict)):
+        return  # Older preparation or runner. Never synthesize the missing history.
+    request, attempt, entry = _entry_identity(record)
+    if request != record["request_id"] or attempt != record.get("job_dispatch", {}).get("attempt"):
+        return
+    events = coverage
+    if key is not None:
+        if not _coverage_group(key, record["consumers"][key]["intent"]):
+            return
+        events = coverage["units"].setdefault(key, {})
+    if isinstance(events, dict) and event not in events:
+        events[event] = dict(_point(), attempt=attempt, entry_seq=entry)
+        return True
 
 
 def _progress_stage(record):
@@ -2888,6 +2927,11 @@ def _record_stamp(path):
     return observed.st_ino, observed.st_size, observed.st_mtime_ns
 
 
+def update_record_stamp(installation):
+    """Detect turnover while reading the current request without taking a lock."""
+    return _record_stamp(installation.data_root / "state/update.json")
+
+
 # Progress is a bounded projection of the record, never another coordinator.
 # The observer uses the surviving job support even midway through a Git cutover.
 _PROGRESS_DEADLINE = 5
@@ -2961,18 +3005,13 @@ def _unit_summary(record):
         bots += bot
         bots_done += bool(bot and done)
         other_done += bool(not bot and done)
-        if key.endswith(".timer") or intent["manager"] == "Darwin" and intent["scheduled"]:
-            # Only previously active schedules can be held. Restoring an
-            # inactive timer to inactive says nothing about schedule coverage.
-            saved = intent.get("restore_native") or ""
-            active = saved.endswith(" active") if intent["manager"] == "Linux" else " loaded " in saved
-            if active and item.get("stop") == "done":
-                if _unit_done(item, "restore"):
-                    restored += 1
-                elif "restore" not in item or item["restore"] == "files":
-                    # A service failure can block this schedule before restore
-                    # begins. Once attempted, an error cannot prove it stayed quiet.
-                    held += 1
+        if _active_schedule(key, intent) and item.get("stop") == "done":
+            if _unit_done(item, "restore"):
+                restored += 1
+            elif "restore" not in item or item["restore"] == "files":
+                # A service failure can block this schedule before restore
+                # begins. Once attempted, an error cannot prove it stayed quiet.
+                held += 1
     units = {"done": bots_done + other_done if field else None, "total": len(rows),
              "bots_done": bots_done if field else None, "bots_total": bots,
              "other_done": other_done if field else None, "other_total": len(rows) - bots}
@@ -2993,6 +3032,150 @@ def _elapsed(point, now, *predecessors):
     if seconds < 0 or elapsed < 0 or abs(elapsed - seconds) > 2:
         raise UpdateError("update clock is inconsistent")
     return int(elapsed)
+
+
+def closed_update_pauses(record, now):
+    """Historical UTC intervals only. No native observation, worker or recovery verdict.
+
+    Require one completed entry for the entire observation chain. A retry
+    resolving an older hold does not supply the missing pause or commit.
+    """
+    if not (healthy_done(record) and record.get("git_complete") is True and record.get("finalized") is True
+            and _canonical_request_id(record["request_id"])):
+        return {}
+    facts, dispatch = record["runner_progress"], record["job_dispatch"]
+    clock, outcome = record["job_clock"], record["job_outcome"]
+    entered, done = facts["entered"], facts["stage_started"]
+    if (facts["request_id"] != record["request_id"] or facts["phase"] != "done"
+            or type(facts["attempt"]) is not int or type(facts["entry_seq"]) is not int
+            or facts["entry_seq"] < 1 or facts["attempt"] != dispatch["attempt"]
+            or dispatch["state"] != "finished" or outcome["result"] != "finished"
+            or outcome["attempt"] != dispatch["attempt"] or facts["outcome"] != outcome
+            or facts.get("wait") or facts.get("error") or facts["advanced"] != done
+            or entered["at"] != clock["entered_at"]
+            or not record["coverage"]["fenced"]["at"] <= clock["pending_at"] <= entered["at"]
+            or not entered["at"] <= done["at"] <= outcome["at"] <= now["at"]):
+        return {}
+    _elapsed(entered, now)
+    _elapsed(done, now, entered)
+    _frozen_consumers(record)
+    _require_quiet(record)
+    closed = {}
+    _coverage_view(record, facts, now, entered=entered, closed=closed)
+    return closed
+
+
+def _coverage_view(record, frame, now, *, entered, closed=None):
+    """Report only observed boundaries. An open interval never ends at the read clock."""
+    coverage = record.get("coverage")
+    if not coverage or coverage["request_id"] != record["request_id"]:
+        return None
+    view = {"fenced_at": None, "committed_at": None, "schedules": None, "recorders": None}
+    # A reboot can separate the pre-dispatch fence from a new runner's
+    # observations. Keep the old clock unknown without hiding a new hold.
+    fence = coverage["fenced"]
+    try:
+        _elapsed(fence, now)
+        if entered:
+            _elapsed(entered, now, fence)
+        view["fenced_at"] = _utc(fence["at"])
+    except UpdateError:
+        if not entered or frame["entry_seq"] < 2 or fence["at"] > entered["at"]:
+            return None
+    if not entered:
+        return view
+
+    def point(events, name, after, owner=frame, end=now):
+        value = events.get(name)
+        if (not value or type(value["attempt"]) is not int or type(value["entry_seq"]) is not int
+                or value["attempt"] != owner["attempt"] or value["entry_seq"] != owner["entry_seq"]):
+            return None
+        _elapsed(value, end, after)
+        return value
+
+    hold_steps = ("installing_hold", "hold_loaded", "resuming", "hold_marked", "releasing", "released")
+
+    def hold(events, after, owner=frame, end=now):
+        resume = None
+        for name in hold_steps:
+            after = point(events, name, after, owner, end)
+            if not after:
+                break
+            if name == "resuming":
+                resume = after
+        return resume, after
+
+    def earlier_release(events):
+        # The previous entry can resolve its own hold, never a new one.
+        prior = events.get("released")
+        try:
+            if not (prior and 0 < prior["entry_seq"] < frame["entry_seq"]
+                    and 0 < prior["attempt"] <= frame["attempt"]):
+                return False
+            if view["fenced_at"]:
+                _elapsed(prior, entered)
+                return hold(events, fence, prior, prior)[1]
+            # UTC alone cannot order events within the same second after a reboot.
+            return (fence["at"] < events["installing_hold"]["at"] and prior["at"] < entered["at"]
+                    and hold(events, None, prior, prior)[1])
+        except _READ_ERRORS:
+            return False
+
+    committing = point(coverage, "committing", entered)
+    committed = committing and point(coverage, "committed", committing)
+    if committed and record.get("config_committed") is True and record["phase"] in ("restore", "done"):
+        view["committed_at"] = _utc(committed["at"])
+
+    for group in ("schedules", "recorders"):
+        view[group] = {"quieted": 0, "restored": 0, "uncertain": 0, "longest_quiet_s": None}
+    view["schedules"]["release_unconfirmed"] = 0
+    for key, item in record["consumers"].items():
+        intent = item["intent"]
+        group = _coverage_group(key, intent)
+        if not group:
+            continue
+        counts = view[group]
+        events = coverage["units"].get(key, {})
+        # A runner can enter after the commit, install a hold, then lose
+        # its reply. A missing pause duration must not conceal that hold.
+        boundary = committed or entered
+        if group == "schedules" and intent["manager"] == "Linux":
+            resume, verified = hold(events, boundary)
+            # Later hold observations still matter if the first one is missing.
+            started = item.get("restore") in ("pending", "done") or any(step in events for step in hold_steps)
+            if started and not verified and not earlier_release(events):
+                counts["release_unconfirmed"] += 1
+        else:
+            resume = verified = point(events, "resuming", boundary)
+
+        pausing = point(events, "pausing", entered)
+        quiet = pausing and point(events, "quiet", pausing)
+        if not quiet or item.get("stop") != "done":
+            counts["uncertain"] += 1
+            continue
+        counts["quieted"] += 1
+        if not item.get("restore"):
+            continue
+        if not view["committed_at"]:
+            counts["uncertain"] += 1
+            continue
+        _elapsed(committing, now, quiet)
+        if resume:
+            elapsed = _elapsed(quiet, resume)
+            counts["longest_quiet_s"] = max(counts["longest_quiet_s"] or 0, elapsed)
+        restored = verified and point(events, "restored", verified)
+        if restored and _unit_done(item, "restore"):
+            counts["restored"] += 1
+            if closed is not None and view["fenced_at"] and resume:
+                _elapsed(restored, frame["stage_started"])
+                # Epochs are truncated. Exclude the second of the quiet
+                # observation and stop before any attempt to resume.
+                start = quiet["at"] + 1
+                if 0 < resume["at"] - start <= elapsed:
+                    closed[key] = (start, resume["at"])
+        else:
+            counts["uncertain"] += 1
+    return view
 
 
 def _wait_view(record, wait, now):
@@ -3156,7 +3339,7 @@ def progress_view(record, observation, now, *, summary=None):
              "worker": "unknown", "state": "unknown", "automatic": False, "next": "inspect",
              "wait": None, "units": None, "schedules": None, "entry_elapsed_s": None,
              "since_unit_s": None, "stage_inactive_s": None, "last_progress_at": None,
-             "maintenance": None, "prior_error": None, "sustained": False, "omitted": {}}
+             "maintenance": None, "coverage": None, "prior_error": None, "sustained": False, "omitted": {}}
     if record and _canonical_request_id(record.get("request_id")) and record.get("phase") in PHASES:
         frame.update(request_id=record["request_id"], phase=record["phase"], maintenance=record["maintenance"])
         try:
@@ -3165,6 +3348,13 @@ def progress_view(record, observation, now, *, summary=None):
             frame["state"], frame["next"] = _progress_state(frame, record, observation, now)
         except _READ_ERRORS:
             frame["worker"] = "unknown"
+        try:
+            entered = None
+            if frame["entry_elapsed_s"] is not None and frame["worker"] != "unknown":
+                entered = record["runner_progress"]["entered"]
+            frame["coverage"] = _coverage_view(record, frame, now, entered=entered)
+        except _READ_ERRORS:
+            pass  # Incomplete optional observations cannot change the worker verdict.
     return frame
 
 
@@ -3219,8 +3409,7 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
                 bind(expected)
         return current
 
-    path = store.state / "update.json"
-    stamp = _record_stamp(path)
+    stamp = update_record_stamp(installation)
     record = read()
     observation = summary = None
     if record and record.get("job_dispatch") and record.get("runner_progress"):
@@ -3229,7 +3418,7 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
             observation = _observe_progress(store, record)
         except _READ_ERRORS:
             pass
-    if stamp != _record_stamp(path):
+    if stamp != update_record_stamp(installation):
         record, observation, summary, stamp = read(), None, None, None
     frame = progress_view(record, observation, _point(), summary=summary)
     if stamp:
@@ -3270,6 +3459,13 @@ def _progress_text(frame):
     if frame["schedules"]:
         schedules = frame["schedules"]
         parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored. Next run unverified.')
+    coverage = frame["coverage"]
+    if coverage and coverage["schedules"]:
+        schedules = coverage["schedules"]
+        if schedules["release_unconfirmed"]:
+            parts.append(f'{schedules["release_unconfirmed"]} timer hold releases unconfirmed.')
+        if schedules["longest_quiet_s"] is not None:
+            parts.append(f'Longest observed pause before a schedule resume was requested was {schedules["longest_quiet_s"]}s.')
     if frame["omitted"].get("health_errors"):
         parts.append(f'{frame["omitted"]["health_errors"]} health errors. Inspect status --full privately.')
     elif errors := frame["omitted"].get("restore_errors"):
@@ -3290,7 +3486,7 @@ def _progress_change(frame):
     """Elapsed clocks are rendered on a heartbeat, never a reason to flood a pipe."""
     wait = frame["wait"]
     return (frame["attempt"], frame["entry_seq"], frame["phase"], frame["state"], frame["worker"],
-            frame["units"], frame["schedules"], frame["omitted"], frame["next"], frame["automatic"], frame["maintenance"],
+            frame["units"], frame["schedules"], frame["coverage"], frame["omitted"], frame["next"], frame["automatic"], frame["maintenance"],
             {k: v for k, v in wait.items() if k != "seconds"} if wait else None)
 
 
@@ -3379,11 +3575,10 @@ def _follow_progress(installation, args):
 
 def _status(installation, action):
     """The compact status, timed only when the record did not change while it was read."""
-    path = installation.data_root / "state/update.json"
-    before = _record_stamp(path)
+    before = update_record_stamp(installation)
     record = read_update(installation)
     written_at = None
-    if record is not None and before is not None and _record_stamp(path) == before:
+    if record is not None and before is not None and update_record_stamp(installation) == before:
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
     return status_view(record, action=action, written_at=written_at)
 
