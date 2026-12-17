@@ -1047,6 +1047,34 @@ def _bot_boot_policy(bot: BotConfig, fleet: FleetConfig) -> BootPolicy:
     )
 
 
+def _claude_flags(bot: BotConfig) -> list[str]:
+    # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
+    # CLAUDE_FLAGS verbatim and appends only --name <session>.
+    flags: list[str] = []
+    for ch in bot.channels:
+        flags.append(f"--channels {ch}")
+    if bot.remote_control:
+        flags.append("--remote-control")
+    # Permission model, in precedence order:
+    #   1. explicit permission_mode always wins;
+    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
+    #   3. else the conservative default — acceptEdits auto-accepts edits while
+    #      still honoring the composed allow/deny lists (headless-safe, and unlike
+    #      dangerously-skip it does not bypass the cross-bot read isolation).
+    if bot.permission_mode:
+        flags.append(f"--permission-mode {bot.permission_mode}")
+    elif bot.dangerously_skip_permissions:
+        flags.append("--dangerously-skip-permissions")
+    else:
+        flags.append("--permission-mode acceptEdits")
+    if bot.model:
+        flags.append(f"--model {bot.model}")
+    if bot.effort:
+        flags.append(f"--effort {bot.effort}")
+    flags.extend(bot.extra_flags)
+    return flags
+
+
 def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
                      *, cascade: dict | None = None, manifest_sha256: str | None = None) -> str:
     """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
@@ -1123,31 +1151,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         lines.append(f"# CLAUDE_CONFIG_DIR={_shq(config_dir)}  # default account")
     lines.append("")
 
-    # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
-    # CLAUDE_FLAGS verbatim and appends only --name <session>.
-    flags: list[str] = []
-    for ch in bot.channels:
-        flags.append(f"--channels {ch}")
-    if bot.remote_control:
-        flags.append("--remote-control")
-    # Permission model, in precedence order:
-    #   1. explicit permission_mode always wins;
-    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
-    #   3. else the conservative default — acceptEdits auto-accepts edits while
-    #      still honoring the composed allow/deny lists (headless-safe, and unlike
-    #      dangerously-skip it does not bypass the cross-bot read isolation).
-    if bot.permission_mode:
-        flags.append(f"--permission-mode {bot.permission_mode}")
-    elif bot.dangerously_skip_permissions:
-        flags.append("--dangerously-skip-permissions")
-    else:
-        flags.append("--permission-mode acceptEdits")
-    if bot.model:
-        flags.append(f"--model {bot.model}")
-    if bot.effort:
-        flags.append(f"--effort {bot.effort}")
-    flags.extend(bot.extra_flags)
-    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(flags))}")
+    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(_claude_flags(bot)))}")
     lines.append("")
 
     # Prompt suggestions — off by default for headless bots.
