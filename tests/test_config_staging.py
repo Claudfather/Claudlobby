@@ -672,6 +672,28 @@ def test_selected_root_link_cannot_record_one_origin_and_read_another(tmp_path, 
         ConfigPlanBuilder(tmp_path, effects={}).input_asset(source)
 
 
+def test_capture_refuses_redirected_parent_of_resolved_target(tmp_path, monkeypatch):
+    source = tmp_path / "skill"
+    source.mkdir()
+    selected = _write(tmp_path / "library/scripts/run.sh", "same")
+    other = _write(tmp_path / "external/scripts/run.sh", "same")
+    (source / "alias").symlink_to(selected)
+    library = tmp_path / "library"
+    saved = tmp_path / "saved"
+    lstat = Path.lstat
+
+    def redirect_before_stat(node):
+        if node == selected and not saved.exists():
+            library.rename(saved)
+            library.symlink_to(other.parents[1])
+        return lstat(node)
+
+    monkeypatch.setattr(Path, "lstat", redirect_before_stat)
+    with pytest.raises(PlanError):
+        ConfigPlanBuilder(tmp_path, effects={}).input_assets(source)
+    assert saved.exists()
+
+
 def test_asset_capture_refuses_a_replacement_even_with_matching_bytes(tmp_path, monkeypatch):
     asset = _write(tmp_path / "skill.md", "Shared instructions.\n")
     replacement = _write(tmp_path / "new.md", asset.read_text())

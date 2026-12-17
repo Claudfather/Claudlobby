@@ -6,6 +6,7 @@ Historical plans can be inspected but never created or admitted for deployment.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
@@ -95,17 +96,20 @@ def path_state(path: Path, *, source: bool = False,
             if capture is None:
                 content = node.read_bytes()
             else:
-                # The walk already resolved the parents and followed each link.
-                # Resolving this regular file again could sample a different origin.
-                fd = os.open(node, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                try:
+                # The resolved origin determines mode policy. Never follow a
+                # redirected ancestor between resolution and the file read.
+                with ExitStack() as stack:
+                    parent = None
+                    for part in node.parent.parts:
+                        parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                        stack.callback(os.close, parent)
+                    fd = os.open(node.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    stack.callback(os.close, fd)
                     opened = os.fstat(fd)
                     if not os.path.samestat(info, opened) or info.st_mode != opened.st_mode:
                         raise ConfigInputChanged(f"selected asset changed during capture: {node}")
                     with os.fdopen(fd, "rb", closefd=False) as stream:
                         content = stream.read()
-                finally:
-                    os.close(fd)
                 capture.files[name] = InputAsset(content, mode & 0o777, node)
             return {"kind": "file", "mode": mode, "sha256": _digest(content)}
         if stat.S_ISDIR(info.st_mode):
