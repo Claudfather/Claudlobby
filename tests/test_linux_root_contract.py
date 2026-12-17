@@ -895,8 +895,9 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
     "claudlobby/_runtime_scripts/lib-common.sh": [
-        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin", "$notify_fn",
-        "$p", "$profile", "$py", "$python"],
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin",
+        "$fd",  # job_observation redirects printf to this numeric file descriptor.
+        "$notify_fn", "$p", "$profile", "$py", "$python"],
     "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
     "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
     "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
