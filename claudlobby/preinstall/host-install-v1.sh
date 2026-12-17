@@ -690,7 +690,7 @@ class Runner:
         else:
             self.drained = False
 
-    def __call__(self, arguments, *, env, timeout=300):
+    def __call__(self, arguments, *, env, timeout=300, stdout_limit=None):
         end = time.monotonic() + min(timeout, self.remaining())
         # A prepare's children keep their temporary files inside its own folder.
         env = env if self.tmpdir is None else {**env, "TMPDIR": self.tmpdir}
@@ -715,7 +715,8 @@ class Runner:
                         selector.unregister(key.fileobj)
                     else:
                         output = buffers[key.data]
-                        if len(output) + len(block) > MAX_CHILD_OUTPUT:
+                        limit = stdout_limit if key.data == "stdout" and stdout_limit is not None else MAX_CHILD_OUTPUT
+                        if len(output) + len(block) > limit:
                             raise unavailable()
                         output.extend(block)
             result = subprocess.CompletedProcess(arguments, process.returncode,
@@ -1466,8 +1467,10 @@ def continue_refusal(update, request_id):
 
 def launch(runner, env, python, found, *arguments, timeout=15):
     # The stable launcher, as the guide script starts it; host update goes round maintenance.
+    projected = arguments[:2] in (("status", "--browser-status"), ("status", "--browser-status-v2"))
     return runner([python, "-I", "-S", "-B", found["install"] / "bin/claudlobby", "--root", found["data"],
-                   "host", "update", *arguments], env=env, timeout=timeout)
+                   "host", "update", *arguments], env=env, timeout=timeout,
+                  stdout_limit=MAX_BROWSER_STATUS if projected else None)
 
 
 def unsupported_status_option(result, option):
@@ -1579,6 +1582,12 @@ def check_progress(view):
                 raise ValueError()
             time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
     check_totals(view)
+    elapsed, inactive = view["entry_elapsed_s"], view["stage_inactive_s"]
+    if ((elapsed is None) != (inactive is None)
+            or elapsed is not None and inactive > elapsed
+            or view["since_unit_s"] not in (None, inactive)
+            or view["state"] in {"healthy", "interrupted"} and elapsed is None):
+        raise ValueError()
     if (view["state"] == "waiting") != (wait is not None):
         raise ValueError()
     if wait is not None:
@@ -1586,6 +1595,7 @@ def check_progress(view):
                   "cutover": {"quiesce", "git", "environment", "publish", "commit"}}
         if (not isinstance(wait, dict) or set(wait) != {"reason", "seconds", "limit_s"}
                 or phase not in phases[wait["reason"]] or not count(wait["seconds"])
+                or inactive is None or wait["seconds"] > inactive
                 or not count(wait["limit_s"]) or not wait["limit_s"]
                 or view["automatic"] and wait["seconds"] >= wait["limit_s"]):
             raise ValueError()
@@ -1614,7 +1624,9 @@ def valid_advice(view):
                 and view["unhealthy_units"] == 0 and view["units"]["done"] == view["units"]["total"])
     if state == "health_issues":
         errors = view["unhealthy_units"]
-        return (worker in {"inactive", "failed"} and entry and phase == "done" and action == "repair"
+        return (worker in {"inactive", "failed"} and phase == "done" and action == "repair"
+                and (entry != 0 or view["entry_elapsed_s"] is None)
+                and view["units"]["done"] < view["units"]["total"]
                 and (errors is None or 0 < errors <= view["units"]["total"] - view["units"]["done"]))
     if state in {"interrupted", "refused"} and action == "continue":
         return worker in {"inactive", "failed"} and phase != "done" and (entry or state == "refused")
@@ -1629,7 +1641,12 @@ def read_browser_status(runner, env, python, found, expected):
     pin = ("--expected-request", expected["request_id"]) if expected else ()
     result = launch(runner, env, python, found, "status", "--browser-status-v2", *pin, "--json")
     try:
-        if unsupported_status_option(result, "--browser-status-v2"):
+        # An updater predating both flags can parse the UUID as its optional
+        # target or include it with the unknown options, depending on Python.
+        option = "--browser-status-v2"
+        if (unsupported_status_option(result, option)
+                or pin and (unsupported_status_option(result, option + " --expected-request")
+                            or unsupported_status_option(result, " ".join((option, *pin))))):
             if expected and "attempt" in expected:
                 raise ValueError()  # No legacy read can confirm an entry.
             record = read_record(runner, env, python, found)

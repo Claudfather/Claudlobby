@@ -132,11 +132,20 @@ def test_committed_health_and_interruption_keep_the_terminal_verdict(monkeypatch
         assert (display["state"], display["next"], display["unhealthy_units"]) == (state, action, count)
         assert "PRIVATE" not in json.dumps(display) and "sample.timer" not in json.dumps(display)
     check("interrupted", "continue")
+    def require_clocks():
+        frame = updater._browser_status_v2(record, _frame(record, "inactive"))
+        frame["progress"].update(entry_elapsed_s=None, stage_inactive_s=None, since_unit_s=None)
+        host, calls = _reader(monkeypatch, _reply(frame))
+        with pytest.raises(host.Refusal, match="unavailable"):
+            host.read_browser_status(None, None, None, None, PIN)
+        assert len(calls) == 1
+    require_clocks()
     record["phase"] = record["runner_progress"]["phase"] = "done"
     record.update(config_committed=True, git_complete=True, health_errors={})
     for row in record["consumers"].values():
         row.update(stop="done", restore="done")
     check("healthy", "verify_schedules", 0)
+    require_clocks()
     frame = updater._browser_status_v2(record, _frame(record, "inactive"))
     frame["progress"]["schedules"]["held"] = 1
     host, calls = _reader(monkeypatch, _reply(frame))
@@ -147,6 +156,41 @@ def test_committed_health_and_interruption_keep_the_terminal_verdict(monkeypatch
     check("unknown", "inspect")
     record["health_errors"] = {"sample.timer": "PRIVATE"}
     check("health_issues", "repair", 1)
+    # Repair requires at least one unfinished unit, even with a clipped count.
+    inconsistent = updater._browser_status_v2(record, _frame(record, "inactive"))
+    display = inconsistent["progress"]
+    display["unhealthy_units"] = None
+    display["units"].update(done=display["units"]["total"], other_done=display["units"]["other_total"])
+    host, calls = _reader(monkeypatch, _reply(inconsistent))
+    with pytest.raises(host.Refusal, match="unavailable"):
+        host.read_browser_status(None, None, None, None, PIN)
+    assert len(calls) == 1
+
+
+def test_legacy_repair_refused_before_its_first_entry(monkeypatch):
+    record = _progress_record()
+    del record["runner_progress"]
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record["consumers"]["sample.timer"]["restore_error"] = "PRIVATE"
+    record.update(phase="done", config_committed=True, git_complete=True,
+                  health_errors={"sample.timer": "PRIVATE"},
+                  job_dispatch={"attempt": 2, "state": "pending"}, job_clock={"pending_at": 120})
+    updater._begin_progress(record, entering=False)
+    record["job_outcome"] = record["runner_progress"]["outcome"] = {"attempt": 2, "at": 125, "result": "refused"}
+    frame = updater._browser_status_v2(record, _frame(record, "inactive"))
+    view = frame["progress"]
+    assert view["state"] == "health_issues" and view["entry_seq"] == 0
+    assert view["entry_elapsed_s"] is None and view["stage_inactive_s"] is None
+    host, calls = _reader(monkeypatch, _reply(frame))
+    pin = {**PIN, "entry_seq": 0}
+    assert host.read_browser_status(None, None, None, None, pin)["progress"]["next"] == "repair"
+    assert len(calls) == 1
+    view.update(entry_elapsed_s=3, stage_inactive_s=1)
+    host, calls = _reader(monkeypatch, _reply(frame))
+    with pytest.raises(host.Refusal, match="unavailable"):
+        host.read_browser_status(None, None, None, None, pin)
+    assert len(calls) == 1
 
 
 def test_corrupt_or_stale_progress_never_retries_or_discloses_details(monkeypatch):
@@ -164,6 +208,8 @@ def test_corrupt_or_stale_progress_never_retries_or_discloses_details(monkeypatc
                    {"stage": "PRIVATE"}, {"wait": {**display["wait"], "bot": "PRIVATE"}},
                    {"wait": None}, {"prior_error": 1}, {"since_unit_s": -1}, {"unhealthy_units": "unknown"},
                    {"maintenance": True}, {"entry_elapsed_s": None}, {"stage_inactive_s": None},
+                   {"entry_elapsed_s": 1}, {"stage_inactive_s": 1, "since_unit_s": None},
+                   {"since_unit_s": display["stage_inactive_s"] + 1},
                    {"schedules": {**display["schedules"], "held": display["units"]["done"] + 1}},
                    {"units": {**display["units"], "done": 3}}, {"schedules": {**display["schedules"], "held": -1}}):
         malformed.append({**frame, "progress": {**display, **change}})
@@ -190,6 +236,19 @@ def test_only_an_unsupported_option_can_fall_back_and_legacy_liveness_stays_unkn
     assert view["progress"]["worker"] == "unknown" and view["progress"]["next"] == "inspect"
     assert view["progress"]["units"] == {"done": 2, "total": 3}
     assert "private.service" not in json.dumps(view)
+    # An updater predating both flags rejects them together.
+    def old_result(request):
+        suffix = b" --expected-request" + (b" " + request.encode("ascii") if request else b"") + b"\n"
+        return subprocess.CompletedProcess([], 2, b"", unsupported.stderr.rstrip() + suffix)
+
+    for token in (REQUEST_ID, None):
+        host, calls = _reader(monkeypatch, old_result(token), legacy)
+        assert host.read_browser_status(None, None, None, None, BINDING) == view
+    for pin, request in ((PIN, REQUEST_ID), (BINDING, "another"), (None, REQUEST_ID)):
+        host, calls = _reader(monkeypatch, old_result(request))
+        with pytest.raises(host.Refusal, match="unavailable"):
+            host.read_browser_status(None, None, None, None, pin)
+        assert len(calls) == 1
     for expected in (PIN, {**BINDING, "target": "b" * 40}):
         host, _calls = _reader(monkeypatch, unsupported, legacy)
         with pytest.raises(host.Refusal, match="unavailable"):
@@ -199,3 +258,18 @@ def test_only_an_unsupported_option_can_fall_back_and_legacy_liveness_stays_unkn
         with pytest.raises(host.Refusal, match="unavailable"):
             host.read_browser_status(None, None, None, None, None)
         assert calls == [READ, ("status", "--browser-status", "--json")]
+
+
+@pytest.mark.parametrize("option", ["--browser-status", "--browser-status-v2"])
+def test_projection_output_is_bounded_while_reading_the_launcher(tmp_path, option):
+    host = payload()
+    (tmp_path / "bin").mkdir()
+    child = tmp_path / "bin/claudlobby"
+    child.write_text("import sys; sys.stdout.buffer.write(b'x' * 32769)")
+    runner = host.Runner(time.monotonic() + 10)
+    found = {"install": tmp_path, "data": tmp_path}
+    with pytest.raises(host.Refusal):
+        host.launch(runner, constructed_env(), sys.executable, found, "status", option, "--json")
+    assert runner.drained and not runner.active
+    full = host.launch(runner, constructed_env(), sys.executable, found, "status", "--full", "--json")
+    assert len(full.stdout) == 32769

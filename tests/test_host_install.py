@@ -1282,7 +1282,7 @@ m.trusted_python=lambda path: None
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
 original=m.Runner
 class LocalRunner(original):
- def __call__(self,args,*,env,timeout=300):
+ def __call__(self,args,*,env,timeout=300,stdout_limit=None):
   args=[str(a) for a in args]
   launcher=args[:2]==[str(python),"-I"]
   with log.open("a") as stream: stream.write(json.dumps({"args":args,"launcher":launcher,
@@ -1297,9 +1297,9 @@ class LocalRunner(original):
    if left: Path(left[0][0]).write_text(left[0][1])
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
   if launcher and args[9:11]==["status","--browser-status-v2"]:
-   return super().__call__(args,env=env,timeout=timeout)
+   return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
   assert not launcher or args[9:] in (["status","--browser-status","--json"],["status","--full","--json"]), args
-  return super().__call__(args,env=env,timeout=timeout)
+  return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
 m.Runner=LocalRunner
 raise SystemExit(m.update_main(action))
 '''
