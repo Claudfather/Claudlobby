@@ -629,6 +629,66 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     assert result["phase"] == "done"
 
 
+def _with_owner_and_view():
+    """The record with the host's owner and view services, declared as the composer writes them."""
+    data = record()
+    for key, stem in (("owner", "claudlobby-plane-owner"), ("view", "claudlobby-plane-view")):
+        data["consumers"][key] = {"intent": {
+            "target": stem + ".service", "scheduled": False, "phase": "producers", "manager": "Linux",
+            "bot_binding": None, "disposition": "resident",
+            "declaration": {"source": "/data/state/units/" + stem + ".service", "scope": "host",
+                            "fleet": None, "bot": None, "service": None}}}
+    data["scope"] = _scope(data["consumers"])
+    return data
+
+
+def test_the_owner_service_stops_last_before_the_recorder(monkeypatch):
+    # The chat's server is away only while the update needs it away: every other service stops first.
+    store, events = Store(_with_owner_and_view()), []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "previous"})
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+    monkeypatch.setattr(bot_operations, "save_planned_checkpoint", lambda *_a, **_k: {"original": True}, raising=False)
+    def quiet(store, key, adapter):
+        events.append(key)
+        current = store.load()
+        current["consumers"][key]["stop"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "quiesce_consumer", quiet)
+    operation.quiesce_operation(store, SessionAdapter())
+    assert events == ["timer", "job", "bot", "view", "owner", "recorder"]
+
+
+def test_the_owner_service_starts_first_after_the_recorder(monkeypatch):
+    data = _with_owner_and_view()
+    data.update(phase="restore", config_committed=True)
+    store, events = Store(data), []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    monkeypatch.setattr(operation, "_resume_restarted", lambda *_args: None)
+    def restore(store, key, *_):
+        events.append(key)
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    operation.restore_operation(store, None)
+    assert events == ["recorder", "owner", "job", "view", "bot", "timer"]
+
+
+@pytest.mark.parametrize("change", [
+    {"phase": "ingest"}, {"bot_binding": ["/data/bot", "bot", "/tmp/private"]}, {"scheduled": True},
+    {"declaration": {"source": "/data/state/units/claudlobby-plane-owner.service", "scope": "fleet",
+                     "fleet": "web", "bot": None, "service": None}},
+    {"declaration": {"source": "/data/state/units/claudlobby-plane-owner.timer", "scope": "host",
+                     "fleet": None, "bot": None, "service": "claudlobby-plane-owner.service"}},
+    {"declaration": {"source": "/data/state/units/claudlobby-plane-view.service", "scope": "host",
+                     "fleet": None, "bot": None, "service": None}},
+    {"declaration": None}])
+def test_only_the_host_owner_service_is_ordered_as_the_owner(change):
+    row = _with_owner_and_view()["consumers"]["owner"]["intent"]
+    assert operation._owner(row)
+    assert not operation._owner({**row, **change})
+
+
 def test_schema_change_refuses_without_opening_or_initializing_db(monkeypatch):
     store = Store(record())
     monkeypatch.setattr(operation, "_git", lambda *_: SimpleNamespace(stdout=b"SQL_SCHEMA_VERSION = 15\n"))
@@ -1283,6 +1343,109 @@ def test_an_ordinary_update_of_a_computer_started_with_no_team_reaches_done(tmp_
     assert operation.db_file(case.root).exists()
 
 
+def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatches(tmp_path, monkeypatch):
+    """Negative control for #3448. Stable render inputs alone cannot preserve a running session."""
+    from claudlobby import git_update as updater
+    from claudlobby.config_plan import read_rendered
+    from tests.test_update_addition import _computer, _boots_again
+    case = _computer(tmp_path, monkeypatch)
+    _boots_again(case)
+    later = case.add_target()
+    bot = "com.claudlobby.web-app.engineer.service"
+    case.dispatches.clear()
+    case.trace.clear()
+    observations = []
+    call = case.native.call
+
+    def observe(name, *args, **kwargs):
+        result = call(name, *args, **kwargs)
+        if name == "svc_bot_session_observe" and args[-1] == bot:
+            observations.append(result.stdout)
+        return result
+
+    monkeypatch.setattr(case.native, "call", observe)
+    current = operation.read_current_config(case.root, installation=case.installation)
+    initial = operation.freeze_service_intent(current, case.native, case.directory)
+    assert next(row for row in initial if row["target"] == bot)["disposition"] == "running"
+    renders = []
+
+    def stage(store, name, **kwargs):
+        result = case.stage(store, name, **kwargs)
+        if name == "render":
+            renders.append(result["candidate_render"])
+            case.native.states[bot] = "enabled loaded inactive"
+        return result
+
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    record = updater.apply_or_continue(case.installation, target=later)["update"]
+    assert case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert observations == ["ready", "absent"]
+    assert renders == [record["config_fingerprint"]]
+    read_rendered(case.root, renders[0]).check_inputs()
+    assert record["finalized"] and record["phase"] == "quiesce" and not record["maintenance"]
+    assert record["consumers"][bot]["intent"]["disposition"] == "stopped"
+    assert record["scope"] == _scope(record["consumers"])
+    intent = record["consumers"][bot]["intent"]
+    running = operation.consumer_scope([dict(intent, disposition="running")])
+    assert record["scope"][bot] != running[bot]
+    assert case.dispatches == [record["request_id"]] and case.installation.preflight() == case.target
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["unchanged", "oneshot-finished"])
+def test_retry_after_finalization_before_consumer_save_keeps_the_frozen_scope(tmp_path, monkeypatch, finished):
+    """This in-process check freezes intent. A failed child can also record a stage error."""
+    from claudlobby import git_update as updater
+    from tests.no_team_start import Case
+    from tests.test_git_update import _saves
+    case = Case(tmp_path, monkeypatch)
+    started = case.start()
+    later = case.add_target()
+    service = next(key for key, row in started["consumers"].items()
+                   if key.endswith(".service") and row["intent"]["scheduled"] and (case.directory / key).is_file())
+    case.native.states[service] = "static loaded active"
+    case.dispatches.clear()
+    observed, scope = [], operation.consumer_scope
+
+    def capture(rows):
+        observed.append(next(row for row in rows if row["target"] == service))
+        return scope(rows)
+
+    monkeypatch.setattr(operation, "consumer_scope", capture)
+    finalize = updater.UpdateStore.finalize_prepare
+
+    def cut(store, **kwargs):
+        finalize(store, **kwargs)
+        raise InterruptedError("after finalization")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.UpdateStore, "finalize_prepare", cut)
+        with pytest.raises(InterruptedError, match="after finalization"):
+            updater.apply_or_continue(case.installation, target=later)
+    frozen = updater.read_update(case.installation)
+    assert frozen["phase"] == "prepare" and frozen["finalized"] and "consumers" not in frozen
+    assert frozen["target"] == later and frozen["scope"][service] == scope(observed)[service]
+    assert "job_dispatch" not in frozen and not case.dispatches
+    case.trace.clear()
+    saves = _saves(monkeypatch)
+    if finished:
+        case.native.states[service] = "static loaded inactive"
+        with pytest.raises(UpdateError, match="current frozen update consent differs"):
+            updater.apply_or_continue(case.installation)
+        assert updater.read_update(case.installation) == frozen and not case.dispatches
+        assert all(row == frozen for row in saves)
+    else:
+        retried = updater.apply_or_continue(case.installation)["update"]
+        assert retried["phase"] == "quiesce" and retried["scope"] == frozen["scope"]
+        assert retried["request_id"] == frozen["request_id"] and case.dispatches == [frozen["request_id"]]
+        assert retried["consumers"][service]["intent"] == observed[-1]
+    assert case.trace == ["authorize", "prepare"]
+    first, second = observed
+    assert first["scheduled"] and first["saved_native"] == "static loaded active"
+    assert first["restore_native"] == second["restore_native"] == "static loaded inactive"
+    assert (scope([first]) != scope([second])) is finished
+    assert case.installation.preflight() == case.target
+
+
 def test_a_computer_started_with_no_team_is_admitted_and_checked_like_any_other(tmp_path, monkeypatch):
     """Runtime admission and the operator check each read the empty configuration.
 
@@ -1615,6 +1778,44 @@ def test_a_refused_candidate_with_consent_or_a_job_keeps_its_render(tmp_path, mo
     assert read_update(case.installation)["candidate_render"] == refused["candidate_render"]
 
 
+@pytest.mark.parametrize("saved", [False, True], ids=["renamed", "fingerprint-saved"])
+def test_a_render_interrupted_around_its_fingerprint_save_is_rebuilt_on_plain_continue(tmp_path, monkeypatch, saved):
+    from claudlobby import git_update as updater
+    from claudlobby.config_plan import read_rendered
+    from tests.no_team_start import Case
+    case = Case(tmp_path, monkeypatch, owner="on", home=tmp_path / "account")
+    case.start()
+    later, _ = _recorded_source(case, tmp_path)
+    case.dispatches.clear()
+    rendered, save = [], updater.UpdateStore.save
+
+    def interrupt(store, row):
+        if row["phase"] != "prepare" or not row.get("candidate_render"):
+            return save(store, row)
+        rendered.append(row["candidate_render"])
+        if saved:
+            save(store, row)
+        raise InterruptedError("candidate fingerprint")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.UpdateStore, "save", interrupt)
+        with pytest.raises(InterruptedError, match="candidate fingerprint"):
+            _as_the_script_runs(case, monkeypatch, "apply", later, without=SETTINGS)
+    stalled = updater.read_update(case.installation)
+    fingerprint, = rendered
+    assert read_rendered(case.root, fingerprint).revision == later
+    assert stalled.get("candidate_render") == (fingerprint if saved else None)
+    assert updater.unconsented_candidate(stalled) and not case.dispatches
+    case.trace.clear()
+    # The original host policy is now visible. Replaying the unapproved render would remove the owner.
+    code, continued = _as_the_script_runs(case, monkeypatch, "continue")
+    record = continued["update"]
+    assert code == 0 and case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert record["request_id"] == stalled["request_id"] and record["target"] == later
+    assert record["config_fingerprint"] != fingerprint and LASTING in record["consumers"]
+    assert record["phase"] == "quiesce" and case.dispatches == [stalled["request_id"]]
+
+
 def test_retiring_an_unconsented_render_keeps_unknown_scratch_and_finds_an_unnamed_render(tmp_path, monkeypatch):
     """Only the operation's own render files go; one the record never named is still its own target's."""
     from claudlobby import update_entry
@@ -1685,6 +1886,218 @@ def test_an_interrupted_retirement_is_finished_before_the_next_render(tmp_path, 
         update_entry._retire_completed_render(store)
         assert not render.exists()
         assert store.load()["render_retirement"]["fingerprint"] == finished["config_fingerprint"]
+
+
+def test_forecast_ignores_foreign_launchd_pid_and_exit_columns_only(tmp_path):
+    from dataclasses import replace
+    from claudlobby.supervision_inventory import EnrollmentInventory
+    from claudlobby.update_plan import _same_native
+
+    header = f"manager\tDarwin\ndomain\tgui/501\ndirectory\t{tmp_path}\nPID\tStatus\tLabel\n"
+    before = EnrollmentInventory(tmp_path, "Darwin", header + "501\t0\tother\n", (), (), (), ())
+    after = replace(before, catalog=header + "502\t1\tother\n")
+    assert _same_native(before, after)
+    assert not _same_native(before, replace(after, catalog=header + "501\t0\tdifferent\n"))
+    assert not _same_native(before, replace(after, catalog=after.catalog.replace("gui/501", "user/501")))
+    assert not _same_native(before, replace(after, foreign=("new-file",)))
+    managed = (SimpleNamespace(target="gui/501/other"),)
+    for row in ("502\t0\tother", "501\t1\tother"):
+        assert not _same_native(replace(before, units=managed),
+                                replace(after, units=managed, catalog=header + row + "\n"))
+
+
+def test_forecast_preserves_uncertainty_about_edits_stops_and_timer_holds(tmp_path):
+    import json
+    from claudlobby import update_plan
+    from claudlobby.stop_record import write_stop
+
+    root = tmp_path / "data"
+    manifest = root / "local/studio/fleet.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("private model change")
+    extra = root / "local/group/new/fleet.yaml"
+    extra.parent.mkdir(parents=True)
+    extra.write_text("private additional declaration")
+    current = {"data_root": str(root), "supervision": {"manager": "Linux", "domain": "",
+        "directory": str(tmp_path)}, "fleets": {"studio": {
+            "manifest": str(manifest), "fleet": "old", "projects": "private project"}}}
+    rows, more, _, blockers = update_plan.observe_inputs(current)
+    assert rows == [{"name": "studio", "fleet": "changed", "projects": "missing"}]
+    assert list(more) == [extra] and "additional_declarations" in blockers
+    assert "private" not in json.dumps(rows)
+    manifest.unlink()
+    manifest.with_name("projects.yaml").write_text("an edit")
+    assert "missing_declaration" in update_plan.observe_inputs(current)[3]
+
+    def unit(name, *, state="enabled", scope="bot"):
+        bot = root / name
+        bot.mkdir()
+        declaration = SimpleNamespace(scope=scope, working_directory=bot)
+        properties = {"ActiveState": "active" if state == "enabled" else "inactive",
+                      "LoadState": "not-found" if state == "absent" else "loaded",
+                      "UnitFileState": state}
+        installed = () if state in {"absent", "masked-runtime"} else (SimpleNamespace(path=tmp_path / name),)
+        return SimpleNamespace(target=name, installed=installed, properties=properties, declaration=declaration)
+
+    units = [unit("worker"), unit("missing", state="absent"), unit("stopped", state="absent"),
+             unit("paused", state="masked-runtime"), unit("off", scope="host", state="disabled"),
+             unit("check.timer", scope="fleet")]
+    write_stop(root / "stopped", by="operator", reason="private reason", request_id="example")
+    inventory = SimpleNamespace(units=units, catalog=f"manager\tLinux\ndirectory\t{tmp_path}\n")
+    effects, evidence = update_plan.forecast(current, inventory)
+    assert effects == {
+        "total": 6, "verified_stops": 1, "unknown_bots": 2, "resume_candidates": 1, "paused": 1,
+        "disabled": 1, "timer_holds": 1}
+    record = root / "stopped/data/.stopped"
+    write_stop(root / "stopped", by="operator", reason="replacement", request_id="other")
+    new_effects, replacement = update_plan.forecast(current, inventory)
+    assert new_effects == effects and replacement != evidence
+    original = record.read_text()
+    alias = record.with_name("alias")
+    alias.hardlink_to(record)
+    assert update_plan.forecast(current, inventory)[0]["verified_stops"] == 0
+    alias.unlink()
+    record.chmod(0o622)
+    assert update_plan.forecast(current, inventory)[0]["verified_stops"] == 0
+    record.chmod(0o600)
+    for malformed in ('{"request_id":"conflict",' + original[1:], "{}"):
+        record.write_text(malformed)
+        assert update_plan.forecast(current, inventory)[0]["verified_stops"] == 0
+
+    current["supervision"].update(manager="Darwin", domain="gui/42")
+    inventory.catalog = f"manager\tDarwin\ndomain\tgui/42\ndirectory\t{tmp_path}\nPID\tStatus\tLabel\n"
+    inventory.units = [unit("mac"), unit("disabled"), unit("uncertain")]
+    for item, state in zip(inventory.units, ("enabled", "disabled", "unknown")):
+        item.properties = dict(ActiveState="inactive", LoadState="loaded", EnabledState=state)
+    effects, _ = update_plan.forecast(current, inventory)
+    assert effects["resume_candidates"] == 1 and effects["unknown_bots"] == 2
+
+
+@pytest.mark.parametrize("case", ["denied", "moved", "edited", "stale", "changed_unit", "expired"])
+def test_plan_rechecks_catalog_and_never_retries_stable_denial(tmp_path, monkeypatch, case):
+    from time import monotonic
+    from claudlobby import active_config, config_units, supervision_inventory, update_plan
+    from claudlobby.installation import Installation
+    from tests.settle_clock import settle_clock
+
+    root = tmp_path / "data"
+    root.mkdir()
+    manifest = root / "fleet.yaml"
+    manifest.write_text("private edit")
+    installation = Installation(tmp_path / "install", root)
+    head = "a" * 40
+    current = {"supervision": {"manager": "Linux", "domain": "", "directory": str(tmp_path)},
+               "data_root": str(root), "identities": None, "fleets": {
+                   "studio": {"manifest": str(manifest), "fleet": "published", "projects": None}}}
+    package = SimpleNamespace(installation=installation, source_revision=head)
+    monkeypatch.setattr(update_plan, "get_resources", lambda **_: package)
+    monkeypatch.setattr(active_config, "read_current_config", lambda *a, **k: current)
+    monkeypatch.setattr(config_units, "current_git_declarations", lambda *_: ())
+    monkeypatch.setattr(update_plan, "inspect_target", lambda *_: ("local", "unchanged", []))
+    waits = settle_clock(monkeypatch)
+    reads = []
+    catalog = f"manager\tLinux\ndirectory\t{tmp_path}\n"
+
+    class Native:
+        def __init__(self, package, *, batch_launchd, remaining):
+            assert batch_launchd and 0 < remaining() <= 5
+            self.package = package
+
+        def read(self, function):
+            assert function == "svc_inventory_catalog"
+            reads.append(function)
+            return catalog
+
+        def call(self, function, *_args, **_kwargs):
+            assert function == "svc_activation_assert_external_each"
+            return SimpleNamespace(returncode=0, stdout="1\n" if case == "denied" else "0\n")
+
+    def inventory(*_args, **_kwargs):
+        if case == "moved" or case == "denied" and len(reads) == 1:
+            raise supervision_inventory.CatalogChanged("moving")
+        if len(reads) == 2:
+            if case == "edited":
+                manifest.write_text("another private edit")
+            elif case == "stale":
+                (root / "state").mkdir()
+                (root / "state/config.json").touch()
+        props = {"ActiveState": "inactive" if case == "changed_unit" and len(reads) == 2 else "active",
+                 "LoadState": "loaded"}
+        unit = SimpleNamespace(installed=(SimpleNamespace(path=tmp_path / "check.timer"),),
+                               target="check.timer", properties=props, declaration=SimpleNamespace(scope="host"))
+        return SimpleNamespace(require_complete=lambda: SimpleNamespace(units=(unit,), catalog=catalog))
+
+    monkeypatch.setattr(update_plan, "Adapter", Native)
+    monkeypatch.setattr(supervision_inventory, "collect_enrollment", inventory)
+    if case == "expired":
+        with pytest.raises(TimeoutError):
+            update_plan.summarize(installation, head, head, None, monotonic() - 1)
+        assert not reads
+        return
+    result = update_plan.summarize(installation, head, head, None, monotonic() + 5)
+    assert "plan_id" not in result and "fleets" not in result
+    if case == "denied":
+        assert result["blockers"] == ["operator_required"] and waits == [1] and len(reads) == 2
+    elif case == "moved":
+        assert result["blockers"] == ["observation_changed"] and waits == [1] and len(reads) == 2
+    else:
+        assert result["blockers"] == ["observation_changed"] and not waits
+
+
+@pytest.mark.parametrize("first, retry, expected", [
+    (0.945, 0.96, "open_request"),   # 55 ms of sleep leaves a complete second for the retry.
+    (1.394, 0.55, "open_request"),   # Already past the first retry start.
+    (1.394, 0.62, "observation_changed"),  # A late answer is never admitted.
+    (0.945, "unavailable", "operator_evidence_unavailable"),
+    (0.945, "wrapped_timeout", "observation_changed"),
+    (0.945, "native_timeout", "observation_changed"),
+    (2.01, None, "observation_changed"),  # Never start a retry after the deadline.
+])
+def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
+        tmp_path, monkeypatch, first, retry, expected):
+    from claudlobby import git_update, supervision_inventory, update_plan
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.installation import Installation
+
+    now, starts = [0.0], []
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+
+    def sleep(seconds):
+        assert seconds > 0
+        now[0] += seconds
+
+    def gate(root, *, adapter):
+        starts.append(now[0])
+        if len(starts) == 1:
+            now[0] += first
+            raise CommandFailure("unavailable", "moving") from supervision_inventory.CatalogChanged("moved")
+        assert retry is not None and adapter.remaining() == pytest.approx(2.0 - now[0])
+        if retry == "unavailable":
+            raise CommandFailure("unavailable", "missing ancestry evidence")
+        if retry == "wrapped_timeout":
+            now[0] = 2.01
+            raise CommandFailure("unavailable", "native evidence unavailable") from TimeoutError()
+        if retry == "native_timeout":
+            import subprocess
+            now[0] = 2.01
+            raise subprocess.TimeoutExpired("probe", 1)
+        now[0] += retry
+        return {}, None
+
+    head = "a" * 40
+    installation = Installation(tmp_path / "install", tmp_path / "root")
+    monkeypatch.setattr(supervision_inventory, "_clock", clock.monotonic)
+    monkeypatch.setattr(supervision_inventory, "_sleep", sleep)
+    monkeypatch.setattr(update_plan, "time", clock)
+    monkeypatch.setattr(git_update, "time", clock)
+    monkeypatch.setattr(update_plan, "get_resources", lambda **_: SimpleNamespace(source_revision=head))
+    monkeypatch.setattr(update_plan, "_read_operator_context", gate)
+    monkeypatch.setattr(update_plan, "read_update", lambda *_: {"request_id": "current"})
+    monkeypatch.setattr(update_plan, "_pending", lambda *_: True)
+    result = update_plan.summarize(installation, head, head, None, 5)
+    assert result["blockers"] == [expected]
+    assert starts == ([0.0] if retry is None else [0.0, max(1.0, first)])
+    assert "fleets" not in result and "plan_id" not in result
 
 
 def test_the_launcher_copies_the_host_policy_variable_name():
@@ -1903,3 +2316,80 @@ def test_a_prepared_computer_that_is_not_started_refuses(tmp_path, monkeypatch, 
     assert (case.installation.directory / "preparation.json").read_bytes() == receipt
     assert not (case.installation.source / ".git/FETCH_HEAD").exists()
     assert _script().update_refusal(None, case.before, case.before, later, False) == "needs_reset"
+
+
+def _two_bots(tmp_path):
+    """A lead and a worker, both running; the worker's key sorts first."""
+    data = record()
+    for key, bot in (("a-worker", "worker"), ("bot", "lead")):
+        (tmp_path / bot).mkdir()
+        data["consumers"][key] = {"intent": {
+            "manager": "Linux", "target": key, "scheduled": False, "phase": "bots",
+            "bot_binding": [str(tmp_path / bot), bot, "/tmp/private"], "disposition": "running",
+            "declaration": {"scope": "bot", "fleet": "example", "bot": bot}}}
+    data["scope"] = _scope(data["consumers"])
+    data["mission_edit"] = {"kind": "projects", "fleet": "example"}
+    return data
+
+
+def test_quiesce_tells_every_running_bot_first_and_stops_the_lead_before_its_team(tmp_path, monkeypatch):
+    from claudlobby import planned_restart
+    store = Store(_two_bots(tmp_path))
+    events = []
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: {"fingerprint": "previous"})
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+    monkeypatch.setattr(operation, "_checkpoint", lambda *_args: None)
+    monkeypatch.setattr(operation, "mark_session_gone", lambda *_args: True)
+    monkeypatch.setattr(operation, "_fleets", lambda *_args: {
+        "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
+    def quiet(store, key, adapter):
+        # Both bots already carry the marker when the first one stops.
+        markers = {bot: planned_restart.read_line(planned_restart.marker_path(tmp_path / bot))
+                   for bot in ("lead", "worker")}
+        events.append((key, sorted(bot for bot, marker in markers.items() if marker)))
+        current = store.load()
+        current["consumers"][key]["stop"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "quiesce_consumer", quiet)
+    operation.quiesce_operation(store, SessionAdapter())
+    order = [key for key, _ in events]
+    assert order.index("bot") < order.index("a-worker"), "the lead stops before its team"
+    assert all(marked == ["lead", "worker"] for _, marked in events)
+    marker = planned_restart.read_line(planned_restart.marker_path(tmp_path / "worker"))
+    assert (marker["by"], marker["reason"], marker["request_id"]) == ("update", "projects change", "original")
+
+
+def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, capfd):
+    from claudlobby import planned_restart
+    data = _two_bots(tmp_path)
+    data.update(phase="restore", config_committed=True)
+    for bot in ("lead", "worker"):
+        planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
+    store = Store(data)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    def restore(store, key, *_):
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    monkeypatch.setattr(operation, "_fleets", lambda *_args: {
+        "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
+    seen, notices = [], []
+    def deliver(root, package):
+        seen.append([planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker")])
+        return {"example": {"delivered": ["worker", "worker"], "undelivered": []}}
+    monkeypatch.setattr(planned_restart, "deliver_held", deliver)
+    monkeypatch.setattr(operation, "_notify_lead",
+                        lambda context, package, notice, request_id: notices.append(
+                            (context.fleet.name, context.fleet.manager, notice)))
+    result = operation.restore_operation(store, None)
+    assert result["phase"] == "done" and result["restarted_notified"]
+    assert seen == [[False, False]], "markers are cleared before anything held is sent again"
+    assert notices == [("example", "lead", "Your team restarted for the projects change and is back. "
+                        "2 messages sent during the restart reached their teammates. Carry on with your work.")]
+    # A later pass (a health error read again) neither redelivers nor notifies again.
+    result["phase"] = "restore"
+    result["health_errors"] = {"bot": "pending"}
+    store.save(result)
+    operation.restore_operation(store, None)
+    assert len(seen) == 1 and len(notices) == 1
