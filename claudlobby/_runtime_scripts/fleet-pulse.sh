@@ -515,6 +515,7 @@ _ensure_unassigned_scan() {
     python3 "$LIB_DIR/dispatch-overdue.py" --unassigned --fleet "$fleet" \
         2>"$_unassigned_cache.err" > "$_unassigned_cache" || _unassigned_rc=$?
     if [ "$_unassigned_rc" -ne 0 ]; then
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: the idle-worker reader exited ${_unassigned_rc} — worker_unassigned cannot be judged this pass: $(tail -1 "$_unassigned_cache.err" 2>/dev/null | cut -c1-160)" >&2
         : > "$_unassigned_cache"
     fi
@@ -1479,6 +1480,7 @@ _task_escalations() {
         --fleet "$fleet" >"$_rows" 2>"$_rows_err" || _rc=$?
     if [ "$_rc" -ne 0 ]; then
         _why=$(tail -1 "$_rows_err" 2>/dev/null | cut -c1-200)
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: escalated reader UNREACHABLE (rc=$_rc): ${_why} - a manager waiting on the human cannot be seen this pass" >&2
         _ESC_TASK_PAGE_FAILED=0
         debounce_notify "$state_dir" "$fleet" escalated_reader_unreachable _esc_task_page \
@@ -1577,6 +1579,7 @@ _browsers_outside_render() {
     _rows=$(safe_mktemp)
     if ! python3 "$LIB_DIR/browser-scan.py" --pattern "$BROWSER_EXE_PATTERN" --min-age "$_BROWSER_AGE_S" \
             ${_units[@]+"${_units[@]}"} > "$_rows"; then
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: browser-scan.py failed; browsers not judged this sweep and no key touched" >&2
         return 0
     fi
@@ -1915,6 +1918,6 @@ _events_reader_guard || true
 
 cat "$_summary_file"
 
-if [ "$_overdue_reader_rc" -eq 0 ]; then
+if [ "$_overdue_reader_rc" -eq 0 ] && _events_readable; then
     job_observation done
 fi

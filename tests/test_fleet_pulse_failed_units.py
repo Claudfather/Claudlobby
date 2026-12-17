@@ -226,3 +226,23 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
     assert result.returncode == 3
     assert "use claudlobby fleet pulse for the current runtime" in result.stderr
     assert host.recorded() == [] and host.pages() == [] and host.keys("F.units_failed") == []
+
+
+@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated"])
+def test_pulse_completion_requires_critical_and_escalated_reads(host, refused):
+    """A dark reader still pages and exits cleanly, but cannot verify work."""
+    # Give both members an ordinary unbound check instead of a missing unit.
+    for conf in host.root.glob("local/F/runtime/bots/*/bot.conf"):
+        conf.write_text(conf.read_text().replace(f"BOT_SERVICE=com.t.{conf.parent.name}\n", ""))
+    observed = host.tmp / "observed"
+    with (host.lib / "lib-common.sh").open("a") as common:
+        common.write(f'\nexec 9>>{shlex.quote(str(observed))}\nCLAUDLOBBY_JOB_FD=9\n')
+    if refused:
+        (host.lib / "plane-lookup.py").write_text(
+            f"import sys\nsys.exit(3 if {refused!r} in sys.argv else 0)\n")
+    result = host.sweep("F")
+    lines = observed.read_text().splitlines()
+    assert lines == ["b1", "b2"] + ([] if refused else ["done"]), result.stderr[-1000:]
+    if refused:
+        assert "UNREACHABLE" in result.stderr
+        assert any("UNREACHABLE" in page for page in host.pages())
