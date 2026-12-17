@@ -430,6 +430,18 @@ class TestKnobDisclosure:
         assert "PANE_SEND_SETTLE_S=0.9" in r.stdout
         assert "forwarded" in r.stdout
 
+    def test_missing_planner_interpreter_discloses_and_skips(self):
+        result = subprocess.run(
+            ["bash", "-c", '. "$1"; PATH=/nonexistent; main -n 1', "_", str(SAMPLER)],
+            capture_output=True,
+            text=True,
+            env=_sampler_env(PANE_SEND_SETTLE_S="0.9"),
+            timeout=30,
+        )
+        assert result.returncode == 2
+        assert "PANE_SEND_SETTLE_S=0.9(forwarded)" in result.stdout
+        assert "SKIP: python3 not found" in result.stdout
+
     def test_knob_lists_match_lib_common_env_reads(self):
         # Currency pin: the disclosure lists are constants, so lib-common
         # growing a sixth pane knob must fail HERE rather than let the new
@@ -1137,60 +1149,70 @@ class TestBootPlan:
     """
 
     @staticmethod
-    def _plan(*args: str) -> list[list[str]]:
-        # Trailing `true` is load-bearing: call_script_fn appends ` "$@"` to
-        # the snippet, which would otherwise land on the printf and emit the
-        # leftover argv as extra plan lines.
+    def _plan(*args: str, **knobs: str) -> tuple[str, str, list[list[str]]]:
+        # Inspect the plan the boot loop actually receives, stopping at the
+        # disclosure before dependency checks or any probe setup.
         out = call_script_fn(
             SAMPLER,
-            '_LCG_STATE="$1"; shift; build_boot_plan "$@"; '
-            'printf "%s\\n" "${_BOOT_PLAN[@]}"; true',
+            r'''knob_disclosure() {
+                printf '%s\n' "$SEED" "${arm_list[*]-}" "${_BOOT_PLAN[@]}"
+                exit 0
+            }
+            main''',
             *args,
-            env=_sampler_env(),
+            env=_sampler_env(CLAUDE_BIN="/nonexistent-sampler-claude", **knobs),
         )
-        return [ln.split("\x1f") for ln in out.splitlines()]
+        seed, arms, *rows = out.splitlines()
+        return seed, arms, [row.split("\x1f") for row in rows]
 
     def test_one_boot_per_arm_per_block_plus_one_warmup_for_the_run(self):
-        plan = self._plan("7", "4", "0.3", "1.5", "6")
-        assert len(plan) == 1 + 4 * 3
-        assert plan[0][0] == "warmup"
-        # ONE warm-up, not one per arm — that difference is the cost argument
-        # for interleaving in the sampler rather than driving it per block.
-        assert len([e for e in plan if e[0] == "warmup"]) == 1
-        for block in range(4):
-            rows = [e for e in plan[1:] if e[1] == str(block)]
-            assert sorted(e[3] for e in rows) == ["0.3", "1.5", "6"]
-            assert sorted(e[2] for e in rows) == ["0", "1", "2"]
+        seed, arms, plan = self._plan("--seed", "7", "-n", "4", "--arms", ".3, 1.5 6.0")
+        assert (seed, arms) == ("7", "0.3 1.5 6")
+        # Orders from the original Bash planner. A different deterministic
+        # shuffle could replay itself perfectly and still break old samples.
+        orders = ["6 1.5 0.3", "0.3 6 1.5", "6 1.5 0.3", "6 1.5 0.3"]
+        assert plan == [["warmup", "", "", "0.3", ""]] + [
+            ["sample", str(block), str(pos), arm, order]
+            for block, order in enumerate(orders)
+            for pos, arm in enumerate(order.split())
+        ]
+
+    def test_trace_plan_replays_at_fixed_settle(self):
+        seed, arms, plan = self._plan(
+            "--seed", "7", "-n", "2", "--trace-arms", "on,off", PANE_SEND_SETTLE_S="0.9"
+        )
+        assert (seed, arms) == ("7", "on off")
+        assert plan == [
+            ["warmup", "", "", "on", ""],
+            ["sample", "0", "0", "off", "off on"],
+            ["sample", "0", "1", "on", "off on"],
+            ["sample", "1", "0", "on", "on off"],
+            ["sample", "1", "1", "off", "on off"],
+        ]
 
     def test_same_seed_reproduces_the_arm_order(self):
-        # An arm order nobody can restate is a covariate the artifact cannot
-        # evidence, so the seed is recorded and has to actually replay.
-        first = [e[3] for e in self._plan("11", "5", "0.3", "1.5", "6")]
-        again = [e[3] for e in self._plan("11", "5", "0.3", "1.5", "6")]
-        assert first == again
-        other = [e[3] for e in self._plan("12", "5", "0.3", "1.5", "6")]
-        assert other != first
+        args = ("-n", "5", "--arms", "0.3 1.5 6")
+        seed, arms, plan = self._plan(*args)
+        assert 0 <= int(seed) < 2**30
+        assert self._plan(*args, "--seed", seed) == (seed, arms, plan)
+
+    def test_leading_zero_seed_replays_bash_octal_order(self):
+        args = ("-n", "4", "--arms", "0.3 1.5 6")
+        seed, _, plan = self._plan(*args, "--seed", "012")
+        assert seed == "012"
+        assert plan == self._plan(*args, "--seed", "10")[2]
+        assert plan != self._plan(*args, "--seed", "12")[2]
 
     def test_blocks_do_not_all_share_one_permutation(self):
-        # The subshell trap: `j=$(_lcg_next)` forks, so the advance would be
-        # discarded and every block would get ONE fixed order while block/pos
-        # still labelled the rows interleaved. Randomizing per block is what
-        # §4 BASELINE asks for, and this is the assertion that would catch it
-        # silently reverting to a single permutation.
-        orders = {
-            tuple(e[3] for e in self._plan("3", "12", "0.3", "1.5", "6")[1:][i : i + 3])
-            for i in range(0, 36, 3)
-        }
+        _, _, plan = self._plan("--seed", "3", "-n", "12", "--arms", "0.3 1.5 6")
+        orders = {tuple(e[3] for e in plan[i : i + 3]) for i in range(1, 37, 3)}
         assert len(orders) > 1, f"every block ran the same arm order: {orders}"
 
     def test_single_arm_plan_carries_no_arm_and_no_block(self):
-        # Without --arms the caller owns the knob and the loop must not touch
-        # it: an empty value would shadow the lib-common default and reach an
-        # arithmetic test as a non-integer.
-        plan = self._plan("0", "3")
-        assert len(plan) == 4
-        assert [e[0] for e in plan] == ["warmup", "sample", "sample", "sample"]
-        assert all(e[1] == "" and e[2] == "" and e[3] == "" for e in plan)
+        # The caller owns the knob. An empty override would shadow the default.
+        seed, arms, plan = self._plan("-n", "3", PANE_SEND_SETTLE_S="0.9")
+        assert (seed, arms) == ("", "")
+        assert plan == [["warmup", "", "", "", ""]] + [["sample", "", "", "", ""]] * 3
 
 
 class TestArmsRefusals:
@@ -1212,6 +1234,23 @@ class TestArmsRefusals:
         r = self._run(["--arms", "0.3 1.5"], env=_sampler_env(PANE_SEND_SETTLE_S="0.9"))
         assert r.returncode == 1
         assert "One fact, two sources" in r.stdout + r.stderr
+
+    def test_trace_arms_with_trace_set_is_refused_as_two_sources(self):
+        r = self._run(["--trace-arms", "on off"], env=_sampler_env(PANE_VERIFY_TRACE="/trace"))
+        assert r.returncode == 1
+        assert "--trace-arms sweeps PANE_VERIFY_TRACE" in r.stderr
+
+    @pytest.mark.parametrize(("args", "reason"), [
+        (["--trace-arms", "on no"], "bad --trace-arms value: no"),
+        (["--trace-arms", "on on"], "repeats on"),
+        (["--arms", "1.234567 1.234568"], "repeats 1.23457"),
+        (["--arms", "1 2", "--seed", "-1"], "bad --seed: -1"),
+    ])
+    def test_invalid_ladder_fails_before_setup(self, args, reason):
+        r = self._run(args, env=_sampler_env())
+        assert r.returncode == 1
+        assert reason in r.stderr
+        assert "pane knobs:" not in r.stdout
 
     def test_repeated_arm_is_refused(self):
         r = self._run(["--arms", "0.3 0.3 1.5"], env=_sampler_env())
