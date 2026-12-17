@@ -135,6 +135,57 @@ def test_run_attaches_same_request_and_unknown_state_does_not_launch(fixture, mo
     assert native.calls.count("svc_update_job_run_exact") == 1
 
 
+@pytest.mark.parametrize("samples,expected", [
+    ([("inactive", "activating"), ("activating", "activating")], "starting"),
+    ([("inactive", "active"), ("active", "active")], "running"),
+    ([("activating", "active"), ("active", "active")], "running"),
+    ([("active", "inactive")], None),
+    ([("unknown", "active")], None),
+    ([("activating", "active"), ("activating", "active")], None),
+    ([("activating", "active"), ("inactive", "inactive")], None),
+    ([("activating", "active"), ("activating", "activating")], None),
+    ([("activating", "active", "override")], None),
+    ([("activating", "active"), ("active", "active", "override")], None),
+])
+def test_only_acknowledged_forward_start_can_settle(fixture, monkeypatch, samples, expected):
+    installation, directory, native = fixture
+    jobs.prepare_update_job(installation, native, directory)
+    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "request_id": "original"})
+    read = native.read
+    observations = iter(samples)
+
+    def moving(function, *args):
+        if function == "svc_inventory_properties" and native.calls[-1] == "svc_update_job_run_exact":
+            native.active, second, *override = next(observations)
+            native.foreign_override = bool(override)
+            result = read(function, *args)
+            native.active = second
+            return result
+        return read(function, *args)
+
+    monkeypatch.setattr(native, "read", moving)
+    if expected:
+        outcome = jobs.run_update_job(installation, native, directory)
+        assert outcome["state"] == expected and outcome["request_id"] == "original"
+    else:
+        with pytest.raises(UpdateError):
+            jobs.run_update_job(installation, native, directory)
+    assert not list(observations)
+    assert native.calls == ["svc_update_job_enroll_exact", "svc_update_job_run_exact"]
+
+
+def test_forward_movement_before_start_never_licenses_a_launch(fixture, monkeypatch):
+    installation, directory, native = fixture
+    jobs.prepare_update_job(installation, native, directory)
+    monkeypatch.setattr(jobs, "read_update", lambda _: {"phase": "quiesce", "request_id": "original"})
+    read = native.read
+    monkeypatch.setattr(native, "read", lambda fn, *args: (
+        "static loaded active" if fn == "svc_inventory_state" else read(fn, *args)))
+    with pytest.raises(UpdateError):
+        jobs.run_update_job(installation, native, directory)
+    assert native.calls == ["svc_update_job_enroll_exact"]
+
+
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 def test_native_run_never_restarts_active_and_uses_only_exact_target(tmp_path, manager):
     script = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/supervisor.sh"

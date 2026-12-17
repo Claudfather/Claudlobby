@@ -5000,8 +5000,7 @@ touch "$F4_BOTS/$S3BOT/data/.spawn"
 # the reasoning somewhere it does not hold. An unguarded new-session aborts at
 # rc 1 on a duplicate session under the armed ERR trap, and the sibling
 # harnesses guard against exactly that (boot-strand-sampler.sh, coldstart-
-# harness.sh, rehearse-debounce-recipient.sh, rehearse-env-cascade.sh,
-# ab-comms-eval.sh). Those scripts need it because they share the host socket
+# harness.sh, ab-comms-eval.sh). They need it because they share the host socket
 # namespace. THIS file does not: #586 exports a per-run TMUX_TMPDIR at :105, so
 # every socket it opens lives in a fresh mktemp dir and a stale socket from an
 # interrupted prior run is in a different directory entirely. Measured: same
