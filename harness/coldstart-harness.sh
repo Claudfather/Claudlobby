@@ -101,20 +101,25 @@ cmd_reap() {
                 say "${pfx}kill tmux server: $item"
                 [ "$dry" -eq 1 ] || stop_socket "$item" ;;
             pids)
-                say "${pfx}kill processes referencing the tree: $item"
-                [ "$dry" -eq 1 ] || printf '%s\n' "$item" | xargs kill 2>/dev/null || true ;;
+                if [ "$dry" -eq 1 ]; then
+                    say "${pfx}kill processes referencing the tree: $item"
+                fi ;;
             tree)
                 [ "$keep_tree" -eq 1 ] && continue
-                say "${pfx}remove tree: $item"
-                [ "$dry" -eq 1 ] || rm -rf -- "$item" ;;
+                say "${pfx}remove tree: $item" ;;
             *) die "unknown removal" ;;
         esac
     done <<< "$plan"
 
     [ "$dry" -eq 1 ] && return 0
+    instrument stop-processes
     # Put back changed/deleted pre-existing files before the daemon rereads them.
     instrument restore
     systemctl --user daemon-reload 2>/dev/null || true
+    if [ "$keep_tree" -eq 0 ]; then
+        instrument remove-tree
+        with_inventory complete
+    fi
     say "reap complete — verify with: $SCRIPT_DIR/coldstart-harness.sh status"
 }
 

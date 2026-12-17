@@ -2,7 +2,7 @@
 
 The arm runs in a separate interactive session. Keep the original snapshot
 layout and run.env fields outside its export so status, reap and transcript
-still work after the tree disappears. Only the shell applies removals.
+still work after the tree disappears. The shell owns the native supervisor.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -178,6 +179,12 @@ def save_run(source: Path, sha: str, tree: Path, units: Path, now: dict[str, set
         (stage / "run.env").replace(RECORD)
 
 
+def reaped() -> bool:
+    done = SNAP / "reaped"
+    return (RECORD.is_file() and done.is_file() and not done.is_symlink()
+            and done.read_bytes() == RECORD.read_bytes())
+
+
 def prepare(source: Path, units: Path, now: dict[str, set[str]], args: list[str]) -> None:
     parser = argparse.ArgumentParser(prog=f"{SHELL.name} prepare", allow_abbrev=False)
     parser.add_argument("--ref", default="HEAD")
@@ -195,8 +202,11 @@ def prepare(source: Path, units: Path, now: dict[str, set[str]], args: list[str]
     if ref.returncode or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", ref.stdout.strip()):
         raise ValueError(f"not a valid ref: {options.ref}")
     sha = ref.stdout.strip()
-    if RECORD.exists() and Path(record()["tree"]).exists():
-        raise ValueError("previous export still present — use a separate COLDSTART_STATE_DIR")
+    if RECORD.exists() or SNAP.exists():
+        # An absent export says nothing about host-unit restoration. The
+        # completion receipt moves with the archived snapshot on the next run.
+        if not reaped() or os.path.lexists(record()["tree"]):
+            raise ValueError("previous run needs reap — use a separate COLDSTART_STATE_DIR")
     preflight()
     # Allocate a new directory exclusively. Never clear a caller-provided path.
     tree.mkdir(mode=0o700, parents=True)
@@ -262,13 +272,20 @@ def status(new: dict[str, set[str]]) -> None:
         print(f"  processes referencing the tree: {len(processes(tree))}")
 
 
-def plan(source: Path, new: dict[str, set[str]]) -> None:
+def checked_tree(source: Path) -> Path:
     run = record()
     tree = Path(run["tree"])
     check_tree(tree, source)
     if (run.get("tree_real") != str(tree.resolve()) or run.get("src") != str(source)
-            or (tree.exists() and "tree_id" in run and run["tree_id"] != directory_id(tree))):
+            or (tree.exists() and run.get("tree_id") != directory_id(tree))):
         raise ValueError("refusing to reap a different tree or checkout")
+    return tree
+
+
+def plan(source: Path, new: dict[str, set[str]]) -> None:
+    if reaped():
+        raise ValueError("already reaped — refusing to remove later host changes")
+    tree = checked_tree(source)
     # Stop watchdogs first, then remove their files, sockets, processes and tree.
     for name in sorted(new["units"], reverse=True):
         print(f"unit {name}")
@@ -282,6 +299,34 @@ def plan(source: Path, new: dict[str, set[str]]) -> None:
         print(f"tree {tree}")
 
 
+def stop_processes(tree: Path) -> None:
+    """Never use preview PIDs after stopping units and sockets."""
+    pattern = re.compile(r"""(?:^|[\s="'])""" + re.escape(str(tree)) + r"""(?=$|[\s/"'])""")
+    for item in processes(tree):
+        pid = int(item)
+        if pid in (1, os.getpid(), os.getppid()):
+            continue
+        # On Linux pin the process before inspecting its command. On macOS
+        # check the live command immediately before the individual signal.
+        handle = None
+        try:
+            if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+                handle = os.pidfd_open(pid)
+            command = subprocess.run(["ps", "-ww", "-p", item, "-o", "command="],
+                                     text=True, capture_output=True)
+            if command.returncode or not pattern.search(command.stdout):
+                continue
+            if handle is None:
+                os.kill(pid, signal.SIGTERM)
+            else:
+                signal.pidfd_send_signal(handle, signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        finally:
+            if handle is not None:
+                os.close(handle)
+
+
 def transcript() -> None:
     if not RECORD.is_file():
         raise ValueError("no run recorded — run 'prepare' first")
@@ -290,8 +335,12 @@ def transcript() -> None:
     real = run.get("tree_real") or str(Path(tree).resolve())
     projects = HOME / ".claude/projects"
     # Only exact project keys. The common basename 'tree' also matches worktrees.
-    for path in (real, tree):
-        project = projects / path.replace("/", "-")
+    # Match claudlobby.isolation.transcript_slug without importing the package
+    # on a cold host. Retain the older slash-only keys for existing runs.
+    keys = [key for path in (real, tree)
+            for key in (re.sub(r"[^A-Za-z0-9]", "-", path), path.replace("/", "-"))]
+    for key in dict.fromkeys(keys):
+        project = projects / key
         if project.is_dir():
             say("transcripts for the cold run:")
             sys.stdout.flush()
@@ -301,7 +350,7 @@ def transcript() -> None:
                 if bot.is_dir() and bot.name.startswith(project.name + "-"):
                     print(f"  bot session: {bot}")
             return
-    raise ValueError(f"no transcript dir for {tree} (looked for key {real.replace('/', '-')})")
+    raise ValueError(f"no transcript dir for {tree} (looked for key {keys[0]})")
 
 
 def main(source: str, units: str, command: str, *args: str) -> None:
@@ -309,6 +358,12 @@ def main(source: str, units: str, command: str, *args: str) -> None:
         transcript()
     elif command == "restore":
         restore(Path(units))
+    elif command == "stop-processes":
+        stop_processes(checked_tree(Path(source)))
+    elif command == "remove-tree":
+        tree = checked_tree(Path(source))
+        if tree.is_dir():
+            shutil.rmtree(tree)
     else:
         now = inventory(Path(units), Path(args[0]))
         if command == "prepare":
@@ -319,6 +374,13 @@ def main(source: str, units: str, command: str, *args: str) -> None:
             status(changes(now))
         elif command == "plan":
             plan(Path(source), changes(now))
+        elif command == "complete":
+            tree = checked_tree(Path(source))
+            if tree.exists() or any(changes(now).values()) or processes(tree):
+                raise ValueError("cleanup incomplete — inspect status before another prepare")
+            with tempfile.NamedTemporaryFile(dir=SNAP, delete=False) as receipt:
+                receipt.write(RECORD.read_bytes())
+            os.replace(receipt.name, SNAP / "reaped")
         else:
             raise ValueError(f"unknown command: {command}")
 

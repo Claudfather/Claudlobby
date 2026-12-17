@@ -429,11 +429,90 @@ class TestColdExport:
         assert (host["state"] / "run.env").read_bytes() == former
         assert (host["state"] / "snapshot/hostunits" / unit).is_file()
         shutil.rmtree(tree)
+        assert _prepare(host).returncode != 0
+        assert not list(host["state"].glob("previous-*"))
+        assert (host["state"] / "run.env").read_bytes() == former
+        assert _call(host, "main reap --dry-run").returncode == 0
+        assert _prepare(host).returncode != 0
+        reap = _call(host, "main reap")
+        assert reap.returncode == 0, reap.stderr
+        assert (host["units"] / unit).read_text() == _host_unit(OWNED)
+        assert "already reaped" in _call(host, "main reap --dry-run").stderr
+        # Change the host after successful cleanup. Its next snapshot must
+        # exclude this unit, while the first snapshot keeps the captured bytes.
+        (host["units"] / unit).unlink()
         assert _prepare(host).returncode == 0
         previous, = host["state"].glob("previous-*")
         assert (previous / "run.env").read_bytes() == former
         assert (previous / "snapshot/hostunits" / unit).is_file()
         assert not (host["state"] / "snapshot/hostunits" / unit).exists()
+
+
+def test_legacy_record_cannot_authorize_deletion_of_a_new_directory(host, repo, tmp_path):
+    tree = tmp_path / "tree"
+    assert _prepare(host, "--dir", tree).returncode == 0
+    record = host["state"] / "run.env"
+    record.write_text("".join(line for line in record.read_text().splitlines(True)
+                              if not line.startswith("tree_id=")))
+    tree.rename(tmp_path / "original")
+    tree.mkdir()
+    result = _call(host, "main reap --dry-run")
+    assert result.returncode != 0 and "refusing to reap" in result.stderr
+    assert "remove tree" not in result.stdout
+    assert _call(host, "main status").returncode == 0
+
+
+def test_processes_gone_after_socket_teardown_are_not_signalled(host, repo, tmp_path):
+    assert _prepare(host).returncode == 0
+    sockets = tmp_path / "sockets"
+    sockets.mkdir(exist_ok=True)
+    (sockets / "new").touch()
+    _stub(host, "pgrep", 'test -e "$TMPDIR/sockets/new" || exit 1; echo 999999999')
+    result = _call(host, """
+        stop_socket() { rm "$TMPDIR/sockets/new"; }
+        xargs() { echo stale > "$TMPDIR/signalled"; }
+        main reap""")
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "signalled").exists()
+    assert not (sockets / "new").exists()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_only_a_live_tree_reference_is_signalled(tmp_path, monkeypatch, pinned):
+    from types import SimpleNamespace
+    from harness import coldstart_harness as cold
+
+    tree = tmp_path / "test [arm]"
+    sent, closed = [], []
+    commands = {"21": "other", "22": f"cmd {tree}-neighbor", "23": f"cmd {tree}/worker"}
+    monkeypatch.setattr(cold, "processes", lambda root: list(commands))
+    monkeypatch.setattr(cold, "subprocess", SimpleNamespace(
+        run=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, commands[argv[3]]),
+    ))
+    os_stub = SimpleNamespace(getpid=lambda: 50, getppid=lambda: 51, close=closed.append,
+                              kill=lambda pid, sig: sent.append(pid))
+    signal_stub = SimpleNamespace(SIGTERM=15)
+    if pinned:
+        os_stub.pidfd_open = lambda pid: pid + 100
+        signal_stub.pidfd_send_signal = lambda fd, sig: sent.append(fd)
+    monkeypatch.setattr(cold, "os", os_stub)
+    monkeypatch.setattr(cold, "signal", signal_stub)
+    cold.stop_processes(tree)
+    assert sent == ([123] if pinned else [23])
+    assert closed == ([121, 122, 123] if pinned else [])
+
+
+def test_transcript_matches_the_project_key_for_punctuation(host, repo, tmp_path):
+    from claudlobby.isolation import transcript_slug
+
+    tree = tmp_path / "one arm.v2+test"
+    assert _prepare(host, "--dir", tree).returncode == 0
+    project = host["home"] / ".claude/projects" / transcript_slug(tree.resolve())
+    project.mkdir(parents=True)
+    (project / "punctuation.jsonl").touch()
+    result = _call(host, "main transcript")
+    assert result.returncode == 0, result.stderr
+    assert "punctuation.jsonl" in result.stdout
 
 
 def test_preview_refuses_a_replaced_tree_before_listing_actions(host, repo, tmp_path):
