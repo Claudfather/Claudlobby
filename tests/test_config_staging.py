@@ -619,6 +619,22 @@ def test_skill_copy_keeps_link_names_and_reads_the_recorded_target(staging_case)
         assert change.after["files"][name]["mode"] == 0o755
 
 
+def test_asset_capture_refuses_a_replacement_even_with_matching_bytes(tmp_path, monkeypatch):
+    asset = _write(tmp_path / "skill.md", "Shared instructions.\n")
+    replacement = _write(tmp_path / "new.md", asset.read_text())
+    lstat = Path.lstat
+
+    def replace_after_stat(node):
+        info = lstat(node)
+        if node == asset:
+            replacement.replace(asset)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", replace_after_stat)
+    with pytest.raises(ConfigInputChanged, match="changed during capture"):
+        ConfigPlanBuilder(tmp_path, effects={}).input_asset(asset)
+
+
 def test_replaced_partial_is_rejected_before_reading_a_directory(staging_case, monkeypatch):
     case = staging_case
     directory = case.root.parent / "replaced"
@@ -870,7 +886,7 @@ def test_team_mission_requires_every_template_to_render_the_edit(staging_case, l
 
 @pytest.mark.parametrize(("initial_mask", "edit_mask", "other_edit"), [
     (0o077, 0o022, None), (0o022, 0o077, None),
-    (0o077, 0o022, "partial_link"),
+    (0o077, 0o022, "partial_link"), (0o077, 0o022, "skill_link"), (0o077, 0o022, "link_target"),
     (0o077, 0o022, "overlay"), (0o077, 0o022, "overlay_mode"), (0o077, 0o022, "unit"),
 ])
 def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
@@ -952,6 +968,33 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
 
         monkeypatch.setattr(ConfigPlanBuilder, "input", swap_after_capture)
         monkeypatch.setattr(ConfigPlanBuilder, "tree", restore_after_copy)
+    elif other_edit in {"skill_link", "link_target"}:
+        skill = package_files[0]
+        if other_edit == "link_target":
+            skill = skill.rename(library / "linked.md")
+            package_files[0].symlink_to(skill)
+        outside = _write(case.root.parent / "outside.md", skill.read_text())
+        parked = case.root.parent / "saved.md"
+        resolve = Path.resolve
+
+        def swap_during_resolve(node, *args, **kwargs):
+            if node != skill:
+                return resolve(node, *args, **kwargs)
+            # Only origin lookup sees the link. The regular file is back before the read.
+            skill.rename(parked)
+            skill.symlink_to(outside)
+            try:
+                return resolve(node, *args, **kwargs)
+            finally:
+                skill.unlink()
+                parked.rename(skill)
+
+        monkeypatch.setattr(Path, "resolve", swap_during_resolve)
+        if other_edit == "link_target":
+            with pytest.raises(ConfigInputChanged, match="link changed during capture"):
+                render(edit_mask, declaration_edit=(path, original, proposed))
+            assert _tree(case.root) == before
+            return
     elif other_edit == "overlay_mode":
         (case.root / "library/skills/stage-skill/scripts/run.sh").chmod(0o700)
     elif other_edit == "unit":

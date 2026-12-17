@@ -76,6 +76,8 @@ def path_state(path: Path, *, source: bool = False,
             state = {"kind": "symlink", "target": os.readlink(node)}
             if source:
                 target = node.resolve()
+                if capture is not None and target != (node.parent / state["target"]).resolve():
+                    raise ConfigInputChanged(f"selected asset link changed during capture: {node}")
                 if target in ancestors:
                     raise PlanError(f"cyclic source link: {node}")
                 state["content"] = visit(target, ancestors | {target}, name)
@@ -83,10 +85,21 @@ def path_state(path: Path, *, source: bool = False,
         if capture is not None and not name and capture.directory != stat.S_ISDIR(info.st_mode):
             raise ConfigInputChanged(f"selected asset changed type: {node}")
         if stat.S_ISREG(info.st_mode):
-            resolved = node.resolve() if capture is not None else None
-            content = node.read_bytes()
-            if capture is not None:
-                capture.files[name] = InputAsset(content, mode & 0o777, resolved)
+            if capture is None:
+                content = node.read_bytes()
+            else:
+                # The walk already resolved the parents and followed each link.
+                # Resolving this regular file again could sample a different origin.
+                fd = os.open(node, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    opened = os.fstat(fd)
+                    if not os.path.samestat(info, opened) or info.st_mode != opened.st_mode:
+                        raise ConfigInputChanged(f"selected asset changed during capture: {node}")
+                    with os.fdopen(fd, "rb", closefd=False) as stream:
+                        content = stream.read()
+                finally:
+                    os.close(fd)
+                capture.files[name] = InputAsset(content, mode & 0o777, node)
             return {"kind": "file", "mode": mode, "sha256": _digest(content)}
         if stat.S_ISDIR(info.st_mode):
             parents = ancestors | {node.resolve()}
@@ -96,6 +109,8 @@ def path_state(path: Path, *, source: bool = False,
         raise PlanError(f"unsupported configuration input/output: {node}")
 
     try:
+        if capture is not None:
+            path = path.parent.resolve() / path.name
         return {"resolved": str(path.resolve()), "node": visit(path, frozenset(), "")}
     except (OSError, RuntimeError) as exc:
         raise PlanError(f"cannot inspect configuration path {path}: {exc}") from exc
