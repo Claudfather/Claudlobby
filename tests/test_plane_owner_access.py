@@ -506,6 +506,21 @@ def test_message_grants_are_absent_until_explicit_local_allow(access):
     assert admitted(store, session) == owner
 
 
+def test_a_team_s_person_is_the_holder_of_its_message_grant_under_the_paired_owner(access):
+    """message open's recipient: read from the owner's own records, never named by a caller."""
+    from claudlobby.message_context import team_person
+    from claudlobby.task_operations import TaskActor
+    store, _ = access
+    assert team_person(store.root, FLEET) is None, "no owner"
+    owner = pair(store)
+    assert team_person(store.root, FLEET) is None, "no message grant"
+    allow_messages(store, owner)
+    assert team_person(store.root, FLEET) == TaskActor(ACTOR, ALIAS)
+    assert team_person(store.root, OTHER_FLEET) is None
+    store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
+    assert team_person(store.root, FLEET) is None
+
+
 def test_explicit_message_allow_is_durable_fleet_scoped_and_revocable(access):
     store, clock = access
     owner = pair(store)

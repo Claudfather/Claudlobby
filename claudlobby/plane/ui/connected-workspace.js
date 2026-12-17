@@ -141,8 +141,9 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
   // The view asks the setup page or the workspace page (the frame's parent, at the exact shell origin) to run something;
   // only a press in the parts view calls this, never a read, a timer or a render. 'link': the permission card for
   // linking Claude. 'update': only to bring the page's own update offer into view; the page starts nothing from it.
-  // 'team', on the workspace page only: the computer run with the team intent, whose card the page shows. With a goal
-  // (one paragraph, team-start.js teamGoal) it starts the first team; with none it sends the goal of a team that runs.
+  // 'team', on the workspace page only: the computer run with the team intent, whose card the page shows. The Bots step
+  // sends none: the computer starts the first team with no goal (its lead asks for one in Rooms), or finishes a team
+  // that runs, by its own state. A goal (a string) is still carried for a caller that has one.
   // Exactly these keys: {type, version, run} and, for a team start, goal.
   // 'answer', on the workspace page only: the person's press on a waiting request (workspace-parts.js). Its argument is
   // exactly {permission_id, decision}; the page shows the card for approve, and the computer records. The message is
@@ -237,10 +238,16 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     if (['disconnected','signed_out'].includes(connection)) return 'Disconnected from this computer. Choose Connect to continue.';
     return 'The connection to this computer could not be confirmed. Choose Check connection to look again.';
   }
+  // riding: a session that lost its answers by itself is checked again quietly (the ride below), so the view keeps what
+  // it last read. restarting: and the answer it last read said a change that restarts the team was under way (its
+  // parts). An inference from that answer, not word from the update itself.
   const snapshot = () => Object.freeze({phase, accountUnavailable,
-    computers: clients.map(({reference, client, label}) => ({reference_id:reference.reference_id,
-      endpoint_origin:reference.endpoint_origin, ...(reference.transport === undefined ? {} : {transport:reference.transport}),
-      label:label || computerLabel(reference), ...client.snapshot()}))});
+    computers: clients.map(({reference, client, label, ride, parts}) => {
+      const riding = !!ride && !ride.connect;
+      return {reference_id:reference.reference_id,
+        endpoint_origin:reference.endpoint_origin, ...(reference.transport === undefined ? {} : {transport:reference.transport}),
+        label:label || computerLabel(reference), ...client.snapshot(), riding, restarting:riding && parts?.restarting?.() === true};
+    })});
   const invoke = (fn, ...args) => { try { fn?.(...args); } catch { /* consumer callbacks cannot change admission */ } };
   function changed() {
     render();
@@ -414,8 +421,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
           onChange:() => { if (browserTransport && row.parts && !row.setup?.following()) void row.parts.release(); }});
         // On a bridged page the panel stays, and nothing is read for the parts, while it follows a launch this page sent.
         row.parts = createWorkspaceParts({client:row.client, key:row.key, names:partLabels, onChange:changed,
+          onStartFinished:() => invoke(mount?.onTeamStarted,row.key),
+          // Start team was approved: the page shows Rooms, where the team's lead will ask what to work on.
+          onStartHanded:() => invoke(mount?.onTeamHanded,row.key),
           mode:browserTransport ? mode : null, request:requestRun, now, setTimeout, clearTimeout,
-          // The goal's draft, on this origin, for this account, workspace and computer: only the workspace page has one.
+          // The team start's own storage (a launch's first sight; an older view's goal draft is cleared), on this
+          // origin, for this account, workspace and computer: only the workspace page has one.
           teamKey:browserTransport && mode === 'workspace' ? `claudlobby:team-goal:${doc.user_id}:${doc.workspace_id}:${reference.reference_id}` : null,
           visible:() => !mount || mount.document.visibilityState !== 'hidden',
           hold:() => browserTransport && row.setup?.following(), riding:() => !!row.ride, name:() => row.label || computerLabel(reference)});
@@ -962,7 +973,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       // The working form: in the browser carrier the bound computer, started with a team and showing its parts, is
       // the connected view a direct connection gets, with its parts as a strip above its teams. The same facts as the
       // 'shared' layout below, so a renewal of its session (which keeps the parts shown) does not change the form.
-      // With no team the parts stay the whole view, in the setup form.
+      // With no team the parts stay the setup form in the setup frame, and are the tabs' pages elsewhere (render, below).
       // A computer that showed it in this page keeps it through a lapse of its session, when no parts answer is held:
       // its session ran out (a page left idle is not renewed, and a check of it then ends unavailable), a renewal is
       // under way or its answer was lost (automatic or Keep connected), a Connect or check from its card is under way or
@@ -1058,6 +1069,12 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         || operation === 'logout' && !['ready','setup_only','unavailable'].includes(status.state)
         || ['connect','check','renew','logout'].includes(operation) && !!continuity?.ended; // nothing left to do here
       primary.disabled = disabled(primaryOperation);
+      // A connect or check in flight leaves nothing to press: the button goes, rather than showing greyed out.
+      const attempting = pending.has(index) || riding || status.state === 'checking';
+      const waiting = operation => attempting && ['connect','check'].includes(operation);
+      const hidePrimary = waiting(primaryOperation);
+      if (hidePrimary && !primary.hidden && document.activeElement === primary) row.focus?.();
+      primary.hidden = hidePrimary;
       for (const {button,operation} of buttons) {
         button.hidden = operation === primaryOperation || readOnly && operation === 'enroll'
           || ['renew','logout'].includes(operation) && !['ready','setup_only','unavailable','renewing','logout'].includes(status.state);
@@ -1084,8 +1101,8 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
         button.dataset.operation = operation;
         button.textContent = {parts:'Check workspace',check:'Check connection',connect:'Connect'}[operation];
         button.setAttribute('aria-disabled', String(operation === 'parts' ? !!busy || reading : disabled(operation)));
-        const hide = operation === 'parts' && (!!busy || reading); // nothing to press while the check runs
-        if (hide && !button.hidden && globalThis.document?.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
+        const hide = operation === 'parts' && (!!busy || reading) || waiting(operation); // nothing to press while a check or connect runs
+        if (hide && !button.hidden && document.activeElement === button) { line.tabIndex = -1; line.focus?.(); } // keep keyboard focus on the words
         button.hidden = hide;
       } else if (browserTransport) {
         // The panel's Connect step mirrors this card's own Connect or Check connection; it adds no other operation.
@@ -1114,27 +1131,34 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     for (const event of attentionCleared) invoke(mount.onConnectionAttentionCleared, event);
     // Browser carrier. The working form (the bound computer ready with a team, no Launch followed or unfinished, or the
     // same computer through a lapse of its session) is the connected view of that computer: no setup marker, and its
-    // parts sit above its teams (below). Otherwise the setup form: <html data-workspace-view="setup">, under which
-    // workspace.css shows only the setup host.
+    // parts sit above its teams (below). Before a team on the workspace page there is no setup marker either: the tabs
+    // show its parts (data-setup-focus="start"), while the page is still told the setup form. Otherwise the setup form:
+    // <html data-workspace-view="setup">, under which workspace.css shows only the setup host.
     const working = controls.rows.some(row => row.working);
+    // Before a team: a started computer whose parts show and say no team yet, and no first-team panel. Its parts are
+    // the workspace's pages, under the tabs (phone-layout.js mountWorkspaceTabs), on a direct connection and on the
+    // website's workspace page; the setup frame keeps its setup form. The page is still told the setup form (reportForm).
+    const focusing = controls.rows.some(row => row.focused);
+    const teamless = !focusing && (!browserTransport || mode === 'workspace')
+      && controls.rows.some((row,index) => row.partsShown && clients[index].parts.teams() === 0);
     if (browserTransport) {
-      invoke(() => { const page = document.documentElement, form = working ? null : 'setup';
+      invoke(() => { const page = document.documentElement, form = working || teamless ? null : 'setup';
         if (page && page.getAttribute('data-workspace-view') !== form)
           form ? page.setAttribute('data-workspace-view',form) : page.removeAttribute('data-workspace-view'); });
       if (working !== framedWorking) { framedWorking = working; invoke(mount.onFormChange); invoke(mount.onFormPost); }
     }
     if (mount.setupHost) {
       // The rail the host was mounted in: on a phone the host may sit in the menu drawer (phone-layout.js) meanwhile.
-      const focusing = controls.rows.some(row => row.focused), rail = mount.rail ?? mount.setupHost.parentNode;
+      const rail = mount.rail ?? mount.setupHost.parentNode;
       const showing = focusing || controls.rows.some(row => row.partsShown);
       if (mount.setupStatus) {
         // Browser carrier. In the working form the parts are a strip above the teams and the status line is hidden;
         // through a lapse with no parts to show the host is hidden. In the setup form the host is the whole main area,
         // with a plain line until the panel or the parts show.
         // Retirement keeps the line in its host; a closed view writes nothing more to it.
-        if (working) {
+        if (working || teamless) {
           mount.setupStatus.hidden = true;
-          mount.setupHost.hidden = !showing; if (rail) rail.dataset.setupFocus = 'shared';
+          mount.setupHost.hidden = !showing; if (rail) rail.dataset.setupFocus = working ? 'shared' : 'start';
         } else {
           if (phase !== 'disposed') {
             const [text,waiting] = showing ? [''] : setupOnlyNote(); mount.setupStatus.hidden = showing;
@@ -1146,15 +1170,17 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       } else {
         mount.setupHost.hidden = !showing;
         // Only setup to show: the panel replaces the main area; beside a readable computer it sits above its teams.
-        // A started computer with no team has no teams to sit above, so its parts alone count as nothing readable.
-        // A computer whose parts show counts by its teams, so a renewal of its session does not move the layout.
+        // A started computer with no team has no teams to sit above: its parts are the tabs' pages ('start'), unless a
+        // first-team panel takes the view. A computer whose parts show counts by its teams, so a renewal of its session
+        // does not move the layout.
         if (showing) rail.dataset.setupFocus = clients.some(({client,reference,parts},index) => shown(reference)
-          && (controls.rows[index]?.partsShown ? parts.teams() !== 0 : client.snapshot().state === 'ready')) ? 'shared' : 'only';
+          && (controls.rows[index]?.partsShown ? parts.teams() !== 0 : client.snapshot().state === 'ready')) ? 'shared'
+          : teamless ? 'start' : 'only';
         else delete rail.dataset.setupFocus;
       }
     }
   }
-  function mountSessionControls({document, element, onPause = () => {}, onResume = () => {}, onActionPause = () => {}, onActionSourceChange = () => {}, onTaskReturnChange = () => {}, onConnectionAttention = () => {}, onConnectionAttentionCleared = () => {}}) {
+  function mountSessionControls({document, element, onPause = () => {}, onResume = () => {}, onActionPause = () => {}, onActionSourceChange = () => {}, onTeamStarted = () => {}, onTeamHanded = () => {}, onTaskReturnChange = () => {}, onConnectionAttention = () => {}, onConnectionAttentionCleared = () => {}}) {
     // While a computer is setup-only, its first-team panel takes the main area instead of the sidebar card.
     const rail = document.getElementById('rail-channel'), setupHost = rail ? document.createElement('section') : null;
     if (setupHost) { setupHost.id = 'setup-focus'; setupHost.className = 'setup-focus'; setupHost.hidden = true; rail.prepend(setupHost); }
@@ -1165,7 +1191,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
       if (setupHost) { setupStatus = document.createElement('p'); setupStatus.className = 'setup-only-status';
         setupStatus.setAttribute('role','status'); setupStatus.setAttribute('aria-live','polite'); setupHost.prepend(setupStatus); }
     }
-    mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
+    mount = {document,element,rail,setupHost,setupStatus,onPause,onResume,onActionPause,onActionSourceChange,onTeamStarted,onTeamHanded,onTaskReturnChange,onConnectionAttention,onConnectionAttentionCleared}; paused = true; invoke(onPause); changed();
     // Controls this view cannot offer are left out, not shown disabled. The workspace's pages (a tab with no view of
     // its own: Fleets, Hosts, Projects, Bots, Connectors) only show what this view draws, so they stay.
     const disable = () => {
@@ -1299,7 +1325,7 @@ export function createConnectedWorkspace({ documentContext, documentOrigin = glo
     taskReturnScope,checkTaskReturnScope,
     ...(!entryRequested && {interactionContext:room => actionContext(room,'interactionContext'),
     nudgeContext:room => actionContext(room,'nudgeContext'),feedbackContext:room => actionContext(room,'feedbackContext'),
-    missionOperation:(room,request) => actionContext(room,'missionOperation',request),
+    // No missionOperation: the website's road carries no instruction edit, so Team settings (mission-form.js) stays hidden.
     permissionContext:(room,task) => actionContext(room,'permissionContext',task),
     prepareAction:value => actionOperation('prepareAction',value),sendAction:value => actionOperation('sendAction',value),actionReceipt:value => actionOperation('actionReceipt',value)}),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }});

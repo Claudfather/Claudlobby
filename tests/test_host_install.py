@@ -1282,7 +1282,7 @@ m.trusted_python=lambda path: None
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
 original=m.Runner
 class LocalRunner(original):
- def __call__(self,args,*,env,timeout=300):
+ def __call__(self,args,*,env,timeout=300,stdout_limit=None):
   args=[str(a) for a in args]
   launcher=args[:2]==[str(python),"-I"]
   with log.open("a") as stream: stream.write(json.dumps({"args":args,"launcher":launcher,
@@ -1292,10 +1292,14 @@ class LocalRunner(original):
    # The stand-in for host update apply|continue, or for one exact status read: an
    # exit, its output and optionally the record the updater left.
    code,out,*left=updater[key]
+   if key.startswith("status ") and left:
+    return m.subprocess.CompletedProcess(args,code,out.encode(),left[0].encode())
    if left: Path(left[0][0]).write_text(left[0][1])
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
+  if launcher and args[9:11]==["status","--browser-status-v2"]:
+   return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
   assert not launcher or args[9:] in (["status","--browser-status","--json"],["status","--full","--json"]), args
-  return super().__call__(args,env=env,timeout=timeout)
+  return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
 m.Runner=LocalRunner
 raise SystemExit(m.update_main(action))
 '''
@@ -1618,7 +1622,7 @@ RECORDS = {
 
 @pytest.mark.parametrize("supports_full", [False, True])
 def test_update_status_negotiates_older_updaters(tmp_path, local_install_source, supports_full):
-    """Only exit 2 advances to the next older read-only spelling."""
+    """Only an unknown status option advances to the next older read-only spelling."""
     _remote, _wheels, revision = local_install_source
     home, _family = _prepared(tmp_path, local_install_source, setup="started")
     record = _record(home, revision, "start", phase="done", job_dispatch={"state": "finished", "attempt": 1},
@@ -1627,7 +1631,9 @@ def test_update_status_negotiates_older_updaters(tmp_path, local_install_source,
     reads = [["status", "--browser-status", "--json"], ["status", "--full", "--json"]]
     if not supports_full:
         reads.append(["status", "--json"])
-    responses = {" ".join(args): [2, ""] for args in reads[:-1]}
+    responses = {" ".join(args): [2, "", "usage: claudlobby-update ...\n"
+                                  f"claudlobby-update: error: unrecognized arguments: {args[1]}\n"]
+                 for args in reads[:-1]}
     responses[" ".join(reads[-1])] = [0, whole]
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), updater=responses)
     assert result.returncode == 0, answer

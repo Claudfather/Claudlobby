@@ -66,6 +66,39 @@ def check_reason(reason: str | None) -> str | None:
     return reason
 
 
+def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
+    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+    from .supervision_inventory import read_bounded_regular
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise StopRecordError("ambiguous stop record")
+        return fields
+
+    path = record_path(bot)
+    if path.resolve() != path:
+        return "unknown", None
+    try:
+        info, raw = read_bounded_regular(path, 16384)
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
+            return "unknown", None
+        stop = json.loads(raw, object_pairs_hook=unique_fields)
+        if (not isinstance(stop, dict)
+                or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
+                or not isinstance(stop["by"], str) or not _BY.fullmatch(stop["by"])
+                or not isinstance(stop["request_id"], str) or not stop["request_id"]
+                or type(stop["stopped_epoch"]) is not int or stop["stopped_epoch"] < 0
+                or stop["stopped_at"] != time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stop["stopped_epoch"]))):
+            return "unknown", None
+        check_reason(stop["reason"])
+    except FileNotFoundError:
+        return "absent", None
+    except (ValueError, OSError, OverflowError):
+        return "unknown", None
+    return "recorded", (info.st_ino, info.st_ctime_ns)
+
+
 def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
                now: float | None = None) -> dict:
     """Write (or replace) the record, atomically, and return what it holds."""

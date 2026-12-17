@@ -142,6 +142,35 @@ class TestComputeMetrics:
 _NOW = datetime(2026, 9, 18, 20, 0, tzinfo=timezone.utc)
 
 
+def test_pause_union_counts_only_unobserved_seconds_and_never_changes_metrics():
+    start = _NOW - timedelta(hours=1)
+    at = lambda seconds: start + timedelta(seconds=seconds)
+    # Credit 0–600 (BUSY), 900–1500 (DOWN) and 3400–3600 (HELD).
+    entries = [(at(0), "BUSY"), (at(750), "RESTART"), (at(900), "DOWN"), (at(3400), "HELD")]
+    pauses = [(at(800), at(1600)), (at(-100), at(850)), (at(300), at(820)), (at(3300), at(3900))]
+    original = compute_metrics(entries, timedelta(hours=1), now=_NOW)
+    result = compute_metrics(entries, timedelta(hours=1), now=_NOW, update_pauses=pauses)
+    # Only 600–900, 1500–1600 and 3300–3400. Never count overlapping pauses twice.
+    assert result == {**original, "update_overlap_seconds": 500}
+    assert original["update_overlap_seconds"] is None
+    assert (result["uptime_pct"], result["observed_seconds"], result["down_seconds"]) == (57.1, 1400, 600)
+
+
+def test_overlap_distinguishes_unknown_from_complete_samples_and_empty_history():
+    end = _NOW - timedelta(seconds=1)
+    start = end - timedelta(seconds=90)
+    pause = [(start, end)]
+    covered = compute_metrics([(start, "LIMIT")], WINDOWS["24h"], _NOW, update_pauses=pause)
+    assert covered["update_overlap_seconds"] == 0
+    no_samples = compute_metrics([], WINDOWS["24h"], _NOW, update_pauses=pause)
+    assert no_samples["update_overlap_seconds"] == 90
+    assert no_samples["uptime_pct"] is None and no_samples["observed_seconds"] == 0
+    assert "90s of unobserved time" in format_table({"bot": {"24h": no_samples}})
+    older = compute_metrics([], timedelta(seconds=1), _NOW, update_pauses=pause)
+    assert older["update_overlap_seconds"] is None
+    assert "unknown" in format_table({"bot": {"24h": older}})
+
+
 def _every(start, end, state, step=60):
     """(instant, state) every *step* seconds in [start, end): keepalive's ticks."""
     out, t = [], start

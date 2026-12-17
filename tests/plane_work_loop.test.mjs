@@ -1577,6 +1577,20 @@ test('unchanged conversation nodes remain and receipt-only evidence updates with
   assert.notEqual(h.get('task-reports').children[0], first); assert.equal(h.reads.length, 1);
   assert.equal(h.sends.length + h.preparations.length + h.lookups.length, 0);
 });
+test('a changed message viewer redraws the task conversation, which names that viewer You', async () => {
+  let viewer = 'actor_'+'a'.repeat(32), drawn = 0;
+  const h = await conversationHarness({interactionContext: () => ({...context, viewer_actor_uid:viewer}),
+    renderThread: (thread, ui) => { drawn++; return conversationRenderer(thread, ui); }});
+  const first = h.get('task-reports').children[0], before = drawn;
+  assert.equal(h.loop.messageHistoryContext().viewerActorUid, viewer);
+  h.update(conversationRead(conversationThread())); assert.equal(h.get('task-reports').children[0], first);
+  viewer = 'actor_'+'b'.repeat(32);
+  h.loop.setRoom('web', {keepDetail:true}); await settle();
+  assert.equal(h.loop.messageHistoryContext().viewerActorUid, viewer);
+  h.update(conversationRead(conversationThread()));
+  assert.notEqual(h.get('task-reports').children[0], first, 'the same records are redrawn for the new viewer');
+  assert.ok(drawn > before);
+});
 test('conversation focus or text selection defers updates until explicit opt-in without replacing the task', async () => {
   // 'spanning' is select-all in the dialog: both endpoints lie outside the region.
   for (const interaction of ['focus', 'selection', 'spanning']) {
@@ -2297,6 +2311,20 @@ test(`action access check preserves the ${mode} and its exact task target`,async
   assert.equal(h.preparations.length,1);assert.equal(h.preparations[0].kind,'feedback');
   assert.equal(h.preparations[0].target.task_id,nudgeTaskId);assert.equal(h.preparations[0].target.release_id,ownerFeedback.release_id);
   assert.equal(h.preparations[0].target.assignment_id,null);
+});
+
+test('while the connection rides through a restart, the access line says so instead of asking for a connection check',async()=>{
+  const h=harness(nudgeOptions({interactionContext:()=>null,nudgeContext:()=>{throw actionDenied();}}));
+  h.loop.setRoom('web');await settle();h.update();
+  h.loop.setRide('Restarting your team…');
+  assert.equal(h.get('work-access-status').textContent,'Checking for messages on this team…','a readable team keeps its own words');
+  h.update({state:'disconnected'});
+  assert.equal(h.get('work-access-status').textContent,'Restarting your team…');
+  h.loop.setView('tasks');assert.equal(h.get('work-access-status').textContent,'Restarting your team…');
+  h.loop.setView('channel');
+  h.loop.setRide('');
+  assert.equal(h.get('work-access-status').textContent,'Check your team connection before checking message access.');
+  assert.deepEqual([h.sends.length,h.preparations.length,h.lookups.length],[0,0,0],'nothing is sent meanwhile');
 });
 
 test('action access help distinguishes authorization, unavailable transport and disconnected reads',async()=>{

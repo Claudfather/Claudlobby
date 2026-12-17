@@ -735,7 +735,7 @@ def send_unlinked_report(route: MessageRoute, package: PackageResources, report:
 
 
 def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, body: MessageBody, *,
-                          request_id: str, parent_message_id: str) -> MessageSendResult:
+                          request_id: str, parent_message_id: str | None) -> MessageSendResult:
     """Record a bot's answer to its human sender; carry it nowhere (#2068).
 
     A human has no pane, so nothing is submitted and no transmission is
@@ -743,6 +743,10 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
     communication, linked to its question, which the asking session reads
     with `message wait --for reply`. With no carrier to fall back on, the
     request is durable before any write, and an unproven recording fails.
+
+    With no parent (None) it is the lead's one opening to the person who holds
+    its team's message grant (``message open``, ``resolve_owner_opening_route``):
+    an ordinary ``message.send`` of kind chat, recorded the same way.
     """
     if not isinstance(route, HumanReplyRoute) or not isinstance(body, MessageBody):
         raise MessageConflict("frozen human reply route and validated body required")
@@ -754,15 +758,19 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
             raise ValueError("noncanonical")
     except (ValueError, AttributeError) as exc:
         raise MessageConflict("canonical request UUID required") from exc
-    if not isinstance(parent_message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], parent_message_id):
+    opening = parent_message_id is None
+    if not opening and (not isinstance(parent_message_id, str)
+                        or not re.fullmatch(ID_PATTERNS["msg"], parent_message_id)):
         raise MessageConflict("reply requires an exact parent message ID")
+    operation = "message.send" if opening else "message.reply"
     try:
         if (root / "state/host-uid").read_text().strip() != route.host_uid:
             raise MessageConflict("active host identity differs from frozen route")
     except OSError as exc:
         raise MessageConflict("active host identity is unavailable") from exc
     modes = _load_capture_config(root)  # Invalid capture policy is a refusal.
-    semantic = semantic_digest({"body": body.text.encode("utf-8"), "kind": "answer",
+    semantic = semantic_digest({"body": body.text.encode("utf-8"), "kind": "chat"} if opening else
+                               {"body": body.text.encode("utf-8"), "kind": "answer",
                                 "parent_message_id": parent_message_id})
     parties = {route.caller.alias: route.caller.uid, route.peer.alias: route.peer.uid}
     binding = route.receipt_binding(parent_message_id)
@@ -772,7 +780,7 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
         existing = store.load()
         if existing is not None:
             old = existing.intent
-            if (old.operation != "message.reply" or old.operation_version != 1
+            if (old.operation != operation or old.operation_version != 1
                     or old.host_uid != route.host_uid or old.fleet_uid != route.selected_fleet_uid
                     or old.caller_uid != route.caller.uid or old.recipient_uid != route.peer.uid
                     or old.semantic_sha256 != semantic or not same_native_route(old.route, binding)
@@ -782,7 +790,7 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
         else:
             message_id, event_id = mint_msg_id(), mint_event_id()
         frozen = existing.intent.route if existing is not None else binding
-        draft = RequestIntent("message.reply", 1, route.host_uid, route.selected_fleet_uid,
+        draft = RequestIntent(operation, 1, route.host_uid, route.selected_fleet_uid,
                               route.caller.uid, route.peer.uid, semantic, (StagePlan("recording"),),
                               message_id=message_id, route=frozen)
         raw = encode_communication(draft, body, request_id=request_id, event_id=event_id,
@@ -796,7 +804,7 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
             receipt = existing
         else:
             receipt = store.prepare(RequestIntent(
-                "message.reply", 1, route.host_uid, route.selected_fleet_uid, route.caller.uid,
+                operation, 1, route.host_uid, route.selected_fleet_uid, route.caller.uid,
                 route.peer.uid, semantic, (StagePlan("recording", facts),),
                 message_id=message_id, route=frozen))
         if receipt.stages[0].status != "committed":

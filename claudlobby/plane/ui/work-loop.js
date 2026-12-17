@@ -67,6 +67,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   let detailEpoch = 0, pendingDetail = null, compositionEpoch = 0, detailSnapshot = null, targetTitle = null, composerTask = null;
   let conversation = null;
   let selected = null, target = null, kind = "message", sending = false, opener = null, openerIdentity = null, readsPaused = false;
+  // While the connection rides through a restart (app.js setRide): its plain words, said instead of a connection check.
+  let ride = "";
   let view = "channel";
   let returnBoard = null, returnEpoch = 0, returnBusy = false, returnNotice = "";
   let notice = "Choose a team to see its available actions.";
@@ -332,6 +334,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     const messageSupported = readers.some(([action]) => action === "message");
     const messageAvailable = contextsByKind.has("message");
     const needsCheck = view === "channel" ? messageSupported && !messageAvailable : missing.length > 0;
+    const riding = !!ride && !readsPaused && readsUnavailable();
     // The person gets the button only once the automatic rechecks have run out.
     $("work-check-access").hidden = (!needsCheck || rechecking() && !answeredPlainly())
       && document.activeElement !== $("work-check-access");
@@ -341,9 +344,11 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     $("work-access-room").textContent = `Current team: ${roomLabel(room || "All teams")}`;
     $("work-access-status").textContent = view === "channel"
       ? !messageSupported ? "Messaging isn’t supported in this view."
+        : riding ? ride
         : readsPaused || readsUnavailable() ? "Check your team connection before checking message access."
         : messageStatus()
       : !room || room === "all" ? "Choose one team to check its action access."
+      : riding ? ride
       : readsPaused ? "Session access is paused. Check your session in Hosts first."
       : readsUnavailable() ? "Team reads are disconnected or unavailable. This does not prove local approval is missing. Check Hosts first."
       : !readers.length ? "This view does not support browser actions. Reading does not grant action access."
@@ -890,7 +895,9 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // identify an affected task, and numeric detail/reasons do not change copy.
     const unresolved = ok && Number.isSafeInteger(channel.data.lineage?.unresolved_threads)
       && channel.data.lineage.unresolved_threads > 0;
-    const signature = JSON.stringify(ok ? [threads, unresolved] : [channel?.state, channel?.provenance, channel?.remediation]);
+    // A thread names the message viewer's own side "You" (app.js speakerName), so a changed viewer redraws it.
+    const viewer = messageHistoryContext()?.viewerActorUid ?? null;
+    const signature = JSON.stringify(ok ? [threads, unresolved, viewer] : [channel?.state, channel?.provenance, channel?.remediation]);
     const active = document.activeElement, held = active === button || reports.contains(active) || lineageNote.contains(active);
     // Hiding the focused button or clearing a focused message would drop focus
     // to the page. Keep it on the region; never take it from elsewhere.
@@ -911,7 +918,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     else if (!threads.length) reports.innerHTML = '<p class="detail-empty">No linked conversation or result is available in the recent channel window.</p>';
     else {
       const articles = threads.map(thread => {
-        const stamp = JSON.stringify(thread), old = previous.get(thread.key);
+        const stamp = JSON.stringify([thread, viewer]), old = previous.get(thread.key);
         const article = old?.stamp === stamp ? old.article : renderThread(thread);
         if (old && article !== old.article) {
           const expanded = new Map([...old.article.querySelectorAll(".msg[data-msg-id]")].map(message =>
@@ -1360,5 +1367,6 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   }
   return { setRoom, setView, messageHistoryContext, openRoomTask: (event, returnFocus) => openTask(event, true, returnFocus),
     refreshActions(source) { if (room.startsWith(source + " / ")) setRoom(room,{keepDetail:true}); },
-    update, updateChannel, updateTaskReturn, clearTaskReturn, taskReturnChanged, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient };
+    update, updateChannel, updateTaskReturn, clearTaskReturn, taskReturnChanged, invalidate, pause, canSelectMessageRecipient, selectMessageRecipient,
+    setRide(words) { if (words !== ride) { ride = words; paintAccess(); } } };
 }

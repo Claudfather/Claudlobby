@@ -23,8 +23,8 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync,
-                         assert_conversion_retired, unconsented_candidate)
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, record_progress_wait,
+                         assert_conversion_retired, record_coverage, unconsented_candidate)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -314,6 +314,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     prepare_publication(rendered, store)
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
+    record_coverage(record, "fenced")
     record["phase"] = "quiesce"
     store.save(record)
     return record
@@ -327,6 +328,19 @@ def _recorder(row):
     return row["phase"] == "ingest"
 
 
+def _owner(row):
+    """The host's owner service, the server behind the workspace chat: an ordering hint, never an authority.
+
+    It stops last before the recorder and starts first after it, so the chat is away only while the
+    cutover needs it away.
+    """
+    declaration = row.get("declaration") or {}
+    return (row["phase"] == "producers" and not row["bot_binding"] and not row["scheduled"]
+            and declaration.get("scope") == "host" and declaration.get("fleet") is None
+            and declaration.get("service") is None
+            and Path(str(declaration.get("source", ""))).stem.endswith("-plane-owner"))
+
+
 def _checkpoint(store, key, adapter):
     from .bot_operations import save_planned_checkpoint
     record = store.load()
@@ -338,9 +352,18 @@ def _checkpoint(store, key, adapter):
     if progress.get("checkpoint_operation") is None:
         progress["checkpoint_operation"] = record["request_id"]
         store.save(record)
+    elif progress.get("checkpoint_state") == "waiting_for_native_idle":
+        progress.pop("checkpoint_state", None)
+        record_progress_wait(record)
+        store.save(record)
     directory, label, tmpdir = row["bot_binding"]
-    progress["checkpoint_state"] = "waiting_for_native_idle"
-    store.save(record)
+
+    def on_busy(started_at, started, limit_s):
+        progress["checkpoint_state"] = "waiting_for_native_idle"
+        record_progress_wait(record, "native_idle", unit=key, limit=limit_s,
+                             started={"at": started_at, "monotonic": started})
+        store.save(record)
+
     options = {}
     if record.get("conversion_scope") is not None:
         from .active_config import context_from_plan
@@ -349,11 +372,12 @@ def _checkpoint(store, key, adapter):
         options["context"] = context_from_plan(baseline.plan, declaration["fleet"],
                                                bot=declaration["bot"], package=adapter.package)
     proof = save_planned_checkpoint(Path(directory), label, tmpdir, adapter,
-                                    operation_id=progress["checkpoint_operation"], **options)
+                                    operation_id=progress["checkpoint_operation"], on_busy=on_busy, **options)
     # Interrupted observation resumes the same operation without model sends.
     record = store.load()
     record["consumers"][key]["checkpoint"] = proof
     record["consumers"][key]["checkpoint_state"] = "native_session_verified"
+    record_progress_wait(record)
     store.save(record)
 
 
@@ -482,8 +506,8 @@ def quiesce_operation(store, adapter):
         row = record["consumers"][key]["intent"]
         declaration = row.get("declaration") or {}
         lead = managers.get(declaration.get("fleet")) == declaration.get("bot")
-        return (0 if _schedule(row) else 1 if row["scheduled"] else
-                2 if row["bot_binding"] else 4 if _recorder(row) else 3, not lead, key)
+        return (0 if _schedule(row) else 1 if row["scheduled"] else 2 if row["bot_binding"] else
+                5 if _recorder(row) else 4 if _owner(row) else 3, not lead, key)
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         row = progress["intent"]
@@ -704,6 +728,7 @@ def publish_operation(store):
         apply_publication(rendered, store)
         record = store.load()
         record["phase"] = "commit"
+        record_coverage(record, "committing")
         store.save(record)
     if record.get("initialize", False):
         _initialize_database(store)
@@ -728,6 +753,7 @@ def publish_operation(store):
                            expected_previous=record["previous_config"], before_replace=verify)
     record = store.load()
     record.update(phase="restore", maintenance=False, config_committed=True)
+    record_coverage(record, "committed")
     store.save(record)
     return record
 
@@ -742,7 +768,8 @@ def restore_operation(store, adapter):
         return record
     def order(key):
         row = record["consumers"][key]["intent"]
-        return (3 if _schedule(row) else 2 if row["bot_binding"] else 0 if _recorder(row) else 1, key)
+        return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
+                else 1 if _owner(row) else 2, key)
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):

@@ -160,7 +160,7 @@ _SETTLE_FIRST_S, _SETTLE_MOST_S = 1.0, 15.0
 _clock, _sleep = time.monotonic, time.sleep
 
 
-def read_settled(read, *, settle_s: float = SETTLE_S):
+def read_settled(read, *, settle_s: float = SETTLE_S, pace_from_start: bool = False):
     """``read()``, read again while it refuses only because the unit catalog moved under it.
 
     A refusal (``CommandFailure`` or ``InventoryError``) that is ``CatalogChanged``, or was raised
@@ -169,20 +169,35 @@ def read_settled(read, *, settle_s: float = SETTLE_S):
     (the reads count); the last refusal then stands. Only a later complete read passes. Every other
     refusal, and any error that is not a refusal, is final at once, and nothing is skipped or
     trusted from an earlier read.
+
+    A deadline-bound forecast paces starts instead of adding a whole sleep
+    after an expensive inventory. Other callers retain the full backoff.
     """
     # Here, not at the top: the retained update job loads this module with its own few modules only.
     from .command_result import CommandFailure
 
-    deadline = _clock() + settle_s
+    started = _clock()
+    deadline = started + settle_s
     wait = _SETTLE_FIRST_S
     while True:
         try:
             return read()
         except (CommandFailure, InventoryError) as failure:
-            left = deadline - _clock()
+            now = _clock()
+            left = deadline - now
             if not _moved(failure) or left <= 0:
                 raise
-        _sleep(min(wait, left))
+            if pace_from_start:
+                delay = started + wait - now
+                if delay >= left:
+                    raise
+                if delay > 0:
+                    _sleep(delay)
+                started = _clock()
+                if started >= deadline:
+                    raise
+            else:
+                _sleep(min(wait, left))
         wait = min(wait * 2, _SETTLE_MOST_S)
 
 
@@ -230,7 +245,7 @@ class Adapter:
 
     _FUNCTIONS = frozenset({
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled", "svc_inventory_state", "svc_bot_unit_owned_by",
-        "svc_inventory_failed",
+        "svc_inventory_failed", "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
@@ -245,19 +260,27 @@ class Adapter:
     })
 
     def __init__(self, package: PackageResources | None = None, *, runner=None,
-                 _selected_gui_uid: int | None = None):
+                 _selected_gui_uid: int | None = None, batch_launchd: bool = False, remaining=None):
         self.package = package if package is not None else get_resources()
-        self.runner = runner if runner is not None else self._run
+        self._runner = runner if runner is not None else self._run
         if _selected_gui_uid is not None and _selected_gui_uid != os.getuid():
             raise InventoryError("selected GUI domain belongs to another user")
         self._selected_gui_uid = _selected_gui_uid
+        self.batch_launchd = batch_launchd
+        self.remaining = remaining
 
     def in_selected_gui(self, target: str):
         """Run the same native owner in this UID's reviewed GUI bootstrap."""
         if (not isinstance(target, str)
                 or not re.fullmatch(rf"gui/{os.getuid()}/[A-Za-z0-9_.-]+", target)):
             raise InventoryError("selected GUI target is not owned by this user")
-        return Adapter(self.package, runner=self.runner, _selected_gui_uid=os.getuid())
+        return Adapter(self.package, runner=self._runner, _selected_gui_uid=os.getuid(), remaining=self.remaining)
+
+    def runner(self, command, *, timeout, **kwargs):
+        """Keep the inspection bound even for callers using the runner directly."""
+        if self.remaining is not None:
+            timeout = min(timeout, self.remaining())
+        return self._runner(command, timeout=timeout, **kwargs)
 
     @staticmethod
     def _run(command, *, timeout, env, capture_output, text):
@@ -348,6 +371,11 @@ class Adapter:
         return OnePassAdapter(self, catalog)
 
 
+# svc_inventory_launchd_batch accepts at most 96 labels per invocation.
+_LAUNCHD_BATCH_SIZE = 96
+_LAUNCHD_WORKERS = 8
+
+
 class OnePassAdapter:
     """The same native answers as ``adapter``, in a few processes, for one whole read.
 
@@ -360,6 +388,8 @@ class OnePassAdapter:
       Each block whose ``Id`` is its unit answers that unit's next property read, once;
       any other unit, or a batch that fails or does not answer one block per unit, is
       read alone, as before.
+    - On the forecast path, ``prefetch_launchd`` supplies each macOS print
+      status and both streams once, under the same deadline as individual reads.
     - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
       this process: the same reader the shell function runs in a child, on the same
       paths, with the same 0/1/2/3 statuses.
@@ -372,6 +402,9 @@ class OnePassAdapter:
         self.package = adapter.package
         self._catalog = catalog
         self._properties: dict[str, str] = {}
+        self._launchd = {}
+        self._launchd_domain = None
+        self._opening_jobs = {}
         self._owner = None
 
     def __getattr__(self, name):
@@ -380,12 +413,20 @@ class OnePassAdapter:
     def read(self, function, *args) -> str:
         if function == "svc_inventory_catalog" and not args and self._catalog is not None:
             catalog, self._catalog = self._catalog, None
+            if self._adapter.batch_launchd:
+                manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=self._opening_jobs)
+                if manager == "Darwin":
+                    self._launchd_domain = domain
             return catalog
         if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._properties:
             return self._properties.pop(args[0])
         return self._adapter.read(function, *args)
 
     def call(self, function, *args, **kwargs):
+        if function == "svc_activation_assert_external_each" and self._launchd_domain:
+            return self._launchd_callers(*args, **kwargs)
+        if function == "svc_inventory_properties" and len(args) == 1 and args[0] in self._launchd:
+            return self._launchd.pop(args[0])
         if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
             main = self._owner_reader()
             if main is not None:
@@ -414,6 +455,78 @@ class OnePassAdapter:
                 except Exception:
                     self._owner = False
         return self._owner or None
+
+    def _launchd_callers(self, caller, *pairs, timeout=30):
+        """One fresh native list for all predicates, independent of the property scan."""
+        catalog = self._adapter.read("svc_inventory_catalog")
+        jobs = {}
+        manager, domain, _, _, _ = _catalog(catalog, launchd_jobs=jobs)
+        if manager != "Darwin" or domain != self._launchd_domain or not pairs or len(pairs) % 2:
+            raise InventoryError("changed launchd caller domain or missing targets")
+        live = []
+        for pid, _ in jobs.values():
+            if pid != "-":
+                if int(pid) <= 1:
+                    raise InventoryError("invalid launchd owner PID")
+                live.append(pid)
+        if jobs.keys() != self._opening_jobs.keys():
+            raise CatalogChanged("loaded launchd jobs changed before caller check")
+        # As in _svc_activation_external_check, a missing label still needs
+        # positive proof that another loaded job owns the caller chain.
+        pids = " ".join(live)
+        args = [sys.executable, str(self.package.native / "supervisor-caller.py"), "each", caller]
+        for file, target in zip(pairs[::2], pairs[1::2]):
+            selected, _, label = target.rpartition("/")
+            if (selected != domain or not re.fullmatch(r"[A-Za-z0-9_.-]+", label)
+                    or not str(file).startswith("/") or str(file).rsplit("/", 1)[1] != label + ".plist"):
+                raise InventoryError("unproved launchd caller binding")
+            if jobs.get(label) != self._opening_jobs.get(label):
+                raise CatalogChanged("declared launchd caller PID or status changed")
+            pid = jobs[label][0] if label in jobs else "-"
+            args.extend(("launchd", pid + ": " + pids))
+        result = self._adapter._invoke(args, timeout)
+        # Match svc_activation_assert_external_each. Never retry an incomplete
+        # kernel answer against a different set of native jobs.
+        count = len(pairs) // 2
+        if result.returncode == 1:
+            return subprocess.CompletedProcess(args, 0, "1\n" * count, "")
+        if result.returncode or not re.fullmatch(r"[013]\n" * count, result.stdout or ""):
+            raise InventoryError("incomplete launchd caller evidence")
+        return result
+
+    def prefetch_launchd(self, domain, loaded, expected):
+        """Read every listed job once, including same-user jobs visible from Aqua."""
+        if not self._adapter.batch_launchd or not loaded:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        def query(selected, group):
+            response = self._adapter.call("svc_inventory_launchd_batch", selected, *group)
+            fields, errors = response.stdout.split("\0"), response.stderr.split("\0")
+            if (response.returncode or len(fields) != 2 * len(group) + 1 or fields[-1]
+                    or len(errors) != len(group) + 1 or errors[-1]
+                    or any(not re.fullmatch(r"[0-9]{1,3}", code) for code in fields[1::2])):
+                raise InventoryError("incomplete launchd property batch")
+            return {selected + "/" + name: subprocess.CompletedProcess(name, int(code), output, error)
+                    for name, output, code, error in zip(group, fields[::2], fields[1::2], errors)}
+
+        def read(group):
+            # Only a proved GUI miss for a foreign job can enter the user domain.
+            # Do not wait for unrelated GUI batches before resolving those misses.
+            results = query(domain, group)
+            missing = [name for name in group if _user_job(
+                domain, name + ".plist", expected, results[domain + "/" + name])]
+            if missing:
+                results.update(query(domain.replace("gui/", "user/", 1), missing))
+            return results
+
+        labels = [name.removesuffix(".plist") for name in loaded]
+        # Stripe the sorted window so related labels do not all fall to one worker.
+        count = min(_LAUNCHD_WORKERS, len(labels))
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            batches = list(pool.map(read, (labels[i::count] for i in range(count))))
+        for batch in batches:
+            self._launchd.update(batch)
 
     def prefetch_properties(self, names) -> None:
         """Read the properties of every unit in ``names`` with one native call (Linux)."""
@@ -670,23 +783,26 @@ def _launchd_row(line: str) -> list[str]:
 def launchd_list_rows(text: str) -> list[list[str]]:
     """Every row of a launchctl list output after its header, in the catalog's grammar."""
     lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if _launchd_header(line):
-            return [_launchd_row(row) for row in lines[index + 1:]]
-    raise InventoryError("launchctl list printed no header")
+    # A later header could hide earlier failed jobs and close their incidents.
+    if not lines or not _launchd_header(lines[0]):
+        raise InventoryError("launchctl list printed no header at the start")
+    return [_launchd_row(row) for row in lines[1:]]
 
 
-def _catalog(text):
+def _catalog(text, *, launchd_jobs=None, declared=None):
+    """Optionally retain PID and exit status alongside the public activity view."""
     manager, domain, directories, names, loaded = "", "", [], set(), {}
     launchd_rows = False
     for line in text.splitlines():
         fields = line.split("\t")
-        if _launchd_header(line):
+        if not launchd_rows and _launchd_header(line):
             launchd_rows = True
             continue
         if launchd_rows:
             row = _launchd_row(line)
             key, value = "loaded", row[2] + ".plist"
+            if launchd_jobs is not None and (declared is None or value in declared):
+                launchd_jobs[row[2]] = (row[0], row[1])
         elif len(fields) == 2:
             key, value = fields
         else:
@@ -884,7 +1000,7 @@ _DARWIN_DIAGNOSTICS = {
 }
 
 
-def _darwin_print(text: str, target: str, *, restore_pending: bool = False) -> dict[str, str]:
+def _darwin_print(text: str, target: str, *, restore_pending: bool = False, expected_pid=None) -> dict[str, str]:
     """Parse the observed tab-indented print projection without shell evaluation.
 
     Values/arguments containing controls or ambiguous surrounding whitespace are
@@ -935,6 +1051,8 @@ def _darwin_print(text: str, target: str, *, restore_pending: bool = False) -> d
         active = "activating"  # Binding only; never evidence of a restored running resident.
     else:
         raise InventoryError("unknown or transitional launchd state")
+    if expected_pid is not None and scalar.get("pid", "-") != expected_pid:
+        raise CatalogChanged("declared launchd PID changed between list and print")
     for key in ("path", "program", "working directory"):
         if key in scalar and (not Path(scalar[key]).is_absolute() or scalar[key].strip() != scalar[key]
                               or any(ord(c) < 32 for c in scalar[key])):
@@ -1059,7 +1177,7 @@ class _PlistKeys(dict):
         super().__setitem__(key, value)
 
 
-def _darwin_source(content: bytes, *, strict: bool = True) -> dict:
+def _darwin_source(content: bytes, *, strict: bool = True, remaining=None) -> dict:
     """Read launch identity/policy, not the shared WorkingDirectory predicate."""
     try:
         source = plistlib.loads(content, dict_type=_PlistKeys)
@@ -1072,7 +1190,8 @@ def _darwin_source(content: bytes, *, strict: bool = True) -> dict:
             raise InventoryError("unreadable plist launch definition") from exc
         try:
             converted = subprocess.run(("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-"),
-                                       input=content, capture_output=True, timeout=5)
+                                       input=content, capture_output=True,
+                                       timeout=5 if remaining is None else min(5, remaining()))
             if converted.returncode or not converted.stdout:
                 raise InventoryError("native plist normalization failed")
             # plutil silently keeps the last duplicate dictionary key. Refuse
@@ -1113,8 +1232,8 @@ def _darwin_source(content: bytes, *, strict: bool = True) -> dict:
             "directory": source.get("WorkingDirectory"), "strings": strings(source) if not strict else ()}
 
 
-def _darwin_binding(name, content, installed_path, directory, environment, props, loaded, disabled):
-    source = _darwin_source(content)
+def _darwin_binding(name, content, installed_path, directory, environment, props, loaded, disabled, *, remaining=None):
+    source = _darwin_source(content, remaining=remaining)
     if source["label"] != name.removesuffix(".plist") or any(source["environment"].get(key) != value for key, value in environment.items()):
         raise InventoryError("reviewed plist label or release identity differs")
     override = disabled.get(source["label"], "unset")
@@ -1161,6 +1280,28 @@ def validate_darwin_unit(adapter, target: str, *, source: bytes, installed_path:
             or (require_original_load and props["LoadState"] != original.get("LoadState"))):
         raise InventoryError("launchd disabling, binding or load state changed")
     return props
+
+
+def _launchd_missing(observed):
+    return observed.returncode == 113 and "Could not find service" in observed.stderr
+
+
+def _user_job(domain, name, expected, observed):
+    return domain.startswith("gui/") and name not in expected and _launchd_missing(observed)
+
+
+def _launchd_jobs(adapter, domain, loaded, expected):
+    """Consume one window before asking for more potentially verbose native output."""
+    names = sorted(loaded)
+    prefetch = getattr(adapter, "prefetch_launchd", None)
+    if prefetch is None:
+        yield from names
+        return
+    window = _LAUNCHD_WORKERS * _LAUNCHD_BATCH_SIZE
+    for start in range(0, len(names), window):
+        group = names[start:start + window]
+        prefetch(domain, group, expected)
+        yield from group
 
 
 def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...], *,
@@ -1228,6 +1369,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if (data_root / "state/config.json").exists() or (data_root / "state/config.json").is_symlink():
             raise InventoryError("bootstrap requires no committed configuration")
     adapter = adapter if adapter is not None else Adapter(package, runner=runner)
+    remaining = getattr(adapter, "remaining", None)
     installation = getattr(getattr(adapter, "package", package), "installation", None)
     if installation is not None and (installation.data_root != data_root or legacy_source):
         raise InventoryError("Git inventory requires its recorded data root and current declarations")
@@ -1295,7 +1437,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
 
     catalog = adapter.read("svc_inventory_catalog")
-    manager, domain, directories, names, loaded = _catalog(catalog)
+    forecast = only_names is None and getattr(adapter, "batch_launchd", False)
+    opening_jobs = {} if forecast else None
+    manager, domain, directories, names, loaded = _catalog(catalog, launchd_jobs=opening_jobs, declared=expected)
     if only_names is not None:
         names &= only_names
         loaded = {name: state for name, state in loaded.items() if name in only_names}
@@ -1316,8 +1460,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     issues.append(f"installed search-path coverage failed: {path}: {exc}")
     owners = {data_root, *(item.working_directory.resolve() for item in declarations)}
     anchors = {str(owner) for owner in owners}
-    anchors.update(anchor for declaration in declarations for key, anchor in declaration.environment
-                   if key in ("CLAUDLOBBY_ROOT", "CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))
+    release_anchors = set()
     # What each anchor is, so a foreign job's refusal can say which one it found (#2945).
     named = {"CLAUDLOBBY_ROOT": "the data root", "CLAUDLOBBY_NATIVE_DIR": "the installation's native directory",
              "CLAUDLOBBY_CLI": "the installation's CLI"}
@@ -1328,7 +1471,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
     for declaration in declarations:
         for key, anchor in declaration.environment:
             if key in named:
+                anchors.add(anchor)
                 kinds.setdefault(anchor, named[key])
+            if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"):
+                release_anchors.add(anchor)
     # This deterministic name only routes validation. Exemption requires the
     # independent job owner's exact files, placement and effective native argv.
     independent_name = None
@@ -1338,6 +1484,29 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         from .update_job import update_job_label
         independent_name = update_job_label(installation) + (".service" if manager == "Linux" else ".plist")
     independent_targets = {}
+
+    def check_linux_catalog(updated):
+        if updated == catalog:
+            return
+        # Compare only the rows used by the parser. Name the units that moved.
+        old, new = _consumer_rows(catalog), _consumer_rows(updated)
+        if old != new:
+            raise CatalogChanged("installed/loaded catalog changed during inventory: "
+                                 + _catalog_change(old, new))
+
+    def forecast_catalog(updated):
+        # The independent updater checks its own placement mid-inventory.
+        # Movement on any of its reads counts even if the final list matches.
+        if manager == "Linux":
+            check_linux_catalog(updated)
+            return _catalog(updated)
+        jobs = {}
+        observed = _catalog(updated, launchd_jobs=jobs, declared=expected)
+        if observed[:3] != (manager, domain, directories) or observed[4].keys() != loaded.keys():
+            raise CatalogChanged("loaded launchd jobs changed during inventory")
+        if jobs != opening_jobs:
+            raise CatalogChanged("declared launchd PID or status changed during inventory")
+        return observed
 
     def independent_updater(name, *, native_target=None, observed_properties=None):
         if name != independent_name:
@@ -1349,7 +1518,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if len(snapshots) != 1:
             raise InventoryError("independent updater has no unique installed definition")
         native_target = native_target if native_target is not None else independent_targets.get(name)
-        job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target)
+        job = _definition(installation, adapter, Path(snapshots[0].path).parent, native_target=native_target,
+                          parse_catalog=forecast_catalog if forecast else _catalog)
         if (job.manager != manager or str(job.installed) != snapshots[0].path
                 or native_target is not None and job.target != native_target):
             raise InventoryError("independent updater native placement differs")
@@ -1387,15 +1557,13 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         def observe_darwin(name):
             target = domain + "/" + name.removesuffix(".plist")
             observed = adapter.call("svc_inventory_properties", target)
-            not_found = observed.returncode == 113 and "Could not find service" in observed.stderr
-            if not_found and name not in expected and domain.startswith("gui/"):
+            if _user_job(domain, name, expected, observed):
                 # Aqua's list includes same-UID user jobs. A missing service
                 # can also vanish between list and print; only a fresh list
                 # may prove that, never the failed print by itself.
-                target = "user/" + domain.split("/", 1)[1] + "/" + name.removesuffix(".plist")
+                target = target.replace("gui/", "user/", 1)
                 observed = adapter.call("svc_inventory_properties", target)
-                not_found = observed.returncode == 113 and "Could not find service" in observed.stderr
-            if not_found and name not in expected:
+            if _launchd_missing(observed) and name not in expected:
                 return None
             if observed.returncode:
                 raise InventoryError(f"svc_inventory_properties failed ({observed.returncode}): {observed.stderr.strip()}")
@@ -1404,14 +1572,15 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 independent_updater(name, native_target=target, observed_properties=props)
                 return props
             if name in expected:
-                return _darwin_print(observed.stdout, target)
+                pid = opening_jobs[name.removesuffix(".plist")][0] if forecast else None
+                return _darwin_print(observed.stdout, target, expected_pid=pid)
             foreign = _darwin_foreign_print(observed.stdout, target, anchors, owners, kinds)
             try:
                 return _darwin_print(observed.stdout, target)
             except InventoryError:
                 return foreign
 
-        for name in sorted(loaded):
+        for name in _launchd_jobs(adapter, domain, loaded, expected):
             try:
                 observed_props = observe_darwin(name)
                 if observed_props is None:
@@ -1420,6 +1589,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 properties[name] = observed_props
                 if name in expected and observed_props["ActiveState"] != loaded[name]:
                     raise InventoryError("launchd list/print activity changed")
+            except CatalogChanged as exc:
+                issues.append(_ChangedIssue(exc))
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 issues.append(f"{name}: cannot observe effective definition: {exc}")
 
@@ -1433,6 +1604,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         if name == independent_name:
             try:
                 independent_updater(name)
+            except CatalogChanged as exc:
+                issues.append(_ChangedIssue(exc))
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 issues.append(f"{name}: independent updater binding is unproved: {exc}")
             else:
@@ -1487,7 +1660,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     issues.append(f"{name}: installed/effective ownership is unknown")
             if manager == "Darwin":
                 try:
-                    source = _darwin_source(saved.content, strict=False)
+                    source = _darwin_source(saved.content, strict=False, remaining=remaining)
                     if source["has_directory"]:
                         # The shared ownership reader validates the raw plist
                         # directory once before local comparisons to every
@@ -1521,11 +1694,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             issues.append(f"{name}: effective installed definition is unobserved")
         if related:
             issues.append(f"{name}: owned consumer is absent from generated manifest")
-        elif (not _environment(props.get("Environment", "")).get("CLAUDLOBBY_ROOT")
-              and any(anchor in props.get("ExecStart", "")
-                      for declaration in declarations
-                      for key, anchor in declaration.environment
-                      if key in ("CLAUDLOBBY_NATIVE_DIR", "CLAUDLOBBY_CLI"))):
+        # related_properties already validated this environment. Only a
+        # release ExecStart needs a second lookup of its root binding.
+        elif (any(anchor in props.get("ExecStart", "") for anchor in release_anchors)
+              and not _environment(props.get("Environment", "")).get("CLAUDLOBBY_ROOT")):
             issues.append(f"{name}: release consumer has no declared data-root binding")
         elif name in loaded and not installed.get(name) and manager == "Darwin" and not props and name not in missing_foreign:
             issues.append(f"{name}: loaded job has no observable installed binding")
@@ -1633,7 +1805,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 reviewed_content = sources[0].content if legacy_source and sources else generated.content
                 props = _darwin_binding(name, reviewed_content, sources[0].path if sources else None,
                                         str(declaration.working_directory), dict(declaration.environment),
-                                        props, name in loaded, disabled)
+                                        props, name in loaded, disabled, remaining=remaining)
         except (OSError, RuntimeError, InventoryError) as exc:
             issues.append(_ExitingIssue(f"{name}: {exc}", unit=name, processes=exc.processes)
                           if isinstance(exc, _StillExiting) else f"{name}: {exc}")
@@ -1647,7 +1819,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
         result.check_files(only_names=only_names, max_unit_bytes=max_unit_bytes)
         updated = adapter.read("svc_inventory_catalog")
         if manager == "Darwin":
-            next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
+            next_manager, next_domain, next_directories, next_names, next_loaded = (
+                forecast_catalog(updated) if forecast else _catalog(updated))
             if (next_manager, next_domain, next_directories) != (manager, domain, directories):
                 raise CatalogChanged("installed/loaded catalog changed during inventory")
             if only_names is not None:
@@ -1666,13 +1839,9 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                             raise InventoryError("new loaded ownership is unobservable")
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     issues.append(f"{name}: new loaded ownership is unknown: {exc}")
-        elif only_names is None and updated != catalog:
-            # Only what `_catalog` read is compared, and the refusal names what moved.
-            old, new = _consumer_rows(catalog), _consumer_rows(updated)
-            if old != new:
-                raise CatalogChanged("installed/loaded catalog changed during inventory: "
-                                     + _catalog_change(old, new))
-        elif only_names is not None:
+        elif only_names is None:
+            check_linux_catalog(updated)
+        else:
             next_manager, next_domain, next_directories, next_names, next_loaded = _catalog(updated)
             if ((next_manager, next_domain, next_directories) != (manager, domain, directories)
                     or (next_names & only_names) != names

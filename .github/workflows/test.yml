@@ -365,8 +365,9 @@ jobs:
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true' &&
       needs.macos-scope.outputs.merged-pr-macos-passed != 'true')) }}
     runs-on: macos-latest
-    # A shard runs about half the suite, three tests at a time (xdist).
-    timeout-minutes: 40
+    # Each xdist shard runs half the suite. Both shards have reached the
+    # 40-minute limit at 98–99% (#3070).
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -519,7 +520,9 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The serial canaries and the final shell harness exceeded 40 minutes
+    # on Ubuntu with both retry profiles (#2120). Keep all cases together.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -567,8 +570,9 @@ jobs:
     needs: [macos-scope]
     if: *run-macos
     runs-on: macos-latest
-    # The serial canary scenarios and the original shell harness share this job.
-    timeout-minutes: 40
+    # With #608 and before #831, this job took 49m57s including upload.
+    # The two #831 cases took another 4m10s on macOS. Allow for runner variance.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

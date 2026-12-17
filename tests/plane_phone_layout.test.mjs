@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { mountPhoneLayout, mountWorkspaceTabs, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT, TABS, TAB_KEY, PAGE_TEXT, SWITCH_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
+import { mountPhoneLayout, mountWorkspaceTabs, markViewControls, PHONE_QUERY, MENU_TEXT, RELEASE_EVENT, TABS, TAB_KEY, PAGE_TEXT, START_TEXT, SWITCH_TEXT } from '../claudlobby/plane/ui/phone-layout.js';
 
 // The selectors the layout asks for: tag, #id, .class, [attr] and [attr="value"], :checked, :not([...]), in lists.
 const camel = name => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -84,9 +84,10 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
   // The page, as index.html lays it out, with a computer's parts and the composer mounted.
   const header = el('header', {parent:body}); el('h1', {text:'Claudfather', parent:header});
   const nav = el('nav', {id:'view-nav', parent:header});
-  const rooms = el('button', {cls:'pill ghost on', text:'Rooms', parent:nav}); rooms.dataset.view = 'channel'; rooms.dataset.tab = 'rooms';
-  const tasks = el('button', {cls:'pill ghost', text:'Tasks', parent:nav}); tasks.dataset.view = 'tasks'; tasks.dataset.tab = 'tasks';
-  for (const name of ['Fleets','Hosts','Projects','Bots','Connectors']) el('button', {cls:'pill ghost', text:name, parent:nav}).dataset.tab = name.toLowerCase();
+  // The tabs carry their names in their ids; app.js adds data-tab from them on load (markViewControls, below).
+  el('button', {id:'tab-rooms', cls:'pill ghost on', text:'Rooms', parent:nav}).dataset.view = 'channel';
+  el('button', {id:'tab-tasks', cls:'pill ghost', text:'Tasks', parent:nav}).dataset.view = 'tasks';
+  for (const name of ['Fleets','Hosts','Projects','Bots','Connectors']) el('button', {id:`tab-${name.toLowerCase()}`, cls:'pill ghost', text:name, parent:nav});
   const more = el('details', {cls:'workspace-tools', parent:nav}); el('summary', {text:'More', parent:more});
   const grid = el('button', {cls:'pill ghost', text:'All agents', parent:more}); grid.dataset.view = 'grid';
   const main = el('main', {parent:body});
@@ -113,7 +114,7 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
   const titleGroup = el('div', {cls:'room-title-group', parent:heading}); el('h2', {id:'room-title', text:'web-app', parent:titleGroup});
   el('button', {id:'room-history-view', cls:'pill ghost', text:'My messages', parent:heading});
   el('button', {id:'team-settings', cls:'pill ghost', text:'Team settings', hidden:true, parent:heading});
-  el('button', {id:'room-options', cls:'pill ghost', text:'Filter', parent:heading});
+  el('span', {cls:'room-options-arrow', text:' ▾', parent:el('button', {id:'room-options', cls:'pill ghost', text:'Filter', parent:heading})});
   const latest = el('span', {cls:'room-latest', parent:heading}); el('button', {id:'room-latest', text:'Jump to latest', parent:latest});
   el('input', {id:'search', parent:heading});
   const page = el('section', {id:'tab-page', hidden:true, parent:rail}); el('h2', {id:'tab-page-title', parent:page});
@@ -129,6 +130,7 @@ function dom({setupFocus = 'shared', reconnect = false} = {}) {
     el('input', {value:name, checked, parent:label}); el('span', {text:name, parent:label});
   }
   el('textarea', {id:'work-body', parent:form, scrollHeight:60}); el('button', {id:'work-send', text:'Send message', parent:form});
+  markViewControls(documentRef);
   let matches = true; const mediaListeners = [];
   const window = {matchMedia:q => ({get matches() { return matches; }, media:q, addEventListener:(t, fn) => mediaListeners.push(fn), removeEventListener() {}})};
   return {document:documentRef, window, html, body, header, nav, main, rail, heading, host, parts, asks, channel, picker, choices, dispatch, el, bots, bot, tab,
@@ -473,6 +475,17 @@ test('the tabs: Rooms, Tasks, Fleets, Hosts, Projects, Bots and Connectors, one 
   assert.equal(d.html.dataset.workspaceTab, undefined); assert.equal(where(d, 'room-team-switch'), null);
 });
 
+test('onTab hears each change of the tab shown, a saved tab restored included, and nothing more', () => {
+  const d = dom(), heard = [];
+  tabsOf(d, {storage:memory({[TAB_KEY]:'bots'}), onTab:tab => heard.push(tab)});
+  assert.deepEqual(heard, ['bots'], 'the restored tab is heard once');
+  tabButton(d, 'bots').click(); tabButton(d, 'hosts').click(); tabButton(d, 'rooms').click();
+  assert.deepEqual(heard, ['bots','hosts','rooms']);
+  const quiet = dom(); tabsOf(quiet, {onTab:() => { throw new Error('a listener that fails'); }});
+  tabButton(quiet, 'bots').click();
+  assert.equal(quiet.html.dataset.workspaceTab, 'bots', 'a failing listener never stops the tabs');
+});
+
 test('a page with nothing to show says so in one line', () => {
   const d = dom(); tabsOf(d);
   tabButton(d, 'projects').click();
@@ -537,6 +550,20 @@ test('the team name ▾ opens a menu of the teams in place; a team chosen there 
   assert.equal(switcher.hidden, true, 'no team: no ▾'); assert.equal(tabs.menuOpen, false);
 });
 
+test('the ▾ menu never lists a hidden team, even while Fleets shows hidden teams', () => {
+  const d = dom(), tabs = tabsOf(d), switcher = where(d, 'room-team-switch'), list = where(d, 'fleet-tabs');
+  d.tab.className = 'pill ghost on'; d.tab.dataset.label = 'web-app';
+  const quiet = d.el('button', {text:'Quiet 0 recorded', parent:list}); quiet.dataset.fleet = 'quiet'; quiet.dataset.label = 'Quiet';
+  quiet.dataset.teamHidden = 'true'; // app.js marks a hidden team's button whether or not "Show hidden teams" is on
+  d.el('button', {text:'Docs 0 recorded', parent:list}).dataset.fleet = 'docs';
+  switcher.click();
+  assert.deepEqual([...tabs.menu.children].map(i => i.textContent), ['web-app', 'docs']);
+  // app.js leaves the mark off the selected team (it stays visible in Fleets), so the menu still shows which team is current.
+  delete quiet.dataset.teamHidden; quiet.className = 'pill ghost on'; d.tab.className = 'pill ghost';
+  switcher.click(); // closes the menu; the next press draws it again
+  switcher.click(); assert.equal([...tabs.menu.children].find(i => i.textContent === 'Quiet').getAttribute('aria-checked'), 'true');
+});
+
 test('Bots opens its list, and a bot chosen there opens Rooms where its details are', () => {
   const d = dom(), tabs = tabsOf(d);
   tabButton(d, 'bots').click(); assert.equal(d.bots.open, true);
@@ -568,8 +595,31 @@ test('the stylesheet shows each tab its own part, keeps the bar and the message 
   assert.match(css, /:root\[data-workspace-tab="connectors"\] #setup-focus \.parts-list > :not\(\[data-part="provider"\]\)/);
   assert.doesNotMatch(css, /\.phone-menu #rail-fleet|\.phone-menu \.setup-focus/, 'the drawer no longer holds the parts or the teams');
   const index = await readFile(new URL('../claudlobby/plane/ui/index.html', import.meta.url), 'utf8');
-  assert.deepEqual([...index.matchAll(/data-tab="([a-z]+)"/g)].map(m => m[1]), TABS);
+  assert.deepEqual([...index.matchAll(/id="tab-(?!page)([a-z]+)"/g)].map(m => m[1]), TABS);
+  assert.match(index, /<span class="room-options-arrow"> ▾<\/span>/);
   assert.match(index, /<section id="tab-page" aria-labelledby="tab-page-title" hidden>/);
+});
+
+test('on load, each tab takes its name from its id, and Filter\'s ▾ is hidden from screen readers', () => {
+  const d = dom();
+  assert.deepEqual(tree(d.nav).filter(n => n.dataset.tab).map(n => [n.id, n.dataset.tab]), TABS.map(name => [`tab-${name}`, name]));
+  assert.equal(tree(where(d, 'room-options')).find(n => n.className === 'room-options-arrow').getAttribute('aria-hidden'), 'true');
+  markViewControls(d.document); assert.equal(tree(d.nav).filter(n => n.dataset.tab).length, TABS.length, 'again changes nothing');
+});
+
+test('app.js marks the view\'s controls before anything reads the tabs', async () => {
+  const app = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
+  const marked = app.indexOf('markViewControls(document)');
+  assert.ok(marked > 0);
+  for (const reader of ['mountSessionControls(', 'mountWorkspaceTabs(', 'function setView(']) assert.ok(marked < app.indexOf(reader), reader);
+});
+
+test('app.js takes a handed-over team start to Rooms in place, by the Rooms tab itself (no reload)', async () => {
+  const app = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
+  const handed = app.slice(app.indexOf('onTeamHanded()'));
+  assert.ok(app.indexOf('onTeamHanded()') > app.indexOf('mountSessionControls('));
+  assert.match(handed.split('\n')[0], /\$\("tab-rooms"\)[^\n]*rooms\.click\(\)/);
+  assert.doesNotMatch(handed.split('\n')[0], /location|reload/);
 });
 
 test('while the computer asks for attention, Menu says Check, since the Hosts tab is behind it on a phone', () => {
@@ -586,4 +636,109 @@ test('a saved tab the view left out is not restored', () => {
   const d = dom(); tabButton(d, 'tasks').hidden = true; let pressed = 0; tabButton(d, 'tasks').addEventListener('click', () => pressed++);
   tabsOf(d, {storage:memory({[TAB_KEY]:'tasks'})});
   assert.equal(pressed, 0); assert.equal(d.html.dataset.workspaceTab, 'rooms');
+});
+
+// Before a team (connected-workspace.js marks data-setup-focus="start": a started computer whose parts say no team yet),
+// the workspace has its tabs too. Rooms and Tasks are plain pages, Bots holds the starter team, Connectors Claude's row.
+function beforeTeam(d, {linked = false} = {}) {
+  d.rail.dataset.setupFocus = 'start'; d.main.dataset.teams = '0';
+  d.tab.remove(); d.bot.remove(); // no team, so no teams list and no roster
+  d.asks.remove(); tree(d.host).find(n => n.className === 'part-projects').hidden = true;
+  const row = part => tree(d.host).find(n => n.dataset?.part === part);
+  row('provider').dataset.state = linked ? 'linked' : 'not_linked'; row('bots').dataset.state = 'starter';
+  d.el('div', {cls:'part-team-start', parent:row('bots')});
+  return {provider:row('provider'), bots:row('bots')};
+}
+const pageGo = d => tree(where(d, 'tab-page')).find(n => n.id === 'tab-page-go');
+
+test('before a team the tabs show and open on Connectors while Claude is not linked, even over a saved tab', () => {
+  const d = dom(); beforeTeam(d);
+  const storage = memory({[TAB_KEY]:'bots'}), tabs = tabsOf(d, {storage});
+  assert.equal(tabs.tab, 'connectors'); assert.equal(storage.getItem(TAB_KEY), 'bots', 'an automatic choice is not kept for the visit'); assert.equal(d.html.dataset.workspaceTab, 'connectors'); assert.deepEqual(current(d), ['connectors']);
+  assert.equal(where(d, 'tab-page-title').textContent, PAGE_TEXT.connectors.title);
+  assert.equal(where(d, 'tab-page-empty').hidden, true, 'Claude\'s row is the page');
+  // Linked already: the visit's own tab, as with a team.
+  const linked = dom(); beforeTeam(linked, {linked:true});
+  assert.equal(tabsOf(linked, {storage:memory({[TAB_KEY]:'bots'})}).tab, 'bots');
+});
+
+test('before a team Rooms is one plain line with one button to the next step, and Tasks one plain line', () => {
+  const d = dom(); const {provider} = beforeTeam(d); const tabs = tabsOf(d);
+  tabButton(d, 'rooms').click();
+  assert.equal(d.html.dataset.workspaceTab, 'rooms'); assert.equal(d.html.dataset.workspacePage, '', 'a page: the chat\'s parts stay away');
+  assert.equal(where(d, 'tab-page').hidden, false); assert.equal(where(d, 'tab-page-title').textContent, 'Rooms');
+  assert.equal(where(d, 'tab-page-lede').hidden, true);
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.rooms); assert.equal(START_TEXT.rooms, 'Your team’s chat starts here once Claude is linked.');
+  assert.equal(pageGo(d).hidden, false); assert.equal(pageGo(d).textContent, START_TEXT.toConnectors);
+  pageGo(d).click(); assert.equal(tabs.tab, 'connectors');
+  assert.equal(d.document.activeElement, where(d, 'tab-page-title'), 'focus goes to the page it opened, not the hidden button');
+  // Claude linked: the next step is the team's start, on Bots.
+  provider.dataset.state = 'linked'; tabButton(d, 'rooms').click();
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsLinked); assert.equal(pageGo(d).textContent, START_TEXT.toBots);
+  pageGo(d).click(); assert.equal(tabs.tab, 'bots');
+  tabButton(d, 'tasks').click();
+  assert.equal(d.html.dataset.workspacePage, ''); assert.equal(where(d, 'tab-page-title').textContent, 'Tasks');
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.tasks); assert.equal(pageGo(d).hidden, true, 'one button, in Rooms only');
+  for (const text of Object.values(START_TEXT)) assert.doesNotMatch(text, /inspection|socket|grant|tailscale|host\b|connect(?:ing|ion)/i);
+});
+
+test('while a team start is under way Rooms says the team is starting and that the lead will say hello there, with no button', () => {
+  const d = dom(); const {provider, bots} = beforeTeam(d, {linked:true}); tabsOf(d);
+  for (const state of ['planning', 'launching']) {
+    bots.dataset.state = state; tabButton(d, 'rooms').click();
+    assert.equal(where(d, 'tab-page-title').textContent, 'Rooms', state);
+    assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsStarting, state);
+    assert.equal(pageGo(d).hidden, true, state + ': nothing to press while it starts');
+  }
+  assert.equal(START_TEXT.roomsStarting, 'Starting your team… This can take a few minutes. Your lead will say hello here and ask what to work on.');
+  bots.dataset.state = 'starter'; provider.dataset.state = 'linked'; tabButton(d, 'rooms').click();
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsLinked, 'not started: the next step again');
+  assert.equal(pageGo(d).hidden, false);
+});
+
+test('before a team Bots shows the starter team, Hosts the computer, and Fleets and Projects their plain lines', () => {
+  const d = dom(); beforeTeam(d); tabsOf(d);
+  tabButton(d, 'bots').click();
+  assert.equal(where(d, 'tab-page-title').textContent, 'Bots'); assert.equal(where(d, 'tab-page-lede').hidden, true, 'no second line above the starter team');
+  assert.equal(where(d, 'tab-page-empty').hidden, true, 'the starter team is shown');
+  tabButton(d, 'hosts').click(); assert.equal(where(d, 'tab-page-empty').hidden, true);
+  for (const name of ['fleets', 'projects']) {
+    tabButton(d, name).click();
+    assert.equal(where(d, 'tab-page-empty').hidden, false, name); assert.equal(where(d, 'tab-page-empty').textContent, PAGE_TEXT[name].empty, name);
+  }
+  assert.equal(pageGo(d).hidden, true);
+});
+
+test('on the Bots page the starter-team card drops its own "Bots" heading under the page title', async () => {
+  const css = (await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8')).replace(/\s+/g, ' ');
+  assert.match(css, /:root\[data-workspace-tab="bots"\] [^{]*\.part\[data-part="bots"\] \.part-name \{ display:none; \}/);
+  assert.equal(PAGE_TEXT.bots.title, 'Bots'); assert.equal(START_TEXT.bots, undefined, 'no second line over the starter team');
+});
+
+test('the tabs come as the computer\'s parts say no team yet, open Connectors once, and keep the person\'s choice after', () => {
+  const d = dom({setupFocus:'only'}), tabs = tabsOf(d);
+  assert.equal(d.html.dataset.workspaceTab, undefined, 'the setup guide has no tabs');
+  beforeTeam(d); tabs.sync();
+  assert.equal(d.html.dataset.workspaceTab, 'connectors');
+  tabButton(d, 'bots').click(); tabs.sync(); assert.equal(tabs.tab, 'bots', 'no second jump');
+  // A tab the person chose before the parts read answered is kept.
+  const early = dom({setupFocus:'only'}), mine = tabsOf(early);
+  early.rail.dataset.setupFocus = 'shared'; tabButton(early, 'hosts').click();
+  beforeTeam(early); mine.sync(); assert.equal(mine.tab, 'hosts');
+  // The team started: Rooms is the chat again.
+  d.rail.dataset.setupFocus = 'shared'; tabButton(d, 'rooms').click();
+  assert.equal(d.html.dataset.workspacePage, undefined); assert.equal(where(d, 'tab-page').hidden, true); assert.equal(pageGo(d).hidden, true);
+});
+
+test('before a team the phone layout is the messenger, its bar saying Claude is not linked', () => {
+  const d = dom(); beforeTeam(d); tabsOf(d); const layout = mount(d);
+  assert.equal(layout.messenger, true);
+  assert.equal(tree(d.heading).find(n => n.className === 'room-status-word').textContent, MENU_TEXT.claude);
+});
+
+test('the stylesheet lays out the tabs before a team: the starter team on Bots, the computer alone on Hosts', async () => {
+  const css = (await readFile(new URL('../claudlobby/plane/ui/workspace.css', import.meta.url), 'utf8')).replace(/\s+/g, ' ');
+  assert.match(css, /:root\[data-workspace-tab="bots"\] #rail-channel\[data-setup-focus="start"\] > #setup-focus \{ display:block !important; \}/);
+  assert.match(css, /:root\[data-workspace-tab="bots"\] #rail-channel\[data-setup-focus="start"\] #setup-focus \.parts-list > :not\(\[data-part="bots"\]\)/);
+  assert.match(css, /:root\[data-workspace-tab="hosts"\] #rail-channel\[data-setup-focus="start"\] #setup-focus \.part\[data-part="bots"\]/);
 });

@@ -1447,6 +1447,22 @@ svc_inventory_gui_list() {
     /bin/launchctl asuser "$(id -u)" /bin/launchctl list
 }
 
+# One read-only domain proof per batch. Keep the individual print status
+# and stderr: only a proved missing service can trigger the user-domain read.
+svc_inventory_launchd_batch() {
+    local domain="$1" name rc
+    shift || return 3
+    [ "$#" -gt 0 ] && [ "$#" -le 96 ] || return 3
+    _svc_inventory_read_domain "$domain" || return 3
+    for name in "$@"; do
+        case "$name" in ''|*[!a-zA-Z0-9_.@:-]*) return 3 ;; esac
+        rc=0
+        launchctl print "$domain/$name" || rc=$?
+        printf '\000%d\000' "$rc" || return 3
+        printf '\000' >&2 || return 3
+    done
+}
+
 svc_inventory_properties() {
     case "$_OS" in
         Linux)

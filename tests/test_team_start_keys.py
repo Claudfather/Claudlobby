@@ -52,6 +52,11 @@ def test_the_card_keys_and_the_refusals(tmp_path, monkeypatch):
     assert sorted(plan["card"]["team"]) == card["team"]
     project = FIXTURE["project"]
     assert re.fullmatch(project["card"], plan["card"]["project"])[1] == plan["project"] == project["default"]
+    # A start with no goal: the same keys, its goal null (the website draws both cards with goal null).
+    assert card["goalNullFor"] == ["finish_team", "start_team"]
+    bare = computer.plan(None)
+    assert sorted({**bare["card"], "plan_id": bare["plan_id"], "expires_at": bare["expires_at"]}) == card["keys"]
+    assert bare["card"]["goal"] is None
     computer.take()
     assert computer.plan()["project"] == project["next"]
     # Every refusal the view names is in the fixture, and the view's own list is the fixture's.
