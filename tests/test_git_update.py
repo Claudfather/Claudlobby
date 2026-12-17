@@ -4178,8 +4178,8 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     (root / "units").touch()
     assert counts()["keepalive"]["verified"] == 0
     (root / "units").unlink()
-    pulse = b"lead:team.lead\noff:team.off\ndone\n"
-    for bad in (b"lead:team.lead\ndone\n", b"lead:team.lead\nlead:team.lead\ndone\n",
+    pulse = b"lead:team.lead\noff:team.off:stopped\ndone\n"
+    for bad in (pulse.replace(b":stopped", b""), b"lead:team.lead\ndone\n", b"lead:team.lead\nlead:team.lead\ndone\n",
                 pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
         observe("fleet-pulse", bad)
         assert counts()["fleet-pulse"]["verified"] == 0
@@ -4193,6 +4193,9 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         stream.write(pulse)
     assert counts()["fleet-pulse"]["verified"] == 0
     path = observe("fleet-pulse", pulse)
+    with monkeypatch.context() as m:
+        m.delitem(record["coverage"], "stops")
+        assert counts()["fleet-pulse"]["verified"] == 0
     assert all(item["verified"] == 1 for item in counts().values())
     frame = _frame(record, "inactive")
     frame["schedules"]["jobs"] = counts()
@@ -4227,6 +4230,9 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     (root / "units/off").touch()
     stopped.unlink()
     assert counts()["keepalive"]["verified"] == 0
+    assert counts()["fleet-pulse"]["verified"] == 0
+    path = observe("fleet-pulse", pulse.replace(b":stopped", b""))
+    assert counts()["fleet-pulse"]["verified"] == 1
     observe("keepalive", b"lead\noff\ndone\n")
     assert counts()["keepalive"]["verified"] == 1
     path.unlink()

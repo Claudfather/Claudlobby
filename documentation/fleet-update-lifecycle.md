@@ -95,8 +95,9 @@ after restore even if the earlier pause duration remains unknown. Never
 trigger a catch-up from this display.
 
 * Keepalive requires a verdict for every member except a verified, unchanged
-  stop with no installed unit. Pulse must check each bot under its published
-  service name and complete its overdue, failed-unit and critical-event
+  stop with no installed unit. Pulse names each published service, and a
+  stopped verdict requires the same proof. A stop file alone can suppress
+  an alert but cannot verify work. Pulse must finish its overdue, failed-unit and critical-event
   reads. A refused task escalation, idle-worker or browser scan also leaves
   the sweep unverified. Detecting an actual fault still counts as work.
 * Session export checks every member, including stopped ones. It needs

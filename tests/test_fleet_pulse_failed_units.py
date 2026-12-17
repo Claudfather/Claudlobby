@@ -228,7 +228,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
     assert host.recorded() == [] and host.pages() == [] and host.keys("F.units_failed") == []
 
 
-@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "service_read"])
+@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -250,7 +250,14 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
                 '{"stopped_epoch": 1700000000, "by": "operator"}\n')
         Host.sweep(host, "F", FLEET_PULSE_ESCALATION_CHAT_ID="")
         # No escalation chat and no active bots. Neither event window was read.
-        assert observed.read_text().splitlines() == ["b1:com.t.b1", "b2:com.t.b2"]
+        assert observed.read_text().splitlines() == ["b1:com.t.b1:stopped", "b2:com.t.b2:stopped"]
+        return
+    if refused == "unknown_stop":
+        (units / f"com.t.b1.{suffix}").unlink()
+        (host.root / "local/F/runtime/bots/b1/data/.stopped").write_text("invalid")
+        host.sweep("F")
+        # Pulse keeps its tolerant alert policy. The reader must prove the exemption.
+        assert observed.read_text().splitlines() == ["b1:com.t.b1:stopped", "b2:com.t.b2", "done"]
         return
     if refused == "missing_conf":
         (host.root / "local/F/runtime/bots/b1/bot.conf").unlink()

@@ -3460,7 +3460,8 @@ def _job_summary(installation, record, now):
                 continue
             fleet = row["fleet"]
             expected = set(snapshot["identities"]["fleets"][fleet]["bots"])
-            if job == "keepalive":
+            if job in ("keepalive", "fleet-pulse"):
+                excluded = set()
                 for key, witness in record["coverage"].get("stops", {}).items():
                     intent = consumers[key]["intent"]
                     if intent["installed"] or intent["declaration"]["fleet"] != fleet:
@@ -3472,9 +3473,12 @@ def _job_summary(installation, record, now):
                         continue  # No exemption. A restarted bot must appear in the sweep.
                     unit = Path(placement["directory"]) / Path(intent["declaration"]["source"]).name
                     if [stopped.st_ino, stopped.st_ctime_ns] == witness and _record_stamp(unit) is None:
-                        expected.remove(intent["declaration"]["bot"])
-            if job == "fleet-pulse":
-                expected = {f"{bot}:{labels[fleet, bot]}" for bot in expected}
+                        excluded.add(intent["declaration"]["bot"])
+                if job == "keepalive":
+                    expected -= excluded
+                else:
+                    expected = {f"{bot}:{labels[fleet, bot]}" + (":stopped" if bot in excluded else "")
+                                for bot in expected}
             result = _job_result(policy.recovery_file(installation.data_root, row), record, row, expected, now)
             if result == "checked" and job == "session-export":
                 counts["empty"] += 1
