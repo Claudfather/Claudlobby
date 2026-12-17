@@ -4186,6 +4186,15 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     frame["schedules"]["jobs"] = counts()
     assert "keepalive 1/1" in updater._progress_text(frame)
     assert "jobs" not in updater._browser_status_v2(record, frame)["progress"]["schedules"]
+
+    def full(*args, **kwargs):
+        raise OSError("no space left")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", full)
+        with pytest.raises(OSError, match="no space left"):
+            native._job_observation(installation, jobs["session-export"], snapshot, record)
+    assert counts()["session-export"] == dict(expected=1, verified=0, empty=0)
     stopped.unlink()
     assert counts()["keepalive"]["verified"] == 0
     path.unlink()

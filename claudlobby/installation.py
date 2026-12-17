@@ -1344,15 +1344,15 @@ def _job_observation(installation, row, snapshot, update):
     header = [update["request_id"], facts["attempt"], facts["entry_seq"],
               snapshot["fingerprint"], row["source"], int(time.time()), time.monotonic()]
     path = recovery_file(installation.data_root, row)
-    fd, name = tempfile.mkstemp(dir=path.parent)
+    # Retire success even if allocation fails. Readers require a complete final line.
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(fd, (json.dumps(header) + "\n").encode())
-        os.replace(name, path)
         os.set_inheritable(fd, True)
         return fd
     except OSError:
         os.close(fd)
-        Path(name).unlink(missing_ok=True)
         raise
 
 

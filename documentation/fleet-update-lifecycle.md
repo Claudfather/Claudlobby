@@ -88,9 +88,9 @@ are null. `omitted` counts private health errors when available.
 
 After a healthy update, CLI progress can include `schedules.jobs`. For each
 supported job, `expected` counts enrolled fleets. `verified` counts complete
-observations since restore. For example, `keepalive 1/2` means one of two
-fleets has verified checks. Inspect the other fleet at the next scheduled
-run. Never trigger a catch-up from this display.
+results in the latest recorded checks since restore. For example,
+`keepalive 1/2` means one of two fleets has verified checks. Inspect the
+other fleet at the next scheduled run. Never trigger a catch-up from this display.
 
 * Keepalive requires a verdict for every member except a verified, unchanged
   stop with no installed unit. Pulse requires the actual per-bot sweep and
@@ -99,9 +99,11 @@ run. Never trigger a catch-up from this display.
   acknowledged committed or duplicate output. `empty` counts complete polls
   without output. Skips, refusals and spooled work remain unverified.
 
-One private observation per job replaces the previous one on native admission.
-A new tick can temporarily lower the counts. An incomplete tick, an older
-launcher or missing evidence cannot establish success. These observations
+Each supported job clears its previous observation before recording a new
+tick. Counts can drop while a tick runs or if storage fills up. If the state
+directory becomes read-only, the last recorded check can outlive newer
+invocations. An incomplete tick, an older launcher or missing evidence
+cannot establish success. These observations
 show work under the published settings. They do not establish what triggered
 the invocation, when the next tick is due or whether a bot is healthy.
 Browser v2 retains its existing aggregate fields.

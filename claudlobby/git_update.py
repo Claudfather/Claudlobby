@@ -3547,7 +3547,7 @@ def _progress_text(frame):
         schedules = frame["schedules"]
         parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored.')
         if jobs := schedules.get("jobs"):
-            parts.append("Latest checks after restore (verified fleets): " + ", ".join(
+            parts.append("Latest recorded checks after restore (verified fleets): " + ", ".join(
                 f'{name} {row["verified"]}/{row["expected"]}' +
                 (f' (empty polls: {row["empty"]})' if row["empty"] else "")
                 for name, row in sorted(jobs.items())) + ".")
