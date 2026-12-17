@@ -16,7 +16,7 @@ import stat
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
-from .git_update import UpdateError, _sync, healthy_done
+from .git_update import UpdateError, _sync, healthy_done, record_coverage
 from .supervision_inventory import (
     FileSnapshot, collect_enrollment, is_unit_template, read_settled, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
@@ -82,6 +82,71 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
     names = [Path(source).name for source in candidate]
     if len(names) != len(set(names)):
         raise UpdateError("candidate native names collide")
+
+
+def fleet_update_pauses(record, installation, stamp, fleet, *, include_recorder):
+    """Select only unchanged, published monitors with complete pause observations."""
+    from datetime import datetime, timezone
+    from .active_config import _fingerprint
+    from .git_update import closed_update_pauses, _point, _unit_done
+    from .supervision_inventory import _target
+
+    if not record or not record.get("coverage"):
+        return ()
+    snapshot = record["candidate_config"]
+    # The record's top-level fingerprint describes the render, not config.json.
+    if (record["target"] != stamp.source_revision or snapshot["revision"] != stamp.source_revision
+            or snapshot["fingerprint"] != stamp.config_fingerprint
+            or fleet not in snapshot["fleets"]):
+        return ()
+    closed = closed_update_pauses(record, _point())
+    if not closed or _fingerprint(snapshot) != stamp.config_fingerprint:
+        return ()
+    placement = snapshot["supervision"]
+    linux = placement["manager"] == "Linux"
+
+    def unchanged(unit):
+        source = Path(unit["source"])
+        key = _target(placement["manager"], placement["domain"], source)
+        progress = record["consumers"][key]
+        intent = progress["intent"]
+        # A replacement job can occupy the same path. Verify the frozen
+        # before-image as well as the published command and restored bytes.
+        if (intent["manager"] == placement["manager"] and intent["phase"] == unit["phase"]
+                and unit["enroll"] and len(intent["installed"]) == 1
+                and intent["installed"][0]["path"] == str(Path(placement["directory"]) / source.name)
+                and _unit_done(progress, "restore")
+                and all(intent["declaration"][field] == unit[field]
+                        for field in ("source", "scope", "fleet", "bot", "service", "working_directory"))
+                and progress.get("publication_complete") is True
+                and intent["generated"]["sha256"] == intent["installed"][0]["sha256"]
+                == unit["sha256"] == progress["publication"]):
+            return key
+
+    units = {item["source"]: item for item in snapshot["units"] if item["platform"] == placement["manager"]}
+    intervals = []
+    for unit in units.values():
+        admission = unit["admission"]
+        if not admission:
+            continue
+        if (unit["scope"] == "fleet" and unit["fleet"] == fleet and unit["phase"] == "producers"
+                and admission["mode"] == "oneshot"
+                and admission["command"] == [str(installation.native / "keepalive-all.sh"), fleet]):
+            if linux:
+                timer = units.get(str(Path(unit["source"]).with_suffix(".timer")))
+                if not timer or timer["service"] != Path(unit["source"]).name or not unchanged(unit):
+                    continue
+                unit = timer
+        elif not (include_recorder and unit["scope"] == "host" and unit["phase"] == "ingest"
+                  and admission["mode"] == "exec" and "PLANE_SOCKET" not in unit["environment"]
+                  and admission["command"] == [str(installation.cli), "--root", str(installation.data_root),
+                                               "plane", "serve"]):
+            continue
+        key = unchanged(unit)
+        if key in closed:
+            start, end = closed[key]
+            intervals.append((datetime.fromtimestamp(start, timezone.utc), datetime.fromtimestamp(end, timezone.utc)))
+    return tuple(intervals)
 
 
 def _content(snapshot):
@@ -609,6 +674,7 @@ def quiesce_consumer(store, key, adapter):
             from .native_session import verify_live
             verify_live(Path(row["bot_binding"][0]), proof, adapter)
         progress["stop"] = "pending"
+        record_coverage(record, "pausing", key)
         store.save(record)
         capability = ()
         if row["bot_binding"]:
@@ -621,6 +687,7 @@ def quiesce_consumer(store, key, adapter):
     # observe_quiet reloads the same record; preserve its fresh receipt.
     record, progress, row = _row(store, key)
     progress["stop"] = "done"
+    record_coverage(record, "quiet", key)
     store.save(record)
     return progress
 
@@ -708,6 +775,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
                     temporary.unlink(missing_ok=True)
             _sync(source.parent)
         progress["publication_complete"] = True
+        if row["manager"] == "Linux" and key.endswith(".timer"):
+            record_coverage(record, "installing_hold", key)
         store.save(record)
     if is_unit_template(key):
         progress["restore"] = "done"
@@ -745,6 +814,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
             _prepare_bot_readiness(store, record, progress, row, adapter, current_snapshot["data_root"])
         if held:
             _hold_start(adapter, row, held)
+            record_coverage(record, "hold_loaded", key)
+        record_coverage(record, "resuming", key)
         progress["restore"] = "pending"
         store.save(record)
         _native(adapter, row, "svc_activation_resume", source, key, desired,
@@ -762,7 +833,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
                     timeout=unit_start_budget(source, source.read_bytes()))
             observed = _native(adapter, row, "svc_activation_snapshot", source, key)
     if held:
-        _release_held_start(adapter, row, source, held)
+        _release_held_start(adapter, row, source, held, store, record)
     expected = observed == desired
     if row["manager"] == "Darwin" and row["scheduled"]:
         expected = observed.split()[:2] == desired.split()[:2]
@@ -772,6 +843,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
         raise UpdateError("native restoration remains pending; observation only on retry")
     _darwin(adapter, restored)
     progress["restore"] = "done"
+    record_coverage(record, "restored", key)
     store.save(record)
     return progress
 
@@ -811,11 +883,39 @@ def _held_start(row, key, desired):
 
 
 def _drop_ins(adapter, row, unit):
+    props = _hold_properties(unit, _native(adapter, row, "svc_inventory_properties", unit))
+    return props["DropInPaths"].split()
+
+
+def _hold_properties(unit, block):
     from .supervision_inventory import _key_values
-    props = _key_values(_native(adapter, row, "svc_inventory_properties", unit).splitlines())
+    props = _key_values(block.splitlines())
     if props.get("Id") != unit or "DropInPaths" not in props:
         raise UpdateError("held unit properties are not exact")
-    return props["DropInPaths"].split()
+    return props
+
+
+def _released_drop_ins(adapter, row, service, observe_timer):
+    """Use one native read for both definitions. Always enforce the service check."""
+    if observe_timer:
+        timer = row["target"]
+        try:
+            blocks = _native(adapter, row, "svc_inventory_properties", service, timer, timeout=1).split("\n\n")
+            if len(blocks) == 2:
+                job = _hold_properties(service, blocks[0])
+                schedule = _hold_properties(timer, blocks[1])
+                installed = Path(row["installed"][0]["path"])
+                clear = (schedule.get("FragmentPath") == str(installed)
+                         and job.get("FragmentPath") == str(installed.with_name(service))
+                         and schedule.get("ActiveState") == "active" and not schedule["DropInPaths"]
+                         and all(unit.get("LoadState") == "loaded" and unit.get("NeedDaemonReload") == "no"
+                                 for unit in (job, schedule)))
+                return job["DropInPaths"].split(), clear
+        except (OSError, RuntimeError, ValueError):
+            pass
+    # A missing or malformed joint answer proves neither identity. The
+    # original service-only read retains its own full budget and authority.
+    return _drop_ins(adapter, row, service), False
 
 
 def _write_hold(path, text):
@@ -833,13 +933,24 @@ def _write_hold(path, text):
         temporary.unlink(missing_ok=True)
 
 
+def _hold_mark(mark):
+    if mark.parent.is_symlink():
+        raise UpdateError("timer hold mark directory is redirected")
+    try:
+        info = mark.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size:
+        raise UpdateError("timer hold mark differs")
+    return True
+
+
 def _hold_start(adapter, row, held):
     """Write both drop-ins and load them before the timer starts."""
     mark = held["mark"]
-    if mark.parent.is_symlink():
-        raise UpdateError("timer hold mark directory is redirected")
+    if _hold_mark(mark):
+        mark.unlink(missing_ok=True)
     mark.parent.mkdir(mode=0o700, exist_ok=True)
-    mark.unlink(missing_ok=True)
     _write_hold(held["timer_hold"], "[Timer]\nOnActiveSec=1us\nAccuracySec=1us\nRandomizedDelaySec=0\n")
     _write_hold(held["service_hold"], f"[Service]\nExecCondition=\nExecCondition=/bin/sh -c ': >{mark}; exit 1'\n")
     _native(adapter, row, "svc_activation_reload")
@@ -859,16 +970,27 @@ def _await_held_elapse(adapter, row, held):
         time.sleep(0.05)
 
 
-def _release_held_start(adapter, row, source, held):
+def _release_held_start(adapter, row, source, held, store, record):
     """Remove the hold once its elapse is marked, or while the timer is not running."""
     timer_hold, service_hold, mark = held["timer_hold"], held["service_hold"], held["mark"]
+    marked = _hold_mark(mark)
     if not (timer_hold.exists() or service_hold.exists()
             or str(service_hold) in _drop_ins(adapter, row, held["service"])
             or str(timer_hold) in _drop_ins(adapter, row, row["target"])):
+        # A lost reload reply can leave the pending timer's skip mark behind.
+        # Finish cleanup without inferring when release occurred or reloading.
+        if marked:
+            mark.unlink(missing_ok=True)
         return
-    if (not mark.exists() and _native(adapter, row, "svc_activation_snapshot", source,
-                                      row["target"]).split()[-1] == "active"):
+    if (not marked and _native(adapter, row, "svc_activation_snapshot", source,
+                               row["target"]).split()[-1] == "active"):
         raise UpdateError("restored timer has not taken its held start; its service stays held")
+    # Capture the skip before removing its only witness. A marked trigger
+    # can be synthetic. It proves neither a missed schedule nor a job run.
+    if marked:
+        record_coverage(record, "hold_marked", row["target"])
+    if record_coverage(record, "releasing", row["target"]):
+        store.save(record)
     for path in (timer_hold, service_hold):
         path.unlink(missing_ok=True)
         try:
@@ -876,9 +998,13 @@ def _release_held_start(adapter, row, source, held):
         except OSError:
             pass  # the directory holds another drop-in
     _native(adapter, row, "svc_activation_reload")
-    if str(service_hold) in _drop_ins(adapter, row, held["service"]):
+    service_drop_ins, timer_clear = _released_drop_ins(
+        adapter, row, held["service"], marked and record.get("coverage"))
+    if str(service_hold) in service_drop_ins:
         raise UpdateError("released timer hold is still loaded")
     mark.unlink(missing_ok=True)
+    if not service_drop_ins and timer_clear:
+        record_coverage(record, "released", row["target"])
 
 
 def observe_added_absence(row, adapter):
