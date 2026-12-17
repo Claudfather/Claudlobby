@@ -33,18 +33,20 @@ fleet:
     rbot:
       expertise: [software-engineering]
 """
-    paths.fleet_yaml.write_text(manifest + '      briefing: {slots: {morning: "*-*-* 08:30:00"}}\n')
-    fleet, defaults = load_fleet(paths.fleet_yaml)
-    timers = compose_fleet_timers(fleet, paths, defaults)
+
+    def recompose(text: str) -> Path:
+        paths.fleet_yaml.write_text(text)
+        fleet, defaults = load_fleet(paths.fleet_yaml)
+        return compose_fleet_timers(fleet, paths, defaults)
+
+    timers = recompose(manifest + '      briefing: {slots: {morning: "*-*-* 08:30:00"}}\n')
     extensions = ("service", "timer", "plist")
     for ext in extensions:
         assert (timers / f"com.rehearsal.briefing-rbot-morning.{ext}").is_file()
         # A broad cleanup of the directory would also remove this other prefix.
         (timers / f"com.other.briefing-rbot-morning.{ext}").write_text("control")
 
-    paths.fleet_yaml.write_text(manifest)
-    fleet, defaults = load_fleet(paths.fleet_yaml)
-    compose_fleet_timers(fleet, paths, defaults)
+    recompose(manifest)
     for ext in extensions:
         assert not (timers / f"com.rehearsal.briefing-rbot-morning.{ext}").exists()
         assert (timers / f"com.other.briefing-rbot-morning.{ext}").read_text() == "control"
