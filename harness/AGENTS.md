@@ -36,6 +36,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `runtime-neutral-canary.py` — P0 canaries for #2145 (Claude C6a/C10/C11, Codex C1–C3): raw OTLP receiver, hook logger, tmux env probe (shapes and ids, never content)
 - `tailscale-canary.py` — weekly canary (`tailscale-canary.yml`): the newest stable Tailscale against the sealed root card's LocalAPI door and the installed preflight, signed out
 - `ab-comms-eval.sh` — A/B harness for the token-efficiency comms eval
+- `ab_comms_eval.py` — runs the synthetic token-efficiency A/B matrix
 - `ab-comms-verdict.py` — pass bar and verdict for `ab-comms-eval.sh`
 - `ab-coverage-verdict.py` — coverage-honesty A/B analysis
 - `ab-channel-brevity-verdict.py` — channel-brevity A/B analysis
