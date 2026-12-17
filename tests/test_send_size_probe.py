@@ -257,7 +257,7 @@ def test_measure_framed_record_through_the_driver(pay):
     assert result.stdout == "whole\t1800\t0-900\n"
 
 
-@pytest.mark.parametrize(("sender_rc", "expected"), [(0, 0), (3, 0), (4, 3)])
+@pytest.mark.parametrize(("sender_rc", "expected"), [(0, 0), (3, 0), (4, 3), (75, 3)])
 def test_only_a_pre_send_refusal_invalidates_the_trial(tmp_path, sender_rc, expected):
     result = subprocess.run(
         ["bash", "-c", """
@@ -269,6 +269,39 @@ def test_only_a_pre_send_refusal_invalidates_the_trial(tmp_path, sender_rc, expe
         env=constructed_env(status=str(sender_rc)), capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == expected, result.stderr
+
+
+def test_duplicate_sizes_and_arms_have_separate_receivers_and_markers(tmp_path):
+    # Only the input/output endpoints are fake. Exercise the actual matrix,
+    # payload generator and scorer without starting a provider or tmux.
+    lib = tmp_path / "claudlobby" / "_runtime_scripts" / "lib-common.sh"
+    lib.parent.mkdir(parents=True)
+    lib.write_text(
+        "_PANE_SEND_CHUNK_BYTES_DEFAULT=400\n_PANE_SEND_CHUNK_SETTLE_DEFAULT=0.2\n"
+        "measure_claude_version() { CLAUDE_VERSION=2.1.0; }\n"
+    )
+    out = call_script_fn(
+        PROBE,
+        r"""probe_cleanup() { :; }
+        tmux() { return 1; }
+        start_receiver() { trial_id=$1; }
+        send_one() { recorded=$3; }
+        await_record() {
+            if [ "$trial_id" != control ]; then
+                printf '%s %s\n' "$trial_id" "$2" >> "$TMPDIR/trials"
+            fi
+            printf '%s' "$recorded"
+        }
+        main""",
+        "--n", "1", "--sizes", "500 500", "--arm", "chunked,chunked",
+        env=constructed_env(CLAUDLOBBY_SRC=str(tmp_path), CLAUDE_BIN="true",
+                            SEND_PROBE_REAL="1", TMPDIR=str(tmp_path)),
+    )
+    assert out.count("bytes -> whole") == 4
+    rows = (tmp_path / "trials").read_text().splitlines()
+    assert len(rows) == 4
+    receivers, markers = zip(*(row.split() for row in rows), strict=True)
+    assert len(set(receivers)) == len(set(markers)) == 4
 
 
 class TestAwaitRecord:

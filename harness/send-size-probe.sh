@@ -546,7 +546,7 @@ send_one() {
     local rc=0
     pane_send_verified "$1" "$2" "$3" >>"$PROBE_BASE/send.log" 2>&1 || rc=$?
     # A refusal before typing supplies no trial. Keep measuring uncertain sends.
-    if [ "$rc" = 4 ]; then
+    if [ "$rc" = 4 ] || [ "$rc" = 75 ]; then
         echo "REFUSED (rc 3): sender declined before typing any bytes" >&2
         return 3
     fi
@@ -765,14 +765,16 @@ main() {
         *)    arms=$(printf ' %s ' "$ARM" | tr ',' ' ' | sed 's/ both / chunked unchunked /g') ;;
     esac
 
-    local rep=1 size arm tok payload got verdict arrived cap pasted measurement rc
+    local rep=1 trial=0 size arm tok payload got verdict arrived cap pasted measurement rc
     local vh_msgid vh_root vh_fact vh_psha vh_rsha vh_rbytes vh_agree
     local via_hook_disagree=0 via_hook_checked=0
     while [ "$rep" -le "$REPS" ]; do
         for size in $sizes; do
             # Interleave arms to keep each pair close in time.
             for arm in $arms; do
-                tok="SP${size}${arm}${rep}z$$"
+                # Repeated sizes and arms still need distinct transcripts and dumps.
+                trial=$((trial + 1))
+                tok="SP${size}${arm}n${trial}z$$"
                 payload=$("${score[@]}" payload "$size" "$tok" "$FILLER") || {
                     rc=$?
                     [ "$rc" = 2 ] || return 3
