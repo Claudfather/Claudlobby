@@ -1303,6 +1303,9 @@ for bot_dir in "$BOTS_DIR"/*/; do
             fi
         fi
     fi
+    if [ -n "${CLAUDLOBBY_JOB_FD:-}" ] && [ "$_unit_missing" -eq 0 ]; then
+        printf '%s\n' "$bot_id" >&"$CLAUDLOBBY_JOB_FD" || true
+    fi
 done
 
 # --- keepalive_silent (#2862): the fleet's one alert an episode -------------
@@ -1755,6 +1758,7 @@ _failed_units() {
       exit "$_cli" ) || _rc=$?
     if [ "$_rc" -ne 0 ]; then
         _why=$(tail -n 1 "$_err" 2>/dev/null | cut -c1-200 || true)
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: failed-units read refused (rc=$_rc): ${_why} - no unit judged this sweep and no key touched" >&2
         if _claudlobby_runtime_bound && [ -n "$_ESCALATION_CHAT_ID" ]; then
             debounce_notify "$state_dir" "$fleet" failed_units_reader_refused _units_page \
@@ -1910,3 +1914,7 @@ _summary_tmp=$(safe_mktemp)
 _events_reader_guard || true
 
 cat "$_summary_file"
+
+if [ -n "${CLAUDLOBBY_JOB_FD:-}" ] && [ "$_overdue_reader_rc" -eq 0 ]; then
+    printf 'done\n' >&"$CLAUDLOBBY_JOB_FD" || true
+fi

@@ -52,6 +52,23 @@ def tick(args) -> int:
             print(f"session-export: {bot}: {detail}")
             if args.dry_run:
                 print(json.dumps(result.records))
+    if not args.dry_run and "CLAUDLOBBY_JOB_FD" in os.environ:
+        # A clean empty poll checks a member. Only committed or duplicate
+        # records with a successful acknowledgement prove export output.
+        rows = []
+        for item in outcomes:
+            if item["failed"] or item["skipped"] or item["spooled"] or item["unexportable"]:
+                continue
+            if item["emitted"] or item["duplicate"]:
+                if not item["acked"]:
+                    continue
+                rows.append("+" + item["bot"])
+            else:
+                rows.append(item["bot"])
+        try:
+            os.write(int(os.environ["CLAUDLOBBY_JOB_FD"]), ("\n".join([*rows, "done", ""])).encode())
+        except (OSError, ValueError):
+            pass
     if getattr(args, "json", False):
         print(json.dumps({"fleet": selected.fleet.name, "bots": outcomes}))
     return 0

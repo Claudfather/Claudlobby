@@ -1179,7 +1179,7 @@ def _committed_unit(installation, target, environment, *, directory=None):
                 or hashlib.sha256(source.read_bytes()).hexdigest() != row["sha256"]
                 or snapshot["revision"] != checkout_revision(installation.source)):
             raise ValueError()
-        return row
+        return row, snapshot
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise InstallationError("native command or context differs from committed configuration") from exc
 
@@ -1302,14 +1302,62 @@ def _unit_started() -> str:
     return f"{os.getpid()} {now - age:.3f}"
 
 
+def recovery_job(installation, row):
+    """Only these published fleet commands provide work evidence."""
+    admission = row.get("admission")
+    if row.get("scope") != "fleet" or not admission or admission["mode"] != "oneshot":
+        return None
+    fleet = row["fleet"]
+    cli = (str(installation.cli), "--root", str(installation.data_root))
+    return {
+        (str(installation.native / "keepalive-all.sh"), fleet): "keepalive",
+        (*cli, "--fleet", fleet, "fleet", "pulse"): "fleet-pulse",
+        (*cli, "_session-export-tick", fleet): "session-export",
+    }.get(tuple(admission["command"]))
+
+
+def recovery_file(root, row):
+    key = hashlib.sha256(row["source"].encode()).hexdigest()
+    return root / "state" / ("job-" + key)
+
+
+def _job_observation(installation, row, snapshot, update):
+    """One replaceable observation per unit. Late writes go to the old inode.
+    No observation can grant admission or turn a skipped tick into work.
+    """
+    if not update or update["phase"] != "done" or not recovery_job(installation, row):
+        return None
+    facts = update["runner_progress"]
+    header = [update["request_id"], facts["attempt"], facts["entry_seq"],
+              snapshot["fingerprint"], row["source"], int(time.time()), time.monotonic()]
+    path = recovery_file(installation.data_root, row)
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        os.write(fd, (json.dumps(header) + "\n").encode())
+        os.replace(name, path)
+        os.set_inheritable(fd, True)
+        return fd
+    except OSError:
+        os.close(fd)
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
 def _exec_git_unit(installation, target, environment):
     fd = _native_lock(installation)
     try:
-        _check_maintenance(installation, native=True)
-        _committed_unit(installation, target, environment)
+        update = _check_maintenance(installation, native=True)
+        row, snapshot = _committed_unit(installation, target, environment)
         clean = {key: value for key, value in environment.items()
                  if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME"} and not key.startswith("BASH_FUNC_")}
+        clean.pop("CLAUDLOBBY_JOB_FD", None)
         if target.mode == "oneshot":
+            try:
+                result = _job_observation(installation, row, snapshot, update)
+                if result is not None:
+                    clean["CLAUDLOBBY_JOB_FD"] = str(result)
+            except (KeyError, TypeError, ValueError, OSError):
+                pass  # Older updates and unavailable diagnostics never block a job.
             # A scheduled command may count a time limit from its unit's start, as
             # the fleet pulse's cap does (claudlobby/fleet_pulse.py _run_started).
             clean[UNIT_STARTED_ENV] = _unit_started()
@@ -1416,7 +1464,7 @@ def _update_route(argv: list[str]) -> str | None:
     return None
 
 
-def _check_maintenance(installation: Installation, *, native=False) -> None:
+def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
         if record.is_symlink() or record.parent.resolve() != record.parent:
@@ -1430,6 +1478,7 @@ def _check_maintenance(installation: Installation, *, native=False) -> None:
             raise InstallationError("maintenance is active; use host update status or recovery")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
+        return payload
     except FileNotFoundError:
         return  # no update exists; core admission still owns operational authority
     except (OSError, ValueError, TypeError) as exc:

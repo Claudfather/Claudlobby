@@ -82,9 +82,29 @@ the work. `worker` reports the verified native state. `automatic` is true
 only for a live entered worker within the applicable limit. `wait` identifies
 the current blocker. `units` breaks completions into bots and other units,
 excluding failed restores. `schedules.success_after_restore` stays null
-until actual job outcomes are known. `record_written_at` is separate from
+because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
 are null. `omitted` counts private health errors when available.
+
+After a healthy update, CLI progress can include `schedules.jobs`. For each
+supported job, `expected` counts enrolled fleets. `verified` counts complete
+observations since restore. For example, `keepalive 1/2` means one of two
+fleets has verified checks. Inspect the other fleet at the next scheduled
+run. Never trigger a catch-up from this display.
+
+* Keepalive requires a verdict for every member except a verified, unchanged
+  stop with no installed unit. Pulse requires the actual per-bot sweep and
+  its overdue and failed-unit reads, even when it finds a fault.
+* Session export checks every member, including stopped ones. It needs
+  acknowledged committed or duplicate output. `empty` counts complete polls
+  without output. Skips, refusals and spooled work remain unverified.
+
+One private observation per job replaces the previous one on native admission.
+A new tick can temporarily lower the counts. An incomplete tick, an older
+launcher or missing evidence cannot establish success. These observations
+show work under the published settings. They do not establish what triggered
+the invocation, when the next tick is due or whether a bot is healthy.
+Browser v2 retains its existing aggregate fields.
 
 The optional `coverage` object describes the current request. Its `fenced_at`
 marks the save that first fences native starts, which can precede dispatch.

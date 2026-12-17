@@ -164,7 +164,9 @@ def _sweep(command: list[str], env: dict[str, str], *, timeout_s: int | None = N
         raise FleetPulseError(f"private fleet pulse skipped its sweep: no time was left of its run ({why})",
                               code="timeout", effect_attempted=False)
     with tempfile.TemporaryFile() as warnings:
+        descriptor = env.get("CLAUDLOBBY_JOB_FD")
         child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                                 pass_fds=(int(descriptor),) if descriptor else (),
                                  stderr=warnings, start_new_session=True)
         try:
             stdout, _ = child.communicate(timeout=timeout)

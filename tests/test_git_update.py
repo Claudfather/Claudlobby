@@ -4108,6 +4108,93 @@ def _completed_coverage(record, consumers):
                 coverage=coverage)
 
 
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_path, manager, monkeypatch):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater, installation as native
+    from claudlobby.active_config import _fingerprint
+
+    root = tmp_path.resolve() / "data"
+    installation = native.Installation(tmp_path.resolve() / "app", root)
+    (root / "state").mkdir(parents=True)
+    cli = [str(installation.cli), "--root", str(root)]
+    commands = {"keepalive": [str(installation.native / "keepalive-all.sh"), "studio"],
+                "fleet-pulse": [*cli, "--fleet", "studio", "fleet", "pulse"],
+                "session-export": [*cli, "_session-export-tick", "studio"]}
+    rows, consumers, jobs = [], {}, {}
+    for name, command in commands.items():
+        for suffix in ([".plist"] if manager == "Darwin" else [".service", ".timer"]):
+            key = ("gui/123/" + name) if manager == "Darwin" else name + suffix
+            source = str(root / (name + suffix))
+            timer = suffix == ".timer"
+            service = name + ".service" if timer else None
+            row = dict(fleet="studio", scope="fleet", platform=manager, source=source, enroll=True,
+                       service=service, admission=None if timer else dict(command=command, mode="oneshot"))
+            rows.append(row)
+            if not timer:
+                jobs[name] = row
+            consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
+                declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+    stopped = root / "off/data/.stopped"
+    stopped.parent.mkdir(parents=True)
+    stopped.write_text("unchanged since the validated stop")
+    consumers["off"] = {"intent": dict(target="off", manager=manager, scheduled=False, installed=[],
+        bot_binding=[str(stopped.parent.parent)], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
+    record = _completed_coverage(_progress_record(), consumers)
+    record["coverage"]["stops"] = {"off": [stopped.stat().st_ino, stopped.stat().st_ctime_ns]}
+    snapshot = dict(schema=1, installation=str(installation.directory), data_root=str(root),
+                    source=str(installation.source), revision=record["target"], units=rows,
+                    supervision=dict(directory=str(root / "units"), manager=manager),
+                    identities=dict(fleets=dict(studio=dict(bots=dict(lead="one", off="two")))))
+    snapshot["fingerprint"] = _fingerprint(snapshot)
+    record["candidate_config"] = snapshot
+    (root / "state/config.json").write_text(json.dumps(snapshot))
+    now = dict(at=150, monotonic=60)
+    monkeypatch.setattr(native, "time", SimpleNamespace(time=lambda: 143, monotonic=lambda: 53))
+
+    def counts():
+        return updater._job_summary(installation, record, now)
+
+    def observe(name, body, **override):
+        job = jobs[name]
+        fd = native._job_observation(installation, job, snapshot, {**record, **override})
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(body)
+        path = native.recovery_file(root, job)
+        os.utime(path, (145, 145))
+        return path
+
+    assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
+    assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
+    observe("keepalive", b"lead\ndone\n")
+    assert {job: item["verified"] for job, item in counts().items()} == {
+        "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    for bad in (b"lead\ndone\n", b"lead\nlead\ndone\n", b"lead\noff\n", b"lead\noff\ndone", b"x"*40000):
+        observe("fleet-pulse", bad)
+        assert counts()["fleet-pulse"]["verified"] == 0
+    observe("session-export", b"lead\noff\ndone\n")
+    assert counts()["session-export"] == dict(expected=1, verified=0, empty=1)
+    observe("session-export", b"+lead\noff\ndone\n")
+    late = native._job_observation(installation, jobs["fleet-pulse"], snapshot, record)
+    observe("fleet-pulse", b"lead\noff\ndone\n", request_id="previous")
+    with os.fdopen(late, "wb") as stream:
+        stream.write(b"lead\noff\ndone\n")
+    assert counts()["fleet-pulse"]["verified"] == 0
+    path = observe("fleet-pulse", b"lead\noff\ndone\n")
+    assert all(item["verified"] == 1 for item in counts().values())
+    frame = _frame(record, "inactive")
+    frame["schedules"]["jobs"] = counts()
+    assert "keepalive 1/1" in updater._progress_text(frame)
+    assert "jobs" not in updater._browser_status_v2(record, frame)["progress"]["schedules"]
+    stopped.unlink()
+    assert counts()["keepalive"]["verified"] == 0
+    path.unlink()
+    os.mkfifo(path)
+    assert counts()["fleet-pulse"]["verified"] == 0
+    record["candidate_config"]["revision"] = "changed"
+    assert counts() is None
+
+
 def test_historical_pause_requires_one_closed_attempt_and_checks_both_clocks(monkeypatch):
     from claudlobby import git_update as updater
 

@@ -1073,6 +1073,11 @@ else
     touch "$BOT_DIR/data/.observed-since" "$BOT_DIR/data/.observed"
 fi
 
+# Only a settled verdict counts. The fleet owner still has to finish.
+if [ -n "${CLAUDLOBBY_JOB_FD:-}" ]; then
+    printf '%s\n' "${BOT_DIR##*/}" >&"$CLAUDLOBBY_JOB_FD" || true
+fi
+
 UNKNOWN_COUNTER="$BOT_DIR/.keepalive-unknown-count"
 UNKNOWN_THRESHOLD="${KEEPALIVE_UNKNOWN_THRESHOLD:-3}"
 
