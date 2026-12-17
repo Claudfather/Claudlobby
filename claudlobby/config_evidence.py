@@ -1,23 +1,26 @@
 """Private reader experiment for #3444. No publication or update admission.
 
 A caller must independently pin the generation. Neither a snapshot nor a
-restored backup can supply that history. The trial compares only merged
-fleet job schedules before host slot placement and an external policy proof.
-A match in both categories says nothing about the remaining settings.
+restored backup can supply that history. The trial compares merged fleet job
+schedules before host slot placement, an external policy proof and the bot
+model selectors seen by each renderer. Only live render contexts supply the
+last category. A match says nothing about the remaining settings.
 """
 
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import shlex
 from typing import Literal
 
 from . import config
 from .active_config import _fingerprint, _validate_snapshot
-from .composer import LEAF_MANAGER_GATED_JOBS, _resolve_timer_schedule
+from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
 from .config_plan import PlanError, _digest, _json
 from .context import Context
 from .installation import Installation, InstallationError, checkout_revision
+from .known_values import is_known_model
 from .stdio_json import unique_object
 
 
@@ -33,6 +36,7 @@ class _Generation:
 class _Projection:
     schedules_sha256: str | None
     policy_sha256: str | None
+    models_sha256: str | None = None
 
 
 def _is_sha256(value) -> bool:
@@ -99,6 +103,33 @@ def _job_schedule(job: dict, defaults: dict, *, observability: bool) -> dict:
             "enroll": job.get("enroll", True)}
 
 
+def _model_digest(contexts: dict[str, Context]) -> str | None:
+    """Bind the renderer's --model selectors. Provider alias resolution stays outside the trial."""
+    models = {}
+    for fleet, context in contexts.items():
+        if not context.fleet.bots:
+            return None
+        models[fleet] = {}
+        for name, bot in context.fleet.bots.items():
+            if (not isinstance(name, str) or not name or name != bot.bot_id
+                    or bot.agent_cli != "claude" or bot.extra_flags
+                    or not isinstance(bot.env, dict) or "CLAUDE_FLAGS" in bot.env or "CLAUDE_FLAGS" in bot.secret_files):
+                return None
+            selectors = [flag.removeprefix("--model ") for flag in _claude_flags(bot)
+                         if flag.startswith("--model ")]
+            if len(selectors) != 1:
+                return None
+            model = selectors[0]
+            # The renderer joins these values into a shell command. Stay unknown
+            # if quoting, expansion or extra arguments could change the selector.
+            if (model == "default" or not is_known_model(model)
+                    or any(not isinstance(word, str) or word.startswith("-") or shlex.quote(word) != word
+                           for word in [model, *bot.channels])):
+                return None
+            models[fleet][name] = model
+    return _digest(_json(models)) if models else None
+
+
 def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...],
                          source_revision: str, policy_sha256: str | None) -> _Projection:
     """Compare only the independent renderer's own complete set of contexts."""
@@ -149,9 +180,10 @@ def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...
             if not fleet.leaf_manager_bots():
                 for key in LEAF_MANAGER_GATED_JOBS.intersection(jobs):
                     schedules[name][key]["suppressed"] = True
-        return _Projection(_digest(_json(schedules)), policy_sha256)
+        schedules_sha256 = _digest(_json(schedules))
     except (AttributeError, ValueError, TypeError):
-        return _Projection(None, policy_sha256)
+        schedules_sha256 = None
+    return _Projection(schedules_sha256, policy_sha256, _model_digest(contexts))
 
 
 def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]:
@@ -161,4 +193,5 @@ def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]
         return "same" if left == right else "changed"
 
     return {"schedules": compare(before.schedules_sha256, after.schedules_sha256),
-            "policy": compare(before.policy_sha256, after.policy_sha256)}
+            "policy": compare(before.policy_sha256, after.policy_sha256),
+            "models": compare(before.models_sha256, after.models_sha256)}
