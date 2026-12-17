@@ -783,10 +783,10 @@ def _launchd_row(line: str) -> list[str]:
 def launchd_list_rows(text: str) -> list[list[str]]:
     """Every row of a launchctl list output after its header, in the catalog's grammar."""
     lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if _launchd_header(line):
-            return [_launchd_row(row) for row in lines[index + 1:]]
-    raise InventoryError("launchctl list printed no header")
+    # A later header could hide earlier failed jobs and close their incidents.
+    if not lines or not _launchd_header(lines[0]):
+        raise InventoryError("launchctl list printed no header at the start")
+    return [_launchd_row(row) for row in lines[1:]]
 
 
 def _catalog(text, *, launchd_jobs=None, declared=None):
