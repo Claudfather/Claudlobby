@@ -1338,7 +1338,8 @@ def _job_observation(installation, row, snapshot, update):
     """One replaceable observation per unit. Late writes go to the old inode.
     No observation can grant admission or turn a skipped tick into work.
     """
-    if not update or update["phase"] != "done" or not recovery_job(installation, row):
+    # Health repair keeps phase done until all restore attempts finish.
+    if not update or update["phase"] != "done" or update.get("health_errors") != {} or not recovery_job(installation, row):
         return None
     facts = update["runner_progress"]
     header = [update["request_id"], facts["attempt"], facts["entry_seq"],

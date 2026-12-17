@@ -4167,6 +4167,9 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         return path
 
     assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
+    # Health repair stays in done while its schedules are still being restored.
+    repair = dict(record, health_errors={"schedule": "not restored"})
+    assert native._job_observation(installation, jobs["keepalive"], snapshot, repair) is None
     assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
     observe("keepalive", b"lead\ndone\n")
     assert {job: item["verified"] for job, item in counts().items()} == {
