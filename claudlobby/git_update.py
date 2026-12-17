@@ -3463,8 +3463,11 @@ def _job_summary(installation, record, now):
                     intent = consumers[key]["intent"]
                     if intent["installed"] or intent["declaration"]["fleet"] != fleet:
                         continue
-                    bot = _plain(Path(intent["bot_binding"][0]))
-                    stopped = _plain(bot / "data/.stopped").lstat()
+                    try:
+                        bot = _plain(Path(intent["bot_binding"][0]))
+                        stopped = _plain(bot / "data/.stopped").lstat()
+                    except (OSError, RuntimeError, UpdateError):
+                        continue  # No exemption. A restarted bot must appear in the sweep.
                     unit = Path(placement["directory"]) / Path(intent["declaration"]["source"]).name
                     if [stopped.st_ino, stopped.st_ctime_ns] == witness and _record_stamp(unit) is None:
                         expected.remove(intent["declaration"]["bot"])

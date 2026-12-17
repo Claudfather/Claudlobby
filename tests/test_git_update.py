@@ -4204,8 +4204,12 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         with pytest.raises(OSError, match="no space left"):
             native._job_observation(installation, jobs["session-export"], snapshot, record)
     assert counts()["session-export"] == dict(expected=1, verified=0, empty=0)
+    (root / "units").mkdir()
+    (root / "units/off").touch()
     stopped.unlink()
     assert counts()["keepalive"]["verified"] == 0
+    observe("keepalive", b"lead\noff\ndone\n")
+    assert counts()["keepalive"]["verified"] == 1
     path.unlink()
     os.mkfifo(path)
     assert counts()["fleet-pulse"]["verified"] == 0
