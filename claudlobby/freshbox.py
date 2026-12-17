@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .composer import (
+    AccountSettingsError,
     BASE_TOOLS,
     _resolve_channel_permissions,
     _resolve_expertise_permissions,
@@ -176,12 +177,22 @@ _TIER_A_KEYS = (
 )
 
 
-def _tier_a_findings(bot_id: str, settings: dict) -> list[Finding]:
+def _tier_a_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths, settings: dict) -> list[Finding]:
     """Flag any Tier-A settings key not composed per-bot (would be global-inherited)."""
+    from .publication_review import review_required
+
+    bot_id = bot.bot_id
     findings: list[Finding] = []
     for key in _TIER_A_KEYS:
         value = settings.get(key)
-        # enabledPlugins present-but-empty is as inert as absent on a fresh box.
+        if key == "enabledPlugins" and review_required(paths.root):
+            from .plugin_review import installed_for_bot, masks_match
+
+            if not masks_match(value, bot, fleet, paths) or not installed_for_bot(bot, fleet, paths):
+                findings.append(Finding(bot_id, "missing_tier_a", FAIL,
+                                        "enabledPlugins requires matching account installs and project masks"))
+            continue
+        # Outside reviewed installations an empty map provides no local enablement.
         if value is None or (key == "enabledPlugins" and not value):
             findings.append(
                 Finding(
@@ -698,13 +709,14 @@ def reap_orphan_units(
     return removed
 
 
-def audit_bot(
-    bot: BotConfig, fleet: FleetConfig, paths: Paths, *, home: Path | None = None
-) -> list[Finding]:
-    """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
-    injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
-    default leaves a personal home untouched."""
-    settings = compose_settings_local(bot, fleet, paths)
+def _settings_findings(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> list[Finding]:
+    """Keep unrelated checks available even when plugin settings prevent composition."""
+    try:
+        settings = compose_settings_local(bot, fleet, paths)
+        tier_a = _tier_a_findings(bot, fleet, paths, settings)
+    except AccountSettingsError:
+        return [Finding(bot.bot_id, "missing_tier_a", FAIL,
+                        "enabledPlugins cannot be verified in the selected account settings")]
     perms = settings.get("permissions", {})
     triples = classify_grants(
         allow=perms.get("allow", []),
@@ -718,7 +730,17 @@ def audit_bot(
         Finding(bot.bot_id, kind, sev, f"{grant} {_GRANT_KINDS[kind][1]}")
         for kind, sev, grant in triples
     ]
-    findings.extend(_tier_a_findings(bot.bot_id, settings))
+    findings.extend(tier_a)
+    return findings
+
+
+def audit_bot(
+    bot: BotConfig, fleet: FleetConfig, paths: Paths, *, home: Path | None = None
+) -> list[Finding]:
+    """Fresh-box self-containment findings for one composed bot. ``home`` (the CLI
+    injects ``Path.home()``) opts the host-tier ``~/.env`` into the F5 rung; the
+    default leaves a personal home untouched."""
+    findings = _settings_findings(bot, fleet, paths)
     findings.extend(_isolation_findings(bot, fleet, paths, home=home))
     findings.extend(_path_findings(bot, fleet, paths))
     findings.extend(_value_findings(bot, fleet, paths))

@@ -168,6 +168,36 @@ class Stage:
         return "ready" if version == self.version else "update"
 
 
+def masks_match(overrides, bot, fleet, paths) -> bool:
+    """Check every project override against this account and its sibling bots."""
+    return (isinstance(overrides, dict) and all(flag is False for flag in overrides.values())
+            and set(overrides) == reviewed_plugin_masks(bot, fleet, paths))
+
+
+def installed_for_bot(bot, fleet, paths) -> bool:
+    """Read-only inventory, including channel plugins, before any startup decision.
+
+    The registration names the local stage to compare. Only publish() can
+    authorize that stage for this revision, configuration and executable.
+    """
+    refs = required_plugins(bot, fleet)
+    if not refs:
+        return True
+    try:
+        profile = account_settings_path(bot, fleet, paths).parent
+        known = _read(profile / "plugins/known_marketplaces.json")
+        for ref in refs:
+            _, market = ref.split("@")
+            digest = Path(known[market]["installLocation"]).name
+            if not re.fullmatch("[a-f0-9]{64}", digest):
+                return False
+            if Stage.load(paths.root, ref, digest).inspect(profile) != "ready":
+                return False
+        return True
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError):
+        return False
+
+
 def _approved(root, accounts, expected):
     data = json.loads(read_decision(root, "plugins.json", 65536), object_pairs_hook=unique_object)
     plugins = data.pop("plugins")
@@ -267,8 +297,7 @@ def _run(command, policy, fleet, bot_dir, *refs):
         if policy != "reload" and project != Path(bot_dir):
             continue
         overrides = _read(project / ".claude/settings.local.json")["enabledPlugins"]
-        _require(isinstance(overrides, dict) and all(value is False for value in overrides.values())
-                 and set(overrides) == reviewed_plugin_masks(bot, ctx.fleet, ctx.paths),
+        _require(masks_match(overrides, bot, ctx.fleet, ctx.paths),
                  "recompose reviewed plugin settings before startup or reload")
         if policy != "reload":
             _require(policy == ctx.fleet.plugins.startup_policy and tuple(required) == refs

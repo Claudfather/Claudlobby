@@ -354,7 +354,11 @@ TGTOKEOF
 if [ "$_sb_plugin_startup_policy" = reviewed ]; then
     # Keep the selected account and executable through the pane PATH rebuild
     # and environment tiers. Preserve an implicit default account as implicit.
-    printf -v CLAUDE '%q' "$_sb_binary"
+    # exec the reviewed path, including versioned builds. Keep the canonical
+    # argv[0] that claude-session-pid.sh matches for SessionStart ancestry.
+    # The pane shell may be dash. Let Bash set argv[0] and forward each
+    # argument verbatim, replacing both shells so the pane PID stays put.
+    printf -v CLAUDE '/bin/bash -c %q claude %q' 'exec -a claude "$@"' "$_sb_binary"
     printf 'unset CLAUDE_CODE_SYNC_PLUGIN_INSTALL CLAUDE_CONFIG_DIR\n' >> "$BOT_ENV_FILE"
     if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
         printf 'export CLAUDE_CONFIG_DIR=%q\n' "$CLAUDE_CONFIG_DIR" >> "$BOT_ENV_FILE"
