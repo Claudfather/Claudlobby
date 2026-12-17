@@ -45,7 +45,7 @@ def sample(pid, wal_path, seconds, hz, stop):
                 first = f.read().strip().split(" ", 1)[0]
         except (FileNotFoundError, ProcessLookupError):
             break                                  # the daemon is gone; stop cleanly
-        if stop.is_set():
+        if stop.is_set():  # a kill can land mid-read; do not record that sample
             break
         samples.append((t, -1 if first == "running" else int(first)))
 

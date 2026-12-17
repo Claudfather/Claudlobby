@@ -4,7 +4,8 @@
 Run with the prepared checkout's .venv/bin/python. CLAUDLOBBY_ROOT, if
 supplied, must name that checkout. The data root is always new and private.
 Default holds a deliberate read snapshot throughout. Compare --no-reader
-to attribute WAL growth, or --release-after 10 to measure recovery.
+(sampled WAL must stay at or below 4 MiB) or --release-after 10 to measure
+recovery. WAL observations are nominally 1 Hz, with gaps over 2s refused.
 
 Exit 0 for checks passed, 1 for failure, 2 for prerequisites, 3 for isolation
 refusal. One synthetic client, one event per commit. SIGKILL exercises daemon
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,7 @@ CHECKOUT = HERE.parent
 PYTHON = [sys.executable, "-EsB"]
 HZ = 50
 CEILING = 4 * 1024 * 1024  # #1693's independent acceptance criterion
+MAX_WAL_GAP_NS = 2_000_000_000  # two periods of the sampler's 1 Hz WAL clock
 
 
 class IsolationError(Exception):
@@ -177,8 +180,22 @@ def _service(samples, rate, requested):
     return True
 
 
+def _wal_covered(data, start=None):
+    """High aggregate syscall throughput cannot fill a hole in the WAL series."""
+    calls, wal = data["samples"], data["wal"]
+    if not calls or any(type(t) is not int or t < 0 or type(size) is not int or size < 0
+                        for t, size in wal):
+        return False
+    if start is None:
+        start = calls[0][0]
+    stamps = [t for t, _ in wal if t >= start]
+    return (len(stamps) >= 2 and stamps[0] - start <= MAX_WAL_GAP_NS
+            and all(0 < b - a <= MAX_WAL_GAP_NS for a, b in pairwise(stamps))
+            and 0 <= calls[-1][0] - stamps[-1] <= MAX_WAL_GAP_NS)
+
+
 def _recovered(data, released):
-    if released is None:
+    if released is None or not _wal_covered(data, released):
         return False
     after = [(t, size) for t, size in data["wal"] if t >= released]
     for i, (stamp, size) in enumerate(after):
@@ -212,14 +229,18 @@ def _score(args, env, db, witness, count, data, rate, named, released):
     check(verdict["comparator_fires"] is True, f"Check 1 detector: {verdict['comparator_detail']}")
     check(verdict["acked"] == count >= args.kill_after and verdict["lost"] == 0,
           f"Check 1: {verdict['acked']} acknowledged, {verdict['lost']} absent from the ledger")
-    if not args.no_reader:
+    measured = verdict["wal_readable"] and _wal_covered(data)
+    if args.no_reader:
+        check(measured and verdict["wal_max"] <= CEILING,
+              "Check 2: no-reader WAL sampled at or below 4 MiB with no gaps over 2s")
+    else:
+        check(measured, "Check 2: WAL sampled with no gaps over 2s")
         check(named, "Check 2 (#1905): doctor flags the WAL over 4 MiB and names only the held reader")
     if args.release_after:
         check(_recovered(data, released), "Check 2b: WAL back under the ceiling within 10s and stays under")
-    check(verdict["wal_readable"] and bool(data["wal"]), "Check 2: WAL samples measured")
     print("  Check 3: daemon death only. No evidence about power loss or host death.")
     check(_service(data["samples"], rate, max(1, args.seconds - 3)),
-          "Check 4: readable syscall samples at half the requested 50 Hz or better")
+          f"Check 4: readable syscall samples at half the requested {HZ} Hz or better")
     print(f"PASS={checks.count(True)} FAIL={checks.count(False)}")
     return 0 if all(checks) else 1
 
@@ -233,6 +254,7 @@ def _run(args, work):
     root.mkdir(mode=0o700)
     db = db_file(root)
     sock = socket_path(root)
+    witness = work / "witness.log"
     _check_paths(root, db, sock)
     if initialize_plane(root) != db:
         raise IsolationError("initialized database differs from the expected path")
@@ -242,8 +264,8 @@ def _run(args, work):
     print(f"=== #1693 Plane durability: {CHECKOUT}, work dir {work} ===", flush=True)
     with _daemon(cli, env, root, sock) as child:
         print(f"  isolation: verified private daemon pid {child.pid}, root and schema")
-        measurements = _soak(args, child, cli, env, db, sock, work / "witness.log")
-    return _score(args, env, db, work / "witness.log", *measurements)
+        measurements = _soak(args, child, cli, env, db, sock, witness)
+    return _score(args, env, db, witness, *measurements)
 
 
 def main(argv=None):

@@ -81,13 +81,14 @@ def batches(sock, witness, seconds, *, fleet="canaryfleet", batch_size=1, timeou
     client = _shipped_client()
     deadline = time.monotonic() + seconds
     seq = 0
+    path = Path(sock)
     with open(witness, "a", buffering=1) as w:
         while time.monotonic() < deadline:
             events = client._finalize([_event(seq + i, fleet) for i in range(batch_size)])
             ids = [e["event_id"] for e in events]
             t0 = time.monotonic_ns()
             try:
-                verdict = receipt(send_batch(Path(sock), events, timeout=timeout), ids)
+                verdict = receipt(send_batch(path, events, timeout=timeout), ids)
             except (OSError, ValueError):
                 verdict = "error"
             dt = time.monotonic_ns() - t0

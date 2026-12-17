@@ -82,14 +82,36 @@ def test_doctor_must_name_the_actual_reader_and_no_daemon(tmp_path, monkeypatch)
         assert not proof._doctor([], {}, wal)
 
 
-def test_recovery_requires_coverage_and_a_sustained_return_below_the_ceiling():
+@pytest.mark.parametrize("observations,expected", [
+    pytest.param(range(1, 14), True, id="one-second-cadence"),
+    pytest.param(range(3, 14, 2), True, id="two-second-gaps"),
+    pytest.param([1, 2, 11], False, id="nine-second-gap"),
+    pytest.param(range(4, 14), False, id="missing-start"),
+    pytest.param(range(1, 11), False, id="truncated-before-deadline"),
+    pytest.param([*range(1, 10), 13], False, id="gap-near-end"),
+    pytest.param([*range(1, 8), 6, *range(8, 14)], False, id="clock-regression"),
+    pytest.param([], False, id="missing"),
+])
+def test_recovery_requires_wal_coverage(observations, expected):
     second = 10**9
-    high, low = proof.CEILING + 1, proof.CEILING
-    data = {"wal": [(0, high), (second, high), (2 * second, low), (11 * second, low)],
-            "samples": [(second, 2), (2 * second, -1)]}
-    assert proof._recovered(data, second)
+    data = {"wal": [(0, proof.CEILING + 1), *((t * second, 0) for t in observations)],
+            "samples": [(t * 20_000_000, 1) for t in range(651)]}
+    assert proof._recovered(data, second) is expected
+
+
+def test_recovery_requires_a_sustained_return_below_the_ceiling():
+    second = 10**9
+    high = proof.CEILING + 1
+    data = {"wal": [(t * second, high if t < 11 else proof.CEILING) for t in range(14)],
+            "samples": [(t * 20_000_000, 1) for t in range(651)]}
+    assert proof._recovered(data, second)  # Exactly ten seconds to recover.
     assert not proof._recovered(data, None)
-    for wal in ([], [(second, low)], [(12 * second, low)], data["wal"] + [(12 * second, high)]):
+    # The low sample at t=11 covers the ten-second deadline, then WAL
+    # sampling stops for three more seconds of the syscall observation.
+    assert not proof._recovered({**data, "samples": [(0, 1), (16 * second, 2)]}, second)
+    for index, size in [(13, high), (11, high), (12, -1)]:
+        wal = data["wal"].copy()
+        wal[index] = (index * second, size)
         assert not proof._recovered({**data, "wal": wal}, second)
 
 
@@ -118,8 +140,15 @@ def test_sampler_distinguishes_on_cpu_from_invalid_syscalls_and_unreadable_wal(m
         sample(123, "wal", 1, 50, Event())
 
 
-@pytest.mark.parametrize("missing", [False, True])
-def test_real_client_log_against_independent_read_only_comparator(tmp_path, monkeypatch, missing):
+@pytest.mark.parametrize("missing,sizes,expected", [
+    pytest.param(False, [0, proof.CEILING, 0], 0, id="bounded-control"),
+    pytest.param(True, [0, 100, 0], 1, id="missing-id"),
+    pytest.param(False, [0, proof.CEILING + 1, 0], 1, id="no-reader-over-ceiling"),
+    pytest.param(False, [-1, 100, 0], 1, id="invalid-size"),
+    pytest.param(False, [0], 1, id="initial-sample-only"),
+    pytest.param(False, [0, 0, 0], 0, id="zero-wal"),
+])
+def test_real_client_log_against_independent_read_only_comparator(tmp_path, monkeypatch, missing, sizes, expected):
     db = initialize_plane(tmp_path)
     witness = tmp_path / "witness"
     ids = []
@@ -141,10 +170,11 @@ def test_real_client_log_against_independent_read_only_comparator(tmp_path, monk
             assert next(traffic) == "ok"
             assert [line.split()[1] for line in witness.read_text().splitlines()] == ids
 
-    args = SimpleNamespace(no_reader=True, release_after=0, seconds=4, kill_after=2)
-    rate = {"achieved_hz": 50, "seconds": 1}
-    data = {"wal": [(0, 100)], "samples": [(i * 20_000_000, 1) for i in range(50)]}
-    assert proof._score(args, constructed_env(), db, witness, 2, data, rate, False, None) == int(missing)
+    args = SimpleNamespace(no_reader=True, release_after=0, seconds=6, kill_after=2)
+    rate = {"achieved_hz": 50, "seconds": 3}
+    data = {"wal": [(t * 10**9, size) for t, size in enumerate(sizes)],
+            "samples": [(i * 20_000_000, 1) for i in range(150)]}
+    assert proof._score(args, constructed_env(), db, witness, 2, data, rate, False, None) == expected
 
 
 @pytest.mark.parametrize("argv", [
@@ -182,5 +212,7 @@ def test_plane_daemon_death(tmp_path, arm):
         assert verdict["wal_max"] > proof.CEILING
     else:
         assert "no reader held" in result.stdout
+        assert 0 <= verdict["wal_min"] <= verdict["wal_max"] <= proof.CEILING
+        assert "PASS  Check 2: no-reader" in result.stdout
     work = result.stdout.split("work dir ", 1)[1].split(" ===", 1)[0]
     assert not Path(work).exists()
