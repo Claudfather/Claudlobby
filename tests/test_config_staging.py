@@ -672,6 +672,29 @@ def test_selected_root_link_cannot_record_one_origin_and_read_another(tmp_path, 
         ConfigPlanBuilder(tmp_path, effects={}).input_asset(source)
 
 
+def test_selected_partial_records_the_parent_opened_before_a_redirect(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first/_shared.md", "same")
+    second = _write(tmp_path / "second/_shared.md", "same")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "skills").symlink_to(first.parent)
+    builder = ConfigPlanBuilder(tmp_path, effects={})
+    builder.input(overlay)
+    fdopen = os.fdopen
+
+    def redirect(fd, *args, **kwargs):
+        first.parent.rename(tmp_path / "saved")
+        first.parent.symlink_to(second.parent)
+        return fdopen(fd, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", redirect)
+        asset = builder.input_asset(overlay / "skills/_shared.md")
+    assert asset.resolved == first and asset.content == second.read_bytes()
+    with pytest.raises(ConfigInputChanged):
+        builder.freeze("a" * 40)
+
+
 def test_capture_refuses_redirected_parent_of_resolved_target(tmp_path, monkeypatch):
     source = tmp_path / "skill"
     source.mkdir()

@@ -124,7 +124,7 @@ def path_state(path: Path, *, source: bool = False,
             path = path.parent.resolve() / path.name
         root = visit(path, frozenset(), "")
         # Keep the existing top-level field, using the target we actually read.
-        resolved = root.pop("resolved", None) or str(path.resolve())
+        resolved = root.pop("resolved", None) or str(path if capture is not None else path.resolve())
         return {"resolved": resolved, "node": root}
     except (OSError, RuntimeError) as exc:
         raise PlanError(f"cannot inspect configuration path {path}: {exc}") from exc
