@@ -235,6 +235,23 @@ CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-promp
 # Kill any prior session — expected to fail on first boot or after clean shutdown
 bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
+# A turn a restart cut off. data/.turn-open says a turn is open (turn-marker.sh,
+# bot-vitals.sh). It is read here, with the old session gone and before the new
+# one is spawned, so no hook of the new session can have touched it. Found at a
+# resumed start, the last turn was cut off: data/.interrupted asks keepalive for
+# one recovery prompt once the bot is idle (work_resume_tick). A fresh
+# conversation gets its startup prompt instead, so a fresh start drops any
+# prompt still owed. Every start then removes the flag: the old turn is over
+# either way, and a stale flag must not hold compaction.
+if [ "$_native_mode" = resume ]; then
+    if [ -e "$BOT_DIR/data/.turn-open" ]; then
+        { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
+    fi
+else
+    rm -f "$BOT_DIR/data/.interrupted" 2>/dev/null || true
+fi
+rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
+
 SESSION_NAME="$BOT_LABEL-$(date '+%Y%m%d-%H%M')"
 
 # Build claude command. CLAUDE_FLAGS comes from bot.conf (composed by
