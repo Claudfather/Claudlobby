@@ -181,12 +181,36 @@ svc_kick() {
     else
         printf '%s\n' "$desc" || return $?
     fi
+    svc_start_cause_note "$bot_dir" "${CLAUDLOBBY_START_CAUSE:-}"
     rc=0
     case "$kind" in
         systemd) systemctl --user restart "$target" || rc=$? ;;
         launchd) launchctl kickstart -k "$target" || rc=$? ;;
     esac
     return "$rc"
+}
+
+# svc_start_cause_note <bot_dir> <cause>
+# A unit runs start-bot.sh with its own fixed environment, so the
+# CLAUDLOBBY_START_CAUSE of whoever asked for the start never reaches it. The
+# verb about to start the unit writes the cause, with this boot's ID
+# (host_boot_id), into data/.start-cause, and start-bot.sh reads and removes
+# it (start_cause_take). An empty cause writes nothing. A cause that is not one
+# lowercase word, or a write that fails, is said on stderr and never stops the
+# start: that start then records the cause it can prove, or unattributed.
+svc_start_cause_note() {
+    local bot_dir="$1" cause="$2"
+    [ -n "$cause" ] || return 0
+    case "$cause" in
+        *[!abcdefghijklmnopqrstuvwxyz]*)
+            printf 'start cause not recorded: %s is not one lowercase word\n' "$cause" >&2
+            return 0
+            ;;
+    esac
+    if ! { mkdir -p "$bot_dir/data" && printf '%s %s\n' "$cause" "$(host_boot_id)" >"$bot_dir/data/.start-cause"; } 2>/dev/null; then
+        printf 'start cause %s not recorded in %s/data/.start-cause\n' "$cause" "$bot_dir" >&2
+    fi
+    return 0
 }
 
 # Request one already-loaded, inactive host timer's service. The selected
@@ -1328,9 +1352,12 @@ EOF
 
 # Reuse the restart owner's readiness policy without invoking its fleet walk.
 # Source only inside these cold activation calls, never the per-tool hot path.
+# ROOT BOT_DIR [CEILING [CAUSE]]: an empty CEILING keeps the bot's own. Every
+# owned start (bot start and restart, the host update's restore) fences just
+# before it starts the unit, so the fence also notes the start's CAUSE.
 svc_activation_bot_fence() (
     export CLAUDLOBBY_ROOT="$1"
-    local bot_dir="$2" ceiling token override="${3:-}"
+    local bot_dir="$2" ceiling token override="${3:-}" cause="${4:-}"
     [ -d "$bot_dir" ] && [ -r "$bot_dir/bot.conf" ] || return 3
     . "$_SUPERVISOR_LIB_DIR/rolling-restart.sh" || return 3
     if [ -n "$override" ]; then
@@ -1343,6 +1370,7 @@ svc_activation_bot_fence() (
     case "$ceiling" in ''|*[!0-9]*) return 3 ;; esac
     token=$(bridge_fence_write "$bot_dir") || return 3
     [ -n "$token" ] && grep -Fq -- "$token" "$bot_dir/logs/startup.log" || return 3
+    svc_start_cause_note "$bot_dir" "$cause"
     printf '%s\t%s\n' "$ceiling" "$token"
 )
 
