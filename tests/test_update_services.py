@@ -731,6 +731,8 @@ def test_launchd_bot_waits_for_original_readiness_without_replaying_start(tmp_pa
     assert result["restore"] == "done"
     assert sum(name == "svc_activation_resume" for name, _ in native.calls) == 1
     assert sum(name == "svc_activation_bot_fence" for name, _ in native.calls) == 1
+    # The bot's own ceiling, and the start's cause for the unit's start-bot.sh.
+    assert [args[2:] for name, args in native.calls if name == "svc_activation_bot_fence"] == [("", "update")]
     assert not any(name == "svc_activation_start" for name, _ in native.calls)
     ready = [args for name, args in native.calls if name == "svc_activation_bot_ready"]
     assert ready == [(str(tmp_path), str(tmp_path), "210", "RR_FENCE_original", str(tmp_path / "tmux"))] * (2 if interrupted else 1)

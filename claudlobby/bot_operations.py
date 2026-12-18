@@ -1576,7 +1576,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             # ExecStartPre stagger, so the enroll call gets that delay on top
             # of its own 30 s (#2087). Read before the fence: no effect yet.
             enroll_budget = unit_start_budget(declaration.source, declaration.source.read_bytes())
-            fence_args = (root, spec.bot_dir) if ceiling is None else (root, spec.bot_dir, str(ceiling))
+            # The fence also notes why this start happens, for the unit's
+            # start-bot.sh: the rolling or weekly restart's cause, else operator.
+            cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
+            fence_args = (root, spec.bot_dir, "" if ceiling is None else str(ceiling), cause)
             fence = _native(adapter, "svc_activation_bot_fence", *fence_args).split("\t")
             if len(fence) != 2 or not fence[0].isdigit() or not fence[1]:
                 raise BotLifecycleError("bot readiness fence is incomplete")

@@ -906,6 +906,7 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert call("bot", "stop", "worker")["data"]["state"] == "stopped"
     started = call("bot", "start", "worker")["data"]
     assert started["changed"] is True and started["readiness"] == "bridge_ready"
+    assert native.fence_args[-1][2:] == ("", "operator")
     assert host.states[native.target] == "unchanged loaded inactive"
     assert native.actions == ["start", "stop", "start", "stop", "start"]
 
@@ -962,7 +963,9 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert call("bot", "restart", "worker", "--ceiling", "0", expected=2)["error"]["code"] == "invalid_argument"
     before = len(native.actions)
     assert call("bot", "restart", "worker", "--ceiling", "37")["data"]["readiness"] == "bridge_ready"
-    assert native.fence_args[-1][-1] == "37"
+    # The fence carries the ceiling, then the start's cause: a plain restart is
+    # the operator's.
+    assert native.fence_args[-1][2:] == ("37", "operator")
     assert len(native.actions) == before + 1
 
     # The generated weekly timer carries fleet/root scope, not BOT_ID. Run the
@@ -972,10 +975,13 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
         monkeypatch.delenv(key)
     monkeypatch.setenv("CLAUDLOBBY_FLEET", "example")
     monkeypatch.setenv("FLEET_ROOT", str(root))
+    # The weekly restart names its cause; the fence passes it to the unit.
+    monkeypatch.setenv("CLAUDLOBBY_START_CAUSE", "weekly")
     before = len(native.actions)
     timer_bounce = call("bot", "restart", "worker", "--ceiling", "37")["data"]
+    monkeypatch.delenv("CLAUDLOBBY_START_CAUSE")
     assert timer_bounce["readiness"] == "bridge_ready"
-    assert len(native.actions) == before + 1 and native.fence_args[-1][-1] == "37"
+    assert len(native.actions) == before + 1 and native.fence_args[-1][2:] == ("37", "weekly")
     native.readiness = "session-ready"
     assert call("bot", "restart", "worker")["data"]["readiness"] == "session_ready"
     native.readiness = "unexpected"

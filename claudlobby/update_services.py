@@ -324,9 +324,11 @@ def _native(adapter, row, function, *args, timeout=30):
 
 
 def _prepare_bot_readiness(store, record, progress, row, adapter, root):
-    """Retain the lifecycle's readiness fence before this bot's native start."""
+    """Retain the lifecycle's readiness fence before this bot's native start.
+    The fence also notes the start's cause, update, for the unit's start-bot.sh."""
     if progress.get("readiness") is None:
-        fence = _native(adapter, row, "svc_activation_bot_fence", root, row["bot_binding"][0]).split("\t")
+        fence = _native(adapter, row, "svc_activation_bot_fence", root, row["bot_binding"][0],
+                        "", "update").split("\t")
         if len(fence) != 2 or not fence[0].isdigit() or int(fence[0]) <= 0 or not fence[1]:
             raise UpdateError("bot readiness fence is incomplete")
         progress["readiness"] = {"ceiling": int(fence[0]), "token": fence[1]}
