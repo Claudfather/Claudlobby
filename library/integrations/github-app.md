@@ -66,13 +66,6 @@ no human-account churn), short-lived tokens in transit, and branch protection th
 actually binds the bot. Freshbox FAILs a private key that is group/other-readable; keep it
 `0600`. Rotation: [`../../documentation/runbooks/github-app-setup.md`](../../documentation/runbooks/github-app-setup.md).
 
-#### Token lifetime caveat (cache)
-
-The composed gitconfig layers `cache --timeout=3000` in front of the helper, and git
-re-stores the token with a fresh TTL on every successful auth — so under continuous pushing
-a cached token can outlive its ~1h `ghs_` lifetime. This is self-healing: the next 401
-erases the cache and re-mints, at the cost of one failed round trip. Nothing to configure.
-
 #### MCP respawn caveat
 
 `claudlobby/_runtime_scripts/github-app-mcp-wrapper.py` respawns the MCP server every ~50 minutes to rotate the

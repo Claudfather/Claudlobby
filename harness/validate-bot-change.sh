@@ -3802,8 +3802,8 @@ harness_check "  ...and touched no rows (an empty keep-set would delete every on
 rm -rf "$FS_ROOT"
 
 # === Scenario 12: GitHub App git routing — real helper through the composed gitconfig (#1273 S9) ===
-# The pytest battery stubs the helper; THIS is where the real one runs: a real
-# openssl-signed JWT through the real composed routing, only curl faked. Seeds
+# A real openssl-signed JWT through the real composed routing, only curl faked
+# (tests/test_github_app_no_stored_tokens.py does the same with several Apps). Seeds
 # a throwaway export root, composes a github_app bot with the REAL compositor,
 # and drives real git credential fill against the real claudlobby/_runtime_scripts/ helper.
 GA_ROOT="$(mktemp -d /tmp/ga-harness.XXXXXX)"
@@ -3814,7 +3814,8 @@ cat > "$GA_BIN/curl" <<'GACURL'
 #!/bin/bash
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-printf '{"token":"ghs_HARNESSMINT"}' > "$out"
+n=$(( $(cat "${0%/bin/curl}/mints" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${0%/bin/curl}/mints"
+printf '{"token":"ghs_HARNESSMINT%s"}' "$n" > "$out"
 printf '201'
 GACURL
 chmod 755 "$GA_BIN/curl"
@@ -3844,13 +3845,12 @@ GAPY
 # The git-isolation contract lives ONCE (ga_env_base); the App-credentialed
 # variant layers on top. A drifted second copy weakens an assertion silently.
 ga_env_base() {
-    local xdg="$1"; shift
     env -i PATH="$GA_BIN:/usr/bin:/bin" HOME="$GA_ROOT/home" \
         GIT_CONFIG_GLOBAL="$GA_CFG" GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 \
-        XDG_CACHE_HOME="$GA_ROOT/$xdg" CLAUDLOBBY_ROOT="$GA_ROOT" "$@"
+        XDG_CACHE_HOME="$GA_ROOT/xdg" CLAUDLOBBY_ROOT="$GA_ROOT" "$@"
 }
 ga_env() {
-    ga_env_base xdg GITHUB_APP_ID=999001 GITHUB_APP_INSTALLATION_ID=555002 \
+    ga_env_base GITHUB_APP_ID=999001 GITHUB_APP_INSTALLATION_ID=555002 \
         GITHUB_APP_PRIVATE_KEY_PATH="$GA_ROOT/app-key.pem" "$@"
 }
 
@@ -3858,21 +3858,21 @@ grep -q "harness-app\[bot\]" "$GA_CFG" && r=yes || r=no
 harness_check "app gitconfig composes with the App identity" "$r"
 
 ga_fill="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill" = "password=ghs_HARNESSMINT" ] && r=yes || r=no
+[ "$ga_fill" = "password=ghs_HARNESSMINT1" ] && r=yes || r=no
 harness_check "real git fill mints a real openssl-signed token via the REAL helper" "$r"
 
 grep -q 'ghs_' "$GA_ROOT/composed.gitconfig" && r=no || r=yes
 harness_check "  ...and the composed file itself carries no token" "$r"
 
-printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT\n\n' | ga_env git credential approve 2>/dev/null
-rm -f "$GA_BIN/curl"
+# #3399, 1c: nothing keeps a token. After git approves one (as it does after a
+# successful push), the next connection still mints its own.
+printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT1\n\n' | ga_env git credential approve 2>/dev/null
 ga_fill2="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill2" = "password=ghs_HARNESSMINT" ] && r=yes || r=no
-harness_check "cache answers after approve with NO curl on the host (mint amortized)" "$r"
-ga_env git credential-cache exit 2>/dev/null || true
+[ "$ga_fill2" = "password=ghs_HARNESSMINT2" ] && r=yes || r=no
+harness_check "after approve, the next fill mints a new token: nothing kept the first" "$r"
 
 # D9/quit=1: unset the app env + config -> the helper must stop the chain loudly.
-ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base xdg2 git credential fill 2>&1)" && r=no || r=yes
+ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base git credential fill 2>&1)" && r=no || r=yes
 harness_check "unconfigured helper stops git LOUDLY (quit=1), no silent fall-through" "$r"
 printf '%s' "$ga_fail" | grep -q 'password=' && r=no || r=yes
 harness_check "  ...and no credential of any identity was served" "$r"

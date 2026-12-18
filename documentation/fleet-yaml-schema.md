@@ -512,8 +512,8 @@ fleet:
       # orgs: [MyOrg]             # optional: route only these orgs via the App
 ```
 
-**What it composes.** An App section in the per-bot `.gitconfig` (`GIT_CONFIG_GLOBAL`): a
-`cache --timeout=3000` layer, the `claudlobby/_runtime_scripts/git-credential-github-app` helper by absolute path, the
+**What it composes.** An App section in the per-bot `.gitconfig` (`GIT_CONFIG_GLOBAL`): the
+`claudlobby/_runtime_scripts/git-credential-github-app` helper by absolute path, with nothing that stores its tokens (each git connection mints its own), the
 ssh→https `insteadOf` rewrite (App tokens are HTTPS-only), the `<slug>[bot]` commit identity when
 both identity fields are set, and a composed `tools/gh` shim (on PATH ahead of system `gh`) so
 per-call App minting is mechanical.
@@ -528,9 +528,9 @@ the host default helper). A host-generic App (no `orgs:`) sets the identity glob
 The match is on the raw remote URL across all three spellings (https, `git@github.com:`,
 `ssh://`) and is **case-sensitive** on the org segment — a remote cloned with non-canonical
 casing (`orga` for a declared `OrgA`) authors as the operator, same as the `insteadOf` rewrite. Credential VALUES ride `GITHUB_APP_ID` /
-`GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` in the fleet `.env` — fleet-tier in
-v1 (all bots on a host share one git credential cache, so a per-bot installation override could
-cross-serve cached tokens; the validator warns).
+`GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` in the fleet `.env`. Nothing stores
+an App token, so bot-tier values apply to that bot alone; set all three, because a missing one is
+read from the host's config file.
 
 **Precedence is per-DECLARATION, by section order.** An org with an explicit `git_credentials`
 PAT wins over the App for that org — even when the PAT var is EMPTY (the org helper answers with
