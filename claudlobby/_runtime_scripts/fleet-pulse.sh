@@ -718,7 +718,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # (TMUX_SOCKET, else BOT_SERVICE) so session liveness is checked on the right
     # server. In production this equals BOT_SERVICE; the indirection also lets the
     # validate-bot-change harness (empty BOT_SERVICE) resolve its fallback socket.
-    _bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null || true)
+    _member_observed=1
+    _bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null) || _member_observed=0
 
     session_name=$(tmux_session_name "$bot_dir")
 
@@ -727,7 +728,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     _session_alive=0
     if check_tmux_session "$session_name" "$_bot_socket"; then
         _session_alive=1
-        _pane_buf=$(bot_tmux "$_bot_socket" capture-pane -t "$session_name" -p 2>/dev/null || true)
+        _pane_buf=$(bot_tmux "$_bot_socket" capture-pane -t "$session_name" -p 2>/dev/null) || _member_observed=0
     fi
 
     # --- No installed unit: stopped on purpose, or a unit gone missing (#2243) ---
@@ -847,7 +848,6 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # session_missing is for a session gone under an active unit (the case
     # keepalive heals) or on a bot with no service configured.
     _svc_down=0
-    _svc_observed=1
     if [ "$_svc_checked" -eq 1 ] && [ "$_svc_starting" -eq 0 ] && [ "$_svc_crashloop" -eq 0 ] \
         && ! service_is_active "$BOT_SERVICE"; then
         _svc_down=1
@@ -902,7 +902,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             # incident, but only a positive state can verify a down unit.
             case "$state" in
                 inactive|failed|deactivating|maintenance) ;;
-                *) _svc_observed=0 ;;
+                *) _member_observed=0 ;;
             esac
             if [ "$_session_alive" -eq 1 ]; then
                 _sd_session=up; _sd_text="tmux session '$session_name' is up"
@@ -1314,7 +1314,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
     if [ "$_stopped" -eq 1 ]; then
         job_observation "$bot_id:$BOT_SERVICE:stopped"
-    elif [ "$_svc_checked" -eq 1 ] && [ "$_svc_observed" -eq 1 ]; then
+    elif [ "$_svc_checked" -eq 1 ] && [ "$_member_observed" -eq 1 ]; then
         job_observation "$bot_id:$BOT_SERVICE"
     fi
 done
