@@ -174,7 +174,8 @@ class TestTheBootIdReader:
     def test_on_macos_it_finds_sysctl_through_sysctl_bin_when_path_has_none(self, tmp_path):
         # A launchd unit's PATH has no /usr/sbin, so a bare sysctl is not found
         # there and every start would read no boot ID. The stubbed door stands
-        # in for sysctl_bin's /usr/sbin/sysctl rung, so this runs on Linux too.
+        # in for sysctl_bin's /usr/sbin/sysctl rung, so this runs on Linux too;
+        # tests/test_boot_epoch.sh pins that rung under a launchd-shaped PATH.
         no_sysctl = tmp_path / "no-sysctl"
         no_sysctl.mkdir()
         stub = tmp_path / "sysctl"
@@ -185,13 +186,6 @@ class TestTheBootIdReader:
                      'PATH="$NO_SYSCTL" host_boot_id',
                      os_name="Darwin", boot=None, STUB=stub, NO_SYSCTL=no_sysctl)
         assert (proc.returncode, proc.stdout, proc.stderr) == (0, BOOT.upper(), "")
-
-    @pytest.mark.skipif(HOST != "Darwin", reason="the real /usr/sbin/sysctl rung")
-    def test_under_a_launchd_units_path_it_reads_this_boot(self, tmp_path):
-        unit_path = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin"
-        proc = _bash(tmp_path, 'PATH="$UNIT_PATH" host_boot_id', os_name="Darwin", boot=None,
-                     UNIT_PATH=unit_path)
-        assert re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", proc.stdout), proc
 
 
 class TestTheDoorNotesTheCause:
