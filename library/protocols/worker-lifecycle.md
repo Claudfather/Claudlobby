@@ -89,8 +89,9 @@ A leading `set +H; ` on the first line is framework wire format too. Skip it: it
 
 For legacy `cancel`: stop current work and seek the manager's decision on the
 current assignment; do not discard WIP or claim the task was withdrawn merely
-because a note arrived. For `compact`: ask for your own compaction, as
-`context-management` shows (`bot compact` on your own ID). For `restart`: wrap up,
+because a note arrived. For `compact`: ask for your own compaction with
+`claudlobby --json bot compact {{BOT_ID}} --request-id UUID`, using a fresh
+UUID (`context-management`). For `restart`: wrap up,
 record current progress if assigned, and expect session restart. For `query`:
 answer inline without branching or PRs. Report a lifecycle note without an
 assignment through `fleet reports submit`; never attach an unrelated old ID.
