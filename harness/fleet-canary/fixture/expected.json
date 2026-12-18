@@ -107,8 +107,13 @@
             "restricted": "deny"
           },
           "native": {
-            "command": "python3",
+            "command": "{native}/connector-launch.py",
             "args": [
+              "canary-stdio",
+              "--needs",
+              "CANARY_MCP_URL,CANARY_STDIO_TOKEN",
+              "--",
+              "python3",
               "${FLEET_ROOT}/backend.py",
               "stdio"
             ],
@@ -445,8 +450,13 @@
             "restricted": "deny"
           },
           "native": {
-            "command": "python3",
+            "command": "{native}/connector-launch.py",
             "args": [
+              "canary-stdio",
+              "--needs",
+              "CANARY_MCP_URL,CANARY_STDIO_TOKEN",
+              "--",
+              "python3",
               "${FLEET_ROOT}/backend.py",
               "stdio"
             ],

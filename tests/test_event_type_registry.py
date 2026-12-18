@@ -379,6 +379,7 @@ PY_WRITERS = {
     "claudlobby/plane/daemon.py": "_emit_system",
     RS + "heavy-slot.py": "_emit",
     RS + "public-write-guard.py": "_emit",
+    RS + "connector-launch.py": "_report",
     # #2145: the one Python spelling of emit_fleet_event's row, and its adopters.
     "claudlobby/plane/fleet_events.py": "fleet_event_request",
     "claudlobby/fleet_notification.py": "fleet_event_request",

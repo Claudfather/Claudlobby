@@ -40,9 +40,12 @@ def load_expected():
 
 
 def bind_paths(value, paths):
-    """Fill host-local paths in the reviewed project settings."""
+    """Fill host-local paths in reviewed config: each ``{key}`` of ``paths``.
+    Any other text is kept as written, ``${VAR}`` placeholders included."""
     if isinstance(value, str):
-        return value.format_map(paths)
+        for key, path in paths.items():
+            value = value.replace("{" + key + "}", path)
+        return value
     if isinstance(value, list):
         return [bind_paths(item, paths) for item in value]
     if isinstance(value, dict):
@@ -138,8 +141,11 @@ def inventory(runtime, expected, install, *, rendered_runtime=None):
                 check(bot, "mcp-fields", extra, False)
             servers = object_value(mcp.get("mcpServers"), "mcpServers")
             names(bot, "servers", set(servers), set(profile["servers"]))
+            # A local server starts through the install's connector launcher
+            # (#3399), named by its absolute path.
+            native = {"native": str(install / "src/claudlobby/_runtime_scripts")}
             for name, row in profile["servers"].items():
-                check(bot, "server-config", name, servers.get(name) == row["native"])
+                check(bot, "server-config", name, servers.get(name) == bind_paths(row["native"], native))
             for name in profile["absent"]:
                 check(bot, "absences", name, name not in servers)
 

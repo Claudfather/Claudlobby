@@ -38,6 +38,7 @@ from tests.package_fixtures import source_package
 from tests.conftest import (
     SubprocessRecorder,
     equip_bot_with_mcp,
+    install_pinned_copy,
     load_lib_module,
     warm_cache_args,
 )
@@ -126,6 +127,9 @@ class TestTheNpxPathIsUnchanged:
         self, fleet_dir: Path, monkeypatch, caplog
     ):
         equip_bot_with_mcp(fleet_dir, {"npxdemo": NPX})
+        # The exact pin's copy is already installed (#3399, 1d), so the warm is
+        # the npx child alone; installing the copy is test_connector_launch's.
+        install_pinned_copy(fleet_dir, NPXPKG)
         rec = SubprocessRecorder()
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):
