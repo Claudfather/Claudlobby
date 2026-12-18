@@ -6203,15 +6203,16 @@ service_is_crash_looping() {
 # host_boot_id
 # Prints this boot's ID, or nothing when it cannot be read: the kernel's
 # boot_id on Linux (as host-health-check.sh reads it), kern.bootsessionuuid on
-# macOS. The one reader for the supervisor door that notes a start's cause and
-# for start-bot.sh, which compares it with the ID the bot's last start left in
+# macOS through sysctl_bin, because a launchd unit's PATH has no /usr/sbin. The
+# one reader for the supervisor door that notes a start's cause and for
+# start-bot.sh, which compares it with the ID the bot's last start left in
 # data/.spawn. Two IDs are compared for equality only, never by time, so a
 # clock that is wrong at boot cannot make a new boot look old. Always rc 0.
 host_boot_id() {
-    local id=""
+    local id="" bin
     case "$_OS" in
     Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
-    Darwin) id=$(sysctl -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
     esac
     case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
     printf '%s' "$id"
