@@ -5,9 +5,10 @@ prints `native continuation unavailable: <reason>` and exits non-zero, and
 start-bot.sh exits 3, so systemd retries the start every 5 seconds. The start
 still exits 3, and now raises the critical native_launch_refused alert
 (emit_failure_alert: a plane event, the manager's pane, Telegram) naming the way
-out, `claudlobby bot start BOT --fresh`. data/.launch-refused holds the reason
-it was raised for, so a retry refused for the same reason raises nothing, and a
-launch that succeeds removes it.
+out, `claudlobby --fleet FLEET bot start BOT --fresh`, which runs as written on a
+host with several fleets. data/.launch-refused holds the reason it was raised
+for, so a retry refused for the same reason raises nothing, and a launch that
+succeeds removes it.
 
 The launch runs here from start-bot.sh's own text, from its comment through the
 line that adds the session flag, with lib-common sourced as the start sources
@@ -112,7 +113,7 @@ def _starts(tmp_path, scratch_plane_env, cases):
 def _alert(reason: str) -> str:
     return (f"worker cannot start: {reason}. It stays down while its service manager retries. "
             "A person decides whether to start it on a new conversation from its saved handoff: "
-            "claudlobby bot start worker --fresh")
+            "claudlobby --fleet tf bot start worker --fresh")
 
 
 def test_retries_refused_for_one_reason_page_once_and_a_new_reason_pages_again(

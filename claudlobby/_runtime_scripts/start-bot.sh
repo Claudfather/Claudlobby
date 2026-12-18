@@ -247,7 +247,7 @@ if [ "$_launch_rc" -ne 0 ]; then
         printf '%s\n' "$_launch_reason" > "$_launch_refused" 2>/dev/null || true
         _launch_bot="${BOT_ID:-${BOT_DIR##*/}}"
         emit_failure_alert "$(dirname "$BOT_DIR")" "native_launch_refused" \
-            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby bot start $_launch_bot --fresh" || true
+            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh" || true
     fi
     rm -f "$_launch_err"
     exit 3
