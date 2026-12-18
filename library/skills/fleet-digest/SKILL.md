@@ -181,6 +181,30 @@ halved is a different story from the same spike at steady load.
 If a rollup command fails, report the failure verbatim and continue with the
 rest. Never synthesise a rollup you did not get.
 
+## Step 5b — Time from a recovery prompt to the next report
+
+When a restart cuts off a bot's turn, keepalive sends it one recovery prompt
+once it is idle and records `work_resume_prompt`. The measure is the time from
+each such prompt to that bot's next task event: its first report after the
+prompt.
+
+```bash
+claudlobby --json event list --type work_resume_prompt --since "${DAYS}d" --limit 1000
+```
+
+Follow `data.next_cursor` until empty, as in Step 2. For each item, take its
+`bot` and `occurred_at`, then the earliest report in Step 5's report pages whose
+`author` is that bot and whose `occurred_at` is later. Compare instants, never
+strings, since the two readers can print different offsets; this gives the
+minutes between two instants:
+
+```bash
+python3 -c 'import sys; from datetime import datetime as d; a, b = (d.fromisoformat(x.replace("Z", "+00:00")) for x in sys.argv[1:3]); print(round((b - a).total_seconds() / 60, 1))' PROMPT_AT REPORT_AT
+```
+
+A prompt with no later report is `open`, never zero. A failed read is
+`unknown`, as in Step 2. No prompts in the window is a count of 0, not a gap.
+
 ## Step 6 — Bound the output
 
 Budget at **≈4 characters per token** (planning estimate only — use
@@ -218,6 +242,9 @@ FRICTION THEMES (each with citable session_ids)
 
 ROLLUPS
   uptime / utilization / fleet report highlights, or the verbatim failure
+
+RECOVERY PROMPTS
+  <N> in the window  |  <bot> <prompt time>: <minutes> min to its next report, or open, or unknown
 
 UNRESOLVED
   anything the digests could not answer — a gap here is a finding for /fleet-observe

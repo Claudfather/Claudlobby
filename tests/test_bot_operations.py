@@ -1020,6 +1020,30 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert len(native.actions) == before_failed + 1
 
 
+def test_a_submitted_interrupt_closes_the_turn_so_a_resumed_start_owes_no_prompt(
+        cold, monkeypatch, capsys):  # noqa: F811
+    """Claude Code runs no Stop hook for a turn an Escape cancels, so the turn-open flag
+    (turn-marker.sh) would outlive it, and a later resumed start would owe a recovery
+    prompt for the turn the interrupt stopped. A submitted interrupt removes the flag;
+    a compaction, or an interrupt whose outcome is unknown, leaves it."""
+    from tests.test_work_resume import _start
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+    flag = bot_dir / "data" / ".turn-open"
+    flag.parent.mkdir(exist_ok=True)
+    flag.touch()
+    worker.native.control_rc = 3
+    assert worker.call("bot", "interrupt", "worker", expected=6)["data"]["outcome"] == "unknown"
+    assert flag.exists()
+    worker.native.control_rc = 0
+    assert worker.call("bot", "compact", "worker")["data"]["outcome"] == "submitted"
+    assert flag.exists()
+    assert worker.call("bot", "interrupt", "worker")["data"]["outcome"] == "submitted"
+    assert not flag.exists()
+    _start(bot_dir, "resume")
+    assert not (bot_dir / "data" / ".interrupted").exists()
+
+
 def test_a_handoff_the_session_saves_in_its_own_file_is_verified(cold, monkeypatch, capsys):  # noqa: F811
     """#2924: clauDNA 0.35 saves the current session's own file and leaves
     .claude/session.md as an earlier version wrote it, so the door verifies the
