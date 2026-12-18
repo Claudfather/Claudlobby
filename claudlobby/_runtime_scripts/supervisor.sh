@@ -1667,8 +1667,23 @@ raise SystemExit(0 if allowed else 3)
 
 # launchd can acknowledge bootout before the job leaves the domain. Issue
 # one stop, then observe only that target. Never infer unload from receipt.
+# A running job can take the whole exit timeout launchd reports for it: the
+# bootout sends SIGTERM, launchd sends SIGKILL that many seconds later, and
+# start-bot.sh (bash 3.2 with an EXIT trap) acts on SIGTERM only once its
+# current command substitution returns. Wait that long and one second more;
+# without a reported timeout, two seconds.
 _svc_bootout_and_wait() {
-    local file="$1" target="$2" remaining=20
+    local file="$1" target="$2" remaining=20 printed line
+    printed=$(launchctl print "$target" 2>/dev/null) || printed=""
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in
+            'exit timeout = '[1-9]|'exit timeout = '[1-9][0-9]|'exit timeout = '[1-9][0-9][0-9])
+                remaining=$(( (${line#exit timeout = } + 1) * 10 )); break ;;
+        esac
+    done <<EOF
+$printed
+EOF
     launchctl bootout "$target" || return $?
     while :; do
         _svc_activation_read "$file" "$target" || {
