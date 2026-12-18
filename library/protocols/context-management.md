@@ -4,8 +4,11 @@ title: Context Management
 
 # Context Management
 
-- **After each completed task** → `/compact`
-- **Switching repos / projects** → `/clear`
+- **`/compact` and `/clear` are not available to you.** A person or the watchdog types them.
+- **Same project, context too big:** ask for your own compaction with `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`. It runs once your turn ends.
+- **A different project, or the conversation has gone bad:** report `context-degraded`. Your manager gives you a fresh session, which starts from your saved handoff. With no manager, use the `restart` skill.
+- **After a plain restart** this same conversation continues. It frees no context.
+- **Reviewers follow this same rule.** No number of reviews is a reason on its own.
 - **Stuck > 3 min** → stop and record `claudlobby --json assignment block ASSIGNMENT_ID --reason "<reason>" --request-id BLOCK_UUID`; with no current assignment, use an unlinked `fleet reports submit` (see `/fleet-ops`). Don't spin.
 
 The measurements and reasons behind this protocol's rules are in `.claude/skills/fleet-ops/context-reference.md`; it adds no rule.
@@ -65,7 +68,7 @@ figure being rendered.
 
 ## Judge headroom by what you can observe
 
-**Count the work.** Since this session started, or since your last `/clear`,
+**Count the work.** Since this session started, or since your last compaction,
 how many *units* have you finished — a PR opened, a review posted, an
 investigation closed, a task cycle run end to end? Two or three substantial
 units is where degradation typically starts to show. Treat that as a prompt to
