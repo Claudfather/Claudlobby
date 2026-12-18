@@ -26,7 +26,11 @@
 # at a resumed start, a restart cut off a turn, and keepalive sends that bot
 # one recovery prompt once it is idle (data/.interrupted). start-bot.sh removes
 # it on every start. A Stop removes it after .turn-ended is written, so a
-# reader that finds no flag finds the turn's own end time.
+# reader that finds no flag finds the turn's own end time. A turn an Escape
+# cancels runs no Stop: `claudlobby bot interrupt` removes the flag once its
+# Escape is submitted (bot_operations.py), and an Escape pressed by hand in an
+# attached pane leaves it, so a later resumed start sends a recovery prompt
+# for that turn.
 #
 # stdout stays empty and every path exits 0: a UserPromptSubmit hook's stdout
 # is added to the model's context, a Stop hook's can be read as a decision, and

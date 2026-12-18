@@ -777,10 +777,13 @@ held_press_tick() {
 # work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
 # prompt, with no time in it, through pane_send_verified, idle only. A
-# submitted prompt is work_resume_prompt (notice). Any other outcome is the
-# critical work_resume_failed, raised as a FLEET ALERT (the plane, the
-# manager's pane and the alert channel), and nothing sends it again. A tick
-# that tried it types no /compact.
+# submitted prompt is work_resume_prompt (notice). A send refused before
+# anything was typed (rc 4: the pane went busy, held text, showed a menu or
+# could not be read) used no attempt: the marker goes back for a later idle
+# tick, with one log line and no page. Any other outcome, or a marker that
+# cannot go back, is the critical work_resume_failed, raised as a FLEET ALERT
+# (the plane, the manager's pane and the alert channel), and nothing sends it
+# again. A tick that tried it types no /compact.
 _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
 
 work_resume_tick() {
@@ -796,9 +799,13 @@ work_resume_tick() {
         emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
         return 0
     fi
+    if [ "$rc" -eq 4 ] && { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+        echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
+        return 0
+    fi
     case "$rc" in
         3) why="typed but not submitted, so it may sit in the input box" ;;
-        4) why="refused: the pane was busy, held text, showed a menu or could not be read" ;;
+        4) why="refused before anything was typed, and data/.interrupted could not be put back" ;;
         75) why="the pane send lock was busy" ;;
         *) why="a keystroke failed" ;;
     esac

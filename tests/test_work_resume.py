@@ -2,12 +2,14 @@
 
 One flag answers "is a turn open": data/.turn-open, created by turn-marker.sh on a
 prompt (tests/test_turn_marker.py) and by bot-vitals.sh on every PreToolUse, and
-removed by turn-marker.sh when the turn ends. start-bot.sh reads it before a
-session starts: found at a resumed start, it writes data/.interrupted, and
-keepalive's first idle tick that typed nothing else removes that marker and types
-one fixed prompt (work_resume_prompt), or raises the FLEET ALERT
-work_resume_failed, and never tries again. keepalive's compaction reads the same
-flag (tests/test_keepalive_compact.py, test 3).
+removed by turn-marker.sh when the turn ends, and by a submitted `bot interrupt`
+(tests/test_bot_operations.py). start-bot.sh reads it before a session starts:
+found at a resumed start, it writes data/.interrupted, and keepalive's first idle
+tick that typed nothing else removes that marker and types one fixed prompt
+(work_resume_prompt). A send refused before anything was typed puts the marker
+back; any other failure raises the FLEET ALERT work_resume_failed, and nothing
+tries again. keepalive's compaction reads the same flag
+(tests/test_keepalive_compact.py, test 3).
 
 The keepalive cases drive the REAL keepalive.sh tick through the compaction
 test's rig (a tmux stub serving real Claude Code frames, plane rows caught by a
@@ -206,14 +208,9 @@ def test_a_recent_tool_call_keeps_the_prompt_for_an_idle_tick(rig):
     assert rig.keys() == [] and (rig.data / ".interrupted").exists()
 
 
-@pytest.mark.parametrize("how", ["busy_at_the_send", "keystroke_fails"])
-def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, how):
+def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig):
     _owe(rig)
-    if how == "busy_at_the_send":
-        # The tick reads the pane idle; a turn has started by the send's own look.
-        rig.queue(_frame("idle-before-turn"), _frame("running-turn"))
-    else:
-        (rig.stub_dir / "fault").write_text("fail " + PROMPT)
+    (rig.stub_dir / "fault").write_text("fail " + PROMPT)
     rig.tick()
     assert "KEY Enter" not in rig.keys()
     assert not (rig.data / ".interrupted").exists()
@@ -225,8 +222,27 @@ def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, how):
     (rig.stub_dir / "fault").write_text("")
     rig.show("idle-before-turn", on_submit="running-turn")
     rig.tick()
-    assert _prompts(rig) == (1 if how == "keystroke_fails" else 0)   # the failed keystroke, logged once
+    assert _prompts(rig) == 1   # the failed keystroke, logged once
     assert len(rig.rows("work_resume_failed")) == 1 and rig.rows("work_resume_prompt") == []
+
+
+def test_a_send_refused_before_typing_puts_the_prompt_back_without_a_page(rig):
+    """rc 4: the pane went busy between the tick's look and the send's, so nothing
+    was typed and no attempt was used. The marker goes back, nothing pages, and a
+    later idle tick sends the one prompt."""
+    _owe(rig)
+    rig.queue(_frame("idle-before-turn"), _frame("running-turn"))
+    rig.tick()
+    assert rig.keys() == []
+    assert (rig.data / ".interrupted").exists()
+    assert rig.rows("work_resume_prompt") == rig.rows("work_resume_failed") == []
+    [line] = _resume_log(rig)
+    assert "nothing typed" in line and "(rc 4)" in line and "put back" in line
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys() == ["TEXT " + PROMPT, "KEY Enter"]
+    assert not (rig.data / ".interrupted").exists()
+    assert len(rig.rows("work_resume_prompt")) == 1 and rig.rows("work_resume_failed") == []
 
 
 def test_two_overlapping_runs_send_one_prompt(rig):
