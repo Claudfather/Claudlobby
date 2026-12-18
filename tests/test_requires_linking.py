@@ -873,6 +873,7 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json bot logs lead --lines *)",
         "Bash(claudlobby --json bot restart lead)",
         "Bash(claudlobby --json bot restart lead --fresh)",
+        "Bash(claudlobby --json bot compact lead --request-id *)",
     ]
     linked = sorted(
         p.name for p in (paths.bot_runtime("lead") / ".claude" / "skills").iterdir()

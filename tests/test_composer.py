@@ -459,6 +459,7 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json bot logs solo --lines *)",
         "Bash(claudlobby --json bot restart solo)",
         "Bash(claudlobby --json bot restart solo --fresh)",
+        "Bash(claudlobby --json bot compact solo --request-id *)",
     ]
 
 
@@ -552,6 +553,13 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot handoff worker --check)" not in worker_grants
         assert "Bash(claudlobby --json bot interrupt worker)" not in worker_grants
         assert "Bash(claudlobby --json bot compact worker)" not in worker_grants
+        # #1053: every bot may request its own compaction, and only its own:
+        # the request names the caller's ID and records, never types.
+        own_compaction = "Bash(claudlobby --json bot compact {} --request-id *)"
+        for bot_id, grants in (("lead", lead_grants), ("worker", worker_grants)):
+            requests = [g for g in grants
+                        if g.startswith("Bash(claudlobby --json bot compact ") and "--request-id" in g]
+            assert requests == [own_compaction.format(bot_id)], bot_id
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" not in worker_grants
         assert "Bash(claudlobby --json fleet pulse)" in lead_grants
         assert "Bash(claudlobby --json fleet pulse)" not in worker_grants
