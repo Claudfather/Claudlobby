@@ -19,6 +19,7 @@ import pytest
 
 from claudlobby import bot_operations, native_session as native
 from claudlobby.isolation import transcript_slug
+from tests.plane_setup import initialize_plane
 
 
 SID = "00000000-0000-4000-8000-000000000001"
@@ -236,6 +237,10 @@ def test_session_outside_or_redirected_in_the_bot_directory_is_refused_before_ob
     assert len(b.adapter.calls) == calls
 
 
+def _named_context():
+    return SimpleNamespace(paths=object(), fleet=SimpleNamespace(name="example"), bot_id="worker")
+
+
 def _capture_entry(b, monkeypatch, payload, *, context):
     """The composed SessionStart hook's `_native-session capture`, through the private CLI entry."""
     import io
@@ -250,21 +255,17 @@ def _capture_entry(b, monkeypatch, payload, *, context):
 
 
 def _refusals(root):
-    from claudlobby.plane.db import connect, db_path
-    conn = connect(db_path(root))
-    try:
+    from tests.plane_fixtures import ro
+    with ro(root) as conn:
         return [{**dict(row), "detail": json.loads(row["detail"])} for row in conn.execute(
             "SELECT severity, emitter, subject_kind, subject_alias, detail FROM events"
             " WHERE kind = 'system' AND event = 'native_capture_refused'")]
-    finally:
-        conn.close()
 
 
 def test_a_refused_capture_is_recorded_for_its_bot_not_only_shown_on_the_pane(bound, monkeypatch, capsys):
-    from tests.plane_setup import initialize_plane
     b = bound
     initialize_plane(b.bot.parent)
-    context = SimpleNamespace(paths=object(), fleet=SimpleNamespace(name="example"), bot_id="worker")
+    context = _named_context()
     before = (b.bot / "data" / native.NAME).read_bytes()
     b.adapter.pid += 1  # a SessionStart from another process than the recorded one
     payload = session_start(b.bot, b.account, OTHER, source="clear")
@@ -284,7 +285,6 @@ def test_a_refused_capture_is_recorded_for_its_bot_not_only_shown_on_the_pane(bo
 
 
 def test_a_capture_refused_before_its_bot_is_known_is_recorded_for_the_host(bound, monkeypatch, capsys):
-    from tests.plane_setup import initialize_plane
     b = bound
     initialize_plane(b.bot.parent)
 
@@ -301,7 +301,7 @@ def test_a_capture_refused_before_its_bot_is_known_is_recorded_for_the_host(boun
 
 def test_a_refusal_the_plane_cannot_take_says_so_on_the_pane(bound, monkeypatch, capsys):
     b = bound  # no plane is initialized under this root
-    context = SimpleNamespace(paths=object(), fleet=SimpleNamespace(name="example"), bot_id="worker")
+    context = _named_context()
     b.adapter.reject_caller = True
     payload = session_start(b.bot, b.account, b.receipt["session_id"])
     assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 6

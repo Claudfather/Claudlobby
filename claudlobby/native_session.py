@@ -51,6 +51,13 @@ def _plain(path, *, directory=False):
     return path
 
 
+# SessionStart sources: the recorded process may change its own conversation
+# (/clear, an in-pane /resume, a fork) and the receipt follows it (#2697); a
+# startup or compaction never does.
+_FOLLOWED_SOURCES = frozenset({"clear", "resume", "fork"})
+_HELD_SOURCES = frozenset({"startup", "compact"})
+
+
 def _inside(value, bot_dir):
     """The bot directory or a directory below it, named without redirection."""
     if not isinstance(value, str):
@@ -422,7 +429,7 @@ def capture(bot_dir, label, tmpdir, account, adapter, payload, *, caller):
     # The payload names the session's current directory, which follows its shell
     # into a checkout. The receipt keeps the bot directory a resume starts in.
     if (not isinstance(payload, dict) or payload.get("hook_event_name") != "SessionStart"
-            or payload.get("source") not in {"startup", "resume", "clear", "compact", "fork"}
+            or payload.get("source") not in _FOLLOWED_SOURCES | _HELD_SOURCES
             or not _uuid(payload.get("session_id")) or not _inside(payload.get("cwd"), bot_dir)):
         raise NativeSessionError("unsupported native SessionStart identity")
     current = observe(adapter, bot_dir, label, tmpdir, caller=caller)
@@ -430,10 +437,8 @@ def capture(bot_dir, label, tmpdir, account, adapter, payload, *, caller):
     if prior["pending"]:
         if payload["session_id"] != prior["session_id"]:
             raise NativeSessionError("SessionStart does not match the retained launch identity")
-    # The recorded process may change its own conversation (/clear, an in-pane
-    # /resume, a fork), and the receipt follows it (#2697); a compaction never does.
     elif (prior["process"] != current["process"]
-          or (payload["source"] in {"startup", "compact"} and payload["session_id"] != prior["session_id"])):
+          or (payload["source"] in _HELD_SOURCES and payload["session_id"] != prior["session_id"])):
         raise NativeSessionError("SessionStart does not belong to the recorded native process")
     from .isolation import transcript_slug
     transcript = account / "projects" / transcript_slug(bot_dir) / (payload["session_id"] + ".jsonl")
@@ -525,13 +530,13 @@ def _record_refused(root, context, label, reason):
     locked plane stages it for replay. Returns why it was not recorded, or None.
     """
     try:
-        import socket
+        import platform
         from .plane.emit_api import emit_batch
         from .plane.fleet_events import fleet_event_request
         if context is not None:
             fleet, kind, subject = context.fleet.name, "actor", f"bot:{context.fleet.name}/{context.bot_id}"
         else:
-            fleet, kind, subject = "_host", "host", socket.gethostname()
+            fleet, kind, subject = "_host", "host", platform.node()
         emit_batch(root, [fleet_event_request("native_capture_refused", fleet=fleet, subject_kind=kind,
                                               subject=subject, source="native-session",
                                               data={"label": label, "reason": reason})])
