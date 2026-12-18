@@ -26,6 +26,9 @@ FAULT_EXIT_SECONDS = 15
 SLOW_MANAGER_SECONDS = 3
 HOOK_SHELL = ("/bin/bash", "-c")
 AGED_READ_CASES = ("held", "stalled")
+HOST_PLACEHOLDER = "offline_canary_placeholder"
+TIER_LABELS = {"HOST": "host", "ROOT": "root", "FLEET": "fleet", "BOT": "bot",
+               "CONTEST": "bot", "GUARDED": "host", "BLANK": ""}
 DRAFT_TEXT = "Canary unsent draft"
 HELD_PROMPT = "❯\u00a0" + DRAFT_TEXT
 REDRAW = "\x1b[2J\x1b[H"
@@ -46,6 +49,7 @@ MANAGER_CONTROLS = {
     "hold-draft": OfflineControl(MANAGER_PIPE, b"h"),
     "discard-draft": OfflineControl(MANAGER_PIPE, b"d"),
     "ignore-input": OfflineControl(MANAGER_PIPE, b"i"),
+    "hide-prompt": OfflineControl(MANAGER_PIPE, b"b"),
     "accept-input": OfflineControl(MANAGER_PIPE, b"a"),
 }
 
@@ -60,6 +64,8 @@ _MANAGER_STEPS = {
     (None, MANAGER_CONTROLS["hold-draft"]): ("draft", "draft held"),
     ("draft", MANAGER_CONTROLS["discard-draft"]): (None, "draft discarded"),
     (None, MANAGER_CONTROLS["ignore-input"]): ("ignoring", "ignoring input"),
+    (None, MANAGER_CONTROLS["hide-prompt"]): ("blank", "prompt hidden"),
+    ("blank", MANAGER_CONTROLS["accept-input"]): (None, "prompt drawn"),
     ("ignoring", MANAGER_CONTROLS["accept-input"]): (None, "accepting input"),
 }
 
@@ -74,7 +80,9 @@ def _manager_control(control, pending, mode, stdin_ready, receipts):
     if next_mode == "draft":
         pending.extend(DRAFT_TEXT.encode())
         print(REDRAW + HELD_PROMPT, end="", flush=True)
-    elif mode == "draft":
+    elif next_mode == "blank":
+        print(REDRAW, end="", flush=True)
+    elif mode in ("draft", "blank"):
         pending.clear()
         print(EMPTY_PROMPT, end="", flush=True)
     print(receipt, file=receipts)
@@ -159,10 +167,12 @@ def _receipt(prompt):
         return "authored startup"
     if prompt in {"/reload-plugins", "/reload-skills"}:
         return prompt
-    for alert in ("[FLEET-PULSE] worker session_missing", "[FLEET-PULSE] worker unit_missing",
-                  "[FLEET-PULSE] absent session_missing"):
-        if prompt.startswith(alert + " "):
-            return alert
+    fault = re.match(r"\[FLEET-PULSE\] (worker|absent) (session_missing|unit_missing|service_down)(?= )", prompt)
+    if fault:
+        return fault.group()
+    if (prompt.startswith("[FLEET-PULSE] worker stopped — on purpose since ")
+            and "A reminder, not an outage" in prompt):
+        return "worker stop reminder"
     alert = re.search(r"\[FLEET-PULSE\] (manager|worker) (input_held|activity_stuck)\b", prompt)
     if alert:
         # The menu warning also mentions Enter. Preserve the actual remedy.
@@ -174,9 +184,10 @@ def _receipt(prompt):
 def _tier_labels():
     # Only the fixed synthetic labels can reach the public bot log.
     labels = {}
-    for key in ("HOST", "ROOT", "FLEET", "BOT", "CONTEST", "GUARDED", "BLANK"):
+    for key in TIER_LABELS:
         value = os.environ.get("CANARY_TIER_" + key)
-        labels[key] = value if value in {"host", "root", "fleet", "bot", ""} else None
+        labels[key] = value if value in TIER_LABELS.values() else None
+    labels["host_placeholder"] = os.environ.get("GITHUB_PAT") == HOST_PLACEHOLDER
     return labels
 
 
@@ -217,6 +228,11 @@ def main():
         if dialog and (flag == "--resume") != transcript.is_file():
             raise SystemExit("manager launch mode disagrees with its fixture transcript")
         print("listening", file=receipts)
+        # Report just the session number, never the socket or process ID.
+        if unit_alerts:
+            tmux = re.fullmatch(r".+,[0-9]+,([0-9]+)", os.environ.get("TMUX", ""))
+            if tmux:
+                print(f"tmux session {tmux[1]}", file=receipts)
         if dialog and flag == "--resume":
             print("resumed", file=receipts)
     with transcript.open("a") as output:
@@ -311,8 +327,8 @@ def main():
         chunk = os.read(0, 4096)
         if not chunk:
             return
-        if manager_mode == "ignoring":
-            # Keep the empty prompt visible. Never echo or buffer the dropped bytes.
+        if manager_mode in ("ignoring", "blank"):
+            # Leave the display unchanged. Never echo or buffer dropped bytes.
             print("ignored Enter" if b"\r" in chunk else "ignored input", file=receipts)
             continue
         manager_mode = None  # even typed text identical to the fixture's is private

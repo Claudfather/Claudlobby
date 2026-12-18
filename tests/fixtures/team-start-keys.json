@@ -15,6 +15,7 @@
   "card": {
     "keys": ["expires_at", "fleet", "goal", "plan_id", "project", "team"],
     "team": ["asks_first", "can", "members", "owner"],
+    "goalNullFor": ["finish_team", "start_team"],
     "outputBytes": 32768
   },
   "refusals": [

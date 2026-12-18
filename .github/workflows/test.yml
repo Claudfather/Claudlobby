@@ -520,8 +520,9 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
-    # Serial validation now repeats both alert scenarios with delayed prompts.
-    timeout-minutes: 40
+    # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
+    # Allow time for setup and artifact upload around the full serial run.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -569,8 +570,9 @@ jobs:
     needs: [macos-scope]
     if: *run-macos
     runs-on: macos-latest
-    # The same serial scenarios share this job with the original shell harness.
-    timeout-minutes: 50
+    # With #608 and before #831, this job took 49m57s including upload.
+    # The two #831 cases took another 4m10s on macOS. Allow for runner variance.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -56,6 +56,11 @@ def test_offline_list_without_an_installation(monkeypatch, capsys, tmp_path):
     assert main(["host", "list"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "HOST    CONNECTION", "local   this machine", "mini    configured", "studio  configured"]
+    with pytest.raises(SystemExit) as help_exit:
+        main(["host", "list", "--help"])
+    assert help_exit.value.code == 0
+    help_text = capsys.readouterr().out
+    assert all(word in help_text for word in ("configured", "offline", "approval", "reachability"))
     _list(capsys, "--seed", expected=2)
     with pytest.raises(SystemExit) as exc:
         main(["host", "list", "--json", "--invalid"])

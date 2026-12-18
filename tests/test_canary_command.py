@@ -15,10 +15,11 @@ from tests.conftest import constructed_env
     ("up", "--worker-activity", "limited"), ("up", "--slow-manager"),
     ("up", "--with-legacy-pulse"), ("up", "--manager-dialog"), ("down", "a" * 20),
     ("manager", "a" * 20, "ignore-input"), ("manager", "a" * 20, "accept-input"),
+    ("manager", "a" * 20, "hide-prompt"),
     ("manager", "a" * 20, "hold-draft"), ("manager", "a" * 20, "discard-draft"),
     ("crash", "a" * 20, "--server"), ("servers", "a" * 20),
     ("clear", "a" * 20, "--activity"),
-    ("up", "--with-projects"), ("up", "--with-env-tiers"),
+    ("up", "--with-projects"), ("up", "--with-env-tiers"), ("up", "--tokenless-bridge"),
 ])
 def test_refuses_operator_root(test_cli, tmp_path, action):
     sentinel = tmp_path / "operator"
@@ -30,6 +31,12 @@ def test_refuses_operator_root(test_cli, tmp_path, action):
     assert sentinel.read_text() == "untouched"
 
 
+def test_tokenless_bridge_requires_a_dedicated_fixture(monkeypatch):
+    monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
+    with pytest.raises(canary.CanaryError, match="tokenless bridge"):
+        canary.up(tokenless_bridge=True, with_legacy_pulse=True)
+
+
 @pytest.mark.parametrize("option", [{"worker_activity": "turn"}, {"with_undeclared_dir": True},
                                     {"with_projects": True}, {"manager_dialog": True},
                                     {"with_env_tiers": True}])
@@ -37,6 +44,19 @@ def test_legacy_pulse_requires_a_dedicated_fixture(monkeypatch, option):
     monkeypatch.setattr(canary, "get_resources", lambda: pytest.fail("fixture setup started"))
     with pytest.raises(canary.CanaryError, match="separate canary"):
         canary.up(with_legacy_pulse=True, **option)
+
+
+def test_offline_channel_requires_one_target_and_never_records_free_text():
+    from tests.fixtures.pulse_channel import CHAT, receipt
+
+    target = f"chat_id={CHAT}"
+    message = "text=FLEET ALERT (canary manager): manager pane_unknown — private details"
+    post = ["-X", "POST", "-d", target, "--data-urlencode", message]
+    assert receipt(post) == "manager pane_unknown"
+    for args in (post[2:], [*post[:2], "-H", *post[3:]], [*post[:4], "-H", message],
+                 [*post[:3], "chat_id=elsewhere", *post[4:]], [*post, "-d", target],
+                 [*post, "--data-urlencode", message], [*post[:-1], "text=private details"]):
+        assert receipt(args) == "other"
 
 
 def test_offline_receipts_retain_only_fixed_phrases():
@@ -48,14 +68,15 @@ def test_offline_receipts_retain_only_fixed_phrases():
     assert _receipt("Canary startup for manager with extra text") == "other"
     assert _receipt("Canary startup for worker") == "other"
     assert _receipt("/reload-skills extra") == "other"
-    for condition in ("session_missing", "unit_missing"):
-        missing = f"[FLEET-PULSE] worker {condition}"
-        assert _receipt(missing + " — private details") == missing
-        assert _receipt(missing + "_extra — private details") == "other"
-    absent = "[FLEET-PULSE] absent session_missing"
-    assert _receipt(absent + " — private details") == absent
-    assert _receipt(absent + "_extra — private details") == "other"
-    assert _receipt("[FLEET-PULSE] absent unit_missing — private details") == "other"
+    for bot in ("worker", "absent"):
+        for condition in ("session_missing", "unit_missing", "service_down"):
+            missing = f"[FLEET-PULSE] {bot} {condition}"
+            assert _receipt(missing + " — private details") == missing
+            assert _receipt(missing + "_extra — private details") == "other"
+    assert _receipt("[FLEET-PULSE] other unit_missing — private details") == "other"
+    stopped = "[FLEET-PULSE] worker stopped — on purpose since private details"
+    assert _receipt(stopped) == "other"
+    assert _receipt(stopped + ". A reminder, not an outage.") == "worker stop reminder"
     alert = "[FLEET-PULSE] worker input_held"
     assert _receipt(alert + " — menu, Enter to confirm, press nothing") == alert
     assert _receipt(alert + " — an operator presses Enter in its pane, omit this, do not restart") == (
@@ -67,10 +88,12 @@ def test_tier_observations_never_include_unknown_values(monkeypatch):
 
     monkeypatch.setenv("CANARY_TIER_HOST", "not a synthetic label")
     monkeypatch.setenv("CANARY_TIER_BLANK", "")
+    monkeypatch.setenv("GITHUB_PAT", "not the offline placeholder")
     monkeypatch.delenv("CANARY_TIER_FLEET", raising=False)
     observed = _tier_labels()
     assert observed["HOST"] is None and observed["FLEET"] is None
     assert observed["BLANK"] == ""
+    assert observed["host_placeholder"] is False
 
 
 def test_hook_diagnostics_do_not_fill_the_offline_prompt(tmp_path, capfd):

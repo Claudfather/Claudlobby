@@ -42,6 +42,105 @@ New configuration commits before consumer startup. A failed consumer remains vis
 
 The sealed-release routes (`host activate`, its resume, rollback, adoption and repair/abort modes, `config plan --release` and `migration plan`) are retired as public execution paths; this guide does not describe them as instructions. Historical release/activation/migration evidence remains inspectable with `host releases`, `host status` and `migration status`. Do not delete pending historical evidence to bypass an existing-host conversion or restore requirement.
 
+### Follow one update
+
+Run the installed launcher on the selected computer from an operator shell.
+The first command reads once. The second follows the original request even
+when a runner enters the same attempt again.
+
+```bash
+"$CLI" --root "$DATA" host update status --progress --json
+"$CLI" --root "$DATA" host update status --watch --expected-request "$REQ"
+```
+
+Both options accept a canonical request UUID. Without one, watch binds the
+first request it reads. Ctrl-C ends observation only. Reconnect with the
+same UUID. No read takes the update lock, starts a worker, approves a
+preparation, sends a message or attempts recovery.
+
+- **Waiting** means the verified worker is waiting for native idle or
+  draining runtime readers. Let a busy manager finish its current turn.
+  A sustained wait calls for investigation while watching the same worker.
+  An earlier error is historical. **Resolving** means a live worker has
+  recorded an error or outcome and may still be exiting.
+- **Unknown** includes an old coordinator without runner entry evidence,
+  changed records, unavailable retained support and inconclusive native
+  state. A replacement worker can use the same job name. Live entries
+  require matching process start and native membership evidence.
+  Recheck the original request and inspect local `status --full`
+  and the native job privately. Record age alone never proves interruption.
+- **Interrupted** or **refused** can offer continuation after the exact job
+  is inactive and the original request passes the continuation check.
+  Resolve the blocker first. Return to setup for an undispatched team.
+- **Health issues** can remain after the configuration committed. Resolve
+  them on the original request. Even a healthy restore leaves the next
+  scheduled run unverified until there is evidence of actual work.
+
+With `--json`, each observation emits one `progress_version: 1` JSON line
+of at most 32 KiB. `request_id`, `attempt`, `entry_seq` and `phase` identify
+the work. `worker` reports the verified native state. `automatic` is true
+only for a live entered worker within the applicable limit. `wait` identifies
+the current blocker. `units` breaks completions into bots and other units,
+excluding failed restores. `schedules.success_after_restore` stays null
+until actual job outcomes are known. `record_written_at` is separate from
+`last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
+are null. `omitted` counts private health errors when available.
+
+The optional `coverage` object describes the current request. Its `fenced_at`
+marks the save that first fences native starts, which can precede dispatch.
+`committed_at` marks the observed configuration commit that admits restores.
+Old records, inconsistent clocks or an unverified worker can leave the object
+or its fields null. No history carries over to the next request.
+
+Within `coverage`, `schedules` includes previously active timers and loaded
+launchd schedules, including the keepalive schedule. `recorders` covers active
+ingest services. For each group, `quieted` and `restored` count observations
+from this runner entry. A unit may count in both. `uncertain` counts units
+without a confirmed pause or whose restoration has started without complete
+evidence in this entry. `longest_quiet_s` measures the longest observed
+interval from a verified quiet unit to its resume request. Open intervals
+have no duration. Native startup can take longer.
+
+On Linux, `coverage.schedules.release_unconfirmed` counts timer holds
+without a confirmed release. A complete release observed in an earlier
+entry still resolves that hold. Both units must be loaded without pending
+reloads or drop-ins, with the timer active. A held start deliberately
+skips work to prevent catch-up. Even a restored schedule needs a separately
+verified successful run. Keep the original request and inspect its worker
+before intervening. Never trigger a replacement run to fill the gap.
+
+Watch polls two seconds after the preceding read. It refreshes the terminal
+or prints timestamped changes and a 30-second heartbeat to a pipe. Three
+consecutive unavailable observations end the watch after increasing delays.
+Exit 0 means a healthy completion or a successful active one-shot read.
+Exit 6 means blocked, interrupted, unhealthy or unavailable. Exit 7 means
+the requested operation is no longer current. Ctrl-C exits 130.
+The existing compact, browser and full-record reads remain separate.
+
+#### Private installer progress read
+
+The installed updater accepts `host update status --browser-status-v2`
+for one read. Its JSON line is at most 32 KiB including the newline.
+It has `browser_status_version` 2 and `read_only` true. Without a current
+record both `binding` and `progress` are null.
+
+Keep `binding.request_id` and `binding.target` private. Pin subsequent
+reads with `--expected-request UUID`. Discard stale actions if the binding,
+attempt or entry changes. Only `progress` is for display. It gives the
+same verdict and timing as the terminal, with a team operation kind,
+aggregate unit and schedule counts, and a wait reason without names.
+`unhealthy_units` is null when the count is unknown.
+
+Exit 0 confirms a readable answer. Check `progress.state` and
+`progress.next` even then. A live wait can have an earlier error.
+A committed update with health issues needs repair on the original request.
+Exit 7 means the pinned request is gone. A failed, malformed or oversized
+read leaves progress unavailable. Inspect local `host update status --full`
+privately before intervening. This read grants no permission to act.
+The [installer carrier](architecture/owner-ssh-carrier.md#updating-a-started-computer)
+accepts this view on an explicit version 2 status read. Existing callers keep
+the earlier status protocol until they opt in.
+
 ### Change a team or member mission
 
 1. In the enrolled owner Plane, select a launched team and open **Team settings**. A workspace
@@ -120,6 +219,27 @@ Once an update is prepared, its fence turns new native starts away, and the upda
 - **A stage stops only when its units stop finishing.** Quiesce and restore run for as long as units keep finishing. 1,200 s with none finished stops the stage: `stage_error` ends `interrupted: no unit finished within 1200 s; the stage process was stopped`, and the job's notice says so. A unit that records a restore error has not finished. Every other stage stops after 1,200 s in all. Either way, continue the same operation (#2740).
 
 The update that installs these changes still behaves as before: a job run keeps the coordinator it started with, its stop runs from the previous checkout, and its fenced jobs run the old launcher until its publish stage installs the new one. If its restore is cut at 900 s, `host update continue` finishes it under the new coordinator. The next update is the first to skip ticks, wait for readers, name what clears a drift, stop a bot whose session is gone, and count units.
+
+### Read an uptime gap
+
+Run `claudlobby --fleet sample fleet uptime --window 24h --json` for a
+published fleet. Each bot and window includes `update_overlap_seconds`. This
+is a lower bound on unobserved time that coincided with verified monitor
+pauses in the current update. It adds no samples and leaves every uptime,
+coverage and restart calculation unchanged. Overlap alone cannot establish
+why a heartbeat is missing or whether the next job succeeded.
+
+The read uses the fleet’s keepalive schedule and, for operators, the host
+Plane recorder. Only unchanged, published definitions with a verified pause
+and restore in one completed runner entry qualify. A Linux timer also needs
+a confirmed hold release. Counting starts in the second after quiet was
+observed and ends before the resume request. Overlapping pauses count once.
+Time already credited to a heartbeat or an observed down session is excluded.
+
+Zero means less than a whole second of overlap within the verified pauses.
+Null means there is no verified interval for this window. This includes
+older records, inconsistent clocks, an unverified caller fleet, or turnover
+to another request. Earlier requests have no retained history in this view.
 
 ### Converting an existing sealed host
 

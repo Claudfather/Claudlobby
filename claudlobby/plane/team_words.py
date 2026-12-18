@@ -65,6 +65,9 @@ PARTS = {
 
 #: What the team can do, each with the rules it rests on (all must hold).
 CAN = (
+    # Only a team started with no goal: its lead alone is allowed message open (setup.py OPENING_RULE).
+    ("Your lead sends you one first message, asking what to work on.",
+     (("allowed", "Bash(claudlobby --json message open --text "),)),
     ("Change files in your project folder.", (("allowed", "Edit(./mounts/project/"),)),
     ("Install what the project needs, and run its tests and build.",
      (("mission", "install the project's dependencies, run its tests and build"),)),

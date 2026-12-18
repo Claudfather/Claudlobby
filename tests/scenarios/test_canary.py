@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import sys
+import tempfile
 from threading import Barrier
 import time
 from uuid import uuid4
@@ -16,10 +18,16 @@ from uuid import uuid4
 import pytest
 
 from claudlobby.canary_agent import FAULT_EXIT_SECONDS
+from claudlobby.canary_fixture import OUTAGE, PAIRED
 from harness.cost_baseline import prime_recipient
 from tests.conftest import ScratchPlaneEnv, constructed_env
+from tests.fixtures.pulse_channel import LOG as ALERT_LOG, offline_channel
+from tests.fixtures.pulse_clock import pulse_clock
 
 pytestmark = pytest.mark.harness
+
+REMINDER_INTERVAL = "FLEET_PULSE_RENOTIFY_AFTER_S"
+RETRY_INTERVAL = "FLEET_PULSE_HELD_PUSH_FLOOR_S"
 
 
 class ChangingInventory(RuntimeError):
@@ -72,6 +80,8 @@ def fleet(test_cli, request):
             return result(fixture["cli"], env, "--root", root, "--fleet", scope, *args,
                           expected_error=expected_error)
 
+        call.fixture_id = identifier
+
         def exercise(action, *options):
             return result(test_cli, outer, "canary", action, identifier, *options)
 
@@ -81,21 +91,47 @@ def fleet(test_cli, request):
                 lines = wait_for_input_receipt(call, "manager", markers[-1], count=launch)
                 assert [line for line in lines if line in markers] == markers * launch
 
+        def channel_pulse(*, scope=fixture["fleet"]):
+            with offline_channel(env, fixture) as child:
+                return result(fixture["cli"], child, "--root", root, "--fleet", scope, "fleet", "pulse")
+
         def prime_manager():
             prime_recipient([fixture["cli"], "--json", "--root", root, "--fleet", fixture["fleet"]], env, root)
 
-        def pulse(*, scope=fixture["fleet"], reminder=False):
-            command_env = env
-            if reminder:
-                # Make the prior submission overdue even on a whole-second clock.
-                # Shorten the interval for this pulse only.
-                time.sleep(2.1)
-                command_env = dict(env, FLEET_PULSE_RENOTIFY_AFTER_S="1")
-            return result(fixture["cli"], command_env, "--root", root, "--fleet", scope, "fleet", "pulse")
+        @contextmanager
+        def registered_units():
+            # Retain the two real definitions for one pulse after a stop.
+            # This home is private to the reader. No unit is re-enrolled.
+            linux = sys.platform == "linux"
+            relative = ".config/systemd/user" if linux else "Library/LaunchAgents"
+            suffix = ".service" if linux else ".plist"
+            with tempfile.TemporaryDirectory(dir=fixture["tmpdir"]) as directory:
+                home = Path(directory)
+                (home / relative).mkdir(parents=True)
+                for bot in ("manager", "worker"):
+                    name = fixture["prefix"] + "." + bot + suffix
+                    shutil.copyfile(Path(fixture["home"]) / relative / name, home / relative / name)
+                yield home
 
+        def pulse(*, scope=fixture["fleet"], shorten=None, clock_epoch=None, registration_home=None):
+            command_env = env.copy()
+            if registration_home is not None:
+                # Keep the CLI and the supervisor's registration lookup in the same home.
+                command_env.update(HOME=str(registration_home),
+                                   XDG_CONFIG_HOME=str(registration_home / ".config"))
+            if shorten is not None:
+                # Make this pulse overdue even on a whole-second clock.
+                time.sleep(2.1)
+                command_env[shorten] = "1"
+            with pulse_clock(command_env, clock_epoch) as child_env:
+                return result(fixture["cli"], child_env, "--root", root, "--fleet", scope, "fleet", "pulse")
+
+        call.registered_units = registered_units
         call.pulse = pulse
+        call.home = Path(fixture["home"])
         call.prime_manager = prime_manager
         call.exercise = exercise
+        call.channel_pulse = channel_pulse
         call.wait_for_manager = wait_for_manager
         call.wait_for_manager(1)
         yield call
@@ -112,7 +148,9 @@ def roster(fleet):
 def bot_log(fleet, bot, filename):
     # The public read groups several logs in one item. A line echoed in
     # another log must not stand in for the startup or watchdog record.
-    item, = fleet("bot", "logs", bot)["items"]
+    # Each submission can arrive in several reads. Keep the first launch
+    # visible even after two slow prompts, controls and repeated alerts.
+    item, = fleet("bot", "logs", bot, "--lines", "200")["items"]
     assert item["bot"] == bot and item["status"] == "read"
     _, header, tail = item["text"].partition(f"=== [canary] {bot}/{filename} — ")
     assert header, (bot, filename)
@@ -158,6 +196,43 @@ def heartbeats(fleet, bot):
     rows = fleet("plane", "samples", "bot.heartbeat", "--kind", "bot_instance",
                  "--subject", f"bot:canary/{bot}", "--since", "1h")["samples"]
     return [row["value"] for row in rows]
+
+
+@pytest.fixture
+def tokenless_fleet(fleet):
+    yield fleet
+    # The failed readiness gate can leave an unconfirmed native session.
+    # Have the offline agent exit before normal lifecycle teardown.
+    if fleet("bot", "status", "worker")["bot"]["tmux_alive"]:
+        fleet.exercise("crash")
+        wait_for_session(fleet, "lost", time.monotonic() + 20)
+
+
+@pytest.mark.parametrize("fleet", [("--tokenless-bridge",)], indirect=True)
+def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
+    """#608. The same missing token is a bring-up and pulse fault only for the worker."""
+    fleet = tokenless_fleet
+    assert not roster(fleet)["worker"]["enrolled"]
+    manager = fleet.exercise("servers")["servers"]["manager"]
+    assert manager["pane"]
+    assert fleet("event", "list", "--type", "bridge_down")["items"] == []
+    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
+    assert failure["native_outcome"] == "unknown"
+    for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
+                         ("worker", "BRIDGE_MISSING no_token")):
+        wait_for_log(fleet, bot, "startup.log", lambda lines: any(verdict in line for line in lines), verdict)
+    timeout, = fleet("event", "list", "--type", "rc_timeout")["items"]
+    assert timeout["bot"] == "worker" and timeout["data"]["last_state"] == "no_token"
+    startup, = fleet("event", "list", "--type", "bridge_down")["items"]
+    assert startup["source"] == "alert"
+    assert startup["data"]["reason"].startswith("worker Telegram bridge no_token at bring-up")
+    # Only live panes are checked. A lost manager would also stay quiet.
+    pulse = fleet("fleet", "pulse")
+    assert pulse["tick"] == "completed"
+    assert any(line.split()[:2] == ["manager", "up"] for line in pulse["summary"].splitlines())
+    assert fleet.exercise("servers")["servers"]["manager"] == manager
+    down, = fleet("event", "list", "--type", "bridge_down", "--source", "pulse")["items"]
+    assert down["bot"] == "worker" and down["data"]["state"] == "no_token"
 
 
 def check_static_panes(fleet):
@@ -246,6 +321,14 @@ def test_pane_stuck_spares_busy_worker(fleet, activity):
     assert sample["state"] == "BUSY"
     if activity == "tool":
         assert 0 <= sample["marker_age_s"] < 180
+        # A BUSY tick must not leave an idle exemption on the empty
+        # prompt. Age only the tool activity for one pulse (#7, #611).
+        assert fleet.pulse()["tick"] == "completed"
+        assert not bot_events(fleet, "worker", "pane_stuck")
+        assert fleet.pulse(shorten="KEEPALIVE_ACTIVE_WINDOW_S")["tick"] == "completed"
+        stuck, = bot_events(fleet, "worker", "pane_stuck")
+        assert stuck["source"] == "pulse"
+        assert bot_log(fleet, "worker", "canary-input.log") == worker_input
     else:
         assert "marker_age_s" not in sample
         # Same watched turn and threshold as the stalled control, but
@@ -346,7 +429,8 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
     assert [sample["state"] for sample in history] == ["IDLE", "UNKNOWN"]
     for count in (1, 2):
         time.sleep(1.1)  # cross both thresholds and keep the sweeps in distinct seconds
-        assert fleet("fleet", "pulse")["tick"] == "completed"
+        assert fleet.channel_pulse()["tick"] == "completed"
+        assert bot_log(fleet, "manager", ALERT_LOG).splitlines() == ["manager pane_unknown"]
         rows = bot_events(fleet, "manager", "pane_unknown")
         assert len(rows) == count
         for row in rows:
@@ -461,7 +545,7 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
 
     def check_launch(count):
         records = bot_log(fleet, "worker", "canary-tiers.log").splitlines()
-        assert [json.loads(row) for row in records] == [expected] * count
+        assert [json.loads(row) for row in records] == [{**expected, "host_placeholder": True}] * count
         for key, value in expected.items():
             name = f"CANARY_TIER_{key}"
             blank = key == "BLANK"
@@ -474,9 +558,24 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
             assert item["blanked"] == (["host"] if blank else [])
             if key == "CONTEST":
                 assert item["shadowed"] == ["host", "root", "fleet"]
+                assert [(row["tier"], row["state"]) for row in report["tiers"]] == [
+                    (tier, "present") for tier in ("host", "root", "fleet", "bot")
+                ]
+                assert Path(report["tiers"][0]["path"]) == fleet.home / ".env"
 
     before = fleet.exercise("servers")["servers"]
     check_launch(1)
+    # The six fleet-visible test keys have no declared consumer. The
+    # worker-only key is outside the fleet credential report.
+    reconcile = fleet("host", "credentials", "reconcile", expected_error=(4, "conflict"))
+    findings = reconcile["findings"]
+    assert {row["subject"] for row in findings if row["verdict"] == "FAIL"} == {
+        "CANARY_TIER_" + key for key in expected if key != "BOT"
+    }
+    finding, = [row for row in findings if row["subject"] == "GITHUB_PAT"]
+    assert finding["shape"] == 1 and finding["verdict"] == "OK"
+    assert "host tier" in finding["detail"]
+
     assert fleet("bot", "stop", "worker")["state"] == "stopped"
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert fleet("bot", "start", "worker")["state"] == "running"
@@ -486,20 +585,94 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
     check_launch(2)
 
 
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
 def test_stopped_worker_stays_down_through_pulse(fleet):
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
-    for sweep in range(2):
-        if sweep:
-            pulse = fleet("fleet", "pulse")
-            assert pulse["tick"] == "completed"
-            assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
-                       for line in pulse["summary"].splitlines())
-            for event in ("unit_missing", "service_down", "session_missing", "crash_loop"):
-                assert not fleet("event", "list", "--bot", "worker", "--type", event)["items"]
+    def check_stop():
         bots = roster(fleet)
         assert bots["worker"]["state"] == "stopped"
         assert not bots["worker"]["enrolled"] and bots["worker"]["session"] == "absent"
         assert bots["manager"]["session"] == "ready"
+
+    def stopped_pulse(epoch):
+        pulse = fleet.pulse(clock_epoch=epoch)
+        assert pulse["tick"] == "completed"
+        assert any(line.split()[:3] == ["worker", "stopped", "stopped"]
+                   for line in pulse["summary"].splitlines())
+
+    # Bracket the whole-second stop record with the two simulated epochs.
+    reminder = 3 * 24 * 3600
+    early = int(time.time()) + reminder - 1
+    stop = fleet("bot", "stop", "worker", "--reason", "offline maintenance")
+    assert stop["state"] == "stopped" and stop["recording"] == "committed"
+    due = int(time.time()) + reminder
+    record, = bot_events(fleet, "worker", "bot_stopped")
+    assert record["data"]["by"] == "operator"
+    assert record["data"]["reason"] == "offline maintenance"
+    check_stop()
+    stopped = fleet.exercise("servers")["servers"]
+    assert stopped["worker"] is None
+    # Pulse the owner first in this fresh fixture. Both rosters share
+    # alert history by bot name, so no earlier alert may mask a push.
+    before = manager_receipts_after_control(fleet)
+    # Keep the simulated sweeps within a few minutes of one another.
+    # A multi-day gap between sweeps would also page for a silent watchdog.
+    stopped_pulse(early)
+    check_stop()
+    quiet = before + ["other"]
+    assert manager_receipts_after_control(fleet) == quiet
+
+    # Replay the same instant. The stop is at least three days old, but
+    # the receipt written after the stop returned is still in its window.
+    reminded = quiet + ["worker stop reminder"]
+    for controls_sent in (1, 2):
+        stopped_pulse(due)
+        assert manager_receipts_after_control(fleet) == reminded + ["other"] * controls_sent
+    check_stop()
+
+    # Same absent session, same recipient. Only the owning roster
+    # recorded a stop. The legacy roster must alert on its missing unit.
+    pulse_two_alerts(fleet, 1)
+    verify_manager_receipts(fleet, stopped, ["listening", UNIT_ALERT])
+    missing, = fleet("event", "list", "--type", "unit_missing", scope="legacy")["items"]
+    assert missing["data"]["session"] == "missing"
+    worker = fleet("event", "list", "--bot", "worker")
+    assert worker["next_cursor"] is None
+    faults = {"unit_missing", "service_down", "session_missing", "crash_loop"}
+    assert not [row for row in worker["items"] if row["type"] in faults]
+    previous = {row["event_id"] for row in bot_events(fleet, "worker", "bot_started")}
+    start = fleet("bot", "start", "worker")
+    assert start["state"] == "running" and start["recording"] == "committed"
+    resumed, = [row for row in bot_events(fleet, "worker", "bot_started") if row["event_id"] not in previous]
+    assert resumed["data"]["by"] == "operator" and resumed["data"]["changed"] is True
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_stale_stop_cannot_hide_a_later_unit_loss(fleet):
+    """#2243. Observe stop cleanup through the next public loss verdict."""
+    before = manager_receipts_after_control(fleet)
+    with fleet.registered_units() as home:
+        stop = fleet("bot", "stop", "worker")
+        assert stop["state"] == "stopped" and stop["recording"] == "committed"
+        assert fleet.exercise("servers")["servers"]["worker"] is None
+        # The registered files still exist in this view. The native service
+        # and session are both gone. Advance past the 15-minute grace period.
+        epoch = int(time.time()) + 15 * 60 + 1
+        assert fleet.pulse(clock_epoch=epoch, registration_home=home)["tick"] == "completed"
+        down, = bot_events(fleet, "worker", "service_down")
+        assert down["data"]["session"] == "missing"
+        assert down["data"]["state"] == ("inactive" if sys.platform == "linux" else "not-loaded")
+        assert not bot_events(fleet, "worker", "unit_missing")
+        # Each drain submits one control, recorded as "other".
+        delivered = before + ["[FLEET-PULSE] worker service_down", "other"]
+        assert manager_receipts_after_control(fleet) == delivered
+
+    # Same stop and manager, with the original registration view restored.
+    assert fleet.pulse(clock_epoch=epoch)["tick"] == "completed"
+    lost, = bot_events(fleet, "worker", "unit_missing")
+    assert lost["data"]["session"] == "missing"
+    assert lost["data"]["unit"] == down["data"]["unit"]
+    assert not bot_events(fleet, "worker", "session_missing")
+    assert manager_receipts_after_control(fleet) == delivered + [UNIT_ALERT, "other"]
 
 
 def assert_watchdog_samples(fleet, ticks, restarts):
@@ -564,12 +737,18 @@ def recover_worker(fleet, before):
     assert after["worker"]["pane"] != before["worker"]["pane"]
 
 
-def pulse_two_alerts(fleet, count):
-    assert fleet("fleet", "pulse", scope="legacy")["tick"] == "completed"
+def legacy_pulse_events(fleet):
     events = fleet("event", "list", "--source", "pulse", scope="legacy")
     assert events["next_cursor"] is None
+    return events["items"]
+
+
+def pulse_two_alerts(fleet, count, **window):
+    assert fleet.pulse(scope="legacy", **window)["tick"] == "completed"
+    events = legacy_pulse_events(fleet)
     for bot, event in (("worker", "unit_missing"), ("absent", "session_missing")):
-        assert [row["bot"] for row in events["items"] if row["type"] == event] == [bot] * count
+        assert [row["bot"] for row in events if row["type"] == event] == [bot] * count
+    return {row["event_id"] for row in events}
 
 
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
@@ -593,36 +772,114 @@ def test_held_manager_defers_both_alerts_without_typing(fleet):
         verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
 
 
+def failed_pushes(fleet):
+    return fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"]
+
+
+def wait_for_next_fault(fleet, previous, sweep):
+    deadline = time.monotonic() + 30
+    while True:
+        events = legacy_pulse_events(fleet)
+        if any(row["type"] in {"unit_missing", "session_missing"} and row["event_id"] not in previous
+               for row in events):
+            return
+        if sweep.done():
+            sweep.result()
+            pytest.fail("pulse ended before the prompt was drawn")
+        assert time.monotonic() < deadline, events
+        time.sleep(0.5)
+
+
 @pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
-def test_unresponsive_manager_waits_once_until_replacement(fleet):
+def test_replacement_prompt_drawn_mid_pulse_receives_both_alerts(fleet):
+    before = fleet.exercise("servers")["servers"]
+    first = pulse_two_alerts(fleet, 1)
+    delivered = ["listening", UNIT_ALERT]
+    manager = restart_alert_recipient(fleet, before, delivered)
+    fleet.exercise("manager", "hide-prompt")
+    blank = wait_for_input_receipt(fleet, "manager", "prompt hidden")
+    assert blank[-1] == "prompt hidden"
+
+    # A fresh fault proves this sweep has begun. It does not tell us when
+    # the sender first inspected the pane.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sweep = pool.submit(pulse_two_alerts, fleet, 2)
+        wait_for_next_fault(fleet, first, sweep)
+        assert bot_log(fleet, "manager", "canary-input.log").splitlines() == blank
+        assert not sweep.done()
+        fleet.exercise("manager", "accept-input")
+        ready = wait_for_input_receipt(fleet, "manager", "prompt drawn")
+        assert ready[:len(blank) + 1] == blank + ["prompt drawn"]
+        sweep.result()
+    verify_manager_receipts(fleet, {**before, "manager": manager}, delivered * 2)
+    assert not failed_pushes(fleet)
+
+
+def check_unresponsive_manager(fleet, *, previous_pulses=0):
     before = fleet.exercise("servers")["servers"]
     fleet.prime_manager()
     fleet.exercise("manager", "ignore-input")
     start = wait_for_input_receipt(fleet, "manager", "ignoring input")
-    pulse_two_alerts(fleet, 1)
+    pulse_two_alerts(fleet, previous_pulses + 1)
     ignored = wait_for_input_receipt(fleet, "manager", "ignored input")
     # A single payload may arrive in multiple reads. Count waits in the Plane.
     assert ignored[:len(start)] == start
     assert set(ignored[len(start):]) == {"ignored input"}
-    failed, = fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"]
+    failed, = failed_pushes(fleet)
     assert failed["bot"] in {"absent", "worker"}
     assert failed["data"]["reason"] == "payload-not-shown"
     assert failed["data"]["session"] == "manager"
     assert failed["data"]["box"] == "drawn"
 
-    pulse_two_alerts(fleet, 2)
+    pulse_two_alerts(fleet, previous_pulses + 2)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ignored
     fleet.exercise("manager", "accept-input")
     ready = wait_for_input_receipt(fleet, "manager", "accepting input")
     assert ready == ignored + ["accepting input"]
     # The same instance must still be quiet even when it accepts input again.
-    pulse_two_alerts(fleet, 3)
+    pulse_two_alerts(fleet, previous_pulses + 3)
     assert bot_log(fleet, "manager", "canary-input.log").splitlines() == ready
-    manager = restart_alert_recipient(fleet, before, ["listening"])
-    pulse_two_alerts(fleet, 4)
-    verify_manager_receipts(fleet, {"manager": manager, "worker": before["worker"]},
-                            ["listening", "listening", UNIT_ALERT])
-    assert fleet("event", "list", "--type", "send_unsubmitted", scope="legacy")["items"] == [failed]
+    return before, failed
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+@pytest.mark.parametrize("rollback", [False, True], ids=["short-floor", "clock-back"])
+def test_retry_interval_expiry_delivers_both_to_same_manager(fleet, rollback):
+    before, failed = check_unresponsive_manager(fleet)
+    verify_manager_receipts(fleet, before, ["listening"])
+    # A one-day rollback makes the real failure appear to be in the future.
+    # Both paths must retry on this same manager without touching its state.
+    if rollback:
+        pulse_two_alerts(fleet, 4, clock_epoch=int(time.time()) - 24 * 3600)
+    else:
+        pulse_two_alerts(fleet, 4, shorten=RETRY_INTERVAL)
+    verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+    pulse_two_alerts(fleet, 5)
+    verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT])
+    # A successful push clears the retry floor (#2120). Make only the
+    # reminders due. A stale floor would still block both on this manager.
+    pulse_two_alerts(fleet, 6, shorten=REMINDER_INTERVAL)
+    verify_manager_receipts(fleet, before, ["listening", UNIT_ALERT, UNIT_ALERT])
+    assert failed_pushes(fleet) == [failed]
+
+
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_unresponsive_manager_waits_once_until_replacement(fleet):
+    # Close both alert windows first. Only the next manager rejects input.
+    first = fleet.exercise("servers")["servers"]
+    pulse_two_alerts(fleet, 1)
+    delivered = ["listening", UNIT_ALERT]
+    unresponsive = restart_alert_recipient(fleet, first, delivered)
+    before, failed = check_unresponsive_manager(fleet, previous_pulses=1)
+    assert before["manager"] == unresponsive
+    manager = restart_alert_recipient(fleet, before, delivered + ["listening"])
+    pulse_two_alerts(fleet, 5)
+    lines = verify_manager_receipts(fleet, {**before, "manager": manager},
+                                    delivered + ["listening"] + delivered)
+    # The rejecting manager and its replacement really reused a session ID.
+    sessions = [line for line in lines if line.startswith("tmux session ")]
+    assert len(sessions) == 3 and sessions[-2] == sessions[-1]
+    assert failed_pushes(fleet) == [failed]
 
 
 def manager_starts(*options):
@@ -632,20 +889,19 @@ def manager_starts(*options):
 
 @manager_starts("--with-legacy-pulse")
 def test_pulse_resolves_socket_independently_of_service(fleet):
-    def check_pulse(column, count, *, reminder=False):
-        pulse = fleet.pulse(scope="legacy", reminder=reminder)
+    def check_pulse(column, count, *, shorten=None):
+        pulse = fleet.pulse(scope="legacy", shorten=shorten)
         assert pulse["tick"] == "completed"
         rows = [line.split()[:3] for line in pulse["summary"].splitlines()]
         assert ["manager", "up", "ok"] in rows  # no service to check
         assert ["worker", column, "unit-missing"] in rows  # socket differs from service
         assert ["absent", "DOWN", "ok"] in rows  # no service, no session
-        events = fleet("event", "list", "--source", "pulse", scope="legacy")
-        assert events["next_cursor"] is None
-        assert not any(row["type"] == "service_down" for row in events["items"])
-        lost = [row for row in events["items"] if row["type"] == "session_missing"]
+        events = legacy_pulse_events(fleet)
+        assert not any(row["type"] == "service_down" for row in events)
+        lost = [row for row in events if row["type"] == "session_missing"]
         assert len(lost) == count
         assert all(row["fleet"] == "legacy" and row["bot"] == "absent" for row in lost)
-        missing = [row for row in events["items"] if row["type"] == "unit_missing"]
+        missing = [row for row in events if row["type"] == "unit_missing"]
         assert all(row["fleet"] == "legacy" and row["bot"] == "worker" for row in missing)
         # Only the second pulse sees a lost session. The unit never returns.
         sessions = ["up"] if count == 1 else ["missing"] + ["up"] * (count - 1)
@@ -666,7 +922,7 @@ def test_pulse_resolves_socket_independently_of_service(fleet):
     before = fleet.exercise("servers")["servers"]
     assert before["manager"] == original
     verify_manager_receipts(fleet, before, delivered)
-    check_pulse("up", 4, reminder=True)
+    check_pulse("up", 4, shorten=REMINDER_INTERVAL)
     reminded = delivered + [UNIT_ALERT]
     verify_manager_receipts(fleet, before, reminded)
     check_pulse("up", 5)
@@ -712,18 +968,86 @@ def test_pulse_reports_dirty_projects_and_age(fleet):
 UNIT_ALERT = "[FLEET-PULSE] worker unit_missing"
 ABSENT_ALERT = "[FLEET-PULSE] absent session_missing"
 SESSION_ALERT = "[FLEET-PULSE] worker session_missing"
+PEER_ALERT = "[FLEET-PULSE] absent unit_missing"
 MANAGER_START_AND_ALERT = ["listening", SESSION_ALERT]
 SESSION_REMINDER = MANAGER_START_AND_ALERT + [SESSION_ALERT]
 SESSION_RECEIPTS = SESSION_REMINDER + MANAGER_START_AND_ALERT
 
 
-def check_session_pulse(fleet, state, count=None, *, reminder=False):
-    pulse = fleet.pulse(reminder=reminder)
+@pytest.mark.parametrize("fleet", [("--with-legacy-pulse",)], indirect=True)
+def test_two_missing_units_reach_the_channel_in_one_alert(fleet):
+    """#2243. Two independent manager submissions and one fleet escalation."""
+    before = manager_receipts_after_control(fleet)
+    for sweep in (1, 2, 3):
+        assert fleet.channel_pulse(scope=OUTAGE)["tick"] == "completed"
+        events = fleet("event", "list", "--type", "unit_missing", scope=OUTAGE)["items"]
+        assert sorted(row["bot"] for row in events) == ["absent"] * sweep + ["worker"] * sweep
+        # Plane ingest may finish after the first window read. The log
+        # accumulates from sweep one, so any extra post still fails here.
+        if sweep >= 2:
+            assert bot_log(fleet, "manager", ALERT_LOG).splitlines() == ["unit_missing on worker and absent"]
+    received = manager_receipts_after_control(fleet)
+    assert received[:len(before)] == before and received[-1] == "other"
+    assert sorted(received[len(before):-1]) == [PEER_ALERT, UNIT_ALERT]
+
+
+def check_session_pulse(fleet, state, count=None, *, shorten=None):
+    pulse = fleet.pulse(shorten=shorten)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", state] for line in pulse["summary"].splitlines())
     if count is not None:
         assert len(bot_events(fleet, "worker", "session_missing")) == count
     return pulse
+
+
+@manager_starts("--with-legacy-pulse")
+def test_only_reopened_session_alert_repeats_while_unit_stays_missing(fleet):
+    """#831, #888. Each manager must receive both faults, then only the new loss."""
+    def sweep(sessions, peers, *, epoch=None):
+        pulse = fleet.pulse(scope=PAIRED, clock_epoch=epoch)
+        assert pulse["tick"] == "completed"
+        events = fleet("event", "list", "--source", "pulse", scope=PAIRED)
+        assert events["next_cursor"] is None
+        for event, bot, count in (("session_missing", "worker", sessions), ("unit_missing", "absent", peers)):
+            assert [r["bot"] for r in events["items"] if r["type"] == event] == [bot] * count
+
+    def receipts(expected, peer_lines=None):
+        # Drain outstanding input, then check by launch that the second
+        # fault reaches the same manager once per session alert.
+        fleet.prime_manager()
+        lines = check_alert_receipts(fleet, expected)
+        peer = [PEER_ALERT if s == SESSION_ALERT else s for s in peer_lines or expected]
+        assert [s for s in lines if s in ("listening", PEER_ALERT)] == peer
+
+    with lost_worker(fleet) as original:
+        # The two real submissions fall between these readings. Probe
+        # either side without depending on how long a sweep takes.
+        six_hours = 6 * 3600
+        early = int(time.time()) + six_hours - 1
+        sweep(1, 1)
+        receipts(MANAGER_START_AND_ALERT)
+        due = int(time.time()) + six_hours + 1
+        sweep(2, 2)
+        # Keep the shipped reminder enabled at its default. An interval
+        # override would also pass if the default were disabled (#888).
+        sweep(3, 3, epoch=early)
+        receipts(MANAGER_START_AND_ALERT)
+        sweep(4, 4, epoch=due)
+        receipts(SESSION_REMINDER)
+        sweep(5, 5)
+        before = {"manager": original, "worker": None}
+        manager = restart_alert_recipient(fleet, before, SESSION_REMINDER)
+        sweep(6, 6)
+        receipts(SESSION_RECEIPTS)
+
+    sweep(6, 7)
+    receipts(SESSION_RECEIPTS)
+    with lost_worker(fleet) as current:
+        assert current == manager
+        sweep(7, 8)
+        # The unit never recovered, so its alert must stay quiet.
+        receipts(SESSION_RECEIPTS + [SESSION_ALERT], peer_lines=SESSION_RECEIPTS)
+    assert_watchdog_samples(fleet, 2, 2)
 
 
 @contextmanager
@@ -785,6 +1109,7 @@ def check_alert_receipts(fleet, expected):
         assert [line for line in lines if line in {"listening", ABSENT_ALERT}] == paired
     else:
         assert ABSENT_ALERT not in lines
+    return lines
 
 
 def check_session_alert_recipient(fleet, original):
@@ -794,7 +1119,7 @@ def check_session_alert_recipient(fleet, original):
         check_session_pulse(fleet, "DOWN", count)
     before = {"manager": original, "worker": None}
     verify_manager_receipts(fleet, before, MANAGER_START_AND_ALERT)
-    check_session_pulse(fleet, "DOWN", 4, reminder=True)
+    check_session_pulse(fleet, "DOWN", 4, shorten=REMINDER_INTERVAL)
     verify_manager_receipts(fleet, before, SESSION_REMINDER)
     check_session_pulse(fleet, "DOWN", 5)
     manager = restart_alert_recipient(fleet, before, SESSION_REMINDER)
@@ -808,8 +1133,9 @@ def verify_manager_receipts(fleet, before, delivered):
     # Drain the receiver with a verified control so a queued duplicate
     # cannot hide behind a previously recorded submission.
     fleet.prime_manager()
-    check_alert_receipts(fleet, delivered)
+    lines = check_alert_receipts(fleet, delivered)
     assert fleet.exercise("servers")["servers"] == before
+    return lines
 
 
 def restart_alert_recipient(fleet, before, delivered):
@@ -818,8 +1144,9 @@ def restart_alert_recipient(fleet, before, delivered):
     verify_manager_receipts(fleet, before, delivered)
     restarted = fleet("bot", "restart", "manager")
     assert restarted["handoff"] == "native_session"
-    fleet.wait_for_manager(2)
-    check_alert_receipts(fleet, delivered + ["listening"])
+    expected = delivered + ["listening"]
+    fleet.wait_for_manager(expected.count("listening"))
+    check_alert_receipts(fleet, expected)
     current = fleet.exercise("servers")["servers"]
     assert current["manager"]["pane"] != before["manager"]["pane"]
     assert current["worker"] == before["worker"]
@@ -884,6 +1211,69 @@ def test_losing_one_private_server_spares_its_peer(fleet):
     replay = fleet(*send, expected_error=failure)
     assert replay["replayed"] and replay["message_id"] == missed["message_id"]
     assert_watchdog_samples(fleet, 1, 1)
+
+
+def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
+    from claudlobby.canary import Canary
+    from claudlobby.git_update import UpdateStore
+    from claudlobby.installation import install_updater
+
+    fixture = Canary(fleet.fixture_id)
+    fixture.check()
+    install = fixture.install
+    install_updater(install, interpreter=Path(sys.executable).resolve())
+    with UpdateStore(install) as store:
+        assert store.load() is None
+    root = install.data_root
+    manifest = root / "local/canary/fleet.yaml"
+    revision = install.preflight()
+
+    def observe():
+        git = install.source / ".git"
+        tracked = (manifest, root / "state/config.json", root / "state/update.lock",
+                   root / "state/runtime-use.lock", root / "state/update.json",
+                   manifest.parent / "runtime/bots/worker/data/.stopped",
+                   git / "HEAD", git / "index", git / "FETCH_HEAD", git / "packed-refs",
+                   *sorted(p for p in (git / "refs").rglob("*") if p.is_file()))
+        return {f: (f.stat().st_ino, f.stat().st_mtime_ns, f.read_bytes()) if f.exists() else None
+                for f in tracked}
+
+    def forecast(*, stopped):
+        before = observe()
+        started = time.monotonic()
+        read = subprocess.run([install.cli, "--root", root, "host", "update", "plan", revision,
+                               "--inputs", "published", "--json"], cwd=fixture.base, env=fixture.environment(),
+                              capture_output=True, text=True, timeout=10)
+        print(f"installed forecast stopped={stopped}: {time.monotonic() - started:.3f} s")
+        assert read.returncode == 6 and not read.stderr
+        frame = json.loads(read.stdout)
+        assert frame["read_only"] and "plan_id" not in frame
+        assert observe() == before
+        # This fixture has no preparation receipt. Neither target admission nor
+        # inherited settings are knowable, even with complete current evidence.
+        assert {"effective_settings_unknown", "preparation_unverified"} <= set(frame["blockers"])
+        assert frame["current"] == revision and frame["scope"] == "current_only"
+        row, = frame["fleets"]
+        assert row["name"] == "canary"
+        assert row["fleet"] == ("changed" if stopped else "unchanged")
+        assert ("pending_edits" in frame["blockers"]) == stopped
+        services = frame["services"]
+        assert services["resume_candidates"] == (1 if stopped else 2)
+        assert services["verified_stops"] == int(stopped)
+        assert services["unknown_bots"] == 0
+
+    bots = roster(fleet)
+    assert bots.keys() == {"manager", "worker"}
+    assert all(bot["session"] == "ready" for bot in bots.values())
+    before = fleet.exercise("servers")["servers"]
+    assert before["manager"] and before["worker"]
+    forecast(stopped=False)
+    assert fleet.exercise("servers")["servers"] == before
+    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    with manifest.open("a") as f:
+        f.write("\n# pending author edit\n")
+    forecast(stopped=True)
+    assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):

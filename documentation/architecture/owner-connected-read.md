@@ -523,10 +523,12 @@ is kept and nothing started; `launching` from dispatch until the team runs and
 its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
+`unfinished`, the same for a start with no goal (the same intent finishes it, and
+nothing is sent);
 `failed` with `request_id` and core's `line` (an update that stopped, a
 start that stopped after it was finalized, or a team file kept aside, whose line
 names where); and `running` once the finish settled, with its `goal`
-(`state` and `reason` only). A start cleared before dispatch reads as nothing
+(`state` and `reason` only; `state` is `none` for a start with no goal). A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
@@ -962,11 +964,14 @@ the waiter runs the finish once with no terminal, through the same operator gate
 an approval without the mark is refused there before any output or write. The
 Launch's services and timers may still be loading then, so the gate's unit
 inventory can find the installed/loaded catalog changed while it read
-(`CatalogChanged`). That read proves nothing either way: only in that case the
-gate is read again, whole, after 1, 2, 4, 8 and then 15 s waits, for at most
-`SETTLE_S` (120 s); the last refusal then stands. Any other
-refusal stands at once, and so does any inventory refusal in a read whose
-catalog held still. A read whose catalog changed is read again even when it
+(`CatalogChanged`). That read proves nothing either way, so the gate is read
+again, whole, after 1, 2, 4, 8 and then 15 s waits; the last refusal then
+stands. A read refused only because loaded jobs could not be observed (as on a
+Mac while Spotlight indexes) is read again too, at most 3 times within 5 s of
+the first such refusal. Both share the gate's settle time, `SETTLE_S` (120 s)
+from its start: no re-read starts after it, so the gate answers within 120 s
+plus one read. Any other refusal stands at once, and so does any other
+inventory refusal in a read whose catalog held still. A read whose catalog changed is read again even when it
 also found per-unit issues (they may be the same movement); only a later
 complete read passes, and nothing from an earlier read is trusted. In that
 mode the finish's line in the log carries neither the name nor the goal. One

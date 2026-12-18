@@ -946,7 +946,7 @@ function renderChannel(env) {
   const retryFocused = !!activityRecovery && activityRecovery.button === document.activeElement;
   // One team's empty chat says what will appear in it; All teams keeps the general words.
   const idleCopy = activeRoom() !== "all"
-    ? {label:"No messages yet", detail:"Your goal and your team’s replies will appear here."} : null;
+    ? {label:"No messages yet", detail:"Your team’s messages appear here. A new team’s lead says hello first."} : null;
   if (renderState(el, env, { idleCopy, idleWhenEmpty: (d) => !directConversation && !conversationFocus.thread && !d.coverage?.partial && !d.threads.length && !d.checkins?.length && d.checkins_state !== 'unavailable' })) {
     retireRoomRead();
     if (env?.state === "ok") conversationSnapshot = env;
@@ -3085,6 +3085,9 @@ const ownerSession = typeof interactionApi.mountSessionControls === "function"
       // A team start finished (its goal is recorded, its team has rooms): the summary that names the rooms and the chat
       // read now, not at their next minute.
       onTeamStarted() { overviewDueAt = 0; scheduleRefresh(); },
+      // Start team was approved: the view goes to Rooms in place (its tab's own press), which says the team is starting
+      // until its chat opens and the lead asks what to work on.
+      onTeamHanded() { const rooms = $("tab-rooms"); if (rooms && !rooms.hidden && !rooms.disabled) rooms.click(); },
       onTaskReturnChange() { workLoop.taskReturnChanged(); },
     }) : null;
 if (ownerSession && typeof interactionApi.subscribe === "function") interactionApi.subscribe(connectionRideChanged);

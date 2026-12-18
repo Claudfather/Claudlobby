@@ -23,9 +23,10 @@ def dispatch(args):
         if args.canary_action == "up":
             data = canary.up(with_undeclared_dir=args.with_undeclared_dir, worker_activity=args.worker_activity,
                              manager_dialog=args.manager_dialog, slow_manager=args.slow_manager,
-                             with_env_tiers=args.with_env_tiers,
+                             with_env_tiers=args.with_env_tiers, tokenless_bridge=args.tokenless_bridge,
                              with_legacy_pulse=args.with_legacy_pulse, with_projects=args.with_projects)
-            return CommandOutput(data, lines=(f"Canary {data['id']} running at {data['root']}",
+            state = "running" if "worker" in data["start_seconds"] else "manager running, worker deferred"
+            return CommandOutput(data, lines=(f"Canary {data['id']} {state} at {data['root']}",
                                               f"Private CLI {data['cli']}",
                                               f"Remove with claudlobby canary down {data['id']}"))
         if args.canary_action == "servers":

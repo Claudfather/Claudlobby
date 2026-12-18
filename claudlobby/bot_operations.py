@@ -601,13 +601,14 @@ def _record_native_handoff(bot_dir: Path, record: dict, outcome) -> list[str]:
 
 
 def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Adapter, *,
-                            operation_id: str, context=None) -> dict:
+                            operation_id: str, context=None, on_busy=None) -> dict:
     """Observe exact durable native continuation; never ask the model to save.
 
     While the native session is busy it waits, and says so on stderr every 30 s.
     A stderr that cannot take that line, closed or broken, loses it and stops
     nothing (#2935). bot restart's planned checkpoint and a host update's
-    checkpoint both wait here.
+    checkpoint both wait here. Only the first busy observation calls on_busy,
+    with the clocks and limit of this wait, excluding account resolution.
     """
     from .native_session import checkpoint, checkpoint_account, NativeSessionBusy, NativeSessionError
     if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", operation_id):
@@ -617,7 +618,7 @@ def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Ada
                    else checkpoint_account(bot_dir, label, adapter, context=context))
     except (NativeSessionError, OSError, InventoryError, subprocess.SubprocessError) as exc:
         raise BotLifecycleError(str(exc), unavailable=True) from exc
-    started = time.monotonic()
+    started_at, started = int(time.time()), time.monotonic()
     deadline, next_progress = started + _HANDOFF_CAPTURE_WAIT_S, started
     while True:
         try:
@@ -627,6 +628,10 @@ def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Ada
             if now >= deadline:
                 raise BotLifecycleError("still waiting for native idle; original update is retained and no model request was sent",
                                         unavailable=True, handoff_reason="timeout") from exc
+            if on_busy is not None:
+                on_busy(started_at, started, _HANDOFF_CAPTURE_WAIT_S)
+                on_busy = None
+                now = time.monotonic()
             if now >= next_progress:
                 if sys.stderr is not None:  # Closed when Python started: print would write to stdout.
                     try:
@@ -638,7 +643,7 @@ def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Ada
                         # handler for an OSError beside it never takes it.
                         pass
                 next_progress = now + 30
-            time.sleep(min(_HANDOFF_CAPTURE_POLL_S, deadline - now))
+            time.sleep(max(0, min(_HANDOFF_CAPTURE_POLL_S, deadline - now)))
         except (NativeSessionError, OSError, InventoryError, subprocess.SubprocessError) as exc:
             raise BotLifecycleError(str(exc), unavailable=True) from exc
 

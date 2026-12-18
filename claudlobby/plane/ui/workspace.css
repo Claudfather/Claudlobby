@@ -1137,21 +1137,17 @@ textarea.setup-input { min-height:96px; resize:vertical; }
 .part-projects-hint[data-invalid="true"] { color:var(--status-warn-ink); font-weight:600; }
 .plane-workspace .workspace-parts .part-projects .pill { min-height:44px; padding:10px 18px; font-size:14px; justify-content:center; text-align:center; overflow-wrap:anywhere; }
 .part-projects .pill:disabled { opacity:.6; }
-/* The Bots step (team-start.js): the starter team, then (once Claude is linked, in Claude's row) the goal with Start
-   team right under it; or where a team start stands, in words, with its details in a drawer. Its buttons take the
+/* The Bots step (team-start.js): the starter team, then (once Claude is linked) Start team with one line under it
+   saying what it does; or where a team start stands, in words, with its details in a drawer. Its buttons take the
    Claude part's look, at 44px. The step's own box takes no place in the layout: each of its parts sits in the Bots row
    as the starter team always has. */
 .workspace-parts .part-team-start { display:contents; }
 .workspace-parts .part-team-start > * { grid-column:2 / -1; min-width:0; margin-top:6px; }
-.part-team-form, .part-team-goal, .part-team-state { display:grid; gap:8px; min-width:0; }
+.part-team-form, .part-team-state { display:grid; gap:8px; min-width:0; }
 .part-team-start[hidden], .part-team-start [hidden] { display:none; }
-.part-team-start .setup-field, .part-team-start .setup-actions { margin-top:0; }
-.part-team-start .setup-field-label { font-size:14px; }
-/* 16px text: no phone or tablet zooms in on the field. */
-.part-team-start textarea.part-team-field { min-height:88px; font-size:16px; line-height:1.5; }
+.part-team-start .setup-actions { margin-top:0; }
 .part-team-line { margin:0; color:var(--ink); font-size:14px; line-height:1.5; overflow-wrap:anywhere; }
-.part-team-extra, .part-team-later, .part-team-counter, .part-team-detail { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
-.part-team-start .part-team-hint { margin:0; color:var(--status-warn-ink); font-size:13px; }
+.part-team-extra, .part-team-later, .part-team-detail { margin:0; color:var(--dim); font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
 .part-team-details > summary { display:flex; align-items:center; min-height:44px; color:var(--dim); font-size:13px; cursor:pointer; }
 .part-team-detail-lines { display:grid; gap:4px; }
 .plane-workspace .workspace-parts .part-team-start .pill { min-height:44px; padding:10px 18px; font-size:14px; scroll-margin-bottom:24px; }

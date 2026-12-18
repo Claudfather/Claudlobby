@@ -27,7 +27,7 @@ const GROUPS = Object.keys(GROUP_TEXT);
 export const runsOn = model => `Runs on ${model}`;
 export const routinesLine = n => `plus ${n} team ${n === 1 ? 'routine' : 'routines'}, listed in its instructions`;
 export const collapsedLine = titles => `Your team: ${titles.join(', ')}`; // S7
-export const instructionsNote = title => `These are the instructions this computer would give ${title} today. They are long. Your first goal goes where it says “the first goal you give your team”.`; // S8
+export const instructionsNote = title => `These are the instructions this computer would give ${title} today. They are long.`; // S8 (the team has no goal yet: its lead asks you for one)
 export const loadingLine = title => `Getting ${title}’s instructions from your computer…`; // S9
 const BOT = /^[a-z][a-z0-9-]{0,39}$/;
 const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);

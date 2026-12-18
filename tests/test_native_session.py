@@ -940,3 +940,49 @@ def test_the_launch_after_a_missed_capture_continues_the_id_its_session_used(bou
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter,
                    session_start(b.bot, b.account, pending["session_id"], source="resume"), caller=os.getpid())
     assert native.confirm(b.bot, expected=pending)["session_id"] == pending["session_id"]
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_busy_update_progress_does_not_repeat_the_native_checkpoint(older, monkeypatch, busy):
+    from claudlobby import git_update as updater, update_operation
+    from tests.test_git_update import _frame, _progress_record
+    from tests.test_update_operation import Store
+    b = older
+    current = _progress_record()
+    key = "lead.service"
+    current["consumers"][key]["intent"]["bot_binding"] = [str(b.bot), b.label, str(b.tmpdir)]
+    current["scope"] = update_operation.consumer_scope([row["intent"] for row in current["consumers"].values()])
+    # Re-enter the same dispatch. Only the new checkpoint can justify a public wait.
+    clock = 10
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 90 + clock, "monotonic": clock})
+    updater._begin_progress(current, entering=True)
+    store = Store(current)
+    b.adapter.idle = not busy
+    waits = []
+    setup = native.checkpoint_account
+    def slow_setup(*args, **kwargs):
+        nonlocal clock
+        assert "wait" not in store.record["runner_progress"]
+        assert "checkpoint_state" not in store.record["consumers"][key]
+        clock += 200
+        return setup(*args, **kwargs)
+    def finish(seconds):
+        nonlocal clock
+        clock += seconds
+        waits.append(seconds)
+        frame = _frame(store.load(), second=90 + clock)
+        assert (frame["state"], frame["automatic"], frame["entry_seq"]) == ("waiting", True, 2)
+        assert frame["wait"] == {"reason": "native_idle", "seconds": sum(waits), "limit_s": 7,
+                                 "fleet": "studio", "bot": "lead"}
+        assert native.read(b.bot) is None
+        b.adapter.idle = len(waits) == 2
+    monkeypatch.setattr(native, "checkpoint_account", slow_setup)
+    monkeypatch.setattr(bot_operations, "_HANDOFF_CAPTURE_WAIT_S", 7)
+    monkeypatch.setattr(bot_operations, "time", SimpleNamespace(
+        time=lambda: 90 + clock, monotonic=lambda: clock, sleep=finish))
+    update_operation._checkpoint(store, key, b.adapter)
+    assert len(waits) == (2 if busy else 0) and "wait" not in store.record["runner_progress"]
+    assert sum("wait" in row["runner_progress"] for row in store.history) == int(busy)
+    assert _frame(store.load(), second=90 + clock)["state"] == "running"
+    assert store.record["consumers"][key]["checkpoint"]["operation_id"] == SID
+    assert all(name == "svc_bot_native_session" for name, _args in b.adapter.calls)

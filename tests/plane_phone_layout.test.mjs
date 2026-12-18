@@ -614,6 +614,14 @@ test('app.js marks the view\'s controls before anything reads the tabs', async (
   for (const reader of ['mountSessionControls(', 'mountWorkspaceTabs(', 'function setView(']) assert.ok(marked < app.indexOf(reader), reader);
 });
 
+test('app.js takes a handed-over team start to Rooms in place, by the Rooms tab itself (no reload)', async () => {
+  const app = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
+  const handed = app.slice(app.indexOf('onTeamHanded()'));
+  assert.ok(app.indexOf('onTeamHanded()') > app.indexOf('mountSessionControls('));
+  assert.match(handed.split('\n')[0], /\$\("tab-rooms"\)[^\n]*rooms\.click\(\)/);
+  assert.doesNotMatch(handed.split('\n')[0], /location|reload/);
+});
+
 test('while the computer asks for attention, Menu says Check, since the Hosts tab is behind it on a phone', () => {
   const d = dom(), hosts = tabButton(d, 'hosts'), mark = d.el('span', {cls:'tab-attention', text:' · Check', hidden:true, parent:hosts});
   const layout = mount(d), check = tree(layout.menuButton).find(n => n.className === 'phone-menu-check');
@@ -672,6 +680,20 @@ test('before a team Rooms is one plain line with one button to the next step, an
   assert.equal(d.html.dataset.workspacePage, ''); assert.equal(where(d, 'tab-page-title').textContent, 'Tasks');
   assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.tasks); assert.equal(pageGo(d).hidden, true, 'one button, in Rooms only');
   for (const text of Object.values(START_TEXT)) assert.doesNotMatch(text, /inspection|socket|grant|tailscale|host\b|connect(?:ing|ion)/i);
+});
+
+test('while a team start is under way Rooms says the team is starting and that the lead will say hello there, with no button', () => {
+  const d = dom(); const {provider, bots} = beforeTeam(d, {linked:true}); tabsOf(d);
+  for (const state of ['planning', 'launching']) {
+    bots.dataset.state = state; tabButton(d, 'rooms').click();
+    assert.equal(where(d, 'tab-page-title').textContent, 'Rooms', state);
+    assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsStarting, state);
+    assert.equal(pageGo(d).hidden, true, state + ': nothing to press while it starts');
+  }
+  assert.equal(START_TEXT.roomsStarting, 'Starting your team… This can take a few minutes. Your lead will say hello here and ask what to work on.');
+  bots.dataset.state = 'starter'; provider.dataset.state = 'linked'; tabButton(d, 'rooms').click();
+  assert.equal(where(d, 'tab-page-empty').textContent, START_TEXT.roomsLinked, 'not started: the next step again');
+  assert.equal(pageGo(d).hidden, false);
 });
 
 test('before a team Bots shows the starter team, Hosts the computer, and Fleets and Projects their plain lines', () => {

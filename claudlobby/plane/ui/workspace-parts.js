@@ -164,13 +164,17 @@ export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row
 // The Claude part (section "The Claude part" of the plan). mode: the browser carrier's frame mode ('setup', 'saved' or
 // 'workspace', connected-workspace.js frameMode), null for a view opened straight from the computer. The setup frame and
 // the workspace page can run what the view asks (pageRuns), the only places Link Claude can be asked. request(run) asks
-// that page, with run 'link', 'update' or 'team' (with the goal, or none to send the goal of a team that runs), and says
-// whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
-// The Bots step (team-start.js) offers the goal and Start team, once Claude is linked, only on the workspace page, and
-// only for a computer whose core can start a team there: its link marker and its team.start. Link Claude is always the
-// Claude part's own (the Connectors tab). teamKey: where the step keeps the goal's draft in this browser's storage for
+// that page, with run 'link', 'update' or 'team' (with no goal: the computer starts a team, or finishes one that runs,
+// by its own state), and says whether it was sent; the view only ever calls it from a press. runEnded(message) takes
+// the page's answer.
+// The Bots step (team-start.js) offers Start team, once Claude is linked, only on the workspace page, and only for a
+// computer whose core can start a team there: its link marker and its team.start. Link Claude is always the Claude
+// part's own (the Connectors tab). teamKey: where the step keeps a launch's first sight in this browser's storage for
 // this computer (null: nowhere).
+// onStartHanded: this view's Start team was approved, so the computer has the start (the page goes to Rooms, where the
+// team's lead will ask what to work on).
 export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {}, onStartFinished = () => {},
+  onStartHanded = () => {},
   mode = null, request = () => false, teamKey = null, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
@@ -533,7 +537,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   }
   const canLink = () => pageRuns && !linkNotHere;
   // The Bots step (team-start.js): a started computer with no team and no Launch or team approval, on the workspace
-  // page, for a core that can start a team there. Once Claude is linked it offers the goal and Start team.
+  // page, for a core that can start a team there. Once Claude is linked it offers Start team.
   const botsStep = () => current.teams === 0 && current.team === 'none' && stateKind(current.start) === 'none';
   const startsHere = () => workspacePage && current.link === 'available' && !!current.start;
   function pressLink() {
@@ -567,7 +571,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     chart?.dispose(); team?.dispose();
     chart = createTeamChart({document, client, variant:'parts', accepts:acceptsParts, enabled:wantsTeam, onChange:() => { if (!disposed) onChange(); }});
     chart.root.className += ' part-team';
-    team = createTeamStart({storageKey:teamKey, request:goal => request('team', goal), copyText, now,
+    team = createTeamStart({storageKey:teamKey, request:() => request('team', null), onHanded:() => onStartHanded(), copyText, now,
       stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
     rows.bots.row.append(team.build(document, chart.root));
     projects?.dispose(); projectsFor = null;
@@ -618,7 +622,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     set('bots', names?.bots ?? PART_TEXT.bots, starting ? kind : current.teams ? 'teams' : named ? 'starter' : 'none',
       starting ?? (current.teams === 1 ? PART_TEXT.oneTeam : current.teams ? '' : named ? PART_TEXT.starter : PART_TEXT.none));
     if (chart && !starter) chart.root.hidden = true;
-    // Once Claude is linked the starter team folds to one line (Show opens it), so the goal sits near the top.
+    // Once Claude is linked the starter team folds to one line (Show opens it), so Start team sits near the top.
     chart?.collapse(linked && step && here);
     root.dataset.teams = String(current.teams);
     team?.render({start:current.start, teams:current.teams, step, linked, canRun:here, live:ready(), chart:starter});

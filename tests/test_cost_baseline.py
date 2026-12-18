@@ -70,16 +70,15 @@ def test_count_execve_calls_with_or_without_errors(errors):
         execves(summary.replace("execve", "write"))
 
 
-def control_cli(monkeypatch, *receipts, elapsed=2.0):
+def control_cli(monkeypatch, *receipts, elapsed=2.0, send=None):
     from harness import cost_baseline
 
     calls = []
     now = 0.0
-    replies = iter([
-        {"ok": False, "error": {"code": "delivery_unknown"},
-         "data": {"delivery": "submitted", "receipt_observation": "no_history", "message_id": "control"}},
-        *receipts,
-    ])
+    if send is None:
+        send = {"ok": False, "error": {"code": "delivery_unknown"},
+                "data": {"delivery": "submitted", "receipt_observation": "no_history", "message_id": "control"}}
+    replies = iter([send, *receipts])
 
     def advance(seconds):
         nonlocal now
@@ -98,6 +97,24 @@ def control_cli(monkeypatch, *receipts, elapsed=2.0):
     monkeypatch.setattr(cost_baseline, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
     monkeypatch.setattr(cost_baseline.subprocess, "run", run)
     return calls
+
+
+@pytest.mark.parametrize("code,data", [
+    ("delivery_unknown", {"delivery": "submitted", "receipt_observation": "unavailable",
+                          "integrity_verdict": "unknown", "recording": "committed"}),
+    ("delivery_failed", {"delivery": "failed", "transport_reason": "native session precheck dropped the send"}),
+    ("unavailable", None),
+])
+def test_control_reports_send_outcome_without_repeating_it(tmp_path, monkeypatch, code, data):
+    send = {"ok": False, "error": {"code": code, "message": "private detail"}, "data": data}
+    calls = control_cli(monkeypatch, send=send)
+    with pytest.raises(RuntimeError) as exc:
+        prime_recipient(["cli"], {}, tmp_path)
+    assert [args[2] for args in calls] == ["send"]
+    message = str(exc.value)
+    assert f"code={code}" in message and "private detail" not in message
+    for key, value in (data or {}).items():
+        assert f"{key}={value!r}" in message
 
 
 def test_control_waits_for_one_receipt_without_repeating_the_send(tmp_path, monkeypatch):
