@@ -205,8 +205,10 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     """The current application's operator gate, then its committed native placement.
 
     The gate reads itself again while its only refusal is the unit catalog changing
-    during its inventory, for at most ``supervision_inventory.SETTLE_S`` (120 s), well
-    within the 1,200 s the updater gives this stage (``git_update._STAGE_TIMEOUT``).
+    during its inventory, and at most 3 times within 5 s while it is loaded jobs it
+    could not observe; no re-read starts after ``supervision_inventory.SETTLE_S``
+    (120 s), so it answers within that plus one read, well within the 1,200 s the
+    updater gives this stage (``git_update._STAGE_TIMEOUT``).
     """
     from .active_config import read_current_config
     if mission_owner:

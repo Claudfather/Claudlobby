@@ -186,15 +186,17 @@ def test_no_handle(tmp_path):
     assert rc != 0
 
 
-def test_no_token_when_token_absent_everywhere(tmp_path):
+def test_no_token_when_token_absent_everywhere(tmp_path, monkeypatch):
+    monkeypatch.delenv("B1_TG_TOKEN", raising=False)
     sd = tmp_path / "state"
     sd.mkdir()
     bot = tmp_path / "bots" / "b1"
     _write_bot_conf(bot, handle="b1", state_dir=sd, token_env="B1_TG_TOKEN")
-    # B1_TG_TOKEN is defined in no .env tier at all.
-    out, rc = _bridge_state(bot, tmp_path)
-    assert out == "no_token"
-    assert rc != 0
+    # #608. The exemption changes alerting only. Both bots classify alike.
+    assert _bridge_state(bot, tmp_path) == ("no_token", 1)
+    with (bot / "bot.conf").open("a") as config:
+        config.write("EXPECT_NO_TOKEN=1\n")
+    assert _bridge_state(bot, tmp_path) == ("no_token", 1)
 
 
 def test_c1_token_in_env_not_bot_conf_reads_no_bridge(tmp_path):

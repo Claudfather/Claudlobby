@@ -17,11 +17,13 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `cost_hook_samples.json` — redacted provider inputs for the six hook paths in the cost baseline
 - `compose.py` — runs the compositor for these instruments without selecting or activating a release
 - `freshbox-boot-gate.sh` — boots a bot on a fresh config dir; checks composed permissions hold
+- `freshbox_boot_gate.py` — checks composed permissions and the two freshbox transcripts
 - `naked-bot-observe.py` — records what a bot gets from a fleet that declares nothing
 - `boot-strand-sampler.sh` — real-boot sampler for startup prompts left unsubmitted
 - `reliability_baseline.py` — summarize a saved uptime read and canary observations with missing coverage
 - `boot-strand-summary.py` — statistics for `boot-strand-sampler.sh`
 - `send-size-probe.sh` — how much of a large pane send reaches the reader
+- `send_size_probe.py` — builds payloads and scores transcript bytes and paste spans for the pane probe
 - `rehearse-staged-claude-update.sh` — canary for the staged Claude Code update
 - `rehearse-plane-durability.sh` — canary that gates changes to the plane daemon's checkpointing
 - `plane-durability-driver.py` — that canary's client and loss witness
@@ -36,6 +38,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `runtime-neutral-canary.py` — P0 canaries for #2145 (Claude C6a/C10/C11, Codex C1–C3): raw OTLP receiver, hook logger, tmux env probe (shapes and ids, never content)
 - `tailscale-canary.py` — weekly canary (`tailscale-canary.yml`): the newest stable Tailscale against the sealed root card's LocalAPI door and the installed preflight, signed out
 - `ab-comms-eval.sh` — A/B harness for the token-efficiency comms eval
+- `ab_comms_eval.py` — runs the synthetic token-efficiency A/B matrix
 - `ab-comms-verdict.py` — pass bar and verdict for `ab-comms-eval.sh`
 - `ab-coverage-verdict.py` — coverage-honesty A/B analysis
 - `ab-channel-brevity-verdict.py` — channel-brevity A/B analysis
