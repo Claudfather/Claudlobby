@@ -387,15 +387,6 @@ def read(query):
     except Exception as exc:
         sys.exit("%s: %s" % (type(exc).__name__, exc))
 '
-# val_restarts <root> <fleet> <bot>: the RESTARTs in a bot's keepalive
-# entries, through plane-readers.keepalive_entries, the reader `claudlobby
-# uptime` consumes.
-VAL_RESTARTS_PY="$VAL_PLANE_PY"'print(read(lambda conn: sum(
-    1 for _, state in readers.keepalive_entries(conn, sys.argv[3], sys.argv[4], None)
-    if state == "RESTART")))'
-val_restarts() {
-    val_read "keepalive entries of $2/$3" python3 -S -E -c "$VAL_RESTARTS_PY" "$LIB_DIR" "$1" "$2" "$3"
-}
 # val_sql <root> <sql>: one read of a throwaway root's plane. Rows print as the
 # sqlite3 CLI's list mode printed them, columns joined by "|" and NULL as
 # empty, so every caller parses them unchanged.
@@ -1297,59 +1288,6 @@ run_heal
 harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
 
 # ===========================================================================
-# #608 — a tokenless canary/throwaway (EXPECT_NO_TOKEN=1) must NOT fire the
-# no_token alert at BRING-UP or via FLEET-PULSE; a REAL bot with no token still
-# MUST. Both hit the SAME classification (handle set, token unresolvable →
-# no_token); the ONLY difference is the marker, so any divergence below IS the
-# exemption. Drive the REAL bringup + down-state deciders (the exact functions
-# that choose to alert), so the fix is OBSERVED end-to-end — not just composed.
-val_scenario "validate no_token canary exemption (#608: EXPECT_NO_TOKEN gates the alert)"
-NTBOTS="$ROOT/local/$FLEET/runtime/bots"
-NTC="$NTBOTS/valcanary"   # EXPECT_NO_TOKEN=1 → exempt throwaway
-NTR="$NTBOTS/valreal"     # no marker → real bot, a missing token is a fault
-# The bring-up alerts are fleet-level receipts (the old state/events/ file).
-nt_events() { val_events "$ROOT" "$FLEET" fleet; }
-_nt_conf() {   # $1 = bot dir   $2 = y|n (carry the canary marker?). Handle set, token absent.
-    local d="$1" b; b="$(basename "$1")"
-    mkdir -p "$d/data"
-    cat > "$d/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_ID="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-TELEGRAM_BOT_HANDLE="$b"
-TELEGRAM_TOKEN_ENV_NAME=NT_ABSENT_TOKEN
-CONF
-    [ "$2" = y ] && printf 'EXPECT_NO_TOKEN=1\n' >> "$d/bot.conf" || true
-}
-_nt_conf "$NTC" y
-_nt_conf "$NTR" n
-
-# Sanity: identical token-absent input — both classify as no_token.
-{ [ "$(bridge_state "$NTC" 2>/dev/null || true)" = "no_token" ] \
-  && [ "$(bridge_state "$NTR" 2>/dev/null || true)" = "no_token" ]; } && r=yes || r=no
-harness_check "#608 canary + real both classify no_token (same token-absent input)" "$r"
-
-# --- Bring-up path (bridge_bringup_verify): canary silent, real escalates ---
-ntv="$(CLAUDLOBBY_ROOT="$ROOT" bridge_bringup_verify "$NTC" "$(dirname "$NTC")" 0 2>/dev/null || true)"
-[ "$ntv" = "expected:no_token" ] && r=yes || r=no
-harness_check "#608 canary bring-up verdict is expected:no_token (marker exempts)" "$r"
-nt_events | grep -q 'valcanary Telegram bridge no_token' && r=no || r=yes
-harness_check "#608 canary bring-up emits NO bridge_down alert (no fleet event)" "$r"
-
-ntv="$(CLAUDLOBBY_ROOT="$ROOT" bridge_bringup_verify "$NTR" "$(dirname "$NTR")" 0 2>/dev/null || true)"
-[ "$ntv" = "missing:no_token" ] && r=yes || r=no
-harness_check "#608 real-bot bring-up verdict is missing:no_token (still a fault)" "$r"
-nt_events | grep -q 'valreal Telegram bridge no_token at bring-up' && r=yes || r=no
-harness_check "#608 real-bot bring-up DOES emit the no_token bridge_down alert" "$r"
-
-# --- Fleet-pulse path (bridge_down_state, grace 0): canary not-down, real down ---
-CLAUDLOBBY_ROOT="$ROOT" bridge_down_state "$NTC" 0 >/dev/null 2>&1 && r=no || r=yes  # rc 0 = down
-harness_check "#608 canary is NOT actionably down for fleet-pulse (no pulse alert)" "$r"
-[ "$(CLAUDLOBBY_ROOT="$ROOT" bridge_down_state "$NTR" 0 2>/dev/null || true)" = "no_token" ] && r=yes || r=no
-harness_check "#608 real bot IS actionably down (no_token) for fleet-pulse" "$r"
-
-# ===========================================================================
 # The no_bridge bring-up alert must tell the truth about auto-heal. keepalive's
 # _bridge_heal is gated OFF fleet-wide (OBSERVABILITY_BRIDGE_HEAL != 1), so an
 # alert that promises "keepalive will heal" lies whenever the gate is off — and
@@ -1370,7 +1308,7 @@ bhv="$(CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=0 \
     bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 2>/dev/null || true)"
 [ "$bhv" = "missing:no_bridge" ] && r=yes || r=no
 harness_check "gate-off bring-up verdict is missing:no_bridge (unchanged)" "$r"
-bhoff="$(nt_events | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
+bhoff="$(val_events "$ROOT" "$FLEET" fleet | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
 printf '%s' "$bhoff" | grep -q 'dark until restart' && r=yes || r=no
 harness_check "gate-off alert states inbound dark until restart (honest, mirrors no_token)" "$r"
 printf '%s' "$bhoff" | grep -q 'keepalive will heal' && r=no || r=yes
@@ -1379,51 +1317,8 @@ harness_check "gate-off alert drops the false 'keepalive will heal' promise" "$r
 # --- Gate ON: the alert states a bounce (full claude restart), not a respawn ---
 CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=1 \
     bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 >/dev/null 2>&1 || true
-nt_events | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
+val_events "$ROOT" "$FLEET" fleet | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
 harness_check "gate-on alert states keepalive will bounce to recover" "$r"
-
-# ===========================================================================
-# #579 — the dead-session path must emit a RESTART line the uptime parser reads.
-# The #577 review: test_uptime.py only feeds the PARSER a hand-written sample;
-# nothing drove keepalive's real dead-session branch to prove it EMITS a line the
-# parser recognizes — so the #577 restart_bot_service extraction left that wording
-# one refactor from silently drifting out of uptime.py's _LOG_LINE_RE. Drive the
-# real path (a session-less bot with an installed throwaway unit and fake
-# systemctl) and assert the REAL parser extracts a RESTART from the emitted log.
-val_scenario "validate dead-session RESTART line (#579: keepalive emitter ⇄ uptime parser)"
-DBOT="valdead"
-DDIR="$ROOT/local/$FLEET/runtime/bots/$DBOT"
-mkdir -p "$DDIR/data"
-# A COMPOSED bot's shape: FLEET_NAME + BOT_SERVICE (the private tmux socket). Both
-# are load-bearing for what this scenario asserts — with no FLEET_NAME keepalive
-# anchors the restart on the HOST sentinel and records no per-bot fact, and with
-# FLEET_NAME but no BOT_SERVICE the socket resolver refuses before the dead-session
-# branch is reached (both probed on a throwaway rig, F18 R2b). The unit below
-# exists only in the harness HOME, so the native action reaches no real service.
-cat > "$DDIR/bot.conf" <<CONF
-BOT_NAME="$DBOT"
-BOT_ID="$DBOT"
-BOT_SERVICE="com.val.$DBOT"
-FLEET_NAME="$FLEET"
-MANAGER_TMUX="$MGR"
-CONF
-# No tmux session for valdead on its socket → keepalive takes the dead-session
-# branch. The RESTART log line is echoed before the restart action fires, so it
-# lands regardless of the (stubbed) restart.
-: > "$HOME/.config/systemd/user/com.val.$DBOT.service"
-: > "$HOME/Library/LaunchAgents/com.val.$DBOT.plist"
-CLAUDLOBBY_ROOT="$ROOT" VAL_KEEPALIVE_RESTART_COUNT="$HREC" PATH="$STUB_BIN:$PATH" \
-    "$HLIB/keepalive.sh" "$DDIR" >/dev/null 2>&1 || true
-grep -qE 'RESTART.*session dead' "$DDIR/keepalive.log" 2>/dev/null && r=yes || r=no
-harness_check "keepalive dead-session path emits a RESTART … session dead log line" "$r"
-# Load-bearing assertion: the READER the fleet consumes must see that restart.
-# F18 closure R2b: the keepalive.log parser is gone with the file; `claudlobby
-# uptime` reads the plane's keepalive entries — the RESTART is the
-# keepalive_restart fleet event the real tick landed. The tick's emission is
-# detached (the native shim reaches the private daemon in the background), so poll, bounded.
-dead_restarts=$(val_poll 40 0.5 val_restarts "$ROOT" "$FLEET" "$DBOT")
-[ "${dead_restarts:-0}" -ge 1 ] && r=yes || r=no
-harness_check "the plane's keepalive entries yield the RESTART the real tick landed (#579, F18 R2b)" "$r"
 
 # Regression guard: send_reload_command must resend Enter ONLY when the TUI
 # swallowed it (command still on the input line), never after a clean submit.

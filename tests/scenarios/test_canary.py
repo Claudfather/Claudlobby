@@ -215,6 +215,7 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     assert not roster(fleet)["worker"]["enrolled"]
     manager = fleet.exercise("servers")["servers"]["manager"]
     assert manager["pane"]
+    assert fleet("event", "list", "--type", "bridge_down")["items"] == []
     failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
     assert failure["native_outcome"] == "unknown"
     for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
