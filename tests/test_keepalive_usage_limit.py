@@ -64,6 +64,7 @@ if cmd == "display-message":
         sys.stdout.write("0 0\n")
     sys.exit(0)
 if cmd == "capture-pane":
+    wr("capture-target", args[args.index("-t") + 1])
     if rd("refuse"):
         sys.exit(1)
     frame, typed = rd("frame"), rd("typed")
@@ -213,6 +214,7 @@ def test_missing_pane_keeps_unknown_telemetry_without_verifying_work(rig):
     (r.stub_dir / "refuse").unlink()
     r.tick()
     assert observed.read_text().splitlines() == ["b1"]
+    assert (r.stub_dir / "capture-target").read_text() == "=b1:"
 
 
 def _past_reset():

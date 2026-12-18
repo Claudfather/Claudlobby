@@ -250,6 +250,9 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         if refused not in ("all_stopped", "unknown_stop"):
             common.write(f"check_tmux_session() {{ return {1 if refused == 'session' else 0}; }}\n")
             common.write(f"bot_tmux() {{ return {1 if refused == 'pane' else 0}; }}\n")
+            if refused == "blank":
+                # A bare name also selects a different session with that prefix.
+                common.write('bot_tmux() { [ "$4" = "=b1:" ] || [ "$4" = "=b2:" ]; }\n')
         elif refused == "unknown_stop":
             common.write('check_tmux_session() { [ "$1" = b2 ]; }\nbot_tmux() { return 0; }\n')
     if refused in ("pane", "blank", "socket", "session"):
