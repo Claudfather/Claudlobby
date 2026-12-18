@@ -415,8 +415,8 @@ fi
 #     compaction, and no new session, since it; for a request made at a close,
 #     a context still at or over the floor; and no composed PreCompact hook that
 #     would refuse the first compaction;
-#   - the turn markers (PR 1): the last turn ended COMPACT_TURN_SETTLE_S (10 s)
-#     ago or more, after the last input and the last tool call;
+#   - the turn markers (PR 1): no turn open (data/.turn-open, turn-marker.sh),
+#     and the last turn ended COMPACT_TURN_SETTLE_S (10 s) ago or more;
 #   - the whole screen (pane_compact_ready): no running turn, no menu or dialog,
 #     no text in the box, and a prompt;
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
@@ -457,13 +457,13 @@ _compact_guard() {
 }
 
 # _compact_markers_idle: prints why the turn markers do not say idle, or
-# nothing (rc 0) when the last turn ended long enough ago, after the last input
-# and the last tool call.
+# nothing (rc 0) when no turn is open and the last turn ended long enough ago.
+# The turn-open flag is a prompt or a tool call since the last turn's end
+# (turn-marker.sh, bot-vitals.sh).
 _compact_markers_idle() {
     local ended="$BOT_DIR/data/.turn-ended" e now
     e=$(stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
-    marker_is_newer "$ended" "$BOT_DIR/data/.turn-input" || { printf 'input_after_turn_end'; return 1; }
-    marker_is_newer "$ended" "$BOT_DIR/data/.last-tool-call" || { printf 'tool_call_after_turn_end'; return 1; }
+    [ ! -e "$BOT_DIR/data/.turn-open" ] || { printf 'turn_open'; return 1; }
     now=$(date +%s)
     if [ "$(( now - e ))" -lt "${COMPACT_TURN_SETTLE_S:-10}" ]; then
         printf 'turn_ended_%ss_ago' "$(( now - e ))"
