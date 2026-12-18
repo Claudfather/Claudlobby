@@ -1,7 +1,7 @@
 """claudlobby host doctor — pre-flight fleet health diagnostic.
 
-Consolidates checks from creds-check.sh, check-npx-cache.sh, and
-reconcile-fleet.sh into a single Python entry point with structured output.
+Consolidates credential, npx-cache and supervision checks (check-npx-cache.sh,
+reconcile-fleet.sh) into a single Python entry point with structured output.
 """
 
 from __future__ import annotations
@@ -499,16 +499,17 @@ _CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
 #:
 #: A CREDENTIAL HAS AN IDENTITY AND A REACH; THEY ARE INDEPENDENT. An identity
 #: endpoint answers nothing about access -- probe the OPERATION you need. The
-#: GitHub App branch in `claudlobby/_runtime_scripts/creds-check.sh` already embodies this (it probes
+#: GitHub App check in `claudlobby/key_checks.py` already embodies this (it probes
 #: `/installation/repositories` because a `ghs_` token 403s on `/user`, D13).
 #: Durable home for the rule: Claudlobby#1400.
 #:
 #: KNOWN DUPLICATION, named rather than left to be rediscovered. This table
-#: also exists in bash, as `_railway_token_specs` in `claudlobby/_runtime_scripts/creds-check.sh`, and
-#: the two cannot share a literal across languages. A previous version carried
-#: the comment "matches creds-check.sh" -- a copy kept in sync by hand, which
-#: went stale the moment the bash side was fixed, and that is how `doctor` came
-#: to probe a retired variable. Change one, change both.
+#: also exists as the `railway` rows of `claudlobby/key_checks.yaml`, the key
+#: check's table, until doctor reads that check's result (#3400, part 2c). A
+#: previous version carried a comment saying it matched the old shell probe -- a
+#: copy kept in sync by hand, which went stale the moment the other side was
+#: fixed, and that is how `doctor` came to probe a retired variable. Change one,
+#: change both.
 #:
 #: `TestRailwayProbesMatchTheDeclaredContract` is the part that EXECUTES: it
 #: fails when this table and `library/integrations/railway.md` stop naming the

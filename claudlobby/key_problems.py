@@ -1,0 +1,487 @@
+"""Record what the key check found, and tell who needs to know (#3400).
+
+``key_checks`` answers whether each key works. This module keeps those
+answers in the Plane and turns them into problems:
+
+- **Every answer** is an ``env.key_state`` sample per bot and key, with the
+  key's name, its level, its result and any other value at fault. Never the
+  value, its length or any of its characters. Samples are kept 30 days.
+- **A problem** is one key at one level (``KeyResult.problem``). Only a
+  definite answer opens or ends one (#2424): a refusal or an absence opens
+  it, ``works`` ends it, and ``no_answer`` or ``unknown`` do neither. One
+  that no bot uses any more, at that level, is closed with a message saying
+  so, so it never reads as open for good. Its
+  events, ``key_problem_opened``, ``key_problem_reminded`` and
+  ``key_problem_recovered``, are kept for good, and the newest says whether it
+  is open, since when, and how many reminders went out.
+- **One message when it opens**, reminders at 1, 3 and 7 days and then weekly
+  with its age, and one when it ends (#1095, #1169: the first message is not
+  a reminder). The manager's session and the fleet's Telegram chat get each;
+  the bots the problem names get the opening and the end, so they pause that
+  work and take it up again.
+- **A key that gets no answer** says nothing at first, then "not verified
+  since" on the same days, as ``key_unverified_reminded`` and never as a
+  problem. A key with no check is left out.
+- **A Plane that cannot be read or written** changes nothing about the check:
+  the run sends one message naming the keys that fail and saying the record
+  could not be used, and no problem message, since without the record each
+  run would send it again.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import json
+import sqlite3
+from typing import Callable
+from uuid import uuid4
+
+from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, FleetCheck, KeyResult
+from .plane.ids import derive_uid
+
+OPENED = "key_problem_opened"
+REMINDED = "key_problem_reminded"
+RECOVERED = "key_problem_recovered"
+UNVERIFIED = "key_unverified_reminded"
+EVENTS = (OPENED, REMINDED, RECOVERED, UNVERIFIED)
+SOURCE = "key-check"
+#: Which way a failing answer reads, worst first, when one problem's bots got
+#: different answers (one bot's project is not found, another's is).
+_WORST = ("rejected", "lacks_permission", "missing", "works", "unknown", "no_answer")
+
+
+class RecordUnusable(RuntimeError):
+    """The Plane could not be read, or written, for this run."""
+
+
+def _days(days: int) -> str:
+    return f"{days} day" if days == 1 else f"{days} days"
+
+
+def reminder_due(reminders: int) -> int:
+    """The age in days the next reminder waits for: 1, 3, 7, then weekly.
+    ``reminders`` counts reminders only; the opening message is not one."""
+    return (1, 3, 7)[reminders] if reminders < 3 else 7 * (reminders - 1)
+
+
+@dataclass(frozen=True)
+class Group:
+    """One problem identity's answer this run, over every bot that uses it."""
+
+    problem: str
+    key: str
+    label: str
+    where: str
+    level: str
+    service: str
+    #: "failing", "works", "unverified" or "unchecked"; "gone" for an open
+    #: problem no bot uses any more.
+    state: str
+    result: str
+    detail: str
+    at_fault: str | None
+    bots: tuple[str, ...]
+    #: The bots whose answer fails, which a problem names.
+    affected: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Episode:
+    """The newest record of one identity: a problem, or a run of no answers."""
+
+    since: datetime
+    reminders: int
+    open: bool = True
+    #: The newest record's own data: what a problem no bot uses any more is
+    #: closed under.
+    data: dict = field(default_factory=dict, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Record:
+    problems: dict[str, Episode]
+    unverified: dict[str, Episode]
+    #: The last definite answer's time, and the first sample's, per identity,
+    #: from the samples the Plane still keeps.
+    last_definite: dict[str, datetime]
+    first_seen: dict[str, datetime]
+
+
+@dataclass(frozen=True)
+class Notice:
+    event: str
+    group: Group
+    since: datetime
+    reminders: int
+    text: str
+    #: The bots whose sessions get it besides the manager's.
+    bots: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Report:
+    groups: tuple[Group, ...]
+    notices: tuple[Notice, ...]
+    #: None when the record was used; else why not, as the fallback said.
+    record_unusable: str | None
+    sent: tuple[str, ...]
+    #: None when this run's samples were recorded; else why not.
+    unrecorded: str | None = None
+
+
+def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Group]:
+    """Fold per-bot answers into one per problem identity. A key another
+    key's check tests (``part_of``) is that key's, and opens nothing."""
+    by_problem: dict[str, list[KeyResult]] = {}
+    for row in results:
+        if row.part_of is None:
+            by_problem.setdefault(row.problem, []).append(row)
+    groups = []
+    for problem, rows in sorted(by_problem.items()):
+        failing = [r for r in rows if r.failing]
+        if failing:
+            worst = min(failing, key=lambda r: (_WORST.index(r.result), r.bot))
+            state = "failing"
+        elif unverified := [r for r in rows if r.result not in DEFINITE and r.checked]:
+            worst, state = unverified[0], "unverified"
+        elif all(r.result == "works" for r in rows):
+            worst, state = rows[0], "works"
+        else:
+            worst = next(r for r in rows if not r.checked)
+            state = "unchecked"
+        first = rows[0]
+        groups.append(Group(problem, first.key, first.label, first.where, first.level,
+                            first.service, state, worst.result, worst.detail, worst.at_fault,
+                            tuple(sorted({r.bot for r in rows})),
+                            tuple(sorted({r.bot for r in failing}))))
+    return groups
+
+
+def _fix(group: Group, fleet: str) -> str:
+    """The step that fixes it. The Connectors screen, which phase 6 adds,
+    comes first once the computer has a workspace link."""
+    if group.key == SIGN_IN:
+        return "run `gh auth login` on this computer"
+    if group.key == ALERT_CHAT:
+        return "add the sending bot to the alert chat, or correct the chat in fleet.yaml"
+    if group.at_fault:
+        what = f"correct {group.at_fault}"
+    else:
+        what = f"set {group.key}"
+    level = group.where if group.level else "fleet"
+    return (f"{what} in the {level} .env, then run "
+            f"`claudlobby --fleet {fleet} host credentials check`")
+
+
+def _names(bots: tuple[str, ...]) -> str:
+    return ", ".join(bots) if bots else "no bot"
+
+
+def _when(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> list[Notice]:
+    """What to record and say this run. Pure: the record in, the notices out."""
+    notices = []
+    for g in groups:
+        problem = record.problems.get(g.problem)
+        open_ = problem is not None and problem.open
+        if g.state == "failing":
+            bots = g.affected
+            body = f"{g.label} ({g.where}): {g.detail}. Bots: {_names(bots)}. To fix: {_fix(g, fleet)}."
+            if not open_:
+                notices.append(Notice(OPENED, g, now, 0, f"Key problem since {_when(now)}: {body}", bots))
+            else:
+                days = (now - problem.since).days
+                if days >= reminder_due(problem.reminders):
+                    notices.append(Notice(REMINDED, g, problem.since, problem.reminders + 1,
+                                          f"Key problem, still open after {_days(days)}: {body}"))
+        elif g.state == "works" and open_:
+            notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
+                                  f"Key problem ended: {g.label} ({g.where}) works again. "
+                                  f"It was open since {_when(problem.since)}.", g.bots))
+        elif g.state == "unverified":
+            since = record.last_definite.get(g.problem)
+            episode = record.unverified.get(g.problem)
+            if since is None:
+                since = episode.since if episode is not None else record.first_seen.get(g.problem, now)
+            reminders = episode.reminders if episode is not None and episode.since == since else 0
+            days = (now - since).days
+            if days >= reminder_due(reminders):
+                notices.append(Notice(UNVERIFIED, g, since, reminders + 1,
+                                      f"Not verified since {_when(since)} ({_days(days)}): "
+                                      f"{g.label} ({g.where}). "
+                                      f"{g.detail}. No answer is no evidence the key is dead."))
+    checked = {g.problem for g in groups}
+    for identity, problem in sorted(record.problems.items()):
+        if problem.open and identity not in checked:
+            # No bot uses the key at this level any more: it was removed, or
+            # moved to another level, which is a problem identity of its own.
+            # Its problem ends here, or it would read as open for good.
+            gone = _gone(identity, problem.data)
+            paused = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str))
+            notices.append(Notice(RECOVERED, gone, problem.since, problem.reminders,
+                                  f"Key problem closed: {gone.label} ({gone.where}) is no longer "
+                                  f"used by any bot at that level. It was open since "
+                                  f"{_when(problem.since)}.", paused))
+    return notices
+
+
+def _gone(identity: str, data: dict) -> Group:
+    """The group a problem no bot uses any more is closed under, from its
+    newest record."""
+    key = str(data.get("key") or identity.partition("@")[0])
+    return Group(identity, key, str(data.get("label") or key), str(data.get("where") or "not set"),
+                 str(data.get("level") or ""), str(data.get("service") or ""), "gone", "",
+                 "no bot uses it at this level any more", None, (), ())
+
+
+# ----------------------------------------------------------------------
+# The Plane
+# ----------------------------------------------------------------------
+
+
+def _parse(at: str) -> datetime:
+    value = datetime.fromisoformat(at)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+_EVENTS_SQL = (
+    "SELECT e.event, e.detail FROM events e WHERE e.kind = 'system' AND e.fleet_uid = ?"
+    " AND e.source_ref LIKE 'fleet-events:%' AND e.event IN (?, ?, ?, ?)"
+    " ORDER BY julianday(e.occurred_at), e.ingest_seq")
+_SAMPLES_SQL = (
+    "SELECT json_extract(value, '$.problem') AS problem,"
+    " MAX(CASE WHEN json_extract(value, '$.result') IN (%s) THEN julianday(occurred_at) END),"
+    " MIN(julianday(occurred_at))"
+    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' GROUP BY problem"
+    % ", ".join(f"'{result}'" for result in sorted(DEFINITE)))
+
+
+def _from_julian(day: float | None) -> datetime | None:
+    """SQLite's day number as a time, to the second, so the same sample reads
+    as the same instant on every run."""
+    if day is None:
+        return None
+    return datetime(2000, 1, 1, 12, tzinfo=timezone.utc) + timedelta(seconds=round((day - 2451545.0) * 86400))
+
+
+def _fleet_uid(conn, fleet: str) -> str | None:
+    """The fleet's Plane identity, None before its first record."""
+    from .plane.identity import lookup
+    from .plane.schema_state import require_current_schema
+
+    require_current_schema(conn)
+    return lookup(conn, "fleet", fleet)
+
+
+def _records(conn, uid: str | None) -> list[tuple[str, dict]]:
+    """(event, data) for each record this module wrote, oldest first; any
+    other row is skipped, never a crash."""
+    out = []
+    for event, detail in conn.execute(_EVENTS_SQL, (uid, *EVENTS)).fetchall() if uid else ():
+        try:
+            data = json.loads(detail)["data"]
+            if isinstance(data["problem"], str) and isinstance(data.get("reminders", 0), int):
+                _parse(data["since"])
+                out.append((event, data))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def _episodes(events: list[tuple[str, dict]]) -> tuple[dict[str, Episode], dict[str, Episode]]:
+    """The newest problem record, and the newest no-answer record, of each identity."""
+    problems: dict[str, Episode] = {}
+    unverified: dict[str, Episode] = {}
+    for event, data in events:
+        episode = Episode(_parse(data["since"]), data.get("reminders", 0), open=event != RECOVERED,
+                          data=data)
+        (unverified if event == UNVERIFIED else problems)[data["problem"]] = episode
+    return problems, unverified
+
+
+def read_record(root, fleet: str, *, samples: bool = True) -> Record:
+    """The newest problem and no-answer record of each identity in ``fleet``,
+    and, with ``samples``, when each was last answered definitely and first
+    seen (only a no-answer reminder needs them, and they cost a pass over the
+    samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
+    unreadable record is never read as an empty one, which would open every
+    problem again."""
+    from .plane.db import open_ro
+
+    conn, why = open_ro(root)
+    if conn is None:
+        raise RecordUnusable(why or "the Plane cannot be opened")
+    try:
+        uid = _fleet_uid(conn, fleet)
+        events = _records(conn, uid)
+        seen = conn.execute(_SAMPLES_SQL, (uid,)).fetchall() if uid and samples else []
+    except (sqlite3.Error, RuntimeError) as exc:
+        raise RecordUnusable(f"the Plane cannot be read: {exc}") from exc
+    finally:
+        conn.close()
+    problems, unverified = _episodes(events)
+    last_definite = {p: d for p, d in ((p, _from_julian(day)) for p, day, _ in seen) if p and d}
+    first_seen = {p: d for p, d in ((p, _from_julian(day)) for p, _, day in seen) if p and d}
+    return Record(problems, unverified, last_definite, first_seen)
+
+
+def open_problems(conn, fleet: str) -> list[dict]:
+    """The problems open now, each its newest record's data, oldest first, on a
+    connection the caller holds (``brief`` reads them in its one Plane
+    session). Raises ``sqlite3.Error`` or ``RuntimeError`` when the Plane
+    cannot answer."""
+    problems, _ = _episodes(_records(conn, _fleet_uid(conn, fleet)))
+    return sorted((e.data for e in problems.values() if e.open), key=lambda data: data["since"])
+
+
+def samples(fleet: str, results, now: datetime) -> list[dict]:
+    """One ``env.key_state`` sample per bot and key: names, never values."""
+    at = now.astimezone(timezone.utc).isoformat()
+    return [{"event_type": "metric_sample", "emitter": SOURCE, "fleet": fleet,
+             "occurred_at": at,
+             "payload": {"subject_kind": "bot_instance", "subject": f"bot:{fleet}/{row.bot}",
+                         "metric": "env.key_state",
+                         "value": {"key": row.key, "level": row.level, "result": row.result,
+                                   "at_fault": row.at_fault, "problem": row.problem},
+                         "status": "alert" if row.failing else "ok" if row.result == "works" else "warn"}}
+            for row in results]
+
+
+def _event_data(notice: Notice, fleet: str) -> dict:
+    g = notice.group
+    return {"problem": g.problem, "key": g.key, "label": g.label, "level": g.level,
+            "where": g.where, "service": g.service, "result": g.result, "at_fault": g.at_fault,
+            "detail": g.detail, "fix": _fix(g, fleet), "bots": list(notice.bots or g.affected or g.bots),
+            "since": notice.since.astimezone(timezone.utc).isoformat(),
+            "reminders": notice.reminders}
+
+
+def events(fleet: str, notices: list[Notice], now: datetime, *, refused: bool = False) -> list[dict]:
+    """The notices' records. Each event id is derived from what it records,
+    so a run that is tried again records nothing twice. ``refused``: the
+    alert chat is declared with no sender (``AlertRoute.refused``)."""
+    from .plane.fleet_events import fleet_event_request
+
+    at = now.astimezone(timezone.utc).isoformat()
+    raw = []
+    for notice in notices:
+        data = _event_data(notice, fleet)
+        key = f"{fleet}:{notice.event}:{data['problem']}:{data['since']}:{data['reminders']}"
+        common = dict(fleet=fleet, subject_kind="fleet", subject=fleet, source=SOURCE, data=data,
+                      occurred_at=at, legacy_ts=at, event_id=derive_uid("ev", key), key=key)
+        if notice.event == OPENED:
+            raw.append(fleet_event_request("key_problem_opened", **common))
+        elif notice.event == REMINDED:
+            raw.append(fleet_event_request("key_problem_reminded", **common))
+        elif notice.event == RECOVERED:
+            raw.append(fleet_event_request("key_problem_recovered", **common))
+        else:
+            raw.append(fleet_event_request("key_unverified_reminded", **common))
+        if notice.group.key == ALERT_CHAT and notice.event in (OPENED, REMINDED):
+            # The alert chat's own record, under the types fleet-pulse and the
+            # observability guide already name for it.
+            pair = {**common, "data": {"reason": notice.text},
+                    "event_id": derive_uid("ev", "pair:" + key), "key": "pair:" + key}
+            raw.append(fleet_event_request("alert_target_refused", **pair) if refused
+                       else fleet_event_request("alert_pair_unreachable", **pair))
+    return raw
+
+
+# ----------------------------------------------------------------------
+# The run
+# ----------------------------------------------------------------------
+
+
+def report(context, check: FleetCheck, *, now: datetime | None = None,
+           read: Callable = read_record, emit: Callable | None = None,
+           notify: Callable | None = None, deliver: Callable | None = None) -> Report:
+    """Record ``check`` and send what it calls for. Nothing here raises for a
+    Plane or a carrier that fails: each is reported, and the key check stands."""
+    now = now or datetime.now(timezone.utc)
+    fleet = context.fleet.name
+    root = context.paths.root
+    if emit is None:
+        from .plane.emit_api import emit_batch as emit
+    notify = notify or _notify
+    deliver = deliver or _deliver
+    groups = group_results(check.results)
+    unrecorded = None
+    try:
+        emit(root, samples(fleet, check.results, now))
+    except Exception as exc:  # noqa: BLE001 - samples are history; the problems below still run
+        unrecorded = f"this run's answers were not recorded ({type(exc).__name__})"
+    unusable = None
+    notices: list[Notice] = []
+    try:
+        record = read(root, fleet, samples=any(g.state == "unverified" for g in groups))
+    except RecordUnusable as exc:
+        unusable = str(exc)
+    else:
+        notices = decide(groups, record, now, fleet)
+        if notices:
+            refused = bool(check.route and check.route.refused)
+            try:
+                emit(root, events(fleet, notices, now, refused=refused), require_commit=True)
+            except Exception as exc:  # noqa: BLE001 - see the module docstring
+                unusable = f"the Plane could not record this run ({type(exc).__name__})"
+                notices = []
+    sent = []
+    if unusable is not None:
+        failing = [g for g in groups if g.state == "failing"]
+        listed = "; ".join(f"{g.label} ({g.where}): {g.detail}" for g in failing) or "no key fails"
+        text = (f"Key check: the record of key problems could not be used ({unusable}), so no "
+                f"problem can be opened, reminded or ended until it can. Failing now: {listed}.")
+        sent.append(notify(context, check, "key_record_unusable", text))
+    for notice in notices:
+        sent.append(notify(context, check, notice.event, notice.text))
+        if notice.event in (OPENED, RECOVERED):
+            for bot in notice.bots:
+                # A bot no longer in the fleet has no session to tell.
+                if bot != context.fleet.manager and bot in context.fleet.bots:
+                    sent.append(deliver(context, bot, _bot_text(notice)))
+    return Report(tuple(groups), tuple(notices), unusable, tuple(s for s in sent if s), unrecorded)
+
+
+def _bot_text(notice: Notice) -> str:
+    g = notice.group
+    if notice.event == RECOVERED:
+        now = "is no longer used at that level" if g.state == "gone" else "works again"
+        return f"[key problem ended] {g.label} ({g.where}) {now}. Take up the work you paused for it."
+    return (f"[key problem] {g.label} ({g.where}) does not work: {g.detail}. "
+            "Pause the work that needs it; you will be told when it works again.")
+
+
+def _notify(context, check: FleetCheck, event: str, text: str) -> str:
+    """The manager's session and the fleet's Telegram chat, through the
+    fleet's one alert carrier (``recording_alerts``), sent as the bot the key
+    check found can reach the chat."""
+    from .message_context import _transport
+    from .recording_alerts import send_fleet_notification
+
+    tiers = dict(check.route.tiers) if check.route is not None else {}
+    try:
+        manager = _transport(context, context.fleet.manager)
+        outcome = send_fleet_notification(context, context.paths.package, manager, message=text,
+                                          event=event, request_id=str(uuid4()),
+                                          at=datetime.now(timezone.utc), trusted_tiers=tiers)
+    except Exception as exc:  # noqa: BLE001 - a carrier failure is reported, never raised
+        return f"{event}: not sent ({type(exc).__name__})"
+    return f"{event}: manager {outcome.manager.status}, telegram {outcome.telegram.status}"
+
+
+def _deliver(context, bot: str, text: str) -> str:
+    """One bot's session, through the message transport."""
+    from .message_context import _transport
+    from .message_transport import send
+    from .plane.ids import mint_msg_id
+
+    try:
+        outcome = send(context.paths.package, _transport(context, bot),
+                       message_id=mint_msg_id(), body=text)
+    except Exception as exc:  # noqa: BLE001 - as above
+        return f"{bot}: not sent ({type(exc).__name__})"
+    return f"{bot}: {outcome.status}"

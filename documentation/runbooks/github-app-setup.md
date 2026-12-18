@@ -207,8 +207,9 @@ GH_TOKEN=$(claudlobby host github-app token) gh pr merge --squash <PR#>
 
 Then confirm on github.com that the smoke commit shows the **`my-fleet-bot[bot]`** avatar and
 identity, not your personal account. `claudlobby --fleet <fleet> host credentials reconcile`
-reports declared and resolved App credentials; the daily `creds-check` (or an operator's
-`host credentials check`) probes the App token (`ok` on `/installation/repositories`).
+reports declared and resolved App credentials; the hourly key check (or an operator's
+`host credentials check`) tests the App's key: it signs with it, asks GitHub for an
+installation token and reads the installation's repositories (`works`).
 
 ## The `gh` CLI
 
@@ -247,8 +248,8 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 - **Commits attributed to you, not `<slug>[bot]`** — `github_app.slug` and `bot_user_id` must
   BOTH be set for the composed identity to arm; the validator warns when only one is. Confirm
   the bot restarted after the update was applied.
-- **`creds-check` records the App token as 403** — the installation lacks repository scope
-  (or a secondary rate-limit). Check the App's repository permissions (Step 1).
+- **The key check reports the App's key as `lacks_permission`** — the installation reaches no
+  repository. Check the App's repository permissions (Step 1).
 - **The bot can push to `main`** — the ruleset added the App to the bypass list, or targets
   the wrong branch. Re-check Step 2.
 

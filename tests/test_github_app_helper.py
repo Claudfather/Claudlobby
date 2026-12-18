@@ -1,6 +1,6 @@
 """App-auth P1 (#1271): claudlobby/_runtime_scripts/git-credential-github-app + mint + setup.
 
-Lane-A wrappers (model: tests/test_creds_check_telegram.py): the real scripts
+Lane-A wrappers: the real scripts
 run under subprocess with the network stubbed on a private PATH. Real openssl
 signs a real throwaway RSA key — only curl is faked, so the JWT the stub
 captures is the JWT production would send.

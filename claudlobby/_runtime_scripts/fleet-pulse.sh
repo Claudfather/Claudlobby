@@ -620,7 +620,7 @@ _wip_payload() {   # <state_dir> <bot_id> <repo_name> <porcelain-text>
 }
 
 # Resolve the escalation Telegram target via the shared fleet-alert resolver, so
-# this path, lib-common _emit_fleet_signal, and creds-check all resolve the same
+# this path and lib-common _emit_fleet_signal resolve the same
 # chat-id (override → composed fleet env → bot.conf scan). Fleet-scoped: a fleet's
 # escalation must not page a peer fleet's channel, and an empty result keeps the
 # loud no-receiver warning below.
