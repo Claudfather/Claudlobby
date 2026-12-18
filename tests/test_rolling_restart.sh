@@ -92,7 +92,7 @@ echo "=== rr_bot_ceiling — the driver ceiling follows the composed one ==="
 # came up in the 180..200 band halted the whole roll with a
 # rolling_restart_stalled FLEET ALERT. The budget is derived per bot from
 # bot.conf (F4: bot.conf is the carrier) plus the margin for
-# pre-stop-handoff + spin-up + the poller settle.
+# spin-up + the tmux session spawn + the poller settle.
 CEIL_BOT="$T/ceiling-bot"; mkdir -p "$CEIL_BOT"
 printf 'BOT_ID=ceil\nRC_READY_TIMEOUT_S=200\n' > "$CEIL_BOT/bot.conf"
 assert_eq "composed RC_READY_TIMEOUT_S=200 → 320s budget (200 + 120 margin)" \

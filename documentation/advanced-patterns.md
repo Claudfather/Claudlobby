@@ -115,13 +115,14 @@ Which path writes the handoff depends on *who* gives the bot a fresh session:
 
 This is an internal delivery helper, run by `bot handoff`. It loads the bot configuration, resolves its
 private tmux session, checks the existing capture through the shared parser, and
-sends the configured handoff command when needed. Explicit mode reports whether
-a capture was saved, still pending, or unavailable; its short wait is not the end
-of the handoff, which often takes minutes.
+sends the configured handoff command when needed. It reports whether a capture
+was saved, still pending, or unavailable; its short wait is not the end of the
+handoff, which often takes minutes. It has one mode, `--explicit`, and refuses a
+call without it: the best-effort stop mode its name comes from had no caller and
+is gone.
 
 A pending or unknown handoff is never resent automatically. Continue by inspecting
-the same request, never by sending a replacement. Low-level best-effort behavior is
-not a supported restart shortcut.
+the same request, never by sending a replacement.
 
 ### Resume on a fresh start
 

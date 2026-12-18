@@ -316,12 +316,11 @@ class TestSessionResumeCapability:
         assert (out, rc) == ("unverifiable", 0)
 
     def test_both_session_verbs_route_through_one_predicate(self, tmp_path):
-        """resume (boot) and handoff (shutdown) share the helper, not a copy.
+        """resume (boot) and handoff (bot handoff) share the helper, not a copy.
 
-        The shutdown call site matters more than the boot one: it runs on the
-        systemd ExecStop path, so an unresolvable command there is fired at the
-        one moment the handoff is all that stands between a restart and lost
-        context. A second mechanism for the same question is how the two drift.
+        The handoff is what a fresh session resumes from, so an unresolvable
+        command there loses the context the fresh session needs. A second
+        mechanism for the same question is how the two drift.
         """
         cfg = self._plugin_home(tmp_path, None)
         for const in ("_SESSION_RESUME_COMMAND_DEFAULT", "_SESSION_HANDOFF_COMMAND_DEFAULT"):
