@@ -409,10 +409,7 @@ svc_bot_enroll_exact() {
     fi
     state=$(svc_inventory_state "$installed" "$target") || return 3
     case "$_OS:$state" in
-        # activating: a start systemd keeps retrying. Only `bot start --fresh`
-        # brings one here, as a refused launch leaves it (#2713); a restart
-        # starts the renewed session now instead of after the retry delay.
-        Linux:*' loaded active'|Linux:*' loaded activating')
+        Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
             systemctl --user restart "$target" || return $?
             ;;

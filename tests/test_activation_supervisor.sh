@@ -40,7 +40,7 @@ systemctl() {
         mask) if [ "$SHADOW" = 0 ]; then load=masked; enabled=masked-runtime; fi ;;
         stop) if [ "$STOP_SETTLE" -gt 0 ]; then active=deactivating; else active="${STOP_RESULT:-inactive}"; fi ;;
         unmask) load=loaded; enabled="$old_enabled"; rm -f "${XDG_RUNTIME_DIR:-$T/no-runtime}/systemd/user/$target" ;;
-        start|restart) active=active ;;
+        start) active=active ;;
         disable) active=inactive ;;
         enable) active=active ;;
         reset-failed) [ "$active" != failed ] || active=inactive ;;
@@ -239,11 +239,6 @@ loop_result=$(svc_bot_disenroll_exact "$loop_source" "$loop_installed" "$target"
 expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
 [ -f "$loop_installed" ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nreset-failed worker.service\nenable --now worker.service')" ]
-# bot start --fresh on a unit systemd keeps restarting after refused launches
-# (#2713): the enroll restarts it at once rather than refusing its state.
-: > "$TRACE"; active=activating; sub=auto-restart
-expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
-[ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nenable worker.service\nrestart worker.service')" ]
 
 # systemd reports a runtime mask by its own link. Only this user's exact
 # runtime link to /dev/null for the named target counts as masked.
