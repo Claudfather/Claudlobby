@@ -195,23 +195,43 @@ svc_kick() {
 # verb that starts the unit writes the cause, with this boot's ID
 # (host_boot_id), into data/.start-cause just before its start call
 # (_svc_noted_start), and start-bot.sh reads and removes it (start_cause_take).
-# An empty cause writes nothing. A cause that is not one lowercase word, or a
-# write that fails, is said on stderr and never stops the start: that start
-# then records the cause it can prove, or unattributed.
+# The boot-ID reader and the word check live in lib-common.sh, which the
+# native adapter does not source, so the note loads it in a subshell
+# (_svc_start_cause_write), as the other verbs that need it do. An empty cause
+# writes nothing. A cause that is not one lowercase word, no boot ID, a
+# lib-common.sh that does not load, or a write that fails is said on stderr and
+# never stops the start: that start then records the cause it can prove, or
+# unattributed.
 svc_start_cause_note() {
-    local bot_dir="$1" cause="$2"
-    [ -n "$cause" ] || return 0
-    case "$cause" in
-        *[!abcdefghijklmnopqrstuvwxyz]*)
-            printf 'start cause not recorded: %s is not one lowercase word\n' "$cause" >&2
-            return 0
-            ;;
-    esac
-    if ! { mkdir -p "$bot_dir/data" && printf '%s %s\n' "$cause" "$(host_boot_id)" >"$bot_dir/data/.start-cause"; } 2>/dev/null; then
-        printf 'start cause %s not recorded in %s/data/.start-cause\n' "$cause" "$bot_dir" >&2
+    local rc=0
+    [ -n "$2" ] || return 0
+    _svc_start_cause_write "$1" "$2" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'start cause %s not recorded: lib-common.sh did not load (rc %s)\n' "$2" "$rc" >&2
     fi
     return 0
 }
+
+# The note itself, in a subshell that loads lib-common.sh (a no-op where it is
+# already loaded). Every refusal is said here and returns 0, so a nonzero rc
+# means the load itself failed: lib-common.sh exits when it cannot start.
+_svc_start_cause_write() (
+    local bot_dir="$1" cause="$2" boot
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    if ! _start_cause_word "$cause"; then
+        printf 'start cause not recorded: %s is not one lowercase word\n' "$cause" >&2
+        return 0
+    fi
+    boot=$(host_boot_id)
+    if [ -z "$boot" ]; then
+        printf 'start cause %s not recorded: no boot ID\n' "$cause" >&2
+        return 0
+    fi
+    if ! { mkdir -p "$bot_dir/data" && printf '%s %s\n' "$cause" "$boot" >"$bot_dir/data/.start-cause"; } 2>/dev/null; then
+        printf 'start cause %s not recorded in %s/data/.start-cause\n' "$cause" "$bot_dir" >&2
+    fi
+    return 0
+)
 
 # _svc_noted_start <bot_dir> <cause> <command...>
 # Run the command that starts a bot's unit with CAUSE noted for its start-bot.sh

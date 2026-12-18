@@ -6,7 +6,9 @@ its own fixed environment, so the CLAUDLOBBY_START_CAUSE of whoever asked for
 the start never reaches it that way: the supervisor verb that starts the unit
 writes the cause, with this boot's ID, into data/.start-cause just before its
 start call and removes it if that call fails (_svc_noted_start), and
-start-bot.sh takes it from there (start_cause_take). With no cause, a systemd
+start-bot.sh takes it from there (start_cause_take). The note loads
+lib-common.sh for its boot-ID reader, because the native adapter sources
+supervisor.sh alone; the adapter's way is tested here too. With no cause, a systemd
 retry records `retry`, a start under a new boot ID records `boot`, and any
 other start `unattributed`.
 
@@ -287,7 +289,25 @@ STARTING_VERBS = {
 }
 
 
-def _starting(tmp_path: Path, script: str, *, fail: int) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
+# As the native adapter runs a verb (supervision_inventory.Adapter.call):
+# supervisor.sh alone, without lib-common.sh, where the boot-ID reader and the
+# word check live. The guard proves that nothing here loaded it.
+ADAPTER_PRELUDE = """_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3
+. "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3
+if [ -n "${_LIB_COMMON_LOADED:-}" ] || declare -F host_boot_id >/dev/null || declare -F _start_cause_word >/dev/null; then
+    exit 9
+fi
+"""
+
+
+def _adapter(tmp_path: Path, script: str, **env) -> subprocess.CompletedProcess:
+    return subprocess.run(["/bin/bash", "-c", ADAPTER_PRELUDE + script, "adapter", str(LIB)],
+                          env=constructed_env(HOME=tmp_path, CLAUDLOBBY_ROOT=tmp_path, **env),
+                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+
+def _starting(tmp_path: Path, script: str, *, fail: int, adapter: bool = False,
+              **kwargs) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
     bot = _bot(tmp_path)
     units, installed = tmp_path / ".config/systemd/user", tmp_path / "installed"
     units.mkdir(parents=True)
@@ -295,8 +315,14 @@ def _starting(tmp_path: Path, script: str, *, fail: int) -> tuple[subprocess.Com
     for directory in (units, installed):
         (directory / "fixture-worker.service").write_text("[Service]\n")
     trace = tmp_path / "trace"
-    proc = _bash(tmp_path, TRACED_SYSTEMCTL + script, BOT=bot, TRACE=trace, FAIL=str(fail),
-                 UNITS=units, INSTALLED=installed, XDG_RUNTIME_DIR=tmp_path / "run")
+    env = dict(BOT=bot, TRACE=trace, FAIL=str(fail), UNITS=units, INSTALLED=installed,
+               XDG_RUNTIME_DIR=tmp_path / "run")
+    if adapter:
+        # The stubbed systemd paths, on any host; the note still reads this
+        # host's own boot ID.
+        proc = _adapter(tmp_path, "_OS=Linux\n" + TRACED_SYSTEMCTL + script, **env)
+    else:
+        proc = _bash(tmp_path, TRACED_SYSTEMCTL + script, **env, **kwargs)
     return proc, bot, trace.read_text().splitlines()
 
 
@@ -317,6 +343,38 @@ def test_the_call_that_starts_the_unit_notes_its_cause_and_drops_it_if_that_call
         # The unit's start-bot.sh takes it (start_cause_take).
         assert (bot / "data/.start-cause").read_text() == f"{cause} {BOOT}\n"
     assert "start cause" not in proc.stderr
+
+
+@pytest.mark.skipif(HOST not in ("Linux", "Darwin"), reason="a supported host")
+@pytest.mark.parametrize("verb", list(STARTING_VERBS))
+def test_as_the_native_adapter_runs_it_the_note_carries_this_boot(tmp_path, verb):
+    # bot start, bot restart and the host update run these verbs through the
+    # adapter, which never loads lib-common.sh: the note loads it for itself.
+    boot = _bash(tmp_path, "host_boot_id", os_name=HOST, boot=None).stdout
+    assert boot
+    script, cause, start = STARTING_VERBS[verb]
+    proc, bot, calls = _starting(tmp_path, script, fail=0, adapter=True)
+    assert (proc.returncode, proc.stderr) == (0, ""), proc.stderr
+    assert calls[-1] == f"{start}|{cause} {boot}"
+    assert (bot / "data/.start-cause").read_text() == f"{cause} {boot}\n"
+
+
+def test_no_boot_id_is_said_and_the_start_goes_on_without_a_note(tmp_path):
+    proc, bot, calls = _starting(tmp_path, STARTING_VERBS["svc_kick"][0], fail=0, boot="")
+    assert proc.returncode == 0, proc.stderr
+    assert calls[-1] == "--user restart fixture-worker.service|"
+    assert "start cause watchdog not recorded: no boot ID" in proc.stderr
+    assert not (bot / "data/.start-cause").exists()
+
+
+def test_a_lib_common_that_does_not_load_is_said_and_never_stops_the_start(tmp_path):
+    bot = _bot(tmp_path)
+    proc = _adapter(tmp_path, '_SUPERVISOR_LIB_DIR="$ELSEWHERE"\n'
+                              'svc_start_cause_note "$BOT" operator; printf after',
+                    BOT=bot, ELSEWHERE=tmp_path / "elsewhere")
+    assert proc.returncode == 0 and proc.stdout == "after", proc.stderr
+    assert "start cause operator not recorded: lib-common.sh did not load (rc 3)" in proc.stderr
+    assert not (bot / "data/.start-cause").exists()
 
 
 def test_a_start_that_names_no_cause_notes_nothing(tmp_path):
