@@ -152,6 +152,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # out, and no inbound message reaches the session. Raised through
     # emit_failure_alert by bring-up and keepalive.
     "channel_refused": "critical",
+    # #2713: a bot start whose native launch refused to continue the retained
+    # conversation, so the bot stays down while its service manager retries.
+    # Raised through emit_failure_alert by start-bot.sh once per reason
+    # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
+    "native_launch_refused": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
