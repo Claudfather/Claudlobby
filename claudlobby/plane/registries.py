@@ -255,6 +255,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # cutover B2 — the keepalive tick's transitions and the vitals hook, through
     # the fleet-event door (the per-tick verdicts ride the heartbeat sample)
     "keepalive_restart": "notice",
+    # start-bot.sh, once per session it starts: `cause` (watchdog, operator,
+    # rolling, weekly, update, retry, boot or unattributed) and `conversation`
+    # (resume or fresh). Every start records one, so it is never an alert.
+    "bot_session_started": "notice",
     "bridge_heal": "notice",
     "keepalive_skip": "notice",
     "keepalive_reload": "notice",
