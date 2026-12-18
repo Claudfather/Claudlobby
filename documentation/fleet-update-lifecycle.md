@@ -837,6 +837,18 @@ after the idle wait. If the unit restart fails after the new UUID is retained,
 the old session runs on and a restart that would continue it refuses; `bot
 stop`, then `bot start`, starts the fresh session.
 
+A start that cannot continue the retained session refuses, and the bot stays
+down while its service manager retries the start. It pages once per reason
+(`native_launch_refused`), naming the way out: `bot start BOT --fresh` retains a
+new UUID the same way and starts the unit. A job the retries still hold loaded
+with no ready session (a Linux unit `activating` between tries or mid-start, a
+launchd job relaunching) is first stopped as `bot stop` stops it, without a stop
+record, so the command is `bot stop` then `bot start --fresh` in one; a unit left
+`failed` starts directly. A launchd job waiting to relaunch (`state = spawn
+scheduled`, no PID) reads `activating`, as systemd shows the same wait, and this
+update's parking recheck still refuses it outside a restore. Nothing starts a new
+conversation by itself; a person decides (#2713).
+
 Missing or invalid transcript/session evidence refuses before stopping a running
 bot. For a running pre-feature bot without a receipt, the same checkpoint owner
 can adopt its exact PID-keyed Claude provider record. It checks the configured

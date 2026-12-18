@@ -226,7 +226,37 @@ TMUX_SOCKET="$(tmux_socket_for_bot "$BOT_DIR")" || {
 }
 
 # Resolve only the retained native identity, never the account's latest session.
-_native_launch=$("$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR") || exit 3
+# A refused launch still exits 3, so the service manager keeps retrying the start,
+# and pages once per reason (#2713): the critical native_launch_refused alert
+# (emit_failure_alert: a plane event, the manager pane, Telegram) carries the last
+# line the launch printed and names the way out. data/.launch-refused holds the
+# reason it was raised for, so a retry refused for the same reason raises nothing,
+# and a launch that succeeds removes it. The launch's stderr still reaches the journal.
+_launch_refused="$BOT_DIR/data/.launch-refused"
+_launch_err=$(safe_mktemp)
+_launch_rc=0
+# trap - ERR: the inherited ERR trap fires inside the substitution even though the
+# || outside handles the failure, so every refused retry would add a critical script_error.
+_native_launch=$(trap - ERR; "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR" 2>"$_launch_err") || _launch_rc=$?
+[ ! -s "$_launch_err" ] || cat "$_launch_err" >&2 || true
+if [ "$_launch_rc" -ne 0 ]; then
+    _launch_reason=$(sed -n '/[^[:space:]]/p' "$_launch_err" | tail -n 1 | cut -c1-300) || true
+    [ -n "$_launch_reason" ] || _launch_reason="the launch exited $_launch_rc and printed no reason"
+    # Not $(cat ...): bash 3.2 runs the ERR trap (a critical script_error) inside a
+    # command substitution whose command fails, and the marker is absent at first.
+    _launch_seen=""
+    if [ -f "$_launch_refused" ]; then IFS= read -r _launch_seen < "$_launch_refused" || true; fi
+    if [ "$_launch_seen" != "$_launch_reason" ]; then
+        mkdir -p "$BOT_DIR/data" 2>/dev/null || true
+        printf '%s\n' "$_launch_reason" > "$_launch_refused" 2>/dev/null || true
+        _launch_bot="${BOT_ID:-${BOT_DIR##*/}}"
+        emit_failure_alert "$(dirname "$BOT_DIR")" "native_launch_refused" \
+            "$_launch_bot cannot start: $_launch_reason. It stays down while its service manager retries. A person decides whether to start it on a new conversation from its saved handoff: claudlobby${FLEET_NAME:+ --fleet $FLEET_NAME} bot start $_launch_bot --fresh" || true
+    fi
+    rm -f "$_launch_err"
+    exit 3
+fi
+rm -f "$_launch_err" "$_launch_refused"
 IFS=$'\t' read -r _native_mode _native_session_id <<<"$_native_launch"
 case "$_native_mode" in fresh) _native_flag=--session-id ;; resume) _native_flag=--resume ;; *) exit 3 ;; esac
 case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
